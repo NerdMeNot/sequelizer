@@ -42,6 +42,8 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | Path | What |
 |---|---|
 | `crates/sequelizer` | The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `src/editor/`: it draws only the lines in view and re-lexes only lines an edit reached. |
+| `crates/sequelizer/src/{io,db,local}.rs` | The app's threads: `io` is the one tokio runtime (all database IO), `db::Connection` is a task per connection that views talk to, `local` owns Sequelizer's own SQLite file. Views never block on any of them. |
+| `crates/sequelizer/src/grid/` | The results grid: draws visible cells only, pages through a server cursor within a 16 MiB cache. |
 | `crates/sequelizer-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
 | `crates/sequelizer-context` | What the assistant is told about a database: `Catalog`, `select` (tables a question needs, packed to a token budget). No IO. |
 | `crates/sequelizer-pg` | PostgreSQL: connect (TLS checked against the Keychain), version check, catalog into `sequelizer-context`, catalog fingerprint, `AiSession`, the AI's read-only session, and the AI's own login (`plan_ai_login`, `AiServer`, which refuses a login that can do more than read). Async on tokio. |
@@ -53,6 +55,15 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 
 New domain logic goes in a library crate under `crates/`, not in the app.
 Tests that use only the public API go in that crate's `tests/`.
+
+## Trying the app
+
+- `scripts/test-servers.sh` starts PostgreSQL 14 (port 5514) and 17 (5517) in Docker, with TLS; `stop` removes them.
+- `SEQUELIZER_DEV_PG=host:port:user:database[:off|require|verify]` connects at start. The password is the Keychain's (account `dev`) on the `keychain-proposal` branch; `SEQUELIZER_DEV_PASSWORD` gives it for one run.
+- `SEQUELIZER_DEV_RUN=<sql>` puts a statement in the editor and runs it.
+- `SEQUELIZER_STORE=<path>` puts Sequelizer's own file elsewhere (default `~/Library/Application Support/Sequelizer/`).
+- `scripts/baseline.sh [--grid]` measures binary size, first frame, idle memory and CPU (and the 1M-row grid) against budgets. Run it before merging anything that could move them; it needs a logged-in Mac, not CI.
+- The app's own server tests: `SEQUELIZER_PG_PORT=5517 cargo test -p sequelizer --features server-tests`.
 
 ## Rules
 

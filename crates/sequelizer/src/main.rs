@@ -1,7 +1,9 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
+mod connections;
 mod db;
 mod editor;
+mod field;
 mod grid;
 mod io;
 mod local;
@@ -50,6 +52,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     .detach();
     cx.on_action(quit);
     editor::bind_keys(cx);
+    field::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
@@ -99,7 +102,11 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
                 cx.quit();
             });
         }
-        cx.new(|cx| Shell::new(window, cx))
+        cx.new(|cx| {
+            let mut shell = Shell::new(window, cx);
+            shell.dev_open(window, cx);
+            shell
+        })
     })?;
     cx.activate(true);
     Ok(())

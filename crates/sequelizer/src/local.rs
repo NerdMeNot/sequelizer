@@ -84,14 +84,11 @@ impl Local {
 
     /// Runs `job` on the store's thread; the future gives its result, or
     /// `None` if the store is not available.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the connections list reads through it next")
-    )]
-    pub fn ask<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&mut Store) -> T + Send + 'static,
-    ) -> impl Future<Output = Option<T>> + 'static {
+    pub fn ask<T, F>(&self, job: F) -> impl Future<Output = Option<T>> + use<T, F>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> T + Send + 'static,
+    {
         let (reply, answer) = oneshot::channel();
         self.send(move |store| {
             // The asker may have gone away; then nobody needs the answer.

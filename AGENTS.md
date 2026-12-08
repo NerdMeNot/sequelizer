@@ -59,8 +59,9 @@ Tests that use only the public API go in that crate's `tests/`.
 ## Trying the app
 
 - `scripts/test-servers.sh` starts PostgreSQL 14 (port 5514) and 17 (5517) in Docker, with TLS; `stop` removes them.
-- `SEQUELIZER_DEV_PG=host:port:user:database[:off|require|verify]` connects at start. The password is the Keychain's (account `dev`) on the `keychain-proposal` branch; `SEQUELIZER_DEV_PASSWORD` gives it for one run.
+- `SEQUELIZER_DEV_PG=host:port:user:database[:off|require|verify]` connects at start. The password is the Keychain's (account `dev`); `SEQUELIZER_DEV_PASSWORD` gives it for one run.
 - `SEQUELIZER_DEV_RUN=<sql>` puts a statement in the editor and runs it.
+- `SEQUELIZER_DEV_OPEN=<url>` opens the connection screen with that URL typed in; `SEQUELIZER_DEV_PRESS=test|save|connect` then presses the button. Saved connections' passwords are in the Keychain under service `dev.sequelizer.connection`, account `connection-<id>`.
 - `SEQUELIZER_STORE=<path>` puts Sequelizer's own file elsewhere (default `~/Library/Application Support/Sequelizer/`).
 - `scripts/baseline.sh [--grid]` measures binary size, first frame, idle memory and CPU (and the 1M-row grid) against budgets. Run it before merging anything that could move them; it needs a logged-in Mac, not CI.
 - The app's own server tests: `SEQUELIZER_PG_PORT=5517 cargo test -p sequelizer --features server-tests`.

@@ -8,9 +8,10 @@
 //! Dropping the last handle ends the task, which closes the connection.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use sequelizer_context::Catalog;
-use sequelizer_engine::Capabilities;
+use sequelizer_engine::{Capabilities, Engine, Version};
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tls};
 use tokio::sync::{mpsc, oneshot};
 
@@ -80,6 +81,101 @@ pub struct Connection {
     capabilities: Capabilities,
 }
 
+/// What a test connect found: the server's version and how long it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tested {
+    pub version: Version,
+    pub took: Duration,
+}
+
+/// Connects, reads the version, and disconnects: the connection screen's
+/// Test. Nothing is stored, whatever the password.
+pub fn test(
+    io: &Io,
+    target: Target,
+    password: Password,
+) -> impl Future<Output = Result<Tested, Error>> + 'static {
+    let task = io.spawn(async move {
+        let started = Instant::now();
+        let password = match password {
+            // A test never stores: Remember is only tried.
+            Password::Remember { password, .. } => Password::Given(password),
+            other => other,
+        };
+        let server = connect(&target, password).await?;
+        Ok(Tested {
+            version: server.version(),
+            took: started.elapsed(),
+        })
+    });
+    async move { task.await.map_err(|_| gone())? }
+}
+
+/// Reads a connection URL in `engine`'s format.
+pub fn parse_url(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl, Error> {
+    match engine {
+        Engine::Postgres => sequelizer_pg::parse_url(text),
+        // A newer engine without a URL reader yet.
+        other => Err(Error::Unexpected(
+            format!("a connection URL for {other}").into(),
+        )),
+    }
+}
+
+/// The Keychain account a saved connection's password lives under.
+pub fn account_for(id: i64) -> Box<str> {
+    format!("connection-{id}").into()
+}
+
+/// Forgets a saved connection's password, off the UI thread.
+pub fn forget_password(
+    io: &Io,
+    account: Box<str>,
+) -> impl Future<Output = Result<(), Error>> + 'static {
+    let task = io.spawn(async move {
+        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.delete(&account))
+            .await
+            .map_err(|_| gone())?
+            .map_err(|error| Error::Unexpected(error.to_string().into()))
+    });
+    async move { task.await.map_err(|_| gone())? }
+}
+
+/// Opens a `Server`, reading or storing the password as `password` says.
+/// Runs on the IO thread; the Keychain is touched on its blocking pool.
+async fn connect(target: &Target, password: Password) -> Result<Server, Error> {
+    let (password, remember) = match password {
+        Password::None => (None, None),
+        Password::Given(password) => (Some(password), None),
+        Password::Remember { account, password } => (Some(password), Some(account)),
+        Password::Keychain(account) => {
+            let read = tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
+            let stored = read
+                .await
+                .map_err(|_| gone())?
+                .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+            (stored, None)
+        }
+    };
+    let options = ConnectOptions::new(&target.host, &target.user, &target.database)
+        .with_port(target.port)
+        .with_tls(target.tls);
+    let options = match password.as_deref() {
+        Some(password) => options.with_password(password),
+        None => options,
+    };
+    let server = Server::connect(&options).await?;
+    // Stored only after the server accepted it: a typo never lands in the
+    // Keychain.
+    if let (Some(account), Some(password)) = (remember, password) {
+        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &password))
+            .await
+            .map_err(|_| gone())?
+            .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+    }
+    Ok(server)
+}
+
 fn gone() -> Error {
     Error::Unexpected("the connection has closed".into())
 }
@@ -91,38 +187,9 @@ impl Connection {
         io: &Io,
         target: Target,
         password: Password,
-    ) -> impl Future<Output = Result<Self, Error>> + 'static {
+    ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
-            let (password, remember) = match password {
-                Password::None => (None, None),
-                Password::Given(password) => (Some(password), None),
-                Password::Remember { account, password } => (Some(password), Some(account)),
-                Password::Keychain(account) => {
-                    let read =
-                        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
-                    let stored = read
-                        .await
-                        .map_err(|_| gone())?
-                        .map_err(|error| Error::Unexpected(error.to_string().into()))?;
-                    (stored, None)
-                }
-            };
-            let options = ConnectOptions::new(&target.host, &target.user, &target.database)
-                .with_port(target.port)
-                .with_tls(target.tls);
-            let options = match password.as_deref() {
-                Some(password) => options.with_password(password),
-                None => options,
-            };
-            let server = Server::connect(&options).await?;
-            // Stored only after the server accepted it: a typo never lands
-            // in the Keychain.
-            if let (Some(account), Some(password)) = (remember, password) {
-                tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &password))
-                    .await
-                    .map_err(|_| gone())?
-                    .map_err(|error| Error::Unexpected(error.to_string().into()))?;
-            }
+            let server = connect(&target, password).await?;
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
             let connection = Self {

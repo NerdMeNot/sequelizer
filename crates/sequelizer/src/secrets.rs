@@ -60,13 +60,6 @@ impl Secrets {
 
     /// Forgets the password for `account`. Forgetting one that is not
     /// there is not an error.
-    #[cfg_attr(
-        not(all(test, feature = "keychain-tests")),
-        expect(
-            dead_code,
-            reason = "for the connections screen's Forget password; tested here"
-        )
-    )]
     pub fn delete(self, account: &str) -> Result<(), KeychainError> {
         match delete_generic_password(self.service, account) {
             Err(error) if error.code() != NOT_FOUND => Err(error.into()),

@@ -1,0 +1,252 @@
+//! The window's regions, as the design's F1 board lays them out: title bar,
+//! sidebar, tabs over the work surface, the assistant dock on the right, and
+//! the status bar. Each region is a placeholder until its screen lands.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::*, px, rgb,
+};
+use sqz_context::{Catalog, Column, Name, Reference, Table};
+use sqz_engine::{Engine, Version};
+
+use crate::editor::{Source, SqlEditor};
+
+use crate::CloseWindow;
+
+use crate::theme::{Appearance, Palette};
+
+const TITLE_BAR_HEIGHT: f32 = 38.0;
+const SIDEBAR_WIDTH: f32 = 260.0;
+const DOCK_WIDTH: f32 = 340.0;
+const STATUS_HEIGHT: f32 = 24.0;
+const TABS_HEIGHT: f32 = 34.0;
+
+/// The root view. Its state is the appearance and where keyboard focus sits;
+/// everything it draws is derived from those on each frame.
+#[derive(Debug)]
+pub struct Shell {
+    appearance: Appearance,
+    focus: FocusHandle,
+    editor: Entity<SqlEditor>,
+}
+
+impl Shell {
+    /// A shell in the default appearance, holding focus so window-level
+    /// shortcuts such as cmd-w reach it.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let editor = cx.new(|cx| {
+            let mut editor = SqlEditor::new(SAMPLE_SQL, cx);
+            editor.set_source(sample_source(), cx);
+            editor
+        });
+        // Typing goes to the editor; window shortcuts still reach the shell,
+        // which is its parent.
+        editor.read(cx).focus_handle(cx).focus(window);
+        Self {
+            appearance: Appearance::default(),
+            focus,
+            editor,
+        }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let toggle = div()
+            .id("theme-toggle")
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .bg(rgb(palette.chip))
+            .text_color(rgb(palette.chip_text))
+            .cursor_pointer()
+            .child(self.appearance.switch_label())
+            .on_click(cx.listener(|shell, _event, _window, cx| {
+                shell.appearance = shell.appearance.toggled();
+                let appearance = shell.appearance;
+                shell
+                    .editor
+                    .update(cx, |e, cx| e.set_appearance(appearance, cx));
+                cx.notify();
+            }));
+
+        div()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .child(title_bar(palette, toggle))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(sidebar(palette))
+                    .child(work_area(palette, self.editor.clone().into_any_element()))
+                    .child(dock(palette)),
+            )
+            .child(status_bar(palette))
+    }
+}
+
+fn title_bar(palette: &Palette, toggle: impl IntoElement) -> impl IntoElement {
+    div()
+        .h(px(TITLE_BAR_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_between()
+        // Room for the traffic lights, which the system draws.
+        .pl(px(80.0))
+        .pr_3()
+        .bg(rgb(palette.title_bar))
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .text_color(rgb(palette.title_text))
+        .child("Sequelizer")
+        .child(toggle)
+}
+
+fn sidebar(palette: &Palette) -> impl IntoElement {
+    div()
+        .w(px(SIDEBAR_WIDTH))
+        .h_full()
+        .p_3()
+        .bg(rgb(palette.tree))
+        .border_r_1()
+        .border_color(rgb(palette.border))
+        .text_color(rgb(palette.tree_text))
+        .child("Connections")
+}
+
+fn work_area(palette: &Palette, editor: AnyElement) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(TABS_HEIGHT))
+                .bg(rgb(palette.tabs))
+                .border_b_1()
+                .border_color(rgb(palette.border)),
+        )
+        .child(div().flex_1().min_h_0().bg(rgb(palette.work)).child(editor))
+}
+
+fn dock(palette: &Palette) -> impl IntoElement {
+    div()
+        .w(px(DOCK_WIDTH))
+        .h_full()
+        .p_3()
+        .bg(rgb(palette.dock))
+        .border_l_1()
+        .border_color(rgb(palette.border))
+        .text_color(rgb(palette.dock_text))
+        .child("Assistant")
+}
+
+fn status_bar(palette: &Palette) -> impl IntoElement {
+    div()
+        .h(px(STATUS_HEIGHT))
+        .px_3()
+        .flex()
+        .items_center()
+        .bg(rgb(palette.status))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .text_xs()
+        .text_color(rgb(palette.status_text))
+        .child("Not connected · completion uses a sample catalog")
+}
+
+/// What the editor opens with until a connection is open.
+const SAMPLE_SQL: &str = "-- A scratch editor. Cmd-enter runs the statement under the cursor\n\
+-- (once a connection is open); ctrl-space shows completions.\n\
+SELECT o.id, o.total, c.email\n\
+FROM public.orders o\n\
+JOIN public.customers c ON c.id = o.customer_id\n\
+WHERE o.created_at > now() - interval '7 days'\n\
+ORDER BY o.total DESC\n\
+LIMIT 50;\n";
+
+/// What the editor writes for until a connection is open: a sample
+/// PostgreSQL 17 database. A real connection hands over its own
+/// `Capabilities`, catalog and search path in the same shape.
+fn sample_source() -> Source {
+    Source {
+        dialect: Engine::Postgres.capabilities(Version::new(17, 0)).dialect,
+        catalog: Arc::new(sample_catalog()),
+        search_path: vec!["public".into()],
+    }
+}
+
+/// A small shop schema so completion has something to offer before any
+/// connection exists. Labelled as a sample in the status bar.
+fn sample_catalog() -> Catalog {
+    let id = || Column::new("id", "bigint");
+    Catalog::new(vec![
+        Table::new(
+            Name::new("public", "orders"),
+            vec![
+                id(),
+                Column::new("customer_id", "bigint"),
+                Column::new("status", "text"),
+                Column::new("total", "numeric(12,2)").with_comment("in cents"),
+                Column::new("created_at", "timestamptz"),
+            ],
+        )
+        .with_rows(48_200_000)
+        .with_references(vec![Reference::new(
+            &["customer_id"],
+            Name::new("public", "customers"),
+            &["id"],
+        )])
+        .with_uses(40),
+        Table::new(
+            Name::new("public", "customers"),
+            vec![
+                id(),
+                Column::new("email", "text"),
+                Column::new("region", "text"),
+            ],
+        )
+        .with_rows(1_200_000)
+        .with_uses(25),
+        Table::new(
+            Name::new("public", "order_items"),
+            vec![
+                id(),
+                Column::new("order_id", "bigint"),
+                Column::new("sku", "text"),
+                Column::new("quantity", "integer"),
+            ],
+        )
+        .with_rows(130_000_000)
+        .with_references(vec![Reference::new(
+            &["order_id"],
+            Name::new("public", "orders"),
+            &["id"],
+        )]),
+        Table::new(
+            Name::new("billing", "payments"),
+            vec![
+                id(),
+                Column::new("order_id", "bigint"),
+                Column::new("amount", "numeric"),
+            ],
+        )
+        .with_comment("Revenue: one row per captured payment")
+        .with_references(vec![Reference::new(
+            &["order_id"],
+            Name::new("public", "orders"),
+            &["id"],
+        )]),
+    ])
+}

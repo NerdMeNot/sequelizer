@@ -1,0 +1,535 @@
+//! Engine-neutral facts about the databases Sequelizer talks to.
+//!
+//! PostgreSQL is the first engine. MySQL, MariaDB, SQLite, Turso, Snowflake,
+//! ClickHouse and others may follow, and perhaps engines that are not SQL at
+//! all. So screens never ask *which* engine a connection is; they ask for its
+//! [`Capabilities`], and hide or explain what it lacks. Adding an
+//! engine means adding a variant here and a driver crate, not touching views.
+//!
+//! Each screen also belongs to one [`Surface`]: everyday work, or
+//! administration. Admin operations live apart from regular ones so that
+//! nobody ends a session or drops an index from the place they browse data.
+//!
+//! How far the AI may touch a database is [`AiAccess`], chosen per connection.
+//! The checks here decide what to *offer*; the driver enforces it in the
+//! database (a read-only session, timeouts, its own login), because a model
+//! that is wrong or manipulated must still be unable to write.
+
+use std::fmt;
+
+/// A database engine Sequelizer can connect to.
+///
+/// `non_exhaustive` so that code outside this crate already handles engines
+/// that do not exist yet.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Engine {
+    Postgres,
+}
+
+impl Engine {
+    /// Every engine this build supports.
+    pub const ALL: [Self; 1] = [Self::Postgres];
+
+    /// The name people know it by.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PostgreSQL",
+        }
+    }
+
+    /// The oldest server version supported. Older servers are refused at
+    /// connect time with this reason, never half-supported.
+    #[must_use]
+    pub const fn oldest_supported(self) -> Version {
+        match self {
+            Self::Postgres => Version::new(14, 0),
+        }
+    }
+
+    /// Whether `version` of this engine is supported.
+    pub fn check(self, version: Version) -> Result<(), Unsupported> {
+        let oldest = self.oldest_supported();
+        if version >= oldest {
+            Ok(())
+        } else {
+            Err(Unsupported {
+                engine: self,
+                found: version,
+                oldest,
+            })
+        }
+    }
+
+    /// What `version` of this engine can do. Version-dependent features are
+    /// decided here once, not in each screen.
+    #[must_use]
+    pub const fn capabilities(self, version: Version) -> Capabilities {
+        match self {
+            Self::Postgres => Capabilities {
+                dialect: Dialect::Postgres,
+                containers: &[Container::Database, Container::Schema],
+                object_kinds: &[
+                    ObjectKind::Table,
+                    ObjectKind::View,
+                    ObjectKind::MaterializedView,
+                    ObjectKind::Function,
+                    ObjectKind::Sequence,
+                    ObjectKind::Type,
+                    ObjectKind::ForeignTable,
+                    ObjectKind::Aggregate,
+                    ObjectKind::EventTrigger,
+                    ObjectKind::Extension,
+                    ObjectKind::Publication,
+                    ObjectKind::Subscription,
+                    ObjectKind::ForeignServer,
+                ],
+                cheap_row_estimates: true,
+                roles: true,
+                row_security: true,
+                transactional_ddl: true,
+                explain_analyze: true,
+                generic_plan: version.major >= 16,
+                extensions: true,
+                live_sessions: true,
+                end_session: true,
+                vacuum: true,
+                replication: true,
+                io_stats: version.major >= 16,
+            },
+        }
+    }
+}
+
+impl fmt::Display for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+/// A server version, compared by major then minor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl Version {
+    #[must_use]
+    pub const fn new(major: u16, minor: u16) -> Self {
+        Self { major, minor }
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// A server older than Sequelizer supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{engine} {found} is older than {oldest}, the oldest version Sequelizer supports")]
+pub struct Unsupported {
+    pub engine: Engine,
+    pub found: Version,
+    pub oldest: Version,
+}
+
+/// What a connected engine can do. Screens read these instead of matching
+/// on [`Engine`]; a `false` hides the feature or shows why it is missing.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent yes/no facts about an engine, read one at a time by screens"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The SQL the engine reads: the editor highlights, splits and
+    /// completes in it.
+    pub dialect: Dialect,
+    /// The levels the explorer's scope bar picks, outermost first: Postgres
+    /// has database then schema; an engine without schemas has one level.
+    pub containers: &'static [Container],
+    /// The kinds of object the catalog has, in the order the explorer offers
+    /// them. Kinds an engine lacks are absent, so their tabs never appear.
+    pub object_kinds: &'static [ObjectKind],
+    /// Row counts can be estimated from the catalog without scanning
+    /// (`pg_class.reltuples`). Without this, the explorer shows no counts:
+    /// a `COUNT(*)` per table is never worth it for a list.
+    pub cheap_row_estimates: bool,
+    /// Login and group roles with grants.
+    pub roles: bool,
+    /// Row-level security policies.
+    pub row_security: bool,
+    /// DDL inside a transaction that can be rolled back.
+    pub transactional_ddl: bool,
+    /// Run a statement and report the plan with actual timings.
+    pub explain_analyze: bool,
+    /// A plan for a parameterised statement without values (PG 16+).
+    pub generic_plan: bool,
+    /// Installable extensions.
+    pub extensions: bool,
+    /// See other sessions and what they wait on.
+    pub live_sessions: bool,
+    /// Cancel or end another session.
+    pub end_session: bool,
+    /// Manual vacuum and analyze.
+    pub vacuum: bool,
+    /// Streaming replication status.
+    pub replication: bool,
+    /// Per-backend IO statistics (`pg_stat_io`, PG 16+).
+    pub io_stats: bool,
+}
+
+impl Capabilities {
+    /// The word for the level a table sits in directly (a catalog name's
+    /// `schema` part): "schema" in Postgres, "database" in MySQL.
+    #[must_use]
+    pub fn table_container(self) -> Container {
+        self.containers
+            .last()
+            .copied()
+            .unwrap_or(Container::Database)
+    }
+
+    /// Whether objects are grouped in schemas inside a database.
+    #[must_use]
+    pub fn has_schemas(self) -> bool {
+        self.containers.contains(&Container::Schema)
+    }
+
+    /// The object kinds that belong on a Work screen's explorer, in order.
+    pub fn work_kinds(self) -> impl Iterator<Item = ObjectKind> {
+        self.object_kinds
+            .iter()
+            .copied()
+            .filter(|kind| kind.surface() == Surface::Work)
+    }
+
+    /// Whether this engine has anything for the Admin surface to show.
+    #[must_use]
+    pub const fn has_admin(self) -> bool {
+        self.live_sessions || self.roles || self.vacuum || self.replication
+    }
+}
+
+/// A dialect of SQL: how text is quoted, commented, split into statements,
+/// and which keywords and functions it has.
+///
+/// Separate from [`Engine`] because engines share dialects (MariaDB reads
+/// MySQL's) and a dialect can be ready before its engine's driver: SQLite's
+/// is here ahead of a SQLite connection. Exhaustive on purpose: a new
+/// dialect must not compile until the SQL crate has its rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Dialect {
+    #[default]
+    Postgres,
+    Sqlite,
+}
+
+impl Dialect {
+    /// Every dialect the editor knows.
+    pub const ALL: [Self; 2] = [Self::Postgres, Self::Sqlite];
+
+    /// The name people know it by.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PostgreSQL",
+            Self::Sqlite => "SQLite",
+        }
+    }
+}
+
+/// A level of the explorer's scope bar.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Container {
+    Database,
+    Schema,
+}
+
+impl Container {
+    /// The word for it on screen.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Database => "database",
+            Self::Schema => "schema",
+        }
+    }
+}
+
+/// A kind of object in an engine's catalog.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    Table,
+    View,
+    MaterializedView,
+    Function,
+    Sequence,
+    Type,
+    ForeignTable,
+    Aggregate,
+    EventTrigger,
+    Extension,
+    Publication,
+    Subscription,
+    ForeignServer,
+}
+
+impl ObjectKind {
+    /// The plural heading for a list of them.
+    #[must_use]
+    pub const fn plural(self) -> &'static str {
+        match self {
+            Self::Table => "Tables",
+            Self::View => "Views",
+            Self::MaterializedView => "Materialized views",
+            Self::Function => "Functions",
+            Self::Sequence => "Sequences",
+            Self::Type => "Types",
+            Self::ForeignTable => "Foreign tables",
+            Self::Aggregate => "Aggregates",
+            Self::EventTrigger => "Event triggers",
+            Self::Extension => "Extensions",
+            Self::Publication => "Publications",
+            Self::Subscription => "Subscriptions",
+            Self::ForeignServer => "Foreign servers",
+        }
+    }
+
+    /// The scope level it is listed under: most kinds live in a schema;
+    /// event triggers and the Admin kinds belong to the whole database.
+    #[must_use]
+    pub const fn container(self) -> Container {
+        match self {
+            Self::EventTrigger
+            | Self::Extension
+            | Self::Publication
+            | Self::Subscription
+            | Self::ForeignServer => Container::Database,
+            _ => Container::Schema,
+        }
+    }
+
+    /// Which surface shows it. Installing extensions, replication and
+    /// foreign servers change the server, so they are Admin.
+    #[must_use]
+    pub const fn surface(self) -> Surface {
+        match self {
+            Self::Extension | Self::Publication | Self::Subscription | Self::ForeignServer => {
+                Surface::Admin
+            }
+            _ => Surface::Work,
+        }
+    }
+}
+
+/// Where a screen lives. Admin operations are kept apart from everyday work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Surface {
+    /// Browse, query, chart, explain: reading and ordinary edits.
+    Work,
+    /// Sessions and locks, roles and grants, maintenance, settings,
+    /// replication: operations on the server itself.
+    Admin,
+}
+
+/// What a connection is for. Decides safe defaults; the person names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Environment {
+    Production,
+    Staging,
+    Development,
+    Local,
+}
+
+/// What a statement does, as the driver classifies it before running it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatementKind {
+    /// Reads rows or the catalog and changes nothing.
+    Read,
+    /// Inserts, updates or deletes rows.
+    Write,
+    /// Changes the schema: CREATE, ALTER, DROP, TRUNCATE, GRANT.
+    Ddl,
+    /// Acts on the server or other sessions: VACUUM, ending a session,
+    /// settings. These live on the Admin surface.
+    Admin,
+}
+
+/// How far the AI may go on one connection. Ordered: each level allows
+/// everything the one before it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AiAccess {
+    /// The AI writes SQL text; only a person runs it.
+    SuggestOnly,
+    /// The AI may run reads itself, in a read-only session.
+    Read,
+    /// The AI may also prepare writes; each one waits for a person to approve it.
+    DraftWrites,
+}
+
+/// What the AI may do with one statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AiVerdict {
+    /// Run it now, in the read-only session.
+    Run,
+    /// Show it; a person decides whether it runs.
+    NeedsApproval,
+    /// Show the SQL as text only. It cannot be run from the AI's side.
+    SuggestOnly,
+}
+
+impl AiAccess {
+    /// The level a new connection starts at. Production starts at the bottom.
+    #[must_use]
+    pub const fn default_for(environment: Environment) -> Self {
+        match environment {
+            Environment::Production => Self::SuggestOnly,
+            Environment::Staging | Environment::Development | Environment::Local => Self::Read,
+        }
+    }
+
+    /// Whether moving to `self` must be confirmed by typing the database's
+    /// name: any step up from suggest-only on production.
+    #[must_use]
+    pub fn needs_typed_confirmation(self, environment: Environment) -> bool {
+        environment == Environment::Production && self > Self::SuggestOnly
+    }
+
+    /// What the AI may do with a statement of `kind` at this level. Schema
+    /// changes and Admin operations are never run from the AI's side, at any
+    /// level.
+    #[must_use]
+    pub const fn verdict(self, kind: StatementKind) -> AiVerdict {
+        match (self, kind) {
+            (Self::Read | Self::DraftWrites, StatementKind::Read) => AiVerdict::Run,
+            (Self::DraftWrites, StatementKind::Write) => AiVerdict::NeedsApproval,
+            _ => AiVerdict::SuggestOnly,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_13_is_refused_with_the_reason() {
+        let error = Engine::Postgres.check(Version::new(13, 15)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "PostgreSQL 13.15 is older than 14.0, the oldest version Sequelizer supports"
+        );
+    }
+
+    #[test]
+    fn postgres_14_through_17_are_supported() {
+        for major in 14..=17 {
+            assert!(Engine::Postgres.check(Version::new(major, 0)).is_ok());
+        }
+    }
+
+    #[test]
+    fn version_dependent_features_follow_the_server() {
+        let pg14 = Engine::Postgres.capabilities(Version::new(14, 12));
+        let pg16 = Engine::Postgres.capabilities(Version::new(16, 4));
+        assert!(!pg14.generic_plan && !pg14.io_stats);
+        assert!(pg16.generic_plan && pg16.io_stats);
+    }
+
+    #[test]
+    fn postgres_reads_its_own_dialect_and_names_schemas() {
+        let pg = Engine::Postgres.capabilities(Version::new(17, 0));
+        assert_eq!(pg.dialect, Dialect::Postgres);
+        assert_eq!(pg.table_container().word(), "schema");
+    }
+
+    #[test]
+    fn postgres_scope_is_database_then_schema() {
+        let caps = Engine::Postgres.capabilities(Version::new(16, 4));
+        assert_eq!(caps.containers, [Container::Database, Container::Schema]);
+        assert!(caps.has_schemas());
+        assert!(caps.cheap_row_estimates);
+    }
+
+    #[test]
+    fn every_kind_lives_in_a_level_the_engine_has() {
+        for engine in Engine::ALL {
+            let caps = engine.capabilities(engine.oldest_supported());
+            for kind in caps.object_kinds {
+                assert!(
+                    caps.containers.contains(&kind.container()),
+                    "{engine}: {kind:?} sits in a level the scope bar lacks"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_work_explorer_lists_no_admin_kinds() {
+        let caps = Engine::Postgres.capabilities(Version::new(16, 4));
+        let work: Vec<ObjectKind> = caps.work_kinds().collect();
+        assert_eq!(work.first(), Some(&ObjectKind::Table));
+        assert!(work.iter().all(|kind| kind.surface() == Surface::Work));
+        assert!(!work.contains(&ObjectKind::Publication));
+        assert!(!work.contains(&ObjectKind::Extension));
+    }
+
+    #[test]
+    fn production_starts_at_suggest_only() {
+        assert_eq!(
+            AiAccess::default_for(Environment::Production),
+            AiAccess::SuggestOnly
+        );
+        assert_eq!(
+            AiAccess::default_for(Environment::Development),
+            AiAccess::Read
+        );
+    }
+
+    #[test]
+    fn raising_production_needs_the_typed_name() {
+        let prod = Environment::Production;
+        assert!(!AiAccess::SuggestOnly.needs_typed_confirmation(prod));
+        assert!(AiAccess::Read.needs_typed_confirmation(prod));
+        assert!(AiAccess::DraftWrites.needs_typed_confirmation(prod));
+        assert!(!AiAccess::DraftWrites.needs_typed_confirmation(Environment::Staging));
+    }
+
+    #[test]
+    fn the_ai_never_runs_schema_or_admin_statements() {
+        let levels = [AiAccess::SuggestOnly, AiAccess::Read, AiAccess::DraftWrites];
+        for level in levels {
+            assert_eq!(level.verdict(StatementKind::Ddl), AiVerdict::SuggestOnly);
+            assert_eq!(level.verdict(StatementKind::Admin), AiVerdict::SuggestOnly);
+        }
+    }
+
+    #[test]
+    fn writes_always_wait_for_a_person() {
+        assert_eq!(
+            AiAccess::DraftWrites.verdict(StatementKind::Write),
+            AiVerdict::NeedsApproval
+        );
+        assert_eq!(
+            AiAccess::Read.verdict(StatementKind::Write),
+            AiVerdict::SuggestOnly
+        );
+        assert_eq!(
+            AiAccess::SuggestOnly.verdict(StatementKind::Read),
+            AiVerdict::SuggestOnly
+        );
+        assert_eq!(AiAccess::Read.verdict(StatementKind::Read), AiVerdict::Run);
+    }
+
+    #[test]
+    fn versions_compare_by_major_then_minor() {
+        assert!(Version::new(16, 4) > Version::new(16, 0));
+        assert!(Version::new(16, 0) > Version::new(15, 9));
+    }
+}

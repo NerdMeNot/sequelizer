@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = ["crates/sequelizer", "crates/sqz-ai", "crates/sqz-context", "crates/sqz-editor", "crates/sqz-engine", "crates/sqz-pg", "crates/sqz-sql", "crates/sqz-store"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# rig-core 0.47.2 needs 1.97.1; rust-toolchain.toml pins the toolchain we build with.
+rust-version = "1.97.1"
+publish = false
+
+# One place for versions. Each crate opts in with `dep.workspace = true` and adds
+# only the features it uses: Cargo unifies features across the build, so a feature
+# turned on here is paid for by every crate.
+[workspace.dependencies]
+sqz-ai = { path = "crates/sqz-ai" }
+sqz-context = { path = "crates/sqz-context" }
+sqz-editor = { path = "crates/sqz-editor" }
+sqz-engine = { path = "crates/sqz-engine" }
+sqz-pg = { path = "crates/sqz-pg" }
+sqz-sql = { path = "crates/sqz-sql" }
+sqz-store = { path = "crates/sqz-store" }
+
+# Native UI. Default features pull in Wayland and X11; macOS needs only font-kit.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
+
+# AI gateway. `reqwest` gives `Catalog::connect` its HTTP client; rustls avoids OpenSSL.
+rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
+# Bedrock brings the AWS SDK and tokio "full", so it sits behind sqz-ai's `bedrock` feature.
+rig-bedrock = { version = "0.47.2" }
+
+# Sequelizer's own store on this Mac. `bundled` compiles the SQLite it ships with
+# (full-text search, FTS5, included), so no system library is needed or trusted.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+
+# PostgreSQL wire driver. `runtime` is its tokio TCP and timeouts; nothing else.
+tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
+# Already built by tokio-postgres. Used for its SCRAM-SHA-256 hashing, so the AI login's
+# password is never sent to the server, or kept anywhere, as plain text.
+postgres-protocol = { version = "0.6.13", default-features = false }
+# TLS for Postgres. All three are already in the tree through rig and gpui. Crypto is
+# aws-lc-rs, which reqwest already compiles; rustls 0.23.48 deprecates ring (no
+# post-quantum key exchange). The platform verifier checks server certificates
+# against the macOS Keychain, so company CAs work without exporting files.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
+
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tokio = { version = "1.54.1", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# The pedantic group at low priority, so the named lints below win.
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+# No panics on input from outside the program.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+let_underscore_must_use = "warn"
+
+# Copies are a decision, not a way past the borrow checker.
+clone_on_ref_ptr = "warn"
+redundant_clone = "warn"
+implicit_clone = "warn"
+assigning_clones = "warn"
+or_fun_call = "warn"
+needless_pass_by_ref_mut = "warn"
+
+# Exceptions say why.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+# Size-conscious: everything below is about resource use, and none of it is on by default.
+large_futures = "warn"
+large_stack_arrays = "warn"
+rc_buffer = "warn"
+string_lit_as_bytes = "warn"
+
+[profile.dev]
+# Fast to build, still readable in a debugger.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies (gpui above all) are unusably slow at opt-level 0; ours stay quick to rebuild.
+opt-level = 2
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false

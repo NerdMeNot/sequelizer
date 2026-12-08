@@ -1,0 +1,23 @@
+# fmt, clippy and tests on every push and pull request, on macOS (the first
+# target). Make "check" a required status check on the default branch.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p sqz-ai --all-targets --features bedrock --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p sqz-ai --features bedrock --locked

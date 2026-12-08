@@ -1,0 +1,218 @@
+//! The store's tables, and moving an older file up to date.
+//!
+//! Each migration runs once, in order, inside a transaction; `user_version`
+//! records how far a file has come. A file from a newer build is refused
+//! rather than guessed at.
+
+use rusqlite::Connection;
+
+use crate::{Error, Result};
+
+const MIGRATIONS: &[&str] = &[
+    // 1: history with full-text search, audit log, table memory, catalog cache.
+    "
+    CREATE TABLE history (
+        id          INTEGER PRIMARY KEY,
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        ran_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+        sql         TEXT    NOT NULL,
+        actor       TEXT    NOT NULL CHECK (actor IN ('person', 'ai')),
+        duration_ms INTEGER NOT NULL,
+        rows        INTEGER,
+        error       TEXT
+    );
+    CREATE INDEX history_newest ON history (connection, database, ran_at DESC);
+
+    CREATE VIRTUAL TABLE history_text USING fts5 (sql, content = 'history', content_rowid = 'id');
+    CREATE TRIGGER history_text_add AFTER INSERT ON history BEGIN
+        INSERT INTO history_text (rowid, sql) VALUES (new.id, new.sql);
+    END;
+    CREATE TRIGGER history_text_drop AFTER DELETE ON history BEGIN
+        INSERT INTO history_text (history_text, rowid, sql) VALUES ('delete', old.id, old.sql);
+    END;
+
+    CREATE TABLE audit (
+        id          INTEGER PRIMARY KEY,
+        at          INTEGER NOT NULL DEFAULT (unixepoch()),
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        actor       TEXT    NOT NULL CHECK (actor IN ('person', 'ai')),
+        surface     TEXT    NOT NULL CHECK (surface IN ('work', 'admin')),
+        sql         TEXT    NOT NULL,
+        question    TEXT,
+        approved_by TEXT,
+        outcome     TEXT    NOT NULL
+    );
+    CREATE INDEX audit_newest ON audit (connection, database, at DESC);
+    CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN
+        SELECT RAISE(ABORT, 'the audit log is append-only');
+    END;
+    CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN
+        SELECT RAISE(ABORT, 'the audit log is append-only');
+    END;
+
+    CREATE TABLE memory (
+        id          INTEGER PRIMARY KEY,
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        note        TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX memory_by_table ON memory (connection, database, schema, tbl);
+
+    CREATE TABLE ctx_meta (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        fingerprint TEXT    NOT NULL,
+        saved_at    INTEGER NOT NULL DEFAULT (unixepoch()),
+        PRIMARY KEY (connection, database)
+    ) WITHOUT ROWID;
+    CREATE TABLE ctx_table (
+        connection   TEXT    NOT NULL,
+        database     TEXT    NOT NULL,
+        schema       TEXT    NOT NULL,
+        tbl          TEXT    NOT NULL,
+        comment      TEXT,
+        row_estimate INTEGER,
+        uses         INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, schema, tbl),
+        FOREIGN KEY (connection, database) REFERENCES ctx_meta ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE ctx_column (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        position    INTEGER NOT NULL,
+        name        TEXT    NOT NULL,
+        type_name   TEXT    NOT NULL,
+        comment     TEXT,
+        PRIMARY KEY (connection, database, schema, tbl, position),
+        FOREIGN KEY (connection, database, schema, tbl) REFERENCES ctx_table ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE ctx_reference (
+        connection    TEXT    NOT NULL,
+        database      TEXT    NOT NULL,
+        schema        TEXT    NOT NULL,
+        tbl           TEXT    NOT NULL,
+        ordinal       INTEGER NOT NULL,
+        position      INTEGER NOT NULL,
+        col           TEXT    NOT NULL,
+        target_schema TEXT    NOT NULL,
+        target_tbl    TEXT    NOT NULL,
+        target_col    TEXT    NOT NULL,
+        PRIMARY KEY (connection, database, schema, tbl, ordinal, position),
+        FOREIGN KEY (connection, database, schema, tbl) REFERENCES ctx_table ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    ",
+    // 2: names may carry a database (`qualifier`, '' when they don't), for
+    // engines whose names reach across databases. The ctx_* tables are only
+    // a cache, so they are rebuilt empty: the next connect reads the
+    // catalog again. Clearing ctx_meta too keeps a stale fingerprint from
+    // vouching for a catalog that is no longer there.
+    "
+    DROP TABLE ctx_reference;
+    DROP TABLE ctx_column;
+    DROP TABLE ctx_table;
+    DELETE FROM ctx_meta;
+    CREATE TABLE ctx_table (
+        connection   TEXT    NOT NULL,
+        database     TEXT    NOT NULL,
+        qualifier    TEXT    NOT NULL,
+        schema       TEXT    NOT NULL,
+        tbl          TEXT    NOT NULL,
+        comment      TEXT,
+        row_estimate INTEGER,
+        uses         INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, qualifier, schema, tbl),
+        FOREIGN KEY (connection, database) REFERENCES ctx_meta ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE ctx_column (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        qualifier   TEXT    NOT NULL,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        position    INTEGER NOT NULL,
+        name        TEXT    NOT NULL,
+        type_name   TEXT    NOT NULL,
+        comment     TEXT,
+        PRIMARY KEY (connection, database, qualifier, schema, tbl, position),
+        FOREIGN KEY (connection, database, qualifier, schema, tbl) REFERENCES ctx_table ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE ctx_reference (
+        connection    TEXT    NOT NULL,
+        database      TEXT    NOT NULL,
+        qualifier     TEXT    NOT NULL,
+        schema        TEXT    NOT NULL,
+        tbl           TEXT    NOT NULL,
+        ordinal       INTEGER NOT NULL,
+        position      INTEGER NOT NULL,
+        col           TEXT    NOT NULL,
+        target_qualifier TEXT NOT NULL,
+        target_schema TEXT    NOT NULL,
+        target_tbl    TEXT    NOT NULL,
+        target_col    TEXT    NOT NULL,
+        PRIMARY KEY (connection, database, qualifier, schema, tbl, ordinal, position),
+        FOREIGN KEY (connection, database, qualifier, schema, tbl) REFERENCES ctx_table ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    ",
+];
+
+/// Brings `db` up to the newest schema this build knows. Each step is one
+/// transaction: a failure leaves the file at the last version that finished.
+pub fn migrate(db: &mut Connection) -> Result<()> {
+    let known = i64::try_from(MIGRATIONS.len())
+        .map_err(|_| Error::Unreadable("too many migrations".into()))?;
+    let found: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if found > known {
+        return Err(Error::TooNew { found, known });
+    }
+    MIGRATIONS
+        .iter()
+        .zip(1_i64..)
+        .filter(|&(_, version)| version > found)
+        .try_for_each(|(sql, version)| {
+            let tx = db.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
+            Ok(())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{MIGRATIONS, migrate};
+
+    #[test]
+    fn version_two_drops_the_old_catalog_cache_and_keeps_everything_else() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute_batch(
+            "INSERT INTO history (connection, database, sql, actor, duration_ms) VALUES ('c', 'd', 'SELECT 1', 'person', 1);
+             INSERT INTO ctx_meta (connection, database, fingerprint) VALUES ('c', 'd', 'old');
+             INSERT INTO ctx_table (connection, database, schema, tbl, uses) VALUES ('c', 'd', 'public', 't', 0);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM history"), 1);
+        // A fingerprint left behind would vouch for an empty catalog.
+        assert_eq!(count("SELECT count(*) FROM ctx_meta"), 0);
+        assert_eq!(count("SELECT count(*) FROM ctx_table"), 0);
+        assert_eq!(
+            count("SELECT count(*) FROM pragma_table_info('ctx_table') WHERE name = 'qualifier'"),
+            1
+        );
+        assert_eq!(count("PRAGMA user_version"), 2);
+    }
+}

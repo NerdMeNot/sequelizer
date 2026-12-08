@@ -1,0 +1,175 @@
+# Sequelizer: instructions for coding assistants
+
+Sequelizer is a native database client built with GPUI. macOS (Apple silicon
+and Intel) is the first target. PostgreSQL 14+ is the first engine; MySQL,
+MariaDB, SQLite, Turso, Snowflake, ClickHouse and possibly non-SQL engines may
+follow. The design is the storyboard canvas (see README); a screen is built
+from its board.
+
+**The product's promise is resource efficiency.** Every change is judged on
+memory, CPU, binary size, start-up time and the number of round trips it costs.
+A feature that works but wastes any of those is not done.
+
+## Before you say you are done
+
+Run these, in this order, from the repository root. All three must pass.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+If you touched `sqz-ai`, also run clippy and tests with `--features sqz-ai/bedrock`.
+If you touched `sqz-pg`, also run its server tests against PostgreSQL 14 and the
+newest release (`SQZ_PG_PORT=<port> cargo test -p sqz-pg --features server-tests`;
+see `crates/sqz-pg/tests/server.rs` for the server they expect).
+CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency change.
+
+## Toolchain and versions
+
+- Rust 1.99.1 (pinned in `rust-toolchain.toml`), edition 2024, `rust-version` 1.97.1.
+  Use nothing newer than the pinned toolchain.
+- Read the docs for the version in `Cargo.lock`, not the latest:
+  - gpui 0.2.2: <https://docs.rs/gpui/0.2.2>
+  - rig-core 0.47.2: <https://docs.rs/rig-core/0.47.2>
+  - rig-bedrock 0.47.2: <https://docs.rs/rig-bedrock/0.47.2>
+  - thiserror 2.0.21, anyhow 1.0.105, tokio 1.54.1
+- If an API you want is not in those docs, it does not exist. Do not guess.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `crates/sequelizer` | The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `src/editor/`: it draws only the lines in view and re-lexes only lines an edit reached. |
+| `crates/sqz-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
+| `crates/sqz-context` | What the assistant is told about a database: `Catalog`, `select` (tables a question needs, packed to a token budget). No IO. |
+| `crates/sqz-pg` | PostgreSQL: connect (TLS checked against the Keychain), version check, catalog into `sqz-context`, catalog fingerprint, `AiSession`, the AI's read-only session, and the AI's own login (`plan_ai_login`, `AiServer`, which refuses a login that can do more than read). Async on tokio. |
+| `crates/sqz-store` | Sequelizer's own SQLite file: history (searchable), audit log (append-only), table memory, cached catalogs. Blocking: call it off the UI thread. |
+| `crates/sqz-editor` | The text editor's model, no dependencies: buffer, multiple cursors, undo, input-method ranges. Knows nothing of SQL or drawing. |
+| `crates/sqz-sql` | SQL intelligence per dialect, no IO: lexer (whole text or line by line), statement splitting, completions from a `Catalog`. A dialect is data: one `Rules` value in `src/dialect/<dialect>.rs`, read by one shared lexer, splitter and completer. Add a dialect there, never as `if dialect == …` in shared code. |
+| `crates/sqz-ai` | The AI gateway over rig. Library: errors are its own `thiserror` enum. |
+| `crates/sqz-ai/examples/ask.rs` | Try a model from the terminal. |
+
+New domain logic goes in a library crate under `crates/`, not in the app.
+Tests that use only the public API go in that crate's `tests/`.
+
+## Rules
+
+### Ownership: no copies to get past the borrow checker
+- Fix a borrow error by borrowing (`&`, `&mut`, a shorter borrow, splitting the
+  borrow) or by changing who owns the data. Never with `.clone()`,
+  `.to_owned()`, `.to_string()`, `.to_vec()` or `collect()` added just to
+  make it compile.
+- A copy that is genuinely needed gets a one-line comment saying why.
+- Take `&str`, `&[T]` and `&Path`, not `&String`, `&Vec<T>` or `&PathBuf`.
+  Take ownership only when the function keeps the value.
+- Clone an `Arc` or `Rc` as `Arc::clone(&x)` so a cheap pointer copy never
+  looks like a deep one.
+- No `'static` or `Box::leak` to end a lifetime error. Add a lifetime parameter
+  or own the value.
+
+### Immutability
+- Bind with `let`, not `let mut`, unless mutation is the clearest way. Prefer
+  shadowing, iterators (`map`, `filter`, `fold`) and expressions (`match`,
+  `if` as a value) over mutating a variable.
+- Builders and options are taken and returned by value (`fn with_x(self, ..) -> Self`).
+- Methods take `&self` unless they really change the value. Clippy's
+  `needless_pass_by_ref_mut` is on.
+- No interior mutability (`Cell`, `RefCell`, `Mutex`, `RwLock`) to dodge `&mut`.
+  If shared mutable state seems necessary, stop and ask, saying who owns it.
+- GPUI view state is the one place mutation is expected: change it in an
+  event handler, then call `cx.notify()`.
+
+### Safety
+- `unsafe_code` is `forbid` for the whole workspace. Do not use `unsafe`. If you
+  believe it is required, stop and ask, with the reason and the alternative
+  you ruled out.
+- No `unwrap`, `expect`, `panic!` or slice indexing on anything that came from
+  outside the program (user input, files, the network, Postgres). Return a
+  `Result`. Tests may unwrap.
+- No `as` casts on outside values: use `try_from`.
+- No `let _ =` on a `Result`. Handle it, `?` it, or `.ok()` it with a comment
+  saying why the failure does not matter.
+- No `todo!()`, `unimplemented!()` or `dbg!()` left in code.
+
+### Resource efficiency
+- Every dependency is added with `default-features = false` and only the
+  features used. Say which features and why. Never tokio `full`.
+- Heavy, optional integrations sit behind a cargo feature that is off by
+  default (Bedrock is the example).
+- No work on the UI thread that can block: queries, network calls and file
+  IO run on a background executor and hand results back.
+- Fetch only what a screen shows: paged reads, `LIMIT`, keyset paging, and
+  catalog queries that name their columns.
+- Prefer borrowing, `&str`, `Box<str>` and `SmallVec`-style sizes to growing
+  `String`s and `Vec`s. Keep error types small (box large variants).
+- Startup does no network and no AI work. AI runs only when the person asks.
+
+### Async
+- No blocking calls in `async fn` (`std::thread::sleep`, `std::fs`, heavy loops).
+- No `std` lock guard held across `.await`.
+- Spawn with a handle you keep, or `detach()` deliberately; never drop a task by accident.
+
+### Dependencies, lints and tests
+- No new dependency without asking. Name the crate, the version, the features
+  and the reason. Check it with `cargo info <crate>@<version>`.
+- No `#[allow]`. An agreed exception is `#[expect(lint, reason = "...")]`.
+- Never weaken, skip (`#[ignore]`) or delete a test to make it pass. If a test
+  looks wrong, say so.
+- Every bug fix comes with the test that would have caught it, including the
+  bad input.
+- Keep the public API of library crates stable unless the change is the point.
+
+## Engines and surfaces
+
+- Views never match on `Engine`. They read `Capabilities` and hide, or
+  explain, what an engine lacks. Version differences (PG 14 vs 16) are
+  decided once in `Engine::capabilities`, not in screens.
+- Engine-specific code (SQL text, catalog queries, wire drivers) lives in a
+  driver crate per engine (`sqz-pg` first), behind an engine-neutral API.
+- A screen shared by several engines uses words that fit all of them; a
+  screen only one engine has uses that engine's own words (schema, role).
+- Every screen belongs to one `Surface`. Work: browse, query, chart, explain.
+  Admin: sessions and locks, roles and grants, vacuum and maintenance,
+  server settings, replication. Never put an Admin action on a Work screen;
+  link to it instead.
+
+## The AI gateway (sqz-ai)
+
+- All model access goes through `sqz_ai::Gateway`. Nothing else talks to a
+  provider.
+- Providers and models come from rig's catalog (`sqz_ai::providers()`,
+  `sqz_ai::models(vendor)`). Do not hard-code provider or model lists.
+- Keys come from the macOS Keychain and are passed as `Credential::Key`.
+  Never log, print, serialise or store a key anywhere else.
+- Bedrock uses the AWS credential chain; we never handle AWS secrets.
+- Never send table contents to a model unless the connection's AI privacy
+  setting allows it (see the Settings boards).
+
+
+## AI and the database
+
+- How far the AI may go is `AiAccess`, set per connection by the person:
+  suggest only, read, or draft writes. Production starts at suggest only, and
+  raising it needs the database name typed.
+- `AiAccess::verdict` decides what to offer. It is not the safety boundary:
+  the driver enforces it in the database (a read-only session with
+  `statement_timeout` and `lock_timeout`, a list of server-acting functions it
+  refuses, and optionally the AI's own login). Never rely on parsing SQL alone.
+- With the AI's own login, the AI connects only through `AiServer`, which
+  checks the login on every connect and never falls back to the person's
+  login. Creating or changing that login is an Admin action the person runs.
+- The AI never runs schema changes or Admin operations, at any level.
+- Writes always wait for a person's approval, each one. Every statement the AI
+  runs, and every Admin action, goes to `sqz-store`'s audit log.
+- Context for the model comes from `sqz-context`: catalog facts only. Data
+  values (rows, `pg_stats` common values) only if the connection's AI privacy
+  setting allows it.
+
+## How to report back
+
+- Paste the full output of any command that failed. Do not summarise compiler errors.
+- List every ownership change (`T` to `&T`, a new clone, a new `Arc` or `Rc`) and why.
+- List the commands you ran and whether each passed.
+- Say what you did not do or could not check.

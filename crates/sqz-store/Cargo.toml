@@ -1,0 +1,20 @@
+[package]
+name = "sqz-store"
+description = "Sequelizer's own store on this Mac: query history, the audit log, table memory and cached context, in one SQLite file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+sqz-context.workspace = true
+sqz-engine.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Tests open the file directly, as anyone could, to check what SQL cannot do.
+rusqlite.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,253 @@
+//! PostgreSQL for Sequelizer.
+//!
+//! [`Server::connect`] opens one connection, checks the version and gives
+//! the engine's [`Capabilities`]. [`Server::catalog`] reads what the
+//! assistant needs to know (tables, columns, foreign keys, comments, row
+//! estimates) in one pipelined round trip, and [`Server::fingerprint`] says
+//! cheaply whether that has changed since it was cached.
+//!
+//! The AI reaches the database only through [`AiSession`], which can read
+//! and nothing else. See the [`ai`] module for how that is enforced, and
+//! [`ai_login`] for the AI's own login, which limits it in the database too.
+//!
+//! Everything here is `async` on tokio: call it from a background task,
+//! inside a tokio runtime, never from the UI thread.
+
+pub mod ai;
+pub mod ai_login;
+mod catalog;
+mod tls;
+
+use std::fmt;
+use std::time::Duration;
+
+use sqz_engine::{Capabilities, Engine, Version};
+use tokio::task::JoinHandle;
+use tokio_postgres::config::SslMode;
+use tokio_postgres::{Client, NoTls};
+
+pub use ai::{AiSession, Limits, Refused, Rows};
+pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
+
+/// What can go wrong talking to PostgreSQL.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{}", server_message(.0))]
+    Postgres(Box<tokio_postgres::Error>),
+    #[error(transparent)]
+    Unsupported(#[from] sqz_engine::Unsupported),
+    #[error("TLS: {0}")]
+    Tls(Box<rustls::Error>),
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    #[error("the server sent {0}, which this build cannot read")]
+    Unexpected(Box<str>),
+    #[error("the system's secure random number generator failed")]
+    Random,
+}
+
+impl From<tokio_postgres::Error> for Error {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Postgres(Box::new(error))
+    }
+}
+
+impl From<rustls::Error> for Error {
+    fn from(error: rustls::Error) -> Self {
+        Self::Tls(Box::new(error))
+    }
+}
+
+/// The server's own words when it sent an error, not "db error".
+fn server_message(error: &tokio_postgres::Error) -> String {
+    error.as_db_error().map_or_else(
+        || error.to_string(),
+        |db| match db.detail() {
+            Some(detail) => format!("{} ({})", db.message(), detail),
+            None => db.message().to_owned(),
+        },
+    )
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// How the connection is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tls {
+    /// Plain TCP. Only sensible for a database on this Mac.
+    Off,
+    /// Encrypted, but the certificate is not checked (libpq's `require`).
+    Require,
+    /// Encrypted, and the certificate must be valid for the host name,
+    /// checked against the macOS Keychain (libpq's `verify-full`).
+    VerifyFull,
+}
+
+/// Where and how to connect. The password comes from the Keychain and is
+/// only borrowed here; it is never kept.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectOptions<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub user: &'a str,
+    pub database: &'a str,
+    pub password: Option<&'a str>,
+    pub tls: Tls,
+    pub connect_timeout: Duration,
+}
+
+impl<'a> ConnectOptions<'a> {
+    /// Port 5432, certificate checked, a 10 s connect timeout.
+    #[must_use]
+    pub const fn new(host: &'a str, user: &'a str, database: &'a str) -> Self {
+        Self {
+            host,
+            port: 5432,
+            user,
+            database,
+            password: None,
+            tls: Tls::VerifyFull,
+            connect_timeout: Duration::from_secs(10),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_port(self, port: u16) -> Self {
+        Self { port, ..self }
+    }
+
+    #[must_use]
+    pub const fn with_user(self, user: &'a str) -> Self {
+        Self { user, ..self }
+    }
+
+    #[must_use]
+    pub const fn with_password(self, password: &'a str) -> Self {
+        Self {
+            password: Some(password),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_tls(self, tls: Tls) -> Self {
+        Self { tls, ..self }
+    }
+}
+
+/// One open connection to a PostgreSQL server.
+pub struct Server {
+    client: Client,
+    /// Drives the socket. Kept so the task is owned, not dropped by
+    /// accident; it ends by itself when `client` is dropped.
+    driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
+    version: Version,
+}
+
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("version", &self.version)
+            .field("open", &!self.driver.is_finished())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Server {
+    /// Connects, then refuses a server older than Sequelizer supports.
+    pub async fn connect(options: &ConnectOptions<'_>) -> Result<Self> {
+        let config = pg_config(options);
+        let (client, driver) = match options.tls {
+            Tls::Off => {
+                let (client, connection) = config.connect(NoTls).await?;
+                (client, tokio::spawn(connection))
+            }
+            Tls::Require | Tls::VerifyFull => {
+                let (client, connection) = config
+                    .connect(tls::Connector::new(options.tls == Tls::VerifyFull)?)
+                    .await?;
+                (client, tokio::spawn(connection))
+            }
+        };
+        let version = server_version(&client).await?;
+        Engine::Postgres.check(version)?;
+        Ok(Self {
+            client,
+            driver,
+            version,
+        })
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> Version {
+        self.version
+    }
+
+    /// What this server can do, decided once for its version.
+    #[must_use]
+    pub const fn capabilities(&self) -> Capabilities {
+        Engine::Postgres.capabilities(self.version)
+    }
+
+    /// Whether the connection is still open.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !self.client.is_closed()
+    }
+}
+
+fn pg_config(options: &ConnectOptions<'_>) -> tokio_postgres::Config {
+    // tokio_postgres::Config is built through `&mut` setters; it owns copies
+    // of the strings, which the driver needs for the life of the connection.
+    let mut config = tokio_postgres::Config::new();
+    config
+        .host(options.host)
+        .port(options.port)
+        .user(options.user)
+        .dbname(options.database)
+        .application_name("Sequelizer")
+        .connect_timeout(options.connect_timeout)
+        .ssl_mode(match options.tls {
+            Tls::Off => SslMode::Disable,
+            Tls::Require | Tls::VerifyFull => SslMode::Require,
+        });
+    if let Some(password) = options.password {
+        config.password(password);
+    }
+    config
+}
+
+async fn server_version(client: &Client) -> Result<Version> {
+    let row = client
+        .query_typed_one("SELECT current_setting('server_version_num')", &[])
+        .await?;
+    let text: &str = row.try_get(0)?;
+    parse_version_num(text)
+}
+
+/// `server_version_num` is `MMmmmm` from PostgreSQL 10 on: 160004 is 16.4.
+fn parse_version_num(text: &str) -> Result<Version> {
+    let unexpected = || Error::Unexpected(format!("server_version_num {text:?}").into());
+    let number: u32 = text.trim().parse().map_err(|_| unexpected())?;
+    let major = u16::try_from(number / 10_000).map_err(|_| unexpected())?;
+    let minor = u16::try_from(number % 10_000).map_err(|_| unexpected())?;
+    Ok(Version::new(major, minor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_numbers_read_as_major_and_minor() {
+        assert_eq!(parse_version_num("160004").unwrap(), Version::new(16, 4));
+        assert_eq!(parse_version_num("140012").unwrap(), Version::new(14, 12));
+        assert!(parse_version_num("sixteen").is_err());
+        assert!(parse_version_num("99999999999").is_err());
+    }
+
+    #[test]
+    fn errors_stay_small() {
+        assert!(size_of::<Error>() <= 3 * size_of::<usize>());
+    }
+}

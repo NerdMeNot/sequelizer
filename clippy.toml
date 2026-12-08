@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+# Futures larger than this are boxed or split (large_futures).
+future-size-threshold = 16384
+# Product names used in docs, not code identifiers. ".." keeps Clippy's defaults.
+doc-valid-idents = ["PostgreSQL", "MySQL", "MariaDB", "SQLite", "ClickHouse", "OpenRouter", "OpenAI", ".."]

@@ -1,0 +1,767 @@
+//! The SQL editor view: draws `sqz_editor::Editor` with `sqz_sql`'s
+//! highlighting, and turns keys, the mouse and macOS text input into
+//! editor commands. Completion comes from `sqz_sql::complete` over the
+//! connection's cached catalog, so it costs no round trip.
+
+mod completion;
+mod element;
+mod highlight;
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollWheelEvent, ShapedLine, UTF16Selection, Window, actions, div, point,
+    prelude::*, px,
+};
+use sqz_context::Catalog;
+use sqz_editor::{Editor, Motion, Selection};
+use sqz_sql::Dialect;
+
+use crate::theme::Appearance;
+use completion::Menu;
+use element::EditorElement;
+use highlight::Highlights;
+
+actions!(
+    sql_editor,
+    [
+        Backspace,
+        Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToLineStart,
+        Left,
+        Right,
+        Up,
+        Down,
+        WordLeft,
+        WordRight,
+        LineStart,
+        LineEnd,
+        DocStart,
+        DocEnd,
+        PageUp,
+        PageDown,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectLineStart,
+        SelectLineEnd,
+        SelectDocStart,
+        SelectDocEnd,
+        SelectAll,
+        SelectLine,
+        SelectNext,
+        AddCursorAbove,
+        AddCursorBelow,
+        Escape,
+        Newline,
+        Tab,
+        Outdent,
+        ToggleComment,
+        MoveLineUp,
+        MoveLineDown,
+        DuplicateLine,
+        DeleteLine,
+        Undo,
+        Redo,
+        Copy,
+        Cut,
+        Paste,
+        ShowCompletions,
+        RunStatement,
+        ShowCharacterPalette,
+    ]
+);
+
+const CONTEXT: &str = "SqlEditor";
+
+/// The editor's keys, macOS conventions throughout.
+pub fn bind_keys(cx: &mut App) {
+    let c = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, c),
+        KeyBinding::new("shift-backspace", Backspace, c),
+        KeyBinding::new("delete", Delete, c),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+        KeyBinding::new("alt-delete", DeleteWordRight, c),
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
+        KeyBinding::new("left", Left, c),
+        KeyBinding::new("right", Right, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("cmd-left", LineStart, c),
+        KeyBinding::new("home", LineStart, c),
+        KeyBinding::new("cmd-right", LineEnd, c),
+        KeyBinding::new("end", LineEnd, c),
+        KeyBinding::new("cmd-up", DocStart, c),
+        KeyBinding::new("cmd-down", DocEnd, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("shift-left", SelectLeft, c),
+        KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("shift-up", SelectUp, c),
+        KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+        KeyBinding::new("alt-shift-right", SelectWordRight, c),
+        KeyBinding::new("cmd-shift-left", SelectLineStart, c),
+        KeyBinding::new("shift-home", SelectLineStart, c),
+        KeyBinding::new("cmd-shift-right", SelectLineEnd, c),
+        KeyBinding::new("shift-end", SelectLineEnd, c),
+        KeyBinding::new("cmd-shift-up", SelectDocStart, c),
+        KeyBinding::new("cmd-shift-down", SelectDocEnd, c),
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-l", SelectLine, c),
+        KeyBinding::new("cmd-d", SelectNext, c),
+        KeyBinding::new("cmd-alt-up", AddCursorAbove, c),
+        KeyBinding::new("cmd-alt-down", AddCursorBelow, c),
+        KeyBinding::new("escape", Escape, c),
+        KeyBinding::new("enter", Newline, c),
+        KeyBinding::new("shift-enter", Newline, c),
+        KeyBinding::new("tab", Tab, c),
+        KeyBinding::new("shift-tab", Outdent, c),
+        KeyBinding::new("cmd-/", ToggleComment, c),
+        KeyBinding::new("alt-up", MoveLineUp, c),
+        KeyBinding::new("alt-down", MoveLineDown, c),
+        KeyBinding::new("alt-shift-down", DuplicateLine, c),
+        KeyBinding::new("cmd-shift-k", DeleteLine, c),
+        KeyBinding::new("cmd-z", Undo, c),
+        KeyBinding::new("cmd-shift-z", Redo, c),
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-x", Cut, c),
+        KeyBinding::new("cmd-v", Paste, c),
+        KeyBinding::new("ctrl-space", ShowCompletions, c),
+        KeyBinding::new("cmd-enter", RunStatement, c),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
+    ]);
+}
+
+/// What the editor tells its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// Cmd-enter: run this statement (byte range in the text), or the
+    /// selection when there is one.
+    Run(Range<usize>),
+}
+
+/// Where things were drawn last frame, for the mouse and the input method.
+#[derive(Debug, Clone)]
+struct Layout {
+    /// Window position of the text's top-left, before scrolling.
+    text_origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    char_width: Pixels,
+    first_line: usize,
+    lines: Vec<ShapedLine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Chars,
+    Words,
+    Lines,
+}
+
+/// The SQL editor.
+pub struct SqlEditor {
+    editor: Editor,
+    focus: FocusHandle,
+    highlights: Highlights,
+    /// How far the text is scrolled, both ways, never negative.
+    scroll: Point<Pixels>,
+    /// Scroll so the newest cursor shows, at the next frame.
+    autoscroll: bool,
+    layout: Option<Layout>,
+    drag: Option<Drag>,
+    menu: Option<Menu>,
+    source: Source,
+    appearance: Appearance,
+}
+
+/// What the editor knows of the connection it writes for. The dialect comes
+/// from the connection's `Capabilities`, never from naming an engine.
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    pub dialect: Dialect,
+    /// Shared with the rest of the app; completion only reads it.
+    pub catalog: Arc<Catalog>,
+    /// Where unqualified names resolve, first match wins.
+    pub search_path: Vec<Box<str>>,
+}
+
+impl std::fmt::Debug for SqlEditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlEditor")
+            .field("lines", &self.editor.buffer().line_count())
+            .field("cursors", &self.editor.selections().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<EditorEvent> for SqlEditor {}
+
+impl Focusable for SqlEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        // A handle is a cheap reference to the focus id.
+        self.focus.clone()
+    }
+}
+
+impl SqlEditor {
+    pub fn new(text: &str, cx: &Context<Self>) -> Self {
+        let editor = Editor::new(text);
+        let source = Source::default();
+        let highlights = Highlights::new(source.dialect, editor.buffer());
+        Self {
+            editor,
+            focus: cx.focus_handle(),
+            highlights,
+            scroll: Point::default(),
+            autoscroll: false,
+            layout: None,
+            drag: None,
+            menu: None,
+            source,
+            appearance: Appearance::default(),
+        }
+    }
+
+    /// Points the editor at a connection: its dialect, catalog and search
+    /// path. A new dialect re-lexes the text, since every colour may change.
+    pub fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        if source.dialect != self.source.dialect {
+            self.highlights = Highlights::new(source.dialect, self.editor.buffer());
+        }
+        self.source = source;
+        self.menu = None;
+        cx.notify();
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        cx.notify();
+    }
+
+    /// After any command: bring highlighting up to date, keep the cursor
+    /// in view, redraw.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let changes = self.editor.take_changes();
+        if !changes.is_empty() {
+            self.highlights.apply(&changes, self.editor.buffer());
+        }
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
+        self.menu = None;
+        f(&mut self.editor);
+        self.changed(cx);
+    }
+
+    fn motion(&mut self, motion: Motion, select: bool, cx: &mut Context<Self>) {
+        self.act(cx, |e| e.move_cursors(motion, select));
+    }
+
+    fn page(&self) -> usize {
+        self.layout.as_ref().map_or(20, |l| {
+            element::index_of(l.bounds.size.height / l.line_height, usize::MAX).max(1)
+        })
+    }
+
+    // ----- completion -----
+
+    fn refresh_menu(&mut self, open_anyway: bool) {
+        let head = self.editor.newest().head;
+        let source = &self.source;
+        // `complete` takes `&[&str]`; a few pointers per keystroke.
+        let path: Vec<&str> = source.search_path.iter().map(AsRef::as_ref).collect();
+        self.menu = Menu::new(
+            source.dialect,
+            self.editor.text(),
+            head,
+            &source.catalog,
+            &path,
+            open_anyway,
+        );
+    }
+
+    fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.take() else {
+            return false;
+        };
+        if let Some((range, insert)) = menu.chosen() {
+            self.editor
+                .set_selections(vec![Selection::new(range.start, range.end)]);
+            self.editor.paste(insert, false);
+            self.changed(cx);
+        }
+        true
+    }
+
+    // ----- mouse -----
+
+    fn offset_at(&self, position: Point<Pixels>) -> usize {
+        let Some(layout) = self.layout.as_ref() else {
+            return 0;
+        };
+        let buffer = self.editor.buffer();
+        let y = position.y - layout.text_origin.y + self.scroll.y;
+        if y < px(0.) {
+            return 0;
+        }
+        let line = element::index_of(
+            y / layout.line_height,
+            buffer.line_count().saturating_sub(1),
+        );
+        let x = position.x - layout.text_origin.x + self.scroll.x;
+        let column = line
+            .checked_sub(layout.first_line)
+            .and_then(|i| layout.lines.get(i))
+            .map_or_else(
+                || element::index_of((x / layout.char_width).round(), buffer.line(line).len()),
+                |shaped| shaped.closest_index_for_x(x),
+            );
+        buffer.clamp(buffer.line_start(line) + column.min(buffer.line(line).len()))
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        self.menu = None;
+        let offset = self.offset_at(event.position);
+        let mode = match event.click_count {
+            2 => Drag::Words,
+            n if n >= 3 => Drag::Lines,
+            _ => Drag::Chars,
+        };
+        match mode {
+            Drag::Words => self.editor.select_word_at(offset),
+            Drag::Lines => {
+                self.editor.click(offset);
+                self.editor.select_lines();
+            }
+            Drag::Chars if event.modifiers.alt => self.editor.add_cursor(offset),
+            Drag::Chars if event.modifiers.shift => self.editor.extend_to(offset),
+            Drag::Chars => self.editor.click(offset),
+        }
+        self.drag = Some(mode);
+        self.changed(cx);
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_none() || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let offset = self.offset_at(event.position);
+        let newest = self.editor.newest();
+        // Words and lines grow by whole units from where the drag began.
+        let head = match self.drag {
+            Some(Drag::Words) => {
+                let word = sqz_editor::text::word_at(self.editor.text(), offset);
+                if offset < newest.anchor {
+                    word.start
+                } else {
+                    word.end
+                }
+            }
+            Some(Drag::Lines) => {
+                let buffer = self.editor.buffer();
+                let line = buffer.line_of(offset);
+                if offset < newest.anchor {
+                    buffer.line_start(line)
+                } else {
+                    buffer.line_start(line + 1)
+                }
+            }
+            _ => offset,
+        };
+        self.editor.extend_to(head);
+        self.changed(cx);
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.drag = None;
+    }
+
+    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.as_ref() else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(layout.line_height);
+        let lines = element::px_of(self.editor.buffer().line_count());
+        let max_y = (layout.line_height * lines - layout.bounds.size.height
+            + layout.line_height * 3.)
+            .max(px(0.));
+        self.scroll = point(
+            (self.scroll.x - delta.x).max(px(0.)),
+            (self.scroll.y - delta.y).clamp(px(0.), max_y),
+        );
+        cx.notify();
+    }
+
+    /// Scrolls just enough that the newest cursor shows, with a margin.
+    fn scroll_to_cursor(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        line_height: Pixels,
+        char_width: Pixels,
+    ) {
+        if !std::mem::take(&mut self.autoscroll) {
+            return;
+        }
+        let (line, column) = self.editor.buffer().point(self.editor.newest().head);
+        let top = line_height * element::px_of(line);
+        let margin = line_height * 2.;
+        let height = viewport.size.height;
+        self.scroll.y = if top < self.scroll.y + margin {
+            (top - margin).max(px(0.))
+        } else if top + line_height > self.scroll.y + height - margin {
+            top + line_height + margin - height
+        } else {
+            self.scroll.y
+        };
+        let x = char_width * element::px_of(column);
+        let width = viewport.size.width;
+        self.scroll.x = if x < self.scroll.x {
+            (x - char_width * 4.).max(px(0.))
+        } else if x > self.scroll.x + width - char_width * 4. {
+            x - width + char_width * 8.
+        } else {
+            self.scroll.x
+        };
+    }
+
+    // ----- actions -----
+
+    /// Deleting and moving.
+    fn register_moves(div: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        div.on_action(cx.listener(|v, _: &Backspace, _, cx| {
+            let open = v.menu.is_some();
+            v.act(cx, Editor::backspace);
+            if open {
+                v.refresh_menu(false);
+            }
+        }))
+        .on_action(cx.listener(|v, _: &Delete, _, cx| v.act(cx, Editor::delete)))
+        .on_action(cx.listener(|v, _: &DeleteWordLeft, _, cx| v.act(cx, Editor::delete_word_left)))
+        .on_action(
+            cx.listener(|v, _: &DeleteWordRight, _, cx| v.act(cx, Editor::delete_word_right)),
+        )
+        .on_action(
+            cx.listener(|v, _: &DeleteToLineStart, _, cx| v.act(cx, Editor::delete_to_line_start)),
+        )
+        .on_action(cx.listener(|v, _: &Left, _, cx| v.motion(Motion::Left, false, cx)))
+        .on_action(cx.listener(|v, _: &Right, _, cx| v.motion(Motion::Right, false, cx)))
+        .on_action(cx.listener(|v, _: &Up, _, cx| {
+            if let Some(menu) = v.menu.as_mut() {
+                menu.step(-1);
+                cx.notify();
+            } else {
+                v.motion(Motion::Up, false, cx);
+            }
+        }))
+        .on_action(cx.listener(|v, _: &Down, _, cx| {
+            if let Some(menu) = v.menu.as_mut() {
+                menu.step(1);
+                cx.notify();
+            } else {
+                v.motion(Motion::Down, false, cx);
+            }
+        }))
+        .on_action(cx.listener(|v, _: &WordLeft, _, cx| v.motion(Motion::WordLeft, false, cx)))
+        .on_action(cx.listener(|v, _: &WordRight, _, cx| v.motion(Motion::WordRight, false, cx)))
+        .on_action(cx.listener(|v, _: &LineStart, _, cx| v.motion(Motion::LineStart, false, cx)))
+        .on_action(cx.listener(|v, _: &LineEnd, _, cx| v.motion(Motion::LineEnd, false, cx)))
+        .on_action(cx.listener(|v, _: &DocStart, _, cx| v.motion(Motion::DocStart, false, cx)))
+        .on_action(cx.listener(|v, _: &DocEnd, _, cx| v.motion(Motion::DocEnd, false, cx)))
+        .on_action(cx.listener(|v, _: &PageUp, _, cx| {
+            let n = v.page();
+            v.motion(Motion::PageUp(n), false, cx);
+        }))
+        .on_action(cx.listener(|v, _: &PageDown, _, cx| {
+            let n = v.page();
+            v.motion(Motion::PageDown(n), false, cx);
+        }))
+    }
+
+    /// Selecting, editing, the clipboard, completion and running.
+    fn register_edits(div: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        div.on_action(cx.listener(|v, _: &SelectLeft, _, cx| v.motion(Motion::Left, true, cx)))
+            .on_action(cx.listener(|v, _: &SelectRight, _, cx| v.motion(Motion::Right, true, cx)))
+            .on_action(cx.listener(|v, _: &SelectUp, _, cx| v.motion(Motion::Up, true, cx)))
+            .on_action(cx.listener(|v, _: &SelectDown, _, cx| v.motion(Motion::Down, true, cx)))
+            .on_action(
+                cx.listener(|v, _: &SelectWordLeft, _, cx| v.motion(Motion::WordLeft, true, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &SelectWordRight, _, cx| v.motion(Motion::WordRight, true, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &SelectLineStart, _, cx| v.motion(Motion::LineStart, true, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &SelectLineEnd, _, cx| v.motion(Motion::LineEnd, true, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &SelectDocStart, _, cx| v.motion(Motion::DocStart, true, cx)),
+            )
+            .on_action(cx.listener(|v, _: &SelectDocEnd, _, cx| v.motion(Motion::DocEnd, true, cx)))
+            .on_action(cx.listener(|v, _: &SelectAll, _, cx| v.act(cx, Editor::select_all)))
+            .on_action(cx.listener(|v, _: &SelectLine, _, cx| v.act(cx, Editor::select_lines)))
+            .on_action(
+                cx.listener(|v, _: &SelectNext, _, cx| v.act(cx, Editor::select_next_occurrence)),
+            )
+            .on_action(cx.listener(|v, _: &AddCursorAbove, _, cx| {
+                v.act(cx, |e| e.add_cursor_vertically(false));
+            }))
+            .on_action(cx.listener(|v, _: &AddCursorBelow, _, cx| {
+                v.act(cx, |e| e.add_cursor_vertically(true));
+            }))
+            .on_action(cx.listener(|v, _: &Escape, _, cx| {
+                if v.menu.take().is_some() {
+                    cx.notify();
+                } else {
+                    v.act(cx, Editor::single_cursor);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &Newline, _, cx| {
+                if !v.accept_completion(cx) {
+                    v.act(cx, Editor::newline);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &Tab, _, cx| {
+                if !v.accept_completion(cx) {
+                    v.act(cx, Editor::tab);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &Outdent, _, cx| v.act(cx, Editor::outdent)))
+            .on_action(cx.listener(|v, _: &ToggleComment, _, cx| v.act(cx, Editor::toggle_comment)))
+            .on_action(cx.listener(|v, _: &MoveLineUp, _, cx| v.act(cx, |e| e.move_lines(false))))
+            .on_action(cx.listener(|v, _: &MoveLineDown, _, cx| v.act(cx, |e| e.move_lines(true))))
+            .on_action(
+                cx.listener(|v, _: &DuplicateLine, _, cx| v.act(cx, Editor::duplicate_lines)),
+            )
+            .on_action(cx.listener(|v, _: &DeleteLine, _, cx| v.act(cx, Editor::delete_lines)))
+            .on_action(cx.listener(|v, _: &Undo, _, cx| {
+                v.act(cx, |e| {
+                    e.undo();
+                });
+            }))
+            .on_action(cx.listener(|v, _: &Redo, _, cx| {
+                v.act(cx, |e| {
+                    e.redo();
+                });
+            }))
+    }
+
+    /// The clipboard, completion and running.
+    fn register_clipboard(div: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        div.on_action(cx.listener(|v, _: &Copy, _, cx| {
+            let (text, whole) = v.editor.copy();
+            cx.write_to_clipboard(clipboard(text, whole));
+        }))
+        .on_action(cx.listener(|v, _: &Cut, _, cx| {
+            v.menu = None;
+            let (text, whole) = v.editor.cut();
+            cx.write_to_clipboard(clipboard(text, whole));
+            v.changed(cx);
+        }))
+        .on_action(cx.listener(|v, _: &Paste, _, cx| {
+            if let Some(item) = cx.read_from_clipboard() {
+                let whole = item.metadata().is_some_and(|m| m == WHOLE_LINES);
+                if let Some(text) = item.text() {
+                    v.act(cx, |e| e.paste(&text, whole));
+                }
+            }
+        }))
+        .on_action(cx.listener(|v, _: &ShowCompletions, _, cx| {
+            v.refresh_menu(true);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|v, _: &RunStatement, _, cx| {
+            let newest = v.editor.newest();
+            let range = if newest.is_empty() {
+                sqz_sql::statement_at(v.source.dialect, v.editor.text(), newest.head)
+            } else {
+                Some(newest.range())
+            };
+            if let Some(range) = range {
+                cx.emit(EditorEvent::Run(range));
+            }
+        }))
+        .on_action(cx.listener(|_, _: &ShowCharacterPalette, window, _| {
+            window.show_character_palette();
+        }))
+    }
+}
+
+/// Clipboard metadata marking whole-line copies, so pasting puts them on
+/// their own line as other Mac code editors do.
+const WHOLE_LINES: &str = "sequelizer:whole-lines";
+
+fn clipboard(text: String, whole: bool) -> ClipboardItem {
+    if whole {
+        ClipboardItem::new_string_with_metadata(text, WHOLE_LINES.to_owned())
+    } else {
+        ClipboardItem::new_string(text)
+    }
+}
+
+impl Render for SqlEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let menu = self
+            .menu
+            .as_ref()
+            .zip(self.layout.as_ref())
+            .and_then(|(menu, layout)| Some(menu.render(self.menu_anchor(layout)?, &palette.code)));
+        let root = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .cursor(CursorStyle::IBeam)
+            .bg(gpui::rgb(palette.work))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll_wheel(cx.listener(Self::scroll_wheel));
+        Self::register_clipboard(Self::register_edits(Self::register_moves(root, cx), cx), cx)
+            .child(EditorElement::new(cx.entity()))
+            .children(menu)
+    }
+}
+
+impl SqlEditor {
+    /// Where the menu opens: under the start of the word being completed.
+    fn menu_anchor(&self, layout: &Layout) -> Option<Point<Pixels>> {
+        let menu = self.menu.as_ref()?;
+        let buffer = self.editor.buffer();
+        let (line, column) = buffer.point(menu.replace_start());
+        let x = layout
+            .lines
+            .get(line.checked_sub(layout.first_line)?)
+            .map_or_else(
+                || layout.char_width * element::px_of(column),
+                |l| l.x_for_index(column),
+            );
+        Some(point(
+            layout.text_origin.x + x - self.scroll.x,
+            layout.text_origin.y + layout.line_height * element::px_of(line + 1) - self.scroll.y,
+        ))
+    }
+}
+
+impl EntityInputHandler for SqlEditor {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let buffer = self.editor.buffer();
+        let range = buffer.from_utf16(range_utf16.start)..buffer.from_utf16(range_utf16.end);
+        actual_range.replace(buffer.to_utf16(range.start)..buffer.to_utf16(range.end));
+        // The platform asks for an owned copy.
+        Some(buffer.slice(range).to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let newest = self.editor.newest();
+        let buffer = self.editor.buffer();
+        Some(UTF16Selection {
+            range: buffer.to_utf16(newest.start())..buffer.to_utf16(newest.end()),
+            reversed: newest.is_reversed(),
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let buffer = self.editor.buffer();
+        self.editor
+            .marked_range()
+            .map(|r| buffer.to_utf16(r.start)..buffer.to_utf16(r.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.editor.unmark();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.replace_text_in_range(range_utf16, text);
+        self.changed(cx);
+        // Completion follows typing: open on a word character or a dot,
+        // close on anything else.
+        let continues = text
+            .chars()
+            .last()
+            .is_some_and(|c| sqz_editor::text::is_word(c) || c == '.');
+        if continues {
+            self.refresh_menu(false);
+        } else {
+            self.menu = None;
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        selected_utf16: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor
+            .replace_and_mark(range_utf16, text, selected_utf16);
+        self.changed(cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let layout = self.layout.as_ref()?;
+        let buffer = self.editor.buffer();
+        let (line, column) = buffer.point(buffer.from_utf16(range_utf16.start));
+        let shaped = layout.lines.get(line.checked_sub(layout.first_line)?)?;
+        let top = layout.text_origin.y + layout.line_height * element::px_of(line) - self.scroll.y;
+        let left = layout.text_origin.x + shaped.x_for_index(column) - self.scroll.x;
+        Some(Bounds::new(
+            point(left, top),
+            gpui::size(layout.char_width, layout.line_height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let offset = self.offset_at(point);
+        Some(self.editor.buffer().to_utf16(offset))
+    }
+}

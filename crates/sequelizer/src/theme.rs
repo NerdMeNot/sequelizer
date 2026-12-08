@@ -1,0 +1,192 @@
+//! Slate light and Slate dark, from the design's F2 board ("Slate light &
+//! dark, contrast"). Light is the default; dark uses the same steps inverted,
+//! so switching moves nothing. Values are `0xRRGGBB`.
+
+/// Which half of the Slate pair is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// The other half of the pair.
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+
+    /// This appearance's colours. The palettes are constants, so this hands
+    /// out a reference and never copies one.
+    pub const fn palette(self) -> &'static Palette {
+        match self {
+            Self::Light => &SLATE_LIGHT,
+            Self::Dark => &SLATE_DARK,
+        }
+    }
+
+    /// The label on the toggle: what clicking it switches to.
+    pub const fn switch_label(self) -> &'static str {
+        match self {
+            Self::Light => "Slate dark",
+            Self::Dark => "Slate light",
+        }
+    }
+}
+
+/// One theme's surfaces and inks, named by region.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub title_bar: u32,
+    pub title_text: u32,
+    pub muted: u32,
+    pub tree: u32,
+    pub tree_text: u32,
+    pub selection: u32,
+    pub tabs: u32,
+    pub work: u32,
+    pub work_text: u32,
+    pub border: u32,
+    pub input: u32,
+    pub dock: u32,
+    pub dock_text: u32,
+    pub chip: u32,
+    pub chip_text: u32,
+    pub status: u32,
+    pub status_text: u32,
+    pub code: Code,
+}
+
+/// The SQL editor's inks, from the Editor board (keywords violet, strings
+/// green, numbers amber, comments grey italic) and their dark steps.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Code {
+    pub text: u32,
+    pub keyword: u32,
+    pub type_name: u32,
+    pub function: u32,
+    pub string: u32,
+    pub number: u32,
+    pub comment: u32,
+    pub operator: u32,
+    pub parameter: u32,
+    pub error: u32,
+    pub gutter: u32,
+    pub gutter_current: u32,
+    pub current_line: u32,
+    pub cursor: u32,
+    /// Selection fill, as `0xRRGGBBAA`.
+    pub selection: u32,
+    pub menu: u32,
+    pub menu_selected: u32,
+    pub menu_detail: u32,
+}
+
+pub const SLATE_LIGHT: Palette = Palette {
+    title_bar: 0x00E4_E8EE,
+    title_text: 0x001D_232B,
+    muted: 0x005D_6773,
+    tree: 0x00EE_F1F5,
+    tree_text: 0x001D_232B,
+    selection: 0x002F_6FDB,
+    tabs: 0x00E8_ECF1,
+    work: 0x00FF_FFFF,
+    work_text: 0x001D_232B,
+    border: 0x00D3_D9E1,
+    input: 0x00F4_F6F9,
+    dock: 0x00EE_F4FD,
+    dock_text: 0x0026_303D,
+    chip: 0x00DC_E8FA,
+    chip_text: 0x001D_4FA8,
+    status: 0x00E4_E8EE,
+    status_text: 0x004F_5863,
+    code: Code {
+        text: 0x001D_232B,
+        keyword: 0x007B_61C9,
+        type_name: 0x0016_529A,
+        function: 0x001D_4FA8,
+        string: 0x001F_7A45,
+        number: 0x00C0_7A2C,
+        comment: 0x007A_8490,
+        operator: 0x005D_6773,
+        parameter: 0x00A3_5F00,
+        error: 0x00B2_3A26,
+        gutter: 0x009A_A3AE,
+        gutter_current: 0x003A_424D,
+        current_line: 0x00F7_F8FA,
+        cursor: 0x002F_6FDB,
+        selection: 0x2F6F_DB33,
+        menu: 0x00FF_FFFF,
+        menu_selected: 0x00DC_E8FA,
+        menu_detail: 0x005D_6773,
+    },
+};
+
+pub const SLATE_DARK: Palette = Palette {
+    title_bar: 0x0017_1C27,
+    title_text: 0x00E6_E9F0,
+    muted: 0x00A5_AEC0,
+    tree: 0x001C_2230,
+    tree_text: 0x00C9_D0DD,
+    selection: 0x003D_5A8F,
+    tabs: 0x0021_2838,
+    work: 0x002C_3446,
+    work_text: 0x00E6_E9F0,
+    border: 0x003A_4459,
+    input: 0x0025_2C3B,
+    dock: 0x001C_2B30,
+    dock_text: 0x00D3_E2E4,
+    chip: 0x0020_393F,
+    chip_text: 0x008F_D3D9,
+    status: 0x0017_1C27,
+    status_text: 0x00A5_AEC0,
+    code: Code {
+        text: 0x00E6_E9F0,
+        keyword: 0x00B8_A6F0,
+        type_name: 0x009D_C8F7,
+        function: 0x00A9_C9FF,
+        string: 0x009F_D8A8,
+        number: 0x00E8_A94B,
+        comment: 0x008D_97AA,
+        operator: 0x00A5_AEC0,
+        parameter: 0x00E8_C98B,
+        error: 0x00F7_A898,
+        gutter: 0x007E_889B,
+        gutter_current: 0x00C9_D0DD,
+        current_line: 0x0031_3A4D,
+        cursor: 0x008D_B6FF,
+        selection: 0x5B93_F555,
+        menu: 0x0025_2C3B,
+        menu_selected: 0x003D_5A8F,
+        menu_detail: 0x00A5_AEC0,
+    },
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_is_the_default_and_toggling_twice_returns() {
+        assert_eq!(Appearance::default(), Appearance::Light);
+        assert_eq!(Appearance::Light.toggled().toggled(), Appearance::Light);
+    }
+
+    #[test]
+    fn no_deep_black_in_either_theme() {
+        for palette in [&SLATE_LIGHT, &SLATE_DARK] {
+            for surface in [
+                palette.title_bar,
+                palette.tree,
+                palette.work,
+                palette.status,
+            ] {
+                assert_ne!(surface, 0, "pure black surface");
+            }
+        }
+    }
+}

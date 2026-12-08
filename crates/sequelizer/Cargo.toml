@@ -1,0 +1,18 @@
+[package]
+name = "sequelizer"
+description = "A native PostgreSQL client for macOS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+sqz-context.workspace = true
+sqz-editor.workspace = true
+sqz-engine.workspace = true
+sqz-sql.workspace = true
+
+[lints]
+workspace = true

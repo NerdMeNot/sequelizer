@@ -1,0 +1,429 @@
+//! Drawing the editor: only the lines in view are shaped, each once per
+//! frame, with one text run per highlighted token.
+
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad,
+    Pixels, ShapedLine, SharedString, Style, TextRun, UnderlineStyle, Window, fill, font, point,
+    px, relative, rgb, rgba, size,
+};
+use sqz_sql::Highlight;
+
+use super::{Layout, SqlEditor};
+use crate::theme::Code;
+
+/// The editor's font: Menlo ships with every Mac.
+const FAMILY: &str = "Menlo";
+const FONT_SIZE: f32 = 12.5;
+const LINE_HEIGHT: f32 = 20.0;
+const GUTTER_PAD: f32 = 16.0;
+const TEXT_PAD: f32 = 8.0;
+
+/// `n` as a pixel count.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "line and column counts stay far below 2^24, where f32 is exact"
+)]
+pub fn px_of(n: usize) -> f32 {
+    n as f32
+}
+
+/// A non-negative pixel ratio as an index, clamped to `0..=max` first.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is finite, floored and clamped into 0..=max before the cast"
+)]
+pub fn index_of(value: f32, max: usize) -> usize {
+    let value = value.floor();
+    if !value.is_finite() || value <= 0.0 {
+        0
+    } else if value >= px_of(max) {
+        max
+    } else {
+        value as usize
+    }
+}
+
+pub struct EditorElement {
+    view: Entity<SqlEditor>,
+}
+
+impl EditorElement {
+    pub const fn new(view: Entity<SqlEditor>) -> Self {
+        Self { view }
+    }
+}
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+/// What prepaint worked out for paint.
+pub struct Frame {
+    layout: Layout,
+    /// Where each of `layout.lines` is drawn.
+    text: Vec<gpui::Point<Pixels>>,
+    gutter: Vec<(gpui::Point<Pixels>, ShapedLine)>,
+    quads: Vec<PaintQuad>,
+    cursors: Vec<PaintQuad>,
+    gutter_bounds: Bounds<Pixels>,
+    gutter_color: Hsla,
+}
+
+fn style_font(weight: FontWeight, italic: bool) -> Font {
+    Font {
+        weight,
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        ..font(FAMILY)
+    }
+}
+
+fn ink(code: &Code, highlight: Highlight) -> (u32, FontWeight, bool) {
+    match highlight {
+        Highlight::Keyword => (code.keyword, FontWeight::MEDIUM, false),
+        Highlight::Type => (code.type_name, FontWeight::NORMAL, false),
+        Highlight::Function => (code.function, FontWeight::NORMAL, false),
+        Highlight::String => (code.string, FontWeight::NORMAL, false),
+        Highlight::Number => (code.number, FontWeight::NORMAL, false),
+        Highlight::Comment => (code.comment, FontWeight::NORMAL, true),
+        Highlight::Operator | Highlight::Punctuation => (code.operator, FontWeight::NORMAL, false),
+        Highlight::Parameter => (code.parameter, FontWeight::NORMAL, false),
+        Highlight::Error => (code.error, FontWeight::NORMAL, false),
+        Highlight::Identifier => (code.text, FontWeight::NORMAL, false),
+    }
+}
+
+/// Runs covering all of `len` bytes: highlighted spans, plain text between.
+fn runs(
+    spans: &[(std::ops::Range<usize>, Highlight)],
+    len: usize,
+    code: &Code,
+    marked: Option<std::ops::Range<usize>>,
+) -> Vec<TextRun> {
+    let plain = |n: usize| TextRun {
+        len: n,
+        font: style_font(FontWeight::NORMAL, false),
+        color: rgb(code.text).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let mut out = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0;
+    for (range, highlight) in spans {
+        let (start, end) = (range.start.max(at).min(len), range.end.min(len));
+        if start > at {
+            out.push(plain(start - at));
+        }
+        if end > start {
+            let (color, weight, italic) = ink(code, *highlight);
+            out.push(TextRun {
+                len: end - start,
+                font: style_font(weight, italic),
+                color: rgb(color).into(),
+                ..plain(0)
+            });
+            at = end;
+        }
+    }
+    if len > at {
+        out.push(plain(len - at));
+    }
+    // Text being composed by an input method is underlined.
+    if let Some(marked) = marked {
+        let mut pos = 0;
+        for run in &mut out {
+            let end = pos + run.len;
+            if pos < marked.end && end > marked.start {
+                run.underline = Some(UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.),
+                    wavy: false,
+                });
+            }
+            pos = end;
+        }
+    }
+    out
+}
+
+/// The width of one character, of the gutter, and where the text goes.
+fn metrics(
+    text_system: &gpui::WindowTextSystem,
+    bounds: Bounds<Pixels>,
+    line_count: usize,
+    font_size: Pixels,
+) -> (Pixels, Pixels, Bounds<Pixels>) {
+    let char_width = shape_number(text_system, 0, 0, font_size).width;
+    let digits = line_count
+        .checked_ilog10()
+        .map_or(1, |d| d as usize + 1)
+        .max(2);
+    let gutter_width = char_width * px_of(digits) + px(GUTTER_PAD * 2.);
+    let text_bounds = Bounds::new(
+        point(
+            bounds.origin.x + gutter_width + px(TEXT_PAD),
+            bounds.origin.y + px(TEXT_PAD),
+        ),
+        size(
+            bounds.size.width - gutter_width - px(TEXT_PAD * 2.),
+            bounds.size.height - px(TEXT_PAD),
+        ),
+    );
+    (char_width, gutter_width, text_bounds)
+}
+
+/// The selected part of one line, if any.
+fn selection_quads(
+    shaped: &ShapedLine,
+    range: std::ops::Range<usize>,
+    selections: &[sqz_editor::Selection],
+    origin: gpui::Point<Pixels>,
+    line_height: Pixels,
+    char_width: Pixels,
+    color: gpui::Rgba,
+) -> impl Iterator<Item = PaintQuad> {
+    selections.iter().filter_map(move |s| {
+        let (start, end) = (s.start(), s.end());
+        if s.is_empty() || end < range.start || start > range.end {
+            return None;
+        }
+        let x0 = shaped.x_for_index(start.max(range.start) - range.start);
+        let x1 = if end > range.end {
+            // Selected past the end of the line: show the line break.
+            shaped.width + char_width
+        } else {
+            shaped.x_for_index(end - range.start)
+        };
+        (x1 > x0).then(|| {
+            fill(
+                Bounds::new(point(origin.x + x0, origin.y), size(x1 - x0, line_height)),
+                color,
+            )
+        })
+    })
+}
+
+/// A gutter line number.
+fn shape_number(
+    text_system: &gpui::WindowTextSystem,
+    number: usize,
+    color: u32,
+    font_size: Pixels,
+) -> ShapedLine {
+    let number = SharedString::from(number.to_string());
+    let run = TextRun {
+        len: number.len(),
+        font: style_font(FontWeight::NORMAL, false),
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    text_system.shape_line(number, font_size, &[run], None)
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Frame>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Frame> {
+        let font_size = px(FONT_SIZE);
+        let line_height = px(LINE_HEIGHT);
+        let text_system = window.text_system();
+        let line_count = self.view.read(cx).editor.buffer().line_count();
+        let (char_width, gutter_width, text_bounds) =
+            metrics(text_system, bounds, line_count, font_size);
+        self.view.update(cx, |v, _| {
+            v.scroll_to_cursor(text_bounds, line_height, char_width);
+        });
+
+        let view = self.view.read(cx);
+        let code = &view.appearance.palette().code;
+        let buffer = view.editor.buffer();
+        let scroll = view.scroll;
+        let first = index_of(scroll.y / line_height, line_count.saturating_sub(1));
+        let visible = index_of(text_bounds.size.height / line_height, usize::MAX) + 2;
+        let last = (first + visible).min(line_count);
+        let marked = view.editor.marked_range();
+        let selections = view.editor.selections();
+        let cursor_lines: Vec<usize> = selections
+            .iter()
+            .filter(|s| s.is_empty())
+            .map(|s| buffer.line_of(s.head))
+            .collect();
+
+        let top_of = |line: usize| text_bounds.origin.y + line_height * px_of(line) - scroll.y;
+        let left = text_bounds.origin.x - scroll.x;
+        let mut quads = Vec::new();
+        let mut cursors = Vec::new();
+        let mut text = Vec::with_capacity(last - first);
+        let mut gutter = Vec::with_capacity(last - first);
+        let mut shaped_lines = Vec::with_capacity(last - first);
+
+        for line in first..last {
+            let range = buffer.line_range(line);
+            // Shaping needs its own copy of the line's text.
+            let content = SharedString::from(buffer.line(line).to_owned());
+            let line_marked = marked.as_ref().and_then(|m| {
+                (m.start < range.end + 1 && m.end > range.start).then(|| {
+                    m.start.saturating_sub(range.start)..m.end.min(range.end) - range.start
+                })
+            });
+            let shaped = text_system.shape_line(
+                content,
+                font_size,
+                &runs(view.highlights.spans(line), range.len(), code, line_marked),
+                None,
+            );
+            let top = top_of(line);
+            if cursor_lines.contains(&line) {
+                quads.push(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + gutter_width, top),
+                        size(bounds.size.width - gutter_width, line_height),
+                    ),
+                    rgb(code.current_line),
+                ));
+            }
+            quads.extend(selection_quads(
+                &shaped,
+                range.clone(),
+                selections,
+                point(left, top),
+                line_height,
+                char_width,
+                rgba(code.selection),
+            ));
+            for s in selections {
+                if buffer.line_of(s.head) == line {
+                    let x = shaped.x_for_index(s.head - range.start);
+                    cursors.push(fill(
+                        Bounds::new(point(left + x, top), size(px(2.), line_height)),
+                        rgb(code.cursor),
+                    ));
+                }
+            }
+            let color = if cursor_lines.contains(&line) {
+                code.gutter_current
+            } else {
+                code.gutter
+            };
+            let number = shape_number(text_system, line + 1, color, font_size);
+            let x = bounds.origin.x + gutter_width - px(GUTTER_PAD) - number.width;
+            gutter.push((point(x, top), number));
+            text.push(point(left, top));
+            shaped_lines.push(shaped);
+        }
+
+        Some(Frame {
+            layout: Layout {
+                text_origin: text_bounds.origin,
+                bounds: text_bounds,
+                line_height,
+                char_width,
+                first_line: first,
+                lines: shaped_lines,
+            },
+            text,
+            gutter,
+            quads,
+            cursors,
+            gutter_bounds: Bounds::new(bounds.origin, size(gutter_width, bounds.size.height)),
+            gutter_color: rgb(code.current_line).into(),
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        frame: &mut Option<Frame>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(frame) = frame.take() else {
+            return;
+        };
+        let focus = self.view.read(cx).focus.clone();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+        let line_height = frame.layout.line_height;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(fill(frame.gutter_bounds, frame.gutter_color));
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: Bounds::new(
+                        point(frame.gutter_bounds.right(), bounds.origin.y),
+                        size(
+                            bounds.size.width - frame.gutter_bounds.size.width,
+                            bounds.size.height,
+                        ),
+                    ),
+                }),
+                |window| {
+                    for quad in frame.quads {
+                        window.paint_quad(quad);
+                    }
+                    for (origin, line) in frame.text.iter().zip(&frame.layout.lines) {
+                        // A failed glyph raster leaves one line blank; the rest still draws.
+                        line.paint(*origin, line_height, window, cx).ok();
+                    }
+                    if focus.is_focused(window) {
+                        for cursor in frame.cursors {
+                            window.paint_quad(cursor);
+                        }
+                    }
+                },
+            );
+            for (origin, number) in &frame.gutter {
+                number.paint(*origin, line_height, window, cx).ok();
+            }
+        });
+        let layout = frame.layout;
+        self.view.update(cx, |v, _| v.layout = Some(layout));
+    }
+}

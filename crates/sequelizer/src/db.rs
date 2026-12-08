@@ -15,6 +15,24 @@ use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tls
 use tokio::sync::{mpsc, oneshot};
 
 use crate::io::Io;
+use crate::secrets::Secrets;
+
+/// Where a connection's password comes from. Read on the IO thread's
+/// blocking pool, never on the UI thread: the Keychain may ask the person.
+#[derive(Debug)]
+pub enum Password {
+    None,
+    /// Typed just now (or, for development, from the environment).
+    Given(Box<str>),
+    /// Stored in the Keychain under this account.
+    Keychain(Box<str>),
+    /// Typed just now, and to be stored in the Keychain under `account`
+    /// once the connection has proved it right.
+    Remember {
+        account: Box<str>,
+        password: Box<str>,
+    },
+}
 
 /// Where to connect, owned so it can travel to the IO thread. The password
 /// travels separately and is dropped once the connection is open.
@@ -72,9 +90,23 @@ impl Connection {
     pub fn open(
         io: &Io,
         target: Target,
-        password: Option<Box<str>>,
+        password: Password,
     ) -> impl Future<Output = Result<Self, Error>> + 'static {
         let task = io.spawn(async move {
+            let (password, remember) = match password {
+                Password::None => (None, None),
+                Password::Given(password) => (Some(password), None),
+                Password::Remember { account, password } => (Some(password), Some(account)),
+                Password::Keychain(account) => {
+                    let read =
+                        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
+                    let stored = read
+                        .await
+                        .map_err(|_| gone())?
+                        .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+                    (stored, None)
+                }
+            };
             let options = ConnectOptions::new(&target.host, &target.user, &target.database)
                 .with_port(target.port)
                 .with_tls(target.tls);
@@ -83,7 +115,14 @@ impl Connection {
                 None => options,
             };
             let server = Server::connect(&options).await?;
-            drop(password);
+            // Stored only after the server accepted it: a typo never lands
+            // in the Keychain.
+            if let (Some(account), Some(password)) = (remember, password) {
+                tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &password))
+                    .await
+                    .map_err(|_| gone())?
+                    .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+            }
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
             let connection = Self {
@@ -260,7 +299,12 @@ mod server_tests {
     #[test]
     fn a_view_can_query_page_and_cancel_without_tokio() {
         let mut io = Io::start().unwrap();
-        let connection = wait(Connection::open(&io, target(), Some("sqz".into()))).unwrap();
+        let connection = wait(Connection::open(
+            &io,
+            target(),
+            super::Password::Given("sqz".into()),
+        ))
+        .unwrap();
         assert!(connection.capabilities().has_schemas());
 
         let ran = wait(connection.run("SELECT g FROM generate_series(1, 5000) g", 200)).unwrap();

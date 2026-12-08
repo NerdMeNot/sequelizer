@@ -12,7 +12,7 @@ use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{Engine, Version};
 use sequelizer_pg::Tls;
 
-use crate::db::{Connection, Target};
+use crate::db::{Connection, Password, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
@@ -68,11 +68,11 @@ impl std::fmt::Debug for Shell {
     }
 }
 
-/// `SEQUELIZER_DEV_PG=host:port:user:database[:tls]` and
-/// `SEQUELIZER_DEV_PASSWORD`: a connection to work against until the
-/// connections screen and the Keychain land. `tls` is `off`, `require` or
-/// `verify` (the default).
-fn dev_target() -> Option<(Target, Option<Box<str>>)> {
+/// `SEQUELIZER_DEV_PG=host:port:user:database[:tls]`: a connection to work
+/// against until the connections screen lands. `tls` is `off`, `require`
+/// or `verify` (the default). The password is the Keychain's, under the
+/// account `dev`; `SEQUELIZER_DEV_PASSWORD` overrides it for one run.
+fn dev_target() -> Option<(Target, Password)> {
     let spec = std::env::var("SEQUELIZER_DEV_PG").ok()?;
     let mut parts = spec.split(':');
     let (host, port, user, database) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -88,7 +88,17 @@ fn dev_target() -> Option<(Target, Option<Box<str>>)> {
         database: database.into(),
         tls,
     };
-    let password = std::env::var("SEQUELIZER_DEV_PASSWORD").ok().map(Box::from);
+    // SEQUELIZER_DEV_PASSWORD: empty for none; with SEQUELIZER_DEV_REMEMBER
+    // set, stored in the Keychain once the server accepts it.
+    let password = match std::env::var("SEQUELIZER_DEV_PASSWORD") {
+        Err(_) => Password::Keychain("dev".into()),
+        Ok(p) if p.is_empty() => Password::None,
+        Ok(p) if std::env::var_os("SEQUELIZER_DEV_REMEMBER").is_some() => Password::Remember {
+            account: "dev".into(),
+            password: p.into(),
+        },
+        Ok(p) => Password::Given(p.into()),
+    };
     Some((target, password))
 }
 
@@ -132,7 +142,7 @@ impl Shell {
         }
     }
 
-    fn connect(target: Target, password: Option<Box<str>>, cx: &Context<Self>) -> Link {
+    fn connect(target: Target, password: Password, cx: &Context<Self>) -> Link {
         let label: Box<str> = format!(
             "{}@{}:{}/{}",
             target.user, target.host, target.port, target.database

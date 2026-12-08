@@ -5,6 +5,7 @@ mod editor;
 mod grid;
 mod io;
 mod local;
+mod secrets;
 mod shell;
 mod theme;
 mod units;

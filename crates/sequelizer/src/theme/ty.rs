@@ -1,0 +1,155 @@
+//! The type: every face, size, line height and weight the app draws text
+//! in. Views name these through [`Type`]; nothing else names a raw size,
+//! weight or family (`tests::no_raw_type` holds the views to that).
+//!
+//! The interface is the system's own face (SF Pro on current macOS): it is
+//! drawn for these sizes, costs nothing to ship, and matches every other
+//! Mac app. Code and data are `JetBrains Mono NL`, bundled (`assets.rs`):
+//! the NL cut has no ligatures, so `!=`, `>=` and `->` show exactly what
+//! was typed. A variable font loaded from memory answers every weight with
+//! its default, so each weight used is its own static file.
+
+use gpui::{FontFeatures, FontWeight, Styled, px};
+
+/// The interface's face: the system's.
+pub const UI: &str = ".SystemUIFont";
+/// Code and data.
+pub const MONO: &str = "JetBrains Mono NL";
+
+// ── Sizes, px ──
+
+/// Rail labels and key chips.
+pub const MICRO: f32 = 10.;
+/// Uppercase headings, the status bar, a row's second line.
+pub const CAPTION: f32 = 11.;
+/// Buttons, tabs, fields' notes, the toolbar.
+pub const SMALL: f32 = 12.;
+/// Names in lists, a form's text: the window's body.
+pub const BODY: f32 = 13.;
+/// A card's or section's title.
+pub const TITLE: f32 = 15.;
+/// The SQL editor's text.
+pub const CODE: f32 = 13.;
+/// Result cells, typed values in forms and lists.
+pub const DATA: f32 = 12.;
+
+// ── Line heights, px ──
+
+/// One line of `MICRO` or `CAPTION`.
+pub const LH_TIGHT: f32 = 14.;
+/// One line of `SMALL`.
+pub const LH_SMALL: f32 = 16.;
+/// One line of `BODY`: the window's line.
+pub const LH: f32 = 18.;
+pub const LH_TITLE: f32 = 20.;
+/// The editor's line: room between lines of code to find the cursor.
+pub const LH_CODE: f32 = 20.;
+/// A result row's height, its line centred in it.
+pub const ROW_DATA: f32 = 24.;
+
+// ── Weights ── JetBrains Mono ships as Regular, Italic and SemiBold only.
+
+pub const REGULAR: FontWeight = FontWeight(400.);
+/// Buttons, tabs, column heads in the interface.
+pub const MEDIUM: FontWeight = FontWeight(500.);
+/// Names, the active tab, headings, result column heads.
+pub const SEMIBOLD: FontWeight = FontWeight(600.);
+
+/// Figures all one width, so a count or a time that changes does not
+/// shift what follows it.
+pub fn tabular_figures() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// The type scale on any element: `div().small().medium()`.
+pub trait Type: Styled + Sized {
+    fn micro(self) -> Self {
+        self.text_size(px(MICRO)).line_height(px(LH_TIGHT))
+    }
+    fn caption(self) -> Self {
+        self.text_size(px(CAPTION)).line_height(px(LH_TIGHT))
+    }
+    fn small(self) -> Self {
+        self.text_size(px(SMALL)).line_height(px(LH_SMALL))
+    }
+    fn body(self) -> Self {
+        self.text_size(px(BODY)).line_height(px(LH))
+    }
+    fn title(self) -> Self {
+        self.text_size(px(TITLE))
+            .line_height(px(LH_TITLE))
+            .font_weight(SEMIBOLD)
+    }
+    /// Code and values in `JetBrains Mono NL`, a size under the text around it
+    /// so the two read as one line.
+    fn mono(self) -> Self {
+        self.font_family(MONO).text_size(px(DATA))
+    }
+    fn medium(self) -> Self {
+        self.font_weight(MEDIUM)
+    }
+    fn semibold(self) -> Self {
+        self.font_weight(SEMIBOLD)
+    }
+    /// Figures one width: counts, times, positions.
+    fn tabular(self) -> Self {
+        let mut this = self;
+        this.text_style()
+            .get_or_insert_with(Default::default)
+            .font_features = Some(tabular_figures());
+        this
+    }
+}
+
+impl<T: Styled> Type for T {}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// Views take their type from this table: no raw size, weight or
+    /// family outside `theme/`.
+    #[test]
+    fn no_raw_type() {
+        let banned = [
+            "text_size(px(",
+            ".text_xs()",
+            ".text_sm()",
+            ".text_base()",
+            ".text_lg()",
+            ".text_xl()",
+            "FontWeight::",
+            "font_family(\"",
+            "FontWeight(",
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("theme") {
+                        dirs.push(path);
+                    }
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (number, line) in text.lines().enumerate() {
+                    for pattern in banned {
+                        // A size built from the table is fine: `px(ty::…)`.
+                        if line.contains(pattern) && !line.contains("ty::") {
+                            found.push(format!(
+                                "{}:{}: {}",
+                                path.strip_prefix(&root).unwrap().display(),
+                                number + 1,
+                                line.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "raw type:\n{}", found.join("\n"));
+    }
+}

@@ -93,12 +93,19 @@ impl From<rustls::Error> for Error {
 /// The server's own words when it sent an error, not "db error".
 fn server_message(error: &tokio_postgres::Error) -> String {
     error.as_db_error().map_or_else(
-        || error.to_string(),
+        || with_causes(error),
         |db| match db.detail() {
             Some(detail) => format!("{} ({})", db.message(), detail),
             None => db.message().to_owned(),
         },
     )
+}
+
+/// An error's words followed by its causes', so "invalid configuration"
+/// says which: "invalid configuration: password missing".
+fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(error.source(), |e| e.source())
+        .fold(error.to_string(), |text, cause| format!("{text}: {cause}"))
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -6,15 +6,17 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun,
-    UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative, rgb, size,
+    App, Bounds, BoxShadow, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ShapedLine, SharedString, Style,
+    TextRun, UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative,
+    rgb, rgba, size,
 };
 use sequelizer_editor::{Editor, Motion, Settings};
 
-use crate::theme::Appearance;
+use crate::theme::size::RADIUS;
+use crate::theme::{Appearance, ty};
 
 actions!(
     text_field,
@@ -48,7 +50,6 @@ actions!(
 );
 
 const CONTEXT: &str = "TextField";
-const FONT_SIZE: f32 = 13.0;
 const HEIGHT: f32 = 32.0;
 const PAD: f32 = 10.0;
 /// A secret's stand-in for each character.
@@ -102,6 +103,8 @@ pub struct TextField {
     editor: Editor,
     focus: FocusHandle,
     secret: bool,
+    /// Typed in the code face: URLs and other text a machine reads.
+    mono: bool,
     placeholder: SharedString,
     appearance: Appearance,
     /// How far the text is scrolled left to keep the cursor in view.
@@ -148,6 +151,7 @@ impl TextField {
             editor,
             focus: cx.focus_handle().tab_stop(true),
             secret: false,
+            mono: false,
             placeholder: SharedString::default(),
             appearance: Appearance::default(),
             scroll: px(0.),
@@ -165,6 +169,11 @@ impl TextField {
     }
 
     #[must_use]
+    /// Shows the text in the code face, for URLs and the like.
+    pub fn mono(self) -> Self {
+        Self { mono: true, ..self }
+    }
+
     pub fn with_placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         Self {
             placeholder: placeholder.into(),
@@ -359,14 +368,23 @@ impl Render for TextField {
             .h(px(HEIGHT))
             .w_full()
             .px(px(PAD))
-            .rounded(px(6.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(rgb(if focused {
-                palette.selection
+                palette.accent
             } else {
-                palette.border
+                palette.strong
             }))
-            .bg(rgb(palette.input))
+            .bg(rgb(if focused { palette.work } else { palette.input }))
+            // The focus ring: a soft halo, so focus reads at a glance.
+            .when(focused, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: rgba(palette.focus).into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                }])
+            })
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -447,13 +465,13 @@ impl Element for FieldElement {
         };
         let run = TextRun {
             len: text.len(),
-            font: font(".SystemUIFont"),
+            font: font(if view.mono { ty::MONO } else { ty::UI }),
             color: rgb(color).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let font_size = px(FONT_SIZE);
+        let font_size = px(if view.mono { ty::DATA } else { ty::BODY });
         let line = window
             .text_system()
             .shape_line(text, font_size, &[run], None);

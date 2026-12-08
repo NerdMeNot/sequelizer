@@ -79,6 +79,8 @@ pub struct Connection {
     database: Box<str>,
     canceller: Canceller,
     capabilities: Capabilities,
+    /// The server's version, read once at connect, for the status bar.
+    version: Version,
 }
 
 /// What a test connect found: the server's version and how long it took.
@@ -197,6 +199,7 @@ impl Connection {
                 database: target.database,
                 canceller: server.canceller(),
                 capabilities: server.capabilities(),
+                version: server.version(),
             };
             // Detached on purpose: the task ends when the last handle drops.
             drop(tokio::spawn(serve(server, queue)));
@@ -212,6 +215,10 @@ impl Connection {
     /// What the server can do: screens read this, never the engine.
     pub const fn capabilities(&self) -> Capabilities {
         self.capabilities
+    }
+
+    pub const fn version(&self) -> Version {
+        self.version
     }
 
     /// Runs one statement; see `Server::run`.

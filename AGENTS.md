@@ -44,6 +44,9 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | `crates/sequelizer` | The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `src/editor/`: it draws only the lines in view and re-lexes only lines an edit reached. |
 | `crates/sequelizer/src/{io,db,local}.rs` | The app's threads: `io` is the one tokio runtime (all database IO), `db::Connection` is a task per connection that views talk to, `local` owns Sequelizer's own SQLite file. Views never block on any of them. |
 | `crates/sequelizer/src/grid/` | The results grid: draws visible cells only, pages through a server cursor within a 16 MiB cache. |
+| `crates/sequelizer/src/shell/` | The window: title bar, rail, connection list, query tabs (one connection, one server cursor: the tab that ran last owns it), status bar. |
+| `crates/sequelizer/src/theme/` | The design system's values: `Palette` (light and dark), `ty` (the type table) and `size` (bars, controls, radii, spacing). |
+| `crates/sequelizer/src/{ui,assets}.rs` | `ui`: the shared pieces (buttons, icon buttons, key chips, badges, tooltips). `assets`: the icons (SVG masks on one 16px grid, compiled in) and the bundled fonts. |
 | `crates/sequelizer-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
 | `crates/sequelizer-context` | What the assistant is told about a database: `Catalog`, `select` (tables a question needs, packed to a token budget). No IO. |
 | `crates/sequelizer-pg` | PostgreSQL: connect (TLS checked against the Keychain), version check, catalog into `sequelizer-context`, catalog fingerprint, `AiSession`, the AI's read-only session, and the AI's own login (`plan_ai_login`, `AiServer`, which refuses a login that can do more than read). Async on tokio. |
@@ -60,7 +63,9 @@ Tests that use only the public API go in that crate's `tests/`.
 
 - `scripts/test-servers.sh` starts PostgreSQL 14 (port 5514) and 17 (5517) in Docker, with TLS; `stop` removes them.
 - `SEQUELIZER_DEV_PG=host:port:user:database[:off|require|verify]` connects at start. The password is the Keychain's (account `dev`); `SEQUELIZER_DEV_PASSWORD` gives it for one run.
-- `SEQUELIZER_DEV_RUN=<sql>` puts a statement in the editor and runs it.
+- `SEQUELIZER_DEV_RUN=<sql>` puts a statement in the editor and runs it; `SEQUELIZER_DEV_RUN2=<sql>` then runs another in a second tab once the first succeeds.
+- `SEQUELIZER_DEV_SAVED=<id>` opens that saved connection once the list loads. It reads the password from the Keychain, so a freshly built binary can raise a Keychain prompt: use `SEQUELIZER_DEV_PG` with `SEQUELIZER_DEV_PASSWORD` when nobody is at the Mac.
+- `SEQUELIZER_DEV_DARK=1` starts in dark, for screenshots.
 - `SEQUELIZER_DEV_OPEN=<url>` opens the connection screen with that URL typed in; `SEQUELIZER_DEV_PRESS=test|save|connect` then presses the button. Saved connections' passwords are in the Keychain under service `dev.sequelizer.connection`, account `connection-<id>`.
 - `SEQUELIZER_STORE=<path>` puts Sequelizer's own file elsewhere (default `~/Library/Application Support/Sequelizer/`).
 - `scripts/baseline.sh [--grid]` measures binary size, first frame, idle memory and CPU (and the 1M-row grid) against budgets. Run it before merging anything that could move them; it needs a logged-in Mac, not CI.
@@ -105,6 +110,12 @@ Tests that use only the public API go in that crate's `tests/`.
   saying why the failure does not matter.
 - No `todo!()`, `unimplemented!()` or `dbg!()` left in code.
 
+### Design system
+- Type comes from `theme::ty` only: the `Type` trait (`.body()`, `.caption()`, `.mono()`, `.semibold()`, `.tabular()`) and its constants. No raw `text_size`, `.text_sm()`, `FontWeight::` or `font_family("…")` outside `theme/`; the `no_raw_type` test enforces it.
+- Sizes come from `theme::size`, colours from `Palette`, icons from `assets::Icon`. A new icon is drawn on the same 16px grid with a 1.5px round stroke.
+- Fonts: the system UI face for the interface; JetBrains Mono NL (Regular, Italic, SemiBold, as static files: GPUI loads a variable font at its default weight only) for code and data. Numbers that change in place use tabular figures.
+- No layout shift: a state change never moves what is around it. Motion is rare: nothing animates continuously (idle CPU is budgeted).
+
 ### Resource efficiency
 - Every dependency is added with `default-features = false` and only the
   features used. Say which features and why. Never tokio `full`.
@@ -117,6 +128,7 @@ Tests that use only the public API go in that crate's `tests/`.
 - Prefer borrowing, `&str`, `Box<str>` and `SmallVec`-style sizes to growing
   `String`s and `Vec`s. Keep error types small (box large variants).
 - Startup does no network and no AI work. AI runs only when the person asks.
+- The binary budget is 50 MB (`scripts/baseline.sh`). Room under it is not an invitation: add bytes only for something people see or use.
 
 ### Async
 - No blocking calls in `async fn` (`std::thread::sleep`, `std::fs`, heavy loops).

@@ -276,6 +276,15 @@ impl SqlEditor {
         }
     }
 
+    /// Where the newest cursor is, the way people count: line and column
+    /// from 1, the column in characters.
+    pub fn cursor(&self) -> (usize, usize) {
+        let buffer = self.editor.buffer();
+        let (line, column) = buffer.point(self.editor.newest().head);
+        let before = buffer.line(line).get(..column).unwrap_or("");
+        (line + 1, before.chars().count() + 1)
+    }
+
     /// The text in `range`, clamped to the buffer.
     pub fn slice(&self, range: Range<usize>) -> &str {
         let buffer = self.editor.buffer();
@@ -662,7 +671,7 @@ impl Render for SqlEditor {
             .menu
             .as_ref()
             .zip(self.layout.as_ref())
-            .and_then(|(menu, layout)| Some(menu.render(self.menu_anchor(layout)?, &palette.code)));
+            .and_then(|(menu, layout)| Some(menu.render(self.menu_anchor(layout)?, palette)));
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

@@ -13,10 +13,12 @@ use sequelizer_pg::Cell;
 use super::{BENCH_FRAMES, ResultGrid, State};
 use crate::theme::Palette;
 
-const FAMILY: &str = "Menlo";
-const FONT_SIZE: f32 = 12.0;
-const ROW_HEIGHT: f32 = 22.0;
-const HEADER_HEIGHT: f32 = 26.0;
+use crate::theme::ty;
+
+const FAMILY: &str = ty::MONO;
+const FONT_SIZE: f32 = ty::DATA;
+const ROW_HEIGHT: f32 = ty::ROW_DATA;
+const HEADER_HEIGHT: f32 = 28.0;
 const PAD: f32 = 8.0;
 /// Characters a column is sized for at most from its first rows.
 const WIDEST: usize = 40;
@@ -70,13 +72,15 @@ pub struct Frame {
     row_height: Pixels,
 }
 
+/// A run of cell text in the code face.
 fn run(len: usize, color: Hsla, weight: FontWeight) -> TextRun {
+    styled_run(len, color, font(FAMILY), weight)
+}
+
+fn styled_run(len: usize, color: Hsla, face: gpui::Font, weight: FontWeight) -> TextRun {
     TextRun {
         len,
-        font: gpui::Font {
-            weight,
-            ..font(FAMILY)
-        },
+        font: gpui::Font { weight, ..face },
         color,
         background_color: None,
         underline: None,
@@ -170,7 +174,7 @@ impl Element for GridElement {
             .shape_line(
                 SharedString::new_static("0"),
                 font_size,
-                &[run(1, Hsla::default(), FontWeight::NORMAL)],
+                &[run(1, Hsla::default(), ty::REGULAR)],
                 None,
             )
             .width;
@@ -183,9 +187,12 @@ impl Element for GridElement {
         let extent = rows.pages.extent();
         let digits = extent.max(10).ilog10() as usize + 1;
         let gutter_width = char_width * px_of(digits) + px(PAD * 2.);
-        let widths: Vec<Pixels> = widths(rows)
-            .into_iter()
-            .map(|chars| char_width * px_of(chars) + px(PAD * 2.))
+        // Each column's room in characters, and its width from that, so
+        // text is cut by the same count it was measured with.
+        let rooms = widths(rows);
+        let widths: Vec<Pixels> = rooms
+            .iter()
+            .map(|chars| char_width * px_of(*chars) + px(PAD * 2.))
             .collect();
         let content_width = widths.iter().fold(px(0.), |sum, w| sum + *w);
         let body = Bounds::new(
@@ -227,15 +234,16 @@ impl Element for GridElement {
 
         let text = rgb(palette.work_text).into();
         let muted: Hsla = rgb(palette.muted).into();
-        let line: Hsla = rgb(palette.border).into();
+        let line: Hsla = rgb(palette.line).into();
+        let edge: Hsla = rgb(palette.border).into();
         let mut quads = vec![
             fill(
                 Bounds::new(bounds.origin, size(bounds.size.width, header_height)),
-                rgb(palette.tabs),
+                rgb(palette.hover),
             ),
             fill(
                 Bounds::new(bounds.origin, size(gutter_width, bounds.size.height)),
-                rgb(palette.tabs),
+                rgb(palette.hover),
             ),
         ];
         let mut header = Vec::with_capacity(columns.len());
@@ -246,12 +254,13 @@ impl Element for GridElement {
             let Some(column) = rows.columns.get(index) else {
                 continue;
             };
-            let room = crate::units::index_of((width - px(PAD * 2.)) / char_width, usize::MAX);
+            let room = rooms.get(index).copied().unwrap_or(0);
             let name = fit(&column.name, room);
             let shaped = text_system.shape_line(
                 name.clone(),
                 font_size,
-                &[run(name.len(), text, FontWeight::SEMIBOLD)],
+                // Column names are the interface's words, not data.
+                &[styled_run(name.len(), text, font(ty::UI), ty::SEMIBOLD)],
                 None,
             );
             let x = body.origin.x + left - scroll.x;
@@ -275,7 +284,7 @@ impl Element for GridElement {
                 point(bounds.origin.x, body.origin.y - px(1.)),
                 size(bounds.size.width, px(1.)),
             ),
-            line,
+            edge,
         ));
 
         for row in visible.clone() {
@@ -286,7 +295,7 @@ impl Element for GridElement {
             let shaped = text_system.shape_line(
                 number.clone(),
                 font_size,
-                &[run(number.len(), muted, FontWeight::NORMAL)],
+                &[run(number.len(), muted, ty::REGULAR)],
                 None,
             );
             gutter.push((
@@ -298,10 +307,16 @@ impl Element for GridElement {
                 let Some((page, within)) = held else {
                     continue;
                 };
-                let room = crate::units::index_of((width - px(PAD * 2.)) / char_width, usize::MAX);
-                let (value, color) = match page.cell(within, index) {
-                    Some(Cell::Text { text: value, .. }) => (fit(value, room), text),
-                    Some(Cell::Null) => (SharedString::new_static("NULL"), muted),
+                let room = rooms.get(index).copied().unwrap_or(0);
+                // NULL is not a value: muted and in italics, so it never
+                // reads as the text 'NULL'.
+                let (value, color, face) = match page.cell(within, index) {
+                    Some(Cell::Text { text: value, .. }) => (fit(value, room), text, font(FAMILY)),
+                    Some(Cell::Null) => (
+                        SharedString::new_static("NULL"),
+                        muted,
+                        font(FAMILY).italic(),
+                    ),
                     None => continue,
                 };
                 if value.is_empty() {
@@ -310,7 +325,7 @@ impl Element for GridElement {
                 let shaped = text_system.shape_line(
                     value.clone(),
                     font_size,
-                    &[run(value.len(), color, FontWeight::NORMAL)],
+                    &[styled_run(value.len(), color, face, ty::REGULAR)],
                     None,
                 );
                 let x = body.origin.x + left - scroll.x;
@@ -500,5 +515,22 @@ impl ResultGrid {
         std::io::Write::write_all(&mut std::io::stdout(), report.as_bytes()).ok();
         cx.quit();
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn a_name_measured_at_its_own_length_is_shown_whole() {
+        // Room used to be worked back from pixels and lost a character to
+        // rounding, so "nothing" in a column sized for it read "nothi…".
+        assert_eq!(
+            fit("nothing", "nothing".chars().count()).as_ref(),
+            "nothing"
+        );
+        assert_eq!(fit("nothing", 6).as_ref(), "nothi…");
+        assert_eq!(fit("two\nlines", 20).as_ref(), "two…");
     }
 }

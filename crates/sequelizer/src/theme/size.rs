@@ -1,0 +1,35 @@
+//! The window's measures, on a 4 px grid: bars, controls, corners. Views
+//! name these, so every bar and button of a kind is the same size.
+
+/// The bars, top to bottom.
+pub const TITLE_BAR: f32 = 40.;
+pub const TABS: f32 = 36.;
+pub const TOOLBAR: f32 = 44.;
+pub const STATUS: f32 = 26.;
+
+/// The section rail and the list beside it.
+pub const RAIL: f32 = 60.;
+pub const LIST: f32 = 264.;
+
+/// A button or field's height, and the small kind in lists and bars.
+pub const CONTROL: f32 = 28.;
+pub const CONTROL_SMALL: f32 = 22.;
+/// A square icon button.
+pub const ICON_BUTTON: f32 = 26.;
+
+/// Icons are drawn on a 16 px grid; the rail's are larger.
+pub const ICON: f32 = 16.;
+pub const ICON_SMALL: f32 = 12.;
+pub const ICON_RAIL: f32 = 20.;
+
+/// Corners: chips, controls, cards.
+pub const RADIUS_SMALL: f32 = 4.;
+pub const RADIUS: f32 = 6.;
+pub const RADIUS_LARGE: f32 = 10.;
+
+/// The 4 px steps.
+pub const S1: f32 = 4.;
+pub const S2: f32 = 8.;
+pub const S3: f32 = 12.;
+pub const S4: f32 = 16.;
+pub const S6: f32 = 24.;

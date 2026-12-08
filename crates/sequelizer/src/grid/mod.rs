@@ -13,13 +13,18 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Context, FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Point, Render,
-    ScrollWheelEvent, Styled, Task, Window, div, point, prelude::*, px, rgb,
+    ScrollWheelEvent, SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
 };
 use sequelizer_pg::{Outcome, ResultColumn};
 
+use crate::assets::Icon;
 use crate::db::Connection;
 use crate::io::Io;
-use crate::theme::Appearance;
+use crate::theme::size::{ICON, ICON_SMALL, S1, S2, S3, S4, STATUS};
+use crate::theme::ty::Type as _;
+use crate::theme::{Appearance, Palette};
+use crate::ui::{Button, Kind, icon, keys_chip};
+use crate::units;
 use cache::{PAGE_ROWS, Pages};
 use element::GridElement;
 
@@ -27,7 +32,6 @@ use element::GridElement;
 enum State {
     Empty,
     Running {
-        started: Instant,
         _task: Task<()>,
     },
     Rows(Box<Rows>),
@@ -61,8 +65,19 @@ struct Rows {
     active: Instant,
     /// Ends the cursor's transaction after [`IDLE`] without activity.
     idle: Task<()>,
-    released: bool,
+    /// Why the server's cursor is gone, once it is: the pages held stay.
+    released: Option<Released>,
     counting: Option<Task<()>>,
+}
+
+/// Why a result can no longer read further rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Released {
+    /// Nobody browsed it for [`IDLE`].
+    Idle,
+    /// Another statement ran on the same connection, which holds one
+    /// cursor at a time.
+    AnotherRan,
 }
 
 /// How long an open result may sit unbrowsed before its transaction ends.
@@ -93,10 +108,12 @@ const BENCH_FRAMES: u32 = 900;
 pub enum ResultEvent {
     /// A statement finished: how long it took, the rows it returned or
     /// changed when known, and the server's error with where in the
-    /// statement it was found.
+    /// statement it was found. `paged` when rows came back and are read
+    /// a page at a time, so `took` is the first page's.
     Finished {
         took: Duration,
         rows: Option<u64>,
+        paged: bool,
         error: Option<(Box<str>, Option<usize>)>,
     },
 }
@@ -148,16 +165,19 @@ impl ResultGrid {
                     Ok(Outcome::Rows(open)) => ResultEvent::Finished {
                         took,
                         rows: open.len,
+                        paged: true,
                         error: None,
                     },
                     Ok(Outcome::Done { rows }) => ResultEvent::Finished {
                         took,
                         rows: *rows,
+                        paged: false,
                         error: None,
                     },
                     Err(error) => ResultEvent::Finished {
                         took,
                         rows: None,
+                        paged: false,
                         error: Some((error.to_string().into(), error.position())),
                     },
                 };
@@ -175,7 +195,7 @@ impl ResultGrid {
                         bench: std::env::var_os("SEQUELIZER_BENCH_GRID").map(|_| Bench::default()),
                         active: Instant::now(),
                         idle: Self::watch_idle(IDLE, cx),
-                        released: false,
+                        released: None,
                         counting: None,
                     })),
                     Ok(Outcome::Done { rows }) => State::Done { rows, took },
@@ -191,11 +211,40 @@ impl ResultGrid {
             // The grid closed before the reply: nobody to show it to.
             .ok();
         });
-        self.state = State::Running {
-            started,
-            _task: task,
-        };
+        self.state = State::Running { _task: task };
         cx.notify();
+    }
+
+    /// Gives up the server's cursor because another statement is about to
+    /// run on the same connection, which replaces it. The pages held stay
+    /// on screen; nothing more is fetched. Nothing is sent: the
+    /// next statement closes the cursor itself.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        if let State::Rows(rows) = &mut self.state
+            && rows.released.is_none()
+        {
+            // A count already queued still answers: it ran on this cursor.
+            rows.released = Some(Released::AnotherRan);
+            cx.notify();
+        }
+    }
+
+    /// Closes the server's cursor if this result still holds it: its tab is
+    /// closing, and an open cursor would hold its snapshot and locks until
+    /// the next statement. Only the cursor's owner may call this: the
+    /// connection has one cursor, whoever opened it.
+    pub fn close(&mut self, cx: &Context<Self>) {
+        if let State::Rows(rows) = &mut self.state
+            && rows.released.is_none()
+        {
+            rows.released = Some(Released::Idle);
+            // Failing to close is reported by the connection's next statement.
+            let closing = rows.connection.close_rows();
+            cx.background_spawn(async move {
+                closing.await.ok();
+            })
+            .detach();
+        }
     }
 
     /// Stops the running statement.
@@ -211,7 +260,7 @@ impl ResultGrid {
         let State::Rows(rows) = &mut self.state else {
             return;
         };
-        if rows.fetching.is_some() || rows.released {
+        if rows.fetching.is_some() || rows.released.is_some() {
             return;
         }
         let Some(index) = rows.pages.next(&rows.visible) else {
@@ -281,7 +330,7 @@ impl ResultGrid {
                     rows.idle = Self::watch_idle(IDLE.saturating_sub(quiet), cx);
                     return;
                 }
-                rows.released = true;
+                rows.released = Some(Released::Idle);
                 // The pages held stay on screen; failing to close is
                 // reported by the connection's next statement.
                 let closing = rows.connection.close_rows();
@@ -300,7 +349,7 @@ impl ResultGrid {
         let State::Rows(rows) = &mut self.state else {
             return;
         };
-        if rows.counting.is_some() || rows.released || rows.pages.len().is_some() {
+        if rows.counting.is_some() || rows.released.is_some() || rows.pages.len().is_some() {
             return;
         }
         let counting = rows.connection.count();
@@ -350,82 +399,218 @@ impl Render for ResultGrid {
             .flex_col()
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
-            .text_sm();
-        let footer = |text: String| {
-            div()
-                .h(px(26.))
-                .px_3()
-                .flex()
-                .items_center()
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .text_xs()
-                .text_color(rgb(palette.muted))
-                .child(text)
-        };
-        let message = |text: String| {
-            div()
-                .flex_1()
-                .p_3()
-                .text_color(rgb(palette.muted))
-                .child(text)
-        };
+            .body();
         match &self.state {
-            State::Empty => base.child(message(
-                "Cmd-Enter runs the statement under the cursor.".into(),
-            )),
-            State::Running { started, .. } => base.child(message(format!(
-                "Running… {:.1} s. Cmd-. cancels.",
-                started.elapsed().as_secs_f32()
-            ))),
-            State::Done { rows, took } => base.child(message(match rows {
-                Some(n) => format!("Done: {n} rows affected, {} ms.", took.as_millis()),
-                None => format!("Done, {} ms.", took.as_millis()),
-            })),
+            State::Empty => base.child(empty(palette)),
+            State::Running { .. } => base.child(
+                notice(palette)
+                    .child(icon(Icon::Play, ICON, palette.accent))
+                    .child(div().semibold().child("Running…"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(rgb(palette.muted))
+                            .small()
+                            .child(keys_chip("⌘.", palette, false))
+                            .child("cancels"),
+                    ),
+            ),
+            State::Done { rows, took } => base.child(
+                notice(palette)
+                    .child(icon(Icon::Check, ICON, palette.ok))
+                    .child(div().semibold().child(match rows {
+                        Some(n) => format!("{} affected", units::count(*n, "row", "rows")),
+                        None => "Done".to_owned(),
+                    }))
+                    .child(
+                        div()
+                            .text_color(rgb(palette.muted))
+                            .tabular()
+                            .child(format!("in {}", units::duration(*took))),
+                    ),
+            ),
             State::Failed {
                 message: text,
                 position,
                 took,
-            } => {
-                let at =
-                    position.map_or_else(String::new, |p| format!(" (at character {})", p + 1));
-                base.child(message(format!("{text}{at}. {} ms.", took.as_millis())))
-            }
-            State::Rows(rows) => {
-                let count = match (rows.pages.len(), &rows.counting) {
-                    (Some(n), _) => format!("{n} rows"),
-                    (None, Some(_)) => "Counting… (Cmd-. stops)".to_owned(),
-                    (None, None) => format!(
-                        "{}+ rows (click to count)",
-                        rows.pages.extent() - u64::from(PAGE_ROWS)
+            } => base.child(
+                div()
+                    .p(px(S4))
+                    .flex()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .pt(px(1.))
+                            .child(icon(Icon::Alert, ICON, palette.danger)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(S1))
+                            .child(
+                                div()
+                                    .semibold()
+                                    .text_color(rgb(palette.danger))
+                                    .child(SharedString::from(text.to_string())),
+                            )
+                            .child(
+                                div()
+                                    .small()
+                                    .tabular()
+                                    .text_color(rgb(palette.muted))
+                                    .child(match position {
+                                        Some(_) => format!(
+                                            "Marked in the editor. Failed after {}.",
+                                            units::duration(*took)
+                                        ),
+                                        None => format!("Failed after {}.", units::duration(*took)),
+                                    }),
+                            ),
                     ),
-                };
-                let released = if rows.released {
-                    " · released after a minute idle: run again to read further"
-                } else {
-                    ""
-                };
-                let summary = format!(
-                    "{count} · {} columns · first page in {} ms · {} pages held ({} KiB){released}",
-                    rows.columns.len(),
-                    rows.took.as_millis(),
-                    rows.pages.held(),
-                    rows.pages.weight() / 1024,
-                );
-                base.child(
+            ),
+            State::Rows(rows) => base
+                .child(
                     div()
                         .flex_1()
                         .min_h_0()
                         .on_scroll_wheel(cx.listener(Self::scroll_wheel))
                         .child(GridElement::new(cx.entity())),
                 )
-                .child(
-                    footer(summary)
-                        .id("result-footer")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|grid, _, _, cx| grid.count(cx))),
-                )
-            }
+                .child(footer(rows, palette, cx)),
         }
     }
+}
+
+/// Under the rows: how many, what they cost, and what can be done next.
+fn footer(rows: &Rows, palette: &Palette, cx: &Context<ResultGrid>) -> gpui::Div {
+    let countable =
+        rows.pages.len().is_none() && rows.counting.is_none() && rows.released.is_none();
+    let count = match (rows.pages.len(), &rows.counting) {
+        (Some(n), _) => units::count(n, "row", "rows"),
+        (None, Some(_)) => "Counting…".to_owned(),
+        (None, None) => format!(
+            "{}+ rows",
+            units::grouped(rows.pages.extent() - u64::from(PAGE_ROWS))
+        ),
+    };
+    let released = rows.released.map(|why| match why {
+        Released::Idle => "Released after a minute idle: run again to read further",
+        Released::AnotherRan => "Released when another tab ran: run again to read further",
+    });
+    let facts = format!(
+        "{} · first page in {} · {} KiB held",
+        units::count(
+            u64::try_from(rows.columns.len()).unwrap_or(u64::MAX),
+            "column",
+            "columns"
+        ),
+        units::duration(rows.took),
+        units::grouped(u64::try_from(rows.pages.weight() / 1024).unwrap_or(u64::MAX)),
+    );
+    let counting = rows.counting.is_some();
+    div()
+        .h(px(STATUS))
+        .flex_none()
+        .px(px(S3))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .caption()
+        .tabular()
+        .text_color(rgb(palette.muted))
+        .child(
+            div()
+                .semibold()
+                .text_color(rgb(palette.work_text))
+                .child(count),
+        )
+        .child(facts)
+        .children(released.map(|why| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .text_color(rgb(palette.staging))
+                .child(icon(Icon::Alert, ICON_SMALL, palette.staging))
+                .child(why)
+        }))
+        .child(div().flex_1())
+        .when(countable, |d| {
+            d.child(
+                Button::new("count-rows", "Count rows")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|grid, _, _, cx| grid.count(cx))),
+            )
+        })
+        .when(counting, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(keys_chip("⌘.", palette, false))
+                    .child("stops counting"),
+            )
+        })
+}
+
+/// A one-line state over the empty result area.
+fn notice(palette: &Palette) -> gpui::Div {
+    div()
+        .p(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .text_color(rgb(palette.work_text))
+}
+
+/// Before the first run: what the area is for, and the keys that fill it.
+fn empty(palette: &Palette) -> impl IntoElement {
+    let key = |keys: &'static str, what: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex()
+                    .justify_end()
+                    .child(keys_chip(keys, palette, false)),
+            )
+            .child(div().text_color(rgb(palette.muted)).child(what))
+    };
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(S3))
+        .small()
+        .child(
+            div()
+                .body()
+                .semibold()
+                .text_color(rgb(palette.muted))
+                .child("Results show here"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(key("⌘↵", "runs the statement under the cursor"))
+                .child(key("⌘.", "cancels a running statement"))
+                .child(key("⌃Space", "suggests tables and columns")),
+        )
 }

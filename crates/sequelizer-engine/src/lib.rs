@@ -462,6 +462,8 @@ pub enum ConnectProblem {
     TimedOut,
     /// The secure connection could not be made or the certificate failed.
     Tls,
+    /// The server asked for a password and none was given.
+    PasswordNeeded,
     /// The server checked the password and refused it.
     PasswordRefused,
     /// The server does not let this login in from here, or at all.

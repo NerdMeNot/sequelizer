@@ -13,10 +13,11 @@ use super::{Layout, SqlEditor};
 use crate::theme::Code;
 use crate::units::{index_of, px_of};
 
-/// The editor's font: Menlo ships with every Mac.
-const FAMILY: &str = "Menlo";
-const FONT_SIZE: f32 = 12.5;
-const LINE_HEIGHT: f32 = 20.0;
+use crate::theme::ty;
+
+const FAMILY: &str = ty::MONO;
+const FONT_SIZE: f32 = ty::CODE;
+const LINE_HEIGHT: f32 = ty::LH_CODE;
 const GUTTER_PAD: f32 = 16.0;
 const TEXT_PAD: f32 = 8.0;
 
@@ -64,16 +65,16 @@ fn style_font(weight: FontWeight, italic: bool) -> Font {
 
 fn ink(code: &Code, highlight: Highlight) -> (u32, FontWeight, bool) {
     match highlight {
-        Highlight::Keyword => (code.keyword, FontWeight::MEDIUM, false),
-        Highlight::Type => (code.type_name, FontWeight::NORMAL, false),
-        Highlight::Function => (code.function, FontWeight::NORMAL, false),
-        Highlight::String => (code.string, FontWeight::NORMAL, false),
-        Highlight::Number => (code.number, FontWeight::NORMAL, false),
-        Highlight::Comment => (code.comment, FontWeight::NORMAL, true),
-        Highlight::Operator | Highlight::Punctuation => (code.operator, FontWeight::NORMAL, false),
-        Highlight::Parameter => (code.parameter, FontWeight::NORMAL, false),
-        Highlight::Error => (code.error, FontWeight::NORMAL, false),
-        Highlight::Identifier => (code.text, FontWeight::NORMAL, false),
+        Highlight::Keyword => (code.keyword, ty::REGULAR, false),
+        Highlight::Type => (code.type_name, ty::REGULAR, false),
+        Highlight::Function => (code.function, ty::REGULAR, false),
+        Highlight::String => (code.string, ty::REGULAR, false),
+        Highlight::Number => (code.number, ty::REGULAR, false),
+        Highlight::Comment => (code.comment, ty::REGULAR, true),
+        Highlight::Operator | Highlight::Punctuation => (code.operator, ty::REGULAR, false),
+        Highlight::Parameter => (code.parameter, ty::REGULAR, false),
+        Highlight::Error => (code.error, ty::REGULAR, false),
+        Highlight::Identifier => (code.text, ty::REGULAR, false),
     }
 }
 
@@ -87,7 +88,7 @@ fn runs(
 ) -> Vec<TextRun> {
     let plain = |n: usize| TextRun {
         len: n,
-        font: style_font(FontWeight::NORMAL, false),
+        font: style_font(ty::REGULAR, false),
         color: rgb(code.text).into(),
         background_color: None,
         underline: None,
@@ -225,7 +226,7 @@ fn shape_number(
     let number = SharedString::from(number.to_string());
     let run = TextRun {
         len: number.len(),
-        font: style_font(FontWeight::NORMAL, false),
+        font: style_font(ty::REGULAR, false),
         color: rgb(color).into(),
         background_color: None,
         underline: None,

@@ -3,12 +3,16 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, IntoElement, ParentElement, Pixels, Point, Styled, anchored, deferred, div, px, rgb,
+    AnyElement, IntoElement, ParentElement, Pixels, Point, Styled, anchored, deferred, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_context::Catalog;
 use sequelizer_sql::{Completion, CompletionKind, Dialect};
 
-use crate::theme::Code;
+use crate::theme::size::{RADIUS, RADIUS_SMALL, S1, S2, S4};
+use crate::theme::ty::Type as _;
+use crate::theme::{Code, Palette};
+use crate::ui::popover_shadow;
 
 /// Items shown at most; the list is ranked, so the rest are rarely wanted.
 const LIMIT: usize = 50;
@@ -61,7 +65,8 @@ impl Menu {
             .map(|item| (self.replace.clone(), &*item.insert))
     }
 
-    pub fn render(&self, at: Point<Pixels>, code: &Code) -> AnyElement {
+    pub fn render(&self, at: Point<Pixels>, palette: &Palette) -> AnyElement {
+        let code = &palette.code;
         let first = self.selected.saturating_sub(ROWS - 1);
         let rows = self
             .items
@@ -70,48 +75,82 @@ impl Menu {
             .skip(first)
             .take(ROWS)
             .map(|(i, item)| {
-                let background = if i == self.selected {
-                    code.menu_selected
-                } else {
-                    code.menu
-                };
+                let chosen = i == self.selected;
                 div()
+                    .mx(px(S1))
+                    .h(px(24.))
                     .flex()
-                    .gap_2()
-                    .px_2()
-                    .py(px(2.))
-                    .bg(rgb(background))
+                    .items_center()
+                    .gap(px(S2))
+                    .px(px(6.))
+                    .rounded(px(RADIUS_SMALL))
+                    .when(chosen, |d| d.bg(rgb(code.menu_selected)))
                     .child(
                         div()
-                            .w(px(14.))
-                            .text_color(rgb(code.menu_detail))
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .bg(rgb(kind_color(item.kind, code)))
+                            .micro()
+                            .semibold()
+                            .text_color(rgb(palette.on_accent))
                             .child(badge(item.kind)),
                     )
                     .child(
                         div()
+                            .mono()
                             .text_color(rgb(code.text))
                             .child(item.label.to_string()),
                     )
-                    .child(div().flex_1())
-                    .children(
-                        item.detail
-                            .as_ref()
-                            .map(|d| div().text_color(rgb(code.menu_detail)).child(d.to_string())),
-                    )
+                    .child(div().flex_1().min_w(px(S4)))
+                    .children(item.detail.as_ref().map(|d| {
+                        div()
+                            .caption()
+                            .truncate()
+                            .text_color(rgb(code.menu_detail))
+                            .child(d.to_string())
+                    }))
             });
         let list = div()
-            .min_w(px(280.))
+            .min_w(px(300.))
             .max_w(px(520.))
-            .py_1()
-            .rounded_md()
+            .pt(px(S1))
+            .rounded(px(RADIUS))
             .border_1()
-            .border_color(rgb(code.gutter))
+            .border_color(rgb(palette.strong))
             .bg(rgb(code.menu))
-            .shadow_md()
-            .font_family("Menlo")
-            .text_size(px(12.))
-            .children(rows);
+            .shadow(popover_shadow(palette))
+            .children(rows)
+            .child(
+                div()
+                    .mt(px(S1))
+                    .px(px(10.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(rgb(palette.line))
+                    .caption()
+                    .text_color(rgb(code.menu_detail))
+                    .child("↵ or ⇥ inserts · esc closes"),
+            );
         deferred(anchored().position(at).snap_to_window().child(list)).into_any_element()
+    }
+}
+
+/// Each kind's colour, from the code palette, so a table reads as a table
+/// at a glance and the menu matches the editor.
+const fn kind_color(kind: CompletionKind, code: &Code) -> u32 {
+    match kind {
+        CompletionKind::Table | CompletionKind::Join => code.string,
+        CompletionKind::View => code.type_name,
+        CompletionKind::Column | CompletionKind::Alias => code.comment,
+        CompletionKind::Schema | CompletionKind::Keyword => code.keyword,
+        CompletionKind::Function => code.function,
+        CompletionKind::Snippet => code.number,
     }
 }
 

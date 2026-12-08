@@ -7,18 +7,23 @@
 //! only after the server accepts them. The store never sees one.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
-    rgb,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window, div,
+    prelude::*, px, rgb,
 };
 use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Environment, TlsMode};
 use sequelizer_store::{ConnectionSettings, SavedConnection};
 
+use crate::assets::Icon;
 use crate::db::{self, Connection, Password, Target, Tested};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S2, S3, S6, TABS};
+use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
+use crate::ui::{Button, Kind, button_shadow, dot, icon};
+use crate::units;
 
 /// What the screen tells the shell.
 pub enum FormEvent {
@@ -187,11 +192,13 @@ impl ConnectionForm {
             field.set_appearance(appearance, cx);
             field
         });
-        let url = field(
-            "",
-            "postgres://user@host:5432/database?sslmode=verify-full",
-            cx,
-        );
+        let url = cx.new(|cx| {
+            let mut field = TextField::new("", cx)
+                .mono()
+                .with_placeholder("postgres://user@host:5432/database?sslmode=verify-full");
+            field.set_appearance(appearance, cx);
+            field
+        });
 
         let mut subscriptions: Vec<Subscription> =
             [&name, &host, &port, &database, &user, &password]
@@ -578,6 +585,10 @@ fn explain(problem: ConnectProblem) -> (String, &'static str) {
             "The secure connection failed".into(),
             "The server’s certificate couldn’t be verified, or the server doesn’t offer TLS. Sequelizer never falls back to an unencrypted connection by itself. Choose a weaker TLS setting only on a network you trust.",
         ),
+        ConnectProblem::PasswordNeeded => (
+            "This server needs a password".into(),
+            "Type it in the Password field. It is kept in the macOS Keychain, never in Sequelizer’s own files.",
+        ),
         ConnectProblem::PasswordRefused => (
             "The password was refused".into(),
             "The server checked it and said no. If it was changed recently, type the new one.",
@@ -601,57 +612,154 @@ fn explain(problem: ConnectProblem) -> (String, &'static str) {
     }
 }
 
+/// The body's widest: wider than this, lines grow too long to read.
+const BODY_MAX: f32 = 1120.;
+/// The result card's width beside the form.
+const SIDE: f32 = 360.;
+/// Space between and inside the cards.
+const GAP: f32 = 18.;
+
 impl Render for ConnectionForm {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one screen's layout, read top to bottom"
-    )]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let busy = matches!(self.state, State::Busy { .. });
         let title = if self.editing.is_some() {
             "Edit connection"
         } else {
             "New connection"
         };
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .child(self.reach_card(palette, cx))
+            .child(self.name_card(palette, cx));
+        let right = div()
+            .w(px(SIDE))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .child(self.result(palette));
 
-        let engines =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .children(Engine::ALL.into_iter().map(|engine| {
-                    let chosen = engine == self.engine;
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(if chosen {
-                            palette.selection
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.input))
+            .text_color(rgb(palette.work_text))
+            .body()
+            .child(
+                div()
+                    .h(px(TABS))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(S2))
+                    .bg(rgb(palette.tabs))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .child(
+                        div().flex_1().child(
+                            Button::new("back", "Connections")
+                                .kind(Kind::Quiet)
+                                .icon(Icon::ChevronLeft)
+                                .small()
+                                .render(palette)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
+                        ),
+                    )
+                    .child(div().semibold().child(title))
+                    .child(div().flex_1()),
+            )
+            .child(
+                div()
+                    .id("form-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(BODY_MAX))
+                            .mx_auto()
+                            .px(px(28.))
+                            .py(px(S6))
+                            .flex()
+                            .flex_col()
+                            .gap(px(GAP))
+                            .child(self.engines(palette))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(GAP))
+                                    .items_start()
+                                    .child(left)
+                                    .child(right),
+                            ),
+                    ),
+            )
+            .child(self.actions(palette, cx))
+    }
+}
+
+impl ConnectionForm {
+    /// The engines Sequelizer can connect to, the chosen one lit.
+    fn engines(&self, palette: &Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(10.))
+            .children(Engine::ALL.into_iter().map(|engine| {
+                let chosen = engine == self.engine;
+                div()
+                    .min_w(px(200.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(RADIUS_LARGE))
+                    .border_1()
+                    .border_color(rgb(if chosen {
+                        palette.accent
+                    } else {
+                        palette.strong
+                    }))
+                    .bg(rgb(if chosen { palette.chip } else { palette.tree }))
+                    .child(icon(
+                        Icon::Database,
+                        20.,
+                        if chosen {
+                            palette.accent
                         } else {
-                            palette.border
-                        }))
-                        .bg(rgb(if chosen { palette.chip } else { palette.input }))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(engine.display_name()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.muted))
-                                .child(format!("{} and newer", engine.oldest_supported())),
-                        )
-                }));
+                            palette.muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().semibold().child(engine.display_name()))
+                            .child(
+                                div()
+                                    .caption()
+                                    .text_color(rgb(palette.muted))
+                                    .child(format!("{} and newer", engine.oldest_supported())),
+                            ),
+                    )
+            }))
+    }
 
+    /// How to reach the server: host and port, or a URL read as typed.
+    fn reach_card(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let tabs = segmented(
             palette,
-            [(Reach::HostAndPort, "Host & port"), (Reach::Url, "URL")],
+            [
+                (Reach::HostAndPort, "Host & port", None),
+                (Reach::Url, "URL", None),
+            ],
             self.reach,
             cx,
             |form, reach, window, cx| {
@@ -664,7 +772,7 @@ impl Render for ConnectionForm {
             Reach::HostAndPort => div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(px(S3))
                 .child(row([
                     (3., labeled(palette, "Host", &self.host)),
                     (1., labeled(palette, "Port", &self.port)),
@@ -674,44 +782,64 @@ impl Render for ConnectionForm {
                     (1., labeled(palette, "User", &self.user)),
                 ]))
                 .child(row([
-                    (
-                        1.,
-                        labeled(
-                            palette,
-                            "Password · stored in the macOS Keychain",
-                            &self.password,
-                        ),
-                    ),
+                    (1., labeled(palette, "Password", &self.password)),
                     (1., self.tls_picker(palette, cx)),
                 ]))
                 .into_any_element(),
             Reach::Url => {
                 let note = match &self.url_note {
-                    None => div().into_any_element(),
-                    Some(Ok(read)) => muted(palette, format!("Read as: {read}")).into_any_element(),
-                    Some(Err(why)) => div()
-                        .text_xs()
-                        .text_color(rgb(palette.code.error))
-                        .child(format!("Can’t read this URL: {why}"))
-                        .into_any_element(),
+                    None => None,
+                    Some(Ok(read)) => Some(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("Read as")
+                            // Shown text is owned by the element.
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.work_text))
+                                    .child(SharedString::from(read.to_string())),
+                            )
+                            .into_any_element(),
+                    ),
+                    Some(Err(why)) => Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .small()
+                            .text_color(rgb(palette.danger))
+                            .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
+                            .child(format!("Can’t read this URL: {why}"))
+                            .into_any_element(),
+                    ),
                 };
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(labeled(palette, "Paste a connection URL", &self.url))
-                    .child(note)
-                    .child(muted(
+                    .gap(px(S2))
+                    .child(labeled(palette, "Connection URL", &self.url))
+                    .children(note)
+                    .child(note_text(
                         palette,
-                        "A password inside the URL is moved to the Keychain and removed from what is saved.",
+                        "A password inside the URL goes to the Keychain and is left out of what is saved.",
                     ))
                     .into_any_element()
             }
         };
+        card(palette)
+            .child(div().title().child("How do you reach it?"))
+            .child(div().flex().child(tabs))
+            .child(reach)
+    }
 
+    /// The name people will know it by, and what it is for.
+    fn name_card(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let environment = segmented(
             palette,
-            Environment::ALL.map(|e| (e, e.display_name())),
+            Environment::ALL.map(|e| (e, e.display_name(), Some(palette.environment(e)))),
             self.environment,
             cx,
             |form, environment, _, cx| {
@@ -720,154 +848,31 @@ impl Render for ConnectionForm {
                 cx.notify();
             },
         );
-        let access = AiAccess::default_for(self.environment);
-        let environment_note = if access == AiAccess::SuggestOnly {
-            "Production connections start with the assistant only suggesting SQL; it runs nothing."
+        let note = if AiAccess::default_for(self.environment) == AiAccess::SuggestOnly {
+            "Production is marked in red everywhere, and the assistant starts out only suggesting SQL; it runs nothing."
         } else {
-            "The assistant may run reads here, in a read-only session. Change it per connection later."
+            "The assistant may run reads here, in a read-only session. You can change that for this connection later."
         };
-
-        let left = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                card(palette)
-                    .child(heading("How do you reach it?"))
-                    .child(tabs)
-                    .child(reach),
-            )
-            .child(
-                card(palette)
-                    .child(heading("Name and environment"))
-                    .child(labeled(palette, "Name", &self.name))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(muted(palette, "Environment"))
-                            .child(environment),
-                    )
-                    .child(muted(palette, environment_note)),
-            );
-
-        let right = div()
-            .w(px(360.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(self.result(palette));
-
-        let mut buttons = div().flex().justify_end().gap_2();
-        if self.editing.is_some() {
-            buttons = buttons
-                .child(button(
-                    palette,
-                    "forget",
-                    "Forget",
-                    Kind::Danger,
-                    busy,
-                    cx,
-                    Self::forget,
-                ))
-                .child(div().flex_1());
-        }
-        let buttons = buttons
-            .child(button(
-                palette,
-                "cancel",
-                "Cancel",
-                Kind::Plain,
-                false,
-                cx,
-                |_, cx| {
-                    cx.emit(FormEvent::Cancelled);
-                },
-            ))
-            .child(button(
-                palette,
-                "test",
-                "Test",
-                Kind::Plain,
-                busy,
-                cx,
-                Self::test,
-            ))
-            .child(button(
-                palette,
-                "save",
-                "Save",
-                Kind::Plain,
-                busy,
-                cx,
-                |f, cx| f.save(false, cx),
-            ))
-            .child(button(
-                palette,
-                "connect",
-                "Save & connect",
-                Kind::Primary,
-                busy,
-                cx,
-                Self::save_and_connect,
-            ));
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(palette.input))
-            .text_color(rgb(palette.work_text))
+        card(palette)
+            .child(div().title().child("Name and environment"))
+            .child(labeled(palette, "Name", &self.name))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_6()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.title_bar))
-                    .child(
-                        div()
-                            .id("back")
-                            .cursor_pointer()
-                            .text_color(rgb(palette.muted))
-                            .child("← Connections")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
-                    )
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-                    .child(div().w(px(90.))),
-            )
-            .child(
-                div()
-                    .id("form-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_5()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .child(engines)
-                    .child(div().flex().gap_4().items_start().child(left).child(right))
-                    .child(buttons),
+                    .gap(px(6.))
+                    .child(label(palette, "Environment"))
+                    .child(div().flex().child(environment)),
             )
+            .child(note_text(palette, note))
     }
-}
 
-impl ConnectionForm {
     fn tls_picker(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(muted(palette, "TLS"))
+            .gap(px(6.))
+            .child(label(palette, "TLS"))
             .child(segmented(
                 palette,
                 TlsMode::ALL.map(|mode| {
@@ -875,9 +880,10 @@ impl ConnectionForm {
                         mode,
                         match mode {
                             TlsMode::Verify => "Verify",
-                            TlsMode::Require => "Encrypt only",
+                            TlsMode::Require => "Encrypt",
                             TlsMode::Off => "Off",
                         },
+                        None,
                     )
                 }),
                 self.tls,
@@ -888,98 +894,174 @@ impl ConnectionForm {
                     cx.notify();
                 },
             ))
-            .child(muted(palette, self.tls.display_name()))
+            .child(note_text(palette, self.tls.display_name()))
             .into_any_element()
     }
 
     /// The card on the right: what the last test or connect found.
     fn result(&self, palette: &Palette) -> AnyElement {
-        let good = palette.code.string;
-        let bad = palette.code.error;
+        let headline = |which: Icon, color: u32, text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(icon(which, ICON, color))
+                .child(div().title().text_color(rgb(color)).child(text))
+        };
         match &self.state {
             State::Idle => card(palette)
-                .child(heading("Test before saving"))
-                .child(muted(
+                .child(headline(Icon::Database, palette.muted, "Test before saving".into()))
+                .child(note_text(
                     palette,
-                    "Test connects, reads the server’s version, and disconnects. Nothing is stored.",
+                    "Test connects, reads the server’s version and disconnects. Nothing is stored, the password included.",
                 ))
                 .into_any_element(),
-            State::Busy { what, .. } => card(palette).child(heading(what)).into_any_element(),
+            State::Busy { what, .. } => card(palette)
+                .child(headline(Icon::Play, palette.accent, (*what).to_owned()))
+                .child(note_text(palette, "The window stays usable meanwhile."))
+                .into_any_element(),
             State::Tested(tested) => card(palette)
-                .border_color(rgb(good))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(good))
-                        .child(format!("✓ Connected in {} ms", tested.took.as_millis())),
-                )
-                .child(muted(
-                    palette,
-                    format!(
-                        "{} {} · TLS {}",
-                        self.engine.display_name(),
-                        tested.version,
-                        self.tls.display_name().to_lowercase()
-                    ),
+                .border_color(rgb(palette.ok))
+                .child(headline(
+                    Icon::Check,
+                    palette.ok,
+                    format!("Connected in {}", units::duration(tested.took)),
                 ))
+                .child(fact(
+                    palette,
+                    "Server",
+                    format!("{} {}", self.engine.display_name(), tested.version),
+                ))
+                .child(fact(palette, "TLS", self.tls.display_name().to_owned()))
                 .into_any_element(),
             State::Failed { problem, message } => {
-                let (headline, advice) = explain(*problem);
+                let (title, advice) = explain(*problem);
                 card(palette)
-                    .border_color(rgb(bad))
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(bad)).child(headline))
+                    .border_color(rgb(palette.danger))
+                    .child(headline(Icon::Alert, palette.danger, title))
                     .child(div().child(advice))
                     .child(
                         div()
-                            .p_2()
-                            .rounded(px(6.))
-                            .bg(rgb(palette.input))
-                            .font_family("Menlo")
-                            .text_xs()
-                            .child(SharedString::from(message.to_string())),
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(label(palette, "The server said"))
+                            .child(
+                                div()
+                                    .p(px(10.))
+                                    .rounded(px(RADIUS))
+                                    .bg(rgb(palette.input))
+                                    .border_1()
+                                    .border_color(rgb(palette.line))
+                                    .mono()
+                                    .child(SharedString::from(message.to_string())),
+                            ),
                     )
                     .into_any_element()
             }
             State::Invalid(why) => card(palette)
-                .border_color(rgb(bad))
-                .child(div().text_color(rgb(bad)).child(SharedString::from(why.to_string())))
+                .border_color(rgb(palette.danger))
+                .child(headline(Icon::Alert, palette.danger, "Not ready to connect".into()))
+                .child(div().child(SharedString::from(why.to_string())))
                 .into_any_element(),
         }
     }
+
+    /// The screen's actions, always in view along its foot: Forget apart on
+    /// the left, the way forward on the right.
+    fn actions(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let busy = matches!(self.state, State::Busy { .. });
+        let act = |button: Button, on_click: fn(&mut Self, &mut Context<Self>)| -> Stateful<Div> {
+            button.disabled(busy).render(palette).when(!busy, |d| {
+                d.on_click(cx.listener(move |form, _, _, cx| on_click(form, cx)))
+            })
+        };
+        div()
+            .h(px(56.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .px(px(28.))
+            .bg(rgb(palette.work))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .when(self.editing.is_some(), |d| {
+                d.child(act(
+                    Button::new("forget", "Forget connection").kind(Kind::Quiet),
+                    Self::forget,
+                ))
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("cancel", "Cancel")
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
+            )
+            .child(act(Button::new("test", "Test"), Self::test))
+            .child(act(Button::new("save", "Save"), |form, cx| {
+                form.save(false, cx);
+            }))
+            .child(act(
+                Button::new("connect", "Save & connect").kind(Kind::Primary),
+                Self::save_and_connect,
+            ))
+    }
 }
 
-fn card(palette: &Palette) -> gpui::Div {
+/// A raised surface holding one group of the form.
+fn card(palette: &Palette) -> Div {
     div()
-        .p_4()
-        .rounded(px(10.))
+        .p(px(GAP))
+        .rounded(px(RADIUS_LARGE))
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(14.))
 }
 
-fn heading(text: &'static str) -> impl IntoElement {
+/// A field's name, over it.
+fn label(palette: &Palette, text: &'static str) -> Div {
     div()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_base()
+        .small()
+        .medium()
+        .text_color(rgb(palette.muted))
         .child(text)
 }
 
-fn muted(palette: &Palette, text: impl Into<SharedString>) -> gpui::Div {
+/// A sentence under a group: what a choice means.
+fn note_text(palette: &Palette, text: impl Into<SharedString>) -> Div {
     div()
-        .text_xs()
+        .small()
         .text_color(rgb(palette.muted))
         .child(text.into())
 }
 
-fn labeled(palette: &Palette, label: &'static str, field: &Entity<TextField>) -> AnyElement {
+/// One fact in the result card: a name and its value.
+fn fact(palette: &Palette, name: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .gap(px(S3))
+        .child(
+            div()
+                .w(px(64.))
+                .flex_none()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(name),
+        )
+        .child(div().small().child(value))
+}
+
+fn labeled(palette: &Palette, text: &'static str, field: &Entity<TextField>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(muted(palette, label))
+        .gap(px(6.))
+        .child(label(palette, text))
         // An entity handle is a cheap reference.
         .child(field.clone())
         .into_any_element()
@@ -989,7 +1071,7 @@ fn labeled(palette: &Palette, label: &'static str, field: &Entity<TextField>) ->
 fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> impl IntoElement {
     div()
         .flex()
-        .gap_3()
+        .gap(px(S3))
         .children(cells.into_iter().map(|(share, cell)| {
             div()
                 .flex_grow()
@@ -999,14 +1081,18 @@ fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> impl IntoElement {
         }))
 }
 
-/// A row of choices, one picked.
+/// A row of choices, one picked: the picked one is raised on the track.
+/// A choice with a colour (an environment) shows it as a dot, and the
+/// picked one takes it for its edge and words.
 fn segmented<T: Copy + PartialEq + 'static, const N: usize>(
     palette: &Palette,
-    choices: [(T, &'static str); N],
+    choices: [(T, &'static str, Option<u32>); N],
     picked: T,
     cx: &Context<ConnectionForm>,
     on_pick: impl Fn(&mut ConnectionForm, T, &mut Window, &mut Context<ConnectionForm>) + Copy + 'static,
 ) -> impl IntoElement {
+    let muted = palette.muted;
+    let strong = palette.work_text;
     div()
         .flex()
         .gap(px(2.))
@@ -1015,69 +1101,36 @@ fn segmented<T: Copy + PartialEq + 'static, const N: usize>(
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.input))
-        .children(choices.into_iter().map(|(value, label)| {
+        .children(choices.into_iter().map(|(value, text, color)| {
             let on = value == picked;
             div()
-                .id(label)
-                .flex_1()
-                .px_3()
-                .py_1()
-                .rounded(px(6.))
+                .id(text)
+                .h(px(26.))
                 .flex()
+                .items_center()
                 .justify_center()
+                .gap(px(6.))
+                .px(px(S3))
+                .rounded(px(RADIUS))
+                .border_1()
                 .cursor_pointer()
-                .text_xs()
+                .small()
+                .medium()
                 .when(on, |d| {
-                    d.bg(rgb(palette.border)).text_color(rgb(palette.work_text))
+                    d.bg(rgb(palette.work))
+                        .border_color(rgb(color.unwrap_or(palette.border)))
+                        .text_color(rgb(color.unwrap_or(strong)))
+                        .shadow(button_shadow(palette))
                 })
-                .when(!on, |d| d.text_color(rgb(palette.muted)))
-                .child(label)
+                .when(!on, |d| {
+                    d.border_color(gpui::transparent_black())
+                        .text_color(rgb(muted))
+                        .hover(move |s| s.text_color(rgb(strong)))
+                })
+                .children(color.map(|color| dot(color, 7.)))
+                .child(text)
                 .on_click(cx.listener(move |form, _, window, cx| on_pick(form, value, window, cx)))
         }))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Plain,
-    Primary,
-    Danger,
-}
-
-fn button(
-    palette: &Palette,
-    id: &'static str,
-    label: &'static str,
-    kind: Kind,
-    disabled: bool,
-    cx: &Context<ConnectionForm>,
-    on_click: impl Fn(&mut ConnectionForm, &mut Context<ConnectionForm>) + 'static,
-) -> impl IntoElement {
-    let (bg, fg, border) = match kind {
-        Kind::Primary => (palette.selection, palette.work, palette.selection),
-        Kind::Plain => (palette.work, palette.work_text, palette.border),
-        Kind::Danger => (palette.work, palette.code.error, palette.border),
-    };
-    div()
-        .id(id)
-        .h(px(32.))
-        .px_3()
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .text_xs()
-        .when(kind == Kind::Primary, |d| {
-            d.font_weight(gpui::FontWeight::MEDIUM)
-        })
-        .when(disabled, |d| d.opacity(0.5))
-        .when(!disabled, Styled::cursor_pointer)
-        .child(label)
-        .when(!disabled, |d| {
-            d.on_click(cx.listener(move |form, _, _, cx| on_click(form, cx)))
-        })
 }
 
 #[cfg(test)]
@@ -1100,6 +1153,7 @@ mod tests {
             ConnectProblem::Unreachable,
             ConnectProblem::TimedOut,
             ConnectProblem::Tls,
+            ConnectProblem::PasswordNeeded,
             ConnectProblem::PasswordRefused,
             ConnectProblem::NotAllowed,
             ConnectProblem::NoSuchDatabase,

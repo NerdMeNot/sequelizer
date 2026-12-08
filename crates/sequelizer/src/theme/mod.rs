@@ -2,6 +2,11 @@
 //! dark, contrast"). Light is the default; dark uses the same steps inverted,
 //! so switching moves nothing. Values are `0xRRGGBB`.
 
+pub mod size;
+pub mod ty;
+
+use sequelizer_engine::Environment;
+
 /// Which half of the Slate pair is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Appearance {
@@ -28,14 +33,6 @@ impl Appearance {
             Self::Dark => &SLATE_DARK,
         }
     }
-
-    /// The label on the toggle: what clicking it switches to.
-    pub const fn switch_label(self) -> &'static str {
-        match self {
-            Self::Light => "Slate dark",
-            Self::Dark => "Slate light",
-        }
-    }
 }
 
 /// One theme's surfaces and inks, named by region.
@@ -58,7 +55,48 @@ pub struct Palette {
     pub chip_text: u32,
     pub status: u32,
     pub status_text: u32,
+    /// The section rail, darker than the list beside it.
+    pub rail: u32,
+    /// Under the pointer: on the work surface, and on the side panels.
+    pub hover: u32,
+    pub hover_side: u32,
+    /// A faint line inside a surface; `border` divides surfaces.
+    pub line: u32,
+    /// Fields' and secondary buttons' edges.
+    pub strong: u32,
+    /// The focus ring, as `0xRRGGBBAA`.
+    pub focus: u32,
+    /// A popover's shadow, as `0xRRGGBBAA`.
+    pub shadow: u32,
+    /// Tooltips: the one surface that inverts, so it never reads as content.
+    pub tip: u32,
+    pub tip_text: u32,
+    /// The primary button (Run) and the ink on it.
+    pub accent: u32,
+    pub on_accent: u32,
+    /// Stop buttons and failures.
+    pub danger: u32,
+    /// A connection that is open.
+    pub ok: u32,
+    /// Each environment's colour: the title bar strip, the active tab's
+    /// edge, the sidebar's edge and the status bar dot.
+    pub production: u32,
+    pub staging: u32,
+    pub development: u32,
+    pub local: u32,
     pub code: Code,
+}
+
+impl Palette {
+    /// The colour that marks `environment` everywhere it shows.
+    pub const fn environment(&self, environment: Environment) -> u32 {
+        match environment {
+            Environment::Production => self.production,
+            Environment::Staging => self.staging,
+            Environment::Development => self.development,
+            Environment::Local => self.local,
+        }
+    }
 }
 
 /// The SQL editor's inks, from the Editor board (keywords violet, strings
@@ -104,6 +142,23 @@ pub const SLATE_LIGHT: Palette = Palette {
     chip_text: 0x001D_4FA8,
     status: 0x00E4_E8EE,
     status_text: 0x004F_5863,
+    rail: 0x00E4_E8EE,
+    hover: 0x00F4_F6F9,
+    hover_side: 0x00E4_E8EE,
+    line: 0x00E3_E7ED,
+    strong: 0x00C5_CDD7,
+    focus: 0x2F6F_DB59,
+    shadow: 0x141E_2D2E,
+    tip: 0x001D_232B,
+    tip_text: 0x00F4_F6F9,
+    accent: 0x002F_6FDB,
+    on_accent: 0x00FF_FFFF,
+    danger: 0x00C8_412B,
+    ok: 0x002E_9A5B,
+    production: 0x00D2_553F,
+    staging: 0x00C9_8A1E,
+    development: 0x002F_6FDB,
+    local: 0x007A_8490,
     code: Code {
         text: 0x001D_232B,
         keyword: 0x007B_61C9,
@@ -144,6 +199,23 @@ pub const SLATE_DARK: Palette = Palette {
     chip_text: 0x008F_D3D9,
     status: 0x0017_1C27,
     status_text: 0x00A5_AEC0,
+    rail: 0x0017_1C27,
+    hover: 0x0031_3A4D,
+    hover_side: 0x0025_2C3B,
+    line: 0x0034_3E52,
+    strong: 0x004A_5570,
+    focus: 0x5B93_F566,
+    shadow: 0x0000_0066,
+    tip: 0x00E6_E9F0,
+    tip_text: 0x001C_2230,
+    accent: 0x005B_93F5,
+    on_accent: 0x0017_1C27,
+    danger: 0x00F2_836F,
+    ok: 0x005C_C48A,
+    production: 0x00E0_604A,
+    staging: 0x00E8_A94B,
+    development: 0x005B_93F5,
+    local: 0x008D_97AA,
     code: Code {
         text: 0x00E6_E9F0,
         keyword: 0x00B8_A6F0,

@@ -1,52 +1,124 @@
-//! The window's regions, as the design's F1 board lays them out: title bar,
-//! sidebar, tabs over the work surface, the assistant dock on the right, and
-//! the status bar. Each region is a placeholder until its screen lands.
+//! The window, as the design's anatomy board lays it out: the title bar,
+//! the section rail and its list, query tabs over the work surface, and the
+//! status bar. The assistant dock and the bottom panel's other views come
+//! with their screens.
 
-use std::sync::Arc;
+mod chrome;
+mod sample;
+
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
+    Action, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
+    MouseMoveEvent, ParentElement, Render, Styled, Subscription, Task, Window, actions, div,
+    prelude::*,
 };
-use sequelizer_context::{Catalog, Column, Name, Reference, Table};
-use sequelizer_engine::{Engine, Environment, Version};
+use sequelizer_engine::Environment;
 use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
 
+use crate::Cancel;
 use crate::connections::{ConnectionForm, FormEvent};
 use crate::db::{self, Connection, Password, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::local::Local;
+use crate::theme::ty::Type as _;
+use crate::theme::{Appearance, size};
 
-use crate::{Cancel, CloseWindow};
+actions!(
+    shell,
+    [
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        ToggleList,
+        ToggleAppearance
+    ]
+);
 
-use crate::theme::{Appearance, Palette};
+/// Cmd-1 to Cmd-9: show the tab at this index (Cmd-9 the last).
+#[derive(Debug, Clone, PartialEq, Eq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct SelectTab(pub usize);
 
-const TITLE_BAR_HEIGHT: f32 = 38.0;
-const SIDEBAR_WIDTH: f32 = 260.0;
-const DOCK_WIDTH: f32 = 340.0;
-const STATUS_HEIGHT: f32 = 24.0;
-const TABS_HEIGHT: f32 = 34.0;
+/// The window's shortcuts. They work wherever focus is in the window.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-b", ToggleList, None),
+    ]);
+    let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    cx.bind_keys(
+        digits
+            .iter()
+            .enumerate()
+            .map(|(index, digit)| KeyBinding::new(&format!("cmd-{digit}"), SelectTab(index), None)),
+    );
+}
 
-/// The root view. Its state is the appearance and where keyboard focus sits;
-/// everything it draws is derived from those on each frame.
+/// The editor's share of the height above the results, at first and at
+/// most and least.
+const SPLIT: f32 = 0.5;
+const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
+
+/// The root view: the connection, the saved list, the query tabs, and how
+/// the window is arranged. Everything it draws is derived from these.
 pub struct Shell {
     appearance: Appearance,
     focus: FocusHandle,
-    editor: Entity<SqlEditor>,
-    results: Entity<ResultGrid>,
+    tabs: Vec<QueryTab>,
+    /// Index into `tabs`; there is always at least one tab.
+    active: usize,
+    /// The number the next new tab is titled with.
+    next_tab: u32,
+    /// What a new tab's editor completes from: the sample, then the open
+    /// connection's catalog.
+    source: Source,
     link: Link,
-    /// The statement running now and where it starts in the editor, so a
-    /// finished run can be recorded and its error shown in place.
-    running: Option<(Box<str>, usize)>,
+    /// The tab that ran last on the connection, which owns its one cursor.
+    cursor_owner: Option<u32>,
     /// Saved connections, most recently used first.
     saved: Vec<SavedConnection>,
     /// The connection screen, while it is open in the work area.
     form: Option<Form>,
-    _run: Subscription,
-    _finished: Subscription,
+    /// The section's list beside the rail; Cmd-B hides it.
+    list_open: bool,
+    /// While the divider between editor and results is held.
+    dragging: bool,
+}
+
+/// One query tab: its editor, its results, and its last run.
+struct QueryTab {
+    /// Titles the tab ("Query 2") and finds it from its views' events.
+    number: u32,
+    editor: Entity<SqlEditor>,
+    results: Entity<ResultGrid>,
+    /// The statement running now and where it starts in the editor, so a
+    /// finished run can be recorded and its error shown in place.
+    running: Option<(Box<str>, usize)>,
+    last: Option<LastRun>,
+    /// The editor's share of the height, the results below.
+    split: f32,
+    _events: [Subscription; 3],
+}
+
+/// What the status bar says about a tab's last statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LastRun {
+    pub(super) took: Duration,
+    pub(super) rows: Option<u64>,
+    /// Rows came back and are read a page at a time: `took` is the first
+    /// page's, and `rows` is known only once counted or all read.
+    pub(super) paged: bool,
+    pub(super) failed: bool,
 }
 
 struct Form {
@@ -84,20 +156,29 @@ impl Link {
             | Self::Failed { saved, .. } => *saved,
         }
     }
+
+    fn connection(&self) -> Option<&Connection> {
+        match self {
+            Self::Open { connection, .. } => Some(connection),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Shell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shell")
             .field("appearance", &self.appearance)
+            .field("tabs", &self.tabs.len())
+            .field("active", &self.active)
             .finish_non_exhaustive()
     }
 }
 
-/// `SEQUELIZER_DEV_PG=host:port:user:database[:tls]`: a connection to work
-/// against until the connections screen lands. `tls` is `off`, `require`
-/// or `verify` (the default). The password is the Keychain's, under the
-/// account `dev`; `SEQUELIZER_DEV_PASSWORD` overrides it for one run.
+/// `SEQUELIZER_DEV_PG=host:port:user:database[:tls]`: a connection to open
+/// at start, for development. `tls` is `off`, `require` or `verify` (the
+/// default). The password is the Keychain's, under the account `dev`;
+/// `SEQUELIZER_DEV_PASSWORD` overrides it for one run.
 fn dev_target() -> Option<(Target, Password)> {
     let spec = std::env::var("SEQUELIZER_DEV_PG").ok()?;
     let mut parts = spec.split(':');
@@ -129,30 +210,9 @@ fn dev_target() -> Option<(Target, Password)> {
 }
 
 impl Shell {
-    /// A shell in the default appearance, holding focus so window-level
-    /// shortcuts such as cmd-w reach it.
+    /// A shell with one query tab, holding focus so window shortcuts reach
+    /// it from anywhere inside.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        let editor = cx.new(|cx| {
-            let mut editor = SqlEditor::new(SAMPLE_SQL, cx);
-            editor.set_source(sample_source(), cx);
-            editor
-        });
-        // Typing goes to the editor; window shortcuts still reach the shell,
-        // which is its parent.
-        editor.read(cx).focus_handle(cx).focus(window);
-        let results = cx.new(|cx| ResultGrid::new(cx));
-        let run = cx.subscribe(
-            &editor,
-            |shell, editor, event: &EditorEvent, cx| match event {
-                EditorEvent::Run(range) => shell.run(&editor, range.clone(), cx),
-            },
-        );
-        let finished = cx.subscribe(&results, |shell, _, event: &ResultEvent, cx| match event {
-            ResultEvent::Finished { took, rows, error } => {
-                shell.finished(*took, *rows, error.as_ref(), cx);
-            }
-        });
         let link = dev_target().map_or(Link::None, |(target, password)| {
             let label = format!(
                 "{}@{}:{}/{}",
@@ -161,31 +221,51 @@ impl Shell {
             Self::connect(target, password, label.into(), None, cx)
         });
         // The saved list arrives from the store's thread; until then the
-        // sidebar is empty. Detached on purpose: it ends by itself.
+        // list is empty. Detached on purpose: it ends by itself.
         let loading = cx.global::<Local>().ask(|store| store.connections());
         cx.spawn(async move |shell, cx| {
             if let Some(Ok(saved)) = loading.await {
                 shell
                     .update(cx, |shell, cx| {
                         shell.saved = saved;
+                        // SEQUELIZER_DEV_SAVED=<id>: opens that saved
+                        // connection, as a click on it would. For
+                        // development, never in normal use.
+                        if let Some(id) = std::env::var("SEQUELIZER_DEV_SAVED")
+                            .ok()
+                            .and_then(|id| id.parse().ok())
+                        {
+                            shell.open_saved(id, cx);
+                        }
                         cx.notify();
                     })
                     .ok();
             }
         })
         .detach();
-        Self {
-            appearance: Appearance::default(),
-            focus,
-            editor,
-            results,
+        // SEQUELIZER_DEV_DARK: start dark, for screenshots without changing
+        // the system's setting. For development, never in normal use.
+        let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+            Appearance::Dark
+        } else {
+            Appearance::default()
+        };
+        let mut shell = Self {
+            appearance,
+            focus: cx.focus_handle(),
+            tabs: Vec::new(),
+            active: 0,
+            next_tab: 1,
+            source: sample::sample_source(),
             link,
-            running: None,
+            cursor_owner: None,
             saved: Vec::new(),
             form: None,
-            _run: run,
-            _finished: finished,
-        }
+            list_open: true,
+            dragging: false,
+        };
+        shell.new_tab(sample::SAMPLE_SQL, window, cx);
+        shell
     }
 
     /// `SEQUELIZER_DEV_OPEN=<url>`: opens the connection screen with that
@@ -202,6 +282,112 @@ impl Shell {
                 .update(cx, |form, cx| form.drive(&url, press.as_deref(), cx));
         }
     }
+
+    // ---- Tabs ----
+
+    /// Opens a query tab holding `text` after the others, and shows it.
+    fn new_tab(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let number = self.next_tab;
+        self.next_tab += 1;
+        let appearance = self.appearance;
+        // Each editor holds the source; the catalog in it is shared.
+        let source = self.source.clone();
+        let editor = cx.new(|cx| {
+            let mut editor = SqlEditor::new(text, cx);
+            editor.set_source(source, cx);
+            editor.set_appearance(appearance, cx);
+            editor
+        });
+        let results = cx.new(|cx| {
+            let mut results = ResultGrid::new(cx);
+            results.set_appearance(appearance, cx);
+            results
+        });
+        let run = cx.subscribe(
+            &editor,
+            move |shell, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::Run(range) => shell.run(number, &editor, range.clone(), cx),
+            },
+        );
+        let finished = cx.subscribe_in(
+            &results,
+            window,
+            move |shell, _, event: &ResultEvent, window, cx| match event {
+                ResultEvent::Finished {
+                    took,
+                    rows,
+                    paged,
+                    error,
+                } => {
+                    let last = LastRun {
+                        took: *took,
+                        rows: *rows,
+                        paged: *paged,
+                        failed: error.is_some(),
+                    };
+                    shell.finished(number, last, error.as_ref(), cx);
+                    shell.dev_second_tab(number, window, cx);
+                }
+            },
+        );
+        // The status bar shows the cursor's line and column.
+        let moved = cx.observe(&editor, |_, _, cx| cx.notify());
+        self.tabs.push(QueryTab {
+            number,
+            editor,
+            results,
+            running: None,
+            last: None,
+            split: SPLIT,
+            _events: [run, finished, moved],
+        });
+        self.show_tab(self.tabs.len() - 1, window, cx);
+    }
+
+    /// Shows the tab at `index` and puts the cursor in its editor. The
+    /// connection screen, if open, gives way.
+    fn show_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        tab.editor.read(cx).focus_handle(cx).focus(window);
+        self.active = index;
+        self.form = None;
+        cx.notify();
+    }
+
+    /// Closes the tab at `index`; closing the last one closes the window.
+    /// A result still reading from the server gives its cursor back first.
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            window.remove_window();
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        if self.cursor_owner == Some(tab.number) {
+            self.cursor_owner = None;
+            tab.results.update(cx, |results, cx| results.close(cx));
+        }
+        let active = if self.active > index || self.active >= self.tabs.len() {
+            self.active.saturating_sub(1)
+        } else {
+            self.active
+        };
+        self.show_tab(active, window, cx);
+    }
+
+    fn tab_index(&self, number: u32) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.number == number)
+    }
+
+    fn active_tab(&self) -> Option<&QueryTab> {
+        self.tabs.get(self.active)
+    }
+
+    // ---- The connection ----
 
     /// Opens a saved connection with its password from the Keychain.
     fn open_saved(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -231,6 +417,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// The open (or opening) connection's environment, when it is a saved
+    /// one; it decides the colour the window is marked with.
+    fn environment(&self) -> Option<Environment> {
+        let id = self.link.saved()?;
+        self.saved
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.environment)
+    }
+
     /// Shows the connection screen in the work area: a new connection, or
     /// the saved one with `id`.
     fn open_form(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -255,13 +451,14 @@ impl Shell {
             FormEvent::Saved(saved) => self.remember(saved),
             FormEvent::Opened { saved, connection } => {
                 self.remember(saved);
-                self.load_catalog(connection, cx);
+                Self::load_catalog(connection, cx);
                 self.link = Link::Open {
                     label: saved.name.clone(),
                     saved: Some(saved.id),
                     // A handle on the connection's task, not a new connection.
                     connection: connection.clone(),
                 };
+                self.cursor_owner = None;
             }
             FormEvent::Forgotten(id) => {
                 self.saved.retain(|s| s.id != *id);
@@ -270,9 +467,7 @@ impl Shell {
                 }
             }
         }
-        self.form = None;
-        self.editor.read(cx).focus_handle(cx).focus(window);
-        cx.notify();
+        self.show_tab(self.active, window, cx);
     }
 
     /// Puts a saved connection first in the list, replacing an older copy.
@@ -298,9 +493,10 @@ impl Shell {
                     Link::Connecting { label, saved, .. } => (label.clone(), *saved),
                     _ => return,
                 };
+                shell.cursor_owner = None;
                 shell.link = match opened {
                     Ok(connection) => {
-                        shell.load_catalog(&connection, cx);
+                        Self::load_catalog(&connection, cx);
                         Link::Open {
                             label,
                             saved,
@@ -313,17 +509,7 @@ impl Shell {
                         message: error.to_string().into(),
                     },
                 };
-                // SEQUELIZER_DEV_RUN: a statement put in the editor and run
-                // at once, the way Cmd-Enter would, for the grid bench and
-                // for trying results without typing.
-                if let (Link::Open { .. }, Ok(sql)) =
-                    (&shell.link, std::env::var("SEQUELIZER_DEV_RUN"))
-                {
-                    shell.editor.update(cx, |editor, cx| {
-                        editor.replace_all(&sql, cx);
-                        editor.run_statement(cx);
-                    });
-                }
+                shell.dev_run("SEQUELIZER_DEV_RUN", cx);
                 cx.notify();
             })
             .ok();
@@ -335,448 +521,306 @@ impl Shell {
         }
     }
 
-    /// Completion moves from the sample to the real catalog once it is read.
-    fn load_catalog(&self, connection: &Connection, cx: &Context<Self>) {
+    /// `SEQUELIZER_DEV_RUN`: a statement put in the active tab's editor
+    /// and run at once, the way Cmd-Enter would, for the grid bench and for
+    /// trying results without typing. `SEQUELIZER_DEV_RUN2`: once that
+    /// finishes, a second tab runs this one on the same connection.
+    fn dev_run(&self, variable: &str, cx: &mut Context<Self>) {
+        let (Some(_), Some(tab), Ok(sql)) = (
+            self.link.connection(),
+            self.active_tab(),
+            std::env::var(variable),
+        ) else {
+            return;
+        };
+        tab.editor.update(cx, |editor, cx| {
+            editor.replace_all(&sql, cx);
+            editor.run_statement(cx);
+        });
+    }
+
+    /// Completion moves from the sample to the real catalog once it is
+    /// read, in every tab.
+    fn load_catalog(connection: &Connection, cx: &Context<Self>) {
         let dialect = connection.capabilities().dialect;
         let reading = connection.catalog();
-        let editor = self.editor.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |shell, cx| {
             // Without the catalog, completion keeps the sample; nothing else waits on it.
             let Ok(catalog) = reading.await else { return };
-            editor
-                .update(cx, |editor, cx| {
-                    editor.set_source(
-                        Source {
-                            dialect,
-                            catalog: Arc::new(catalog),
-                            search_path: vec!["public".into()],
-                        },
-                        cx,
-                    );
+            shell
+                .update(cx, |shell, cx| {
+                    shell.source = Source {
+                        dialect,
+                        catalog: std::sync::Arc::new(catalog),
+                        search_path: vec!["public".into()],
+                    };
+                    for tab in &shell.tabs {
+                        // Each editor holds the source; the catalog is shared.
+                        let source = shell.source.clone();
+                        tab.editor
+                            .update(cx, |editor, cx| editor.set_source(source, cx));
+                    }
                 })
                 .ok();
         })
         .detach();
     }
 
+    // ---- Running ----
+
     fn run(
         &mut self,
+        number: u32,
         editor: &Entity<SqlEditor>,
         range: std::ops::Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        let Link::Open { connection, .. } = &self.link else {
+        let (Some(connection), Some(index)) = (self.link.connection(), self.tab_index(number))
+        else {
             return;
         };
+        // The connection holds one cursor: running here replaces the one
+        // another tab is reading from, so that tab stops reading.
+        if let Some(owner) = self.cursor_owner.filter(|owner| *owner != number)
+            && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
+        {
+            other.results.update(cx, ResultGrid::release);
+        }
+        self.cursor_owner = Some(number);
         // Copied: the editor's text is borrowed from `cx`, which running
         // needs, and the history entry keeps the statement as it ran.
         let sql: Box<str> = editor.read(cx).slice(range.clone()).into();
-        self.results
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.results
             .update(cx, |results, cx| results.run(connection, &sql, cx));
-        self.running = Some((sql, range.start));
+        tab.running = Some((sql, range.start));
+        cx.notify();
     }
 
     /// Records the run in history and shows an error where it was found.
     fn finished(
         &mut self,
-        took: std::time::Duration,
-        rows: Option<u64>,
+        number: u32,
+        last: LastRun,
         error: Option<&(Box<str>, Option<usize>)>,
         cx: &mut Context<Self>,
     ) {
-        let Some((sql, offset)) = self.running.take() else {
+        let owner = self.cursor_owner;
+        let Some(tab) = self.tab_index(number).and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        // Another tab ran after this one was queued: its statement has
+        // already replaced this result's cursor.
+        if owner != Some(number) {
+            tab.results.update(cx, ResultGrid::release);
+        }
+        tab.last = Some(last);
+        let (took, rows) = (last.took, last.rows);
+        let Some((sql, offset)) = tab.running.take() else {
             return;
         };
         if let Some(at) = error.and_then(|(_, at)| *at) {
-            self.editor
+            tab.editor
                 .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
         }
-        let Link::Open {
+        cx.notify();
+        if let Link::Open {
             label, connection, ..
         } = &self.link
-        else {
-            return;
-        };
-        // Copied into the job: the store's thread outlives this call.
-        let connection_label = label.clone();
-        let database: Box<str> = connection.database().into();
-        let error = error.map(|(message, _)| message.clone());
-        let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
-        cx.global::<Local>().send(move |store| {
-            let ran = sequelizer_store::Ran {
-                scope: sequelizer_store::Scope {
-                    connection: &connection_label,
-                    database: &database,
-                },
-                sql: &sql,
-                actor: sequelizer_store::Actor::Person,
-                duration_ms,
-                rows,
-                error: error.as_deref(),
-            };
-            // History is a convenience: a failed write must not stop work.
-            store.record(&ran).ok();
-        });
+        {
+            // Copied into the job: the store's thread outlives this call.
+            let connection_label = label.clone();
+            let database: Box<str> = connection.database().into();
+            let error = error.map(|(message, _)| message.clone());
+            let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
+            cx.global::<Local>().send(move |store| {
+                let ran = sequelizer_store::Ran {
+                    scope: sequelizer_store::Scope {
+                        connection: &connection_label,
+                        database: &database,
+                    },
+                    sql: &sql,
+                    actor: sequelizer_store::Actor::Person,
+                    duration_ms,
+                    rows,
+                    error: error.as_deref(),
+                };
+                // History is a convenience: a failed write must not stop work.
+                store.record(&ran).ok();
+            });
+        }
     }
 
-    fn status(&self) -> String {
-        match &self.link {
-            Link::None => "Not connected · completion uses a sample catalog".into(),
-            Link::Connecting { label, .. } => format!("Connecting to {label}…"),
-            Link::Open {
-                label, connection, ..
-            } => format!(
-                "Connected · {label} · {}",
-                connection.capabilities().dialect.display_name()
-            ),
-            Link::Failed { label, message, .. } => {
-                format!("Could not connect to {label}: {message}")
-            }
+    /// `SEQUELIZER_DEV_RUN2`: after the first tab's statement succeeds, a
+    /// second tab runs this one on the same connection, which releases the
+    /// first tab's rows. For development, never in normal use.
+    fn dev_second_tab(&mut self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let first_succeeded = number == 1
+            && self.tabs.len() == 1
+            && self
+                .active_tab()
+                .and_then(|tab| tab.last)
+                .is_some_and(|last| !last.failed);
+        if first_succeeded && std::env::var_os("SEQUELIZER_DEV_RUN2").is_some() {
+            self.new_tab("", window, cx);
+            self.dev_run("SEQUELIZER_DEV_RUN2", cx);
         }
+    }
+
+    // ---- Appearance and layout ----
+
+    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        self.appearance = self.appearance.toggled();
+        let appearance = self.appearance;
+        for tab in &self.tabs {
+            tab.editor
+                .update(cx, |e, cx| e.set_appearance(appearance, cx));
+            tab.results
+                .update(cx, |r, cx| r.set_appearance(appearance, cx));
+        }
+        if let Some(form) = &self.form {
+            form.view
+                .update(cx, |f, cx| f.set_appearance(appearance, cx));
+        }
+        cx.notify();
+    }
+
+    /// Moves the divider to the mouse, while it is held.
+    fn drag_divider(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.dragging = false;
+            return;
+        }
+        // Everything above and below the editor and results.
+        let top = size::TITLE_BAR + size::TABS + size::TOOLBAR;
+        let bottom = f32::from(window.viewport_size().height) - size::STATUS;
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.split = split_at(f32::from(event.position.y), top, bottom);
+        cx.notify();
+    }
+}
+
+/// The editor's share when the divider is at `y`, between the work area's
+/// `top` and `bottom`, kept inside [`SPLIT_RANGE`].
+fn split_at(y: f32, top: f32, bottom: f32) -> f32 {
+    let height = bottom - top;
+    let share = if height > 0.0 {
+        (y - top) / height
+    } else {
+        SPLIT
+    };
+    if share.is_finite() {
+        share.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1)
+    } else {
+        SPLIT
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let toggle = div()
-            .id("theme-toggle")
-            .px_2()
-            .py_0p5()
-            .rounded_md()
-            .bg(rgb(palette.chip))
-            .text_color(rgb(palette.chip_text))
-            .cursor_pointer()
-            .child(self.appearance.switch_label())
-            .on_click(cx.listener(|shell, _event, _window, cx| {
-                shell.appearance = shell.appearance.toggled();
-                let appearance = shell.appearance;
-                shell
-                    .editor
-                    .update(cx, |e, cx| e.set_appearance(appearance, cx));
-                shell
-                    .results
-                    .update(cx, |r, cx| r.set_appearance(appearance, cx));
-                if let Some(form) = &shell.form {
-                    form.view
-                        .update(cx, |f, cx| f.set_appearance(appearance, cx));
-                }
-                cx.notify();
-            }));
-
+        let work = match &self.form {
+            // The connection screen takes the work area while open.
+            Some(form) => div()
+                .flex_1()
+                .min_w_0()
+                .child(form.view.clone())
+                .into_any_element(),
+            None => self.work_area(palette, cx).into_any_element(),
+        };
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
-            .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
-                if let Link::Open { connection, .. } = &shell.link {
-                    shell.results.read(cx).cancel(connection, cx);
+            .on_action(cx.listener(|shell, _: &NewTab, window, cx| {
+                shell.new_tab("", window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
+                if shell.form.is_some() {
+                    shell.show_tab(shell.active, window, cx);
+                } else {
+                    shell.close_tab(shell.active, window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|shell, SelectTab(index): &SelectTab, window, cx| {
+                    // Cmd-9 is the last tab, however many there are.
+                    let index = if *index == 8 {
+                        shell.tabs.len().saturating_sub(1)
+                    } else {
+                        *index
+                    };
+                    shell.show_tab(index, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
+                let next = (shell.active + 1) % shell.tabs.len().max(1);
+                shell.show_tab(next, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PreviousTab, window, cx| {
+                let count = shell.tabs.len().max(1);
+                let previous = (shell.active + count - 1) % count;
+                shell.show_tab(previous, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleList, _, cx| {
+                shell.list_open = !shell.list_open;
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ToggleAppearance, _, cx| shell.toggle_appearance(cx)),
+            )
+            .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
+                if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
+                {
+                    tab.results.read(cx).cancel(connection, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
+                shell.drag_divider(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|shell, _, _, cx| {
+                    if shell.dragging {
+                        shell.dragging = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
-            .text_sm()
-            .child(title_bar(palette, toggle))
+            .body()
+            .child(self.title_bar(palette, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(palette, cx))
-                    .child(match &self.form {
-                        // The connection screen takes the work area while open.
-                        Some(form) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(form.view.clone())
-                            .into_any_element(),
-                        None => work_area(
-                            palette,
-                            self.editor.clone().into_any_element(),
-                            self.results.clone().into_any_element(),
-                        )
-                        .into_any_element(),
-                    })
-                    .child(dock(palette)),
+                    .child(self.rail(palette, cx))
+                    .when(self.list_open, |row| row.child(self.list(palette, cx)))
+                    .child(work),
             )
-            .child(status_bar(palette, self.status()))
+            .child(self.status_bar(palette, cx))
     }
 }
 
-impl Shell {
-    /// One saved connection in the sidebar: click to open, Edit to change.
-    fn connection_row(
-        saved: &SavedConnection,
-        here: bool,
-        failed: bool,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let id = saved.id;
-        let edge = if saved.environment == Environment::Production {
-            palette.code.error
-        } else {
-            palette.tree
-        };
-        let detail = if here && failed {
-            "Couldn’t connect · see the status bar".to_owned()
-        } else {
-            format!("{}@{} / {}", saved.user, saved.host, saved.database)
-        };
-        div()
-            .id(("connection", u64::try_from(id).unwrap_or_default()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .pl_2()
-            .pr_1()
-            .py_1()
-            .rounded(px(6.))
-            .border_l_2()
-            .border_color(rgb(edge))
-            .when(here, |d| d.bg(rgb(palette.chip)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |shell, _, _, cx| shell.open_saved(id, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .child(SharedString::from(saved.name.to_string())),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(if here && failed {
-                                palette.code.error
-                            } else {
-                                palette.muted
-                            }))
-                            .child(detail),
-                    ),
-            )
-            .child(
-                div()
-                    .id(("edit", u64::try_from(id).unwrap_or_default()))
-                    .px_1()
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .cursor_pointer()
-                    .child("Edit")
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        cx.stop_propagation();
-                        shell.open_form(Some(id), window, cx);
-                    })),
-            )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_divider_follows_the_mouse_inside_its_range() {
+        assert!((split_at(150.0, 100.0, 200.0) - 0.5).abs() < f32::EPSILON);
+        assert!((split_at(0.0, 100.0, 200.0) - SPLIT_RANGE.0).abs() < f32::EPSILON);
+        assert!((split_at(900.0, 100.0, 200.0) - SPLIT_RANGE.1).abs() < f32::EPSILON);
+        // A window too short to have a work area keeps the default.
+        assert!((split_at(50.0, 100.0, 100.0) - SPLIT).abs() < f32::EPSILON);
+        assert!((split_at(f32::NAN, 100.0, 200.0) - SPLIT).abs() < f32::EPSILON);
     }
-
-    /// Saved connections, the open one marked, production ones with a red
-    /// edge as the design asks.
-    fn sidebar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let active = self.link.saved();
-        let failed = matches!(self.link, Link::Failed { .. });
-        let rows = self.saved.iter().map(|saved| {
-            Self::connection_row(saved, active == Some(saved.id), failed, palette, cx)
-        });
-        let empty = self.saved.is_empty().then(|| {
-            div()
-                .text_xs()
-                .text_color(rgb(palette.muted))
-                .child("No saved connections yet.")
-        });
-        div()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(rgb(palette.tree))
-            .border_r_1()
-            .border_color(rgb(palette.border))
-            .text_color(rgb(palette.tree_text))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Connections"),
-                    )
-                    .child(
-                        div()
-                            .id("new-connection")
-                            .px_2()
-                            .rounded(px(6.))
-                            .text_color(rgb(palette.chip_text))
-                            .bg(rgb(palette.chip))
-                            .cursor_pointer()
-                            .child("+ New")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_form(None, window, cx);
-                            })),
-                    ),
-            )
-            .children(empty)
-            .children(rows)
-    }
-}
-
-fn title_bar(palette: &Palette, toggle: impl IntoElement) -> impl IntoElement {
-    div()
-        .h(px(TITLE_BAR_HEIGHT))
-        .flex()
-        .items_center()
-        .justify_between()
-        // Room for the traffic lights, which the system draws.
-        .pl(px(80.0))
-        .pr_3()
-        .bg(rgb(palette.title_bar))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .text_color(rgb(palette.title_text))
-        .child("Sequelizer")
-        .child(toggle)
-}
-
-fn work_area(palette: &Palette, editor: AnyElement, results: AnyElement) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .h(px(TABS_HEIGHT))
-                .bg(rgb(palette.tabs))
-                .border_b_1()
-                .border_color(rgb(palette.border)),
-        )
-        .child(div().flex_1().min_h_0().bg(rgb(palette.work)).child(editor))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .child(results),
-        )
-}
-
-fn dock(palette: &Palette) -> impl IntoElement {
-    div()
-        .w(px(DOCK_WIDTH))
-        .h_full()
-        .p_3()
-        .bg(rgb(palette.dock))
-        .border_l_1()
-        .border_color(rgb(palette.border))
-        .text_color(rgb(palette.dock_text))
-        .child("Assistant")
-}
-
-fn status_bar(palette: &Palette, status: String) -> impl IntoElement {
-    div()
-        .h(px(STATUS_HEIGHT))
-        .px_3()
-        .flex()
-        .items_center()
-        .bg(rgb(palette.status))
-        .border_t_1()
-        .border_color(rgb(palette.border))
-        .text_xs()
-        .text_color(rgb(palette.status_text))
-        .child(status)
-}
-
-/// What the editor opens with until a connection is open.
-const SAMPLE_SQL: &str = "-- A scratch editor. Cmd-enter runs the statement under the cursor\n\
--- (once a connection is open); ctrl-space shows completions.\n\
-SELECT o.id, o.total, c.email\n\
-FROM public.orders o\n\
-JOIN public.customers c ON c.id = o.customer_id\n\
-WHERE o.created_at > now() - interval '7 days'\n\
-ORDER BY o.total DESC\n\
-LIMIT 50;\n";
-
-/// What the editor writes for until a connection is open: a sample
-/// PostgreSQL 17 database. A real connection hands over its own
-/// `Capabilities`, catalog and search path in the same shape.
-fn sample_source() -> Source {
-    Source {
-        dialect: Engine::Postgres.capabilities(Version::new(17, 0)).dialect,
-        catalog: Arc::new(sample_catalog()),
-        search_path: vec!["public".into()],
-    }
-}
-
-/// A small shop schema so completion has something to offer before any
-/// connection exists. Labelled as a sample in the status bar.
-fn sample_catalog() -> Catalog {
-    let id = || Column::new("id", "bigint");
-    Catalog::new(vec![
-        Table::new(
-            Name::new("public", "orders"),
-            vec![
-                id(),
-                Column::new("customer_id", "bigint"),
-                Column::new("status", "text"),
-                Column::new("total", "numeric(12,2)").with_comment("in cents"),
-                Column::new("created_at", "timestamptz"),
-            ],
-        )
-        .with_rows(48_200_000)
-        .with_references(vec![Reference::new(
-            &["customer_id"],
-            Name::new("public", "customers"),
-            &["id"],
-        )])
-        .with_uses(40),
-        Table::new(
-            Name::new("public", "customers"),
-            vec![
-                id(),
-                Column::new("email", "text"),
-                Column::new("region", "text"),
-            ],
-        )
-        .with_rows(1_200_000)
-        .with_uses(25),
-        Table::new(
-            Name::new("public", "order_items"),
-            vec![
-                id(),
-                Column::new("order_id", "bigint"),
-                Column::new("sku", "text"),
-                Column::new("quantity", "integer"),
-            ],
-        )
-        .with_rows(130_000_000)
-        .with_references(vec![Reference::new(
-            &["order_id"],
-            Name::new("public", "orders"),
-            &["id"],
-        )]),
-        Table::new(
-            Name::new("billing", "payments"),
-            vec![
-                id(),
-                Column::new("order_id", "bigint"),
-                Column::new("amount", "numeric"),
-            ],
-        )
-        .with_comment("Revenue: one row per captured payment")
-        .with_references(vec![Reference::new(
-            &["order_id"],
-            Name::new("public", "orders"),
-            &["id"],
-        )]),
-    ])
 }

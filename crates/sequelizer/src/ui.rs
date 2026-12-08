@@ -1,0 +1,316 @@
+//! The pieces every screen is built from: buttons, icon buttons, key
+//! chips, badges, captions, tooltips and popover depth. Each has its rest,
+//! hover and pressed look defined here once, from the palette and the
+//! type table, so the same thing looks the same everywhere.
+
+use gpui::{
+    AnyView, App, AppContext as _, BoxShadow, Div, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Svg, Window, div, point, prelude::FluentBuilder as _,
+    px, rgb, rgba, svg,
+};
+
+use crate::assets::Icon;
+use crate::theme::size::{
+    CONTROL, CONTROL_SMALL, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
+};
+use crate::theme::ty::Type as _;
+use crate::theme::{Appearance, Palette};
+
+/// An icon in `color`, `size` px square.
+pub fn icon(icon: Icon, size: f32, color: u32) -> Svg {
+    svg()
+        .path(icon.path())
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
+
+/// What a button does, which decides how loud it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The one thing the screen is for (Run, Save & connect). At most one.
+    Primary,
+    /// Everything else a person may well press.
+    Secondary,
+    /// Present but quiet: toolbars, rows' actions.
+    Quiet,
+    /// Stops or removes something.
+    Danger,
+}
+
+/// A button, built by value: `Button::new("run", "Run").primary().icon(…)`.
+#[derive(Debug, Clone)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    kind: Kind,
+    icon: Option<Icon>,
+    keys: Option<&'static str>,
+    small: bool,
+    disabled: bool,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            kind: Kind::Secondary,
+            icon: None,
+            keys: None,
+            small: false,
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The shortcut, shown in a chip after the label: "⌘↵".
+    #[must_use]
+    pub const fn keys(mut self, keys: &'static str) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    #[must_use]
+    pub const fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The element; the caller adds `on_click`.
+    pub fn render(self, palette: &Palette) -> Stateful<Div> {
+        let (fill, ink, edge, hover, pressed) = match self.kind {
+            Kind::Primary => (
+                Some(palette.accent),
+                palette.on_accent,
+                None,
+                Some(palette.accent),
+                Some(palette.chip_text),
+            ),
+            Kind::Danger => (
+                Some(palette.danger),
+                palette.on_accent,
+                None,
+                Some(palette.danger),
+                Some(palette.code.error),
+            ),
+            Kind::Secondary => (
+                Some(palette.work),
+                palette.work_text,
+                Some(palette.strong),
+                Some(palette.hover),
+                Some(palette.line),
+            ),
+            Kind::Quiet => (
+                None,
+                palette.muted,
+                None,
+                Some(palette.hover),
+                Some(palette.line),
+            ),
+        };
+        let loud = matches!(self.kind, Kind::Primary | Kind::Danger);
+        let height = if self.small { CONTROL_SMALL } else { CONTROL };
+        let enabled = !self.disabled;
+        div()
+            .id(self.id)
+            .h(px(height))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(if self.small { S2 } else { S3 }))
+            .rounded(px(RADIUS))
+            .small()
+            .medium()
+            .whitespace_nowrap()
+            .text_color(rgb(ink))
+            .when_some(fill, |d, fill| d.bg(rgb(fill)))
+            .when_some(edge, |d, edge| d.border_1().border_color(rgb(edge)))
+            .when(loud, |d| d.shadow(button_shadow(palette)))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .when_some(hover, |d, hover| {
+                        // A loud button brightens; a quiet one gains a ground.
+                        if loud {
+                            d.hover(|s| s.opacity(0.92))
+                        } else {
+                            d.hover(move |s| s.bg(rgb(hover)))
+                        }
+                    })
+                    .when_some(pressed, |d, pressed| d.active(move |s| s.bg(rgb(pressed))))
+            })
+            .when(self.disabled, |d| d.opacity(0.45))
+            .when_some(self.icon, |d, which| {
+                d.child(icon(which, if self.small { ICON_SMALL } else { 14. }, ink))
+            })
+            .child(self.label)
+            .when_some(self.keys, |d, keys| d.child(keys_chip(keys, palette, loud)))
+    }
+}
+
+/// A square button holding one icon, quiet until hovered.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    which: Icon,
+    color: u32,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let hover = palette.hover_side;
+    let pressed = palette.line;
+    div()
+        .id(id)
+        .size(px(ICON_BUTTON))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover)))
+        .active(move |s| s.bg(rgb(pressed)))
+        .child(icon(which, ICON, color))
+}
+
+/// A shortcut in a chip: "⌘↵". On a loud button the chip is a lighter
+/// shade of it; elsewhere a ground under the keys.
+pub fn keys_chip(keys: &'static str, palette: &Palette, on_loud: bool) -> Div {
+    let (ground, ink) = if on_loud {
+        (rgba(0xFFFF_FF2E), rgb(palette.on_accent))
+    } else {
+        (rgb(palette.line), rgb(palette.muted))
+    };
+    div()
+        .px(px(S1))
+        .rounded(px(RADIUS_SMALL))
+        .bg(ground)
+        .micro()
+        .medium()
+        .text_color(ink)
+        .child(keys)
+}
+
+/// A word in its own colour with an outline: the environment's name.
+pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(color))
+        .micro()
+        .semibold()
+        .text_color(rgb(color))
+        .child(text.into())
+}
+
+/// A small uppercase heading over a group: "CONNECTIONS".
+pub fn caption(text: &'static str, palette: &Palette) -> Div {
+    div()
+        .caption()
+        .semibold()
+        .text_color(rgb(palette.muted))
+        .child(text.to_uppercase())
+}
+
+/// A coloured dot: a state at a glance, always beside words saying it.
+pub fn dot(color: u32, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(rgb(color))
+}
+
+/// The barest shadow: a loud button, a picked segment. It sits on the
+/// surface rather than above it.
+pub fn button_shadow(palette: &Palette) -> Vec<BoxShadow> {
+    let color: Hsla = rgba(palette.shadow).into();
+    vec![BoxShadow {
+        color: color.opacity(color.a * 0.5),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+    }]
+}
+
+/// The shadow of a popover or menu.
+pub fn popover_shadow(palette: &Palette) -> Vec<BoxShadow> {
+    let color: Hsla = rgba(palette.shadow).into();
+    vec![
+        BoxShadow {
+            color,
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(30.),
+            spread_radius: px(0.),
+        },
+        BoxShadow {
+            color: color.opacity(color.a * 0.6),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+        },
+    ]
+}
+
+/// A tooltip: what the control does and its shortcut.
+pub struct Tip {
+    text: &'static str,
+    keys: Option<&'static str>,
+    appearance: Appearance,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(S2))
+            .py(px(S1))
+            .rounded(px(RADIUS))
+            .bg(rgb(palette.tip))
+            .shadow(popover_shadow(palette))
+            .small()
+            .text_color(rgb(palette.tip_text))
+            .child(self.text)
+            .when_some(self.keys, |d, keys| {
+                d.child(div().text_color(rgb(palette.muted)).child(keys))
+            })
+    }
+}
+
+/// Builds a tooltip for `.tooltip(…)`.
+pub fn tip(
+    text: &'static str,
+    keys: Option<&'static str>,
+    appearance: Appearance,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tip {
+            text,
+            keys,
+            appearance,
+        })
+        .into()
+    }
+}

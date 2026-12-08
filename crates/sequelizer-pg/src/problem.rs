@@ -33,10 +33,16 @@ impl Error {
     }
 }
 
-/// Looks through an error and what caused it for a TLS or network reason.
+/// Looks through an error and what caused it for a TLS or network reason,
+/// or a password the server asked for and was not given.
 fn from_chain(error: &(dyn StdError + 'static)) -> ConnectProblem {
     let mut next = Some(error);
     while let Some(error) = next {
+        // tokio-postgres gives a missing password no kind of its own: a
+        // configuration error whose cause says so.
+        if error.to_string() == "password missing" {
+            return ConnectProblem::PasswordNeeded;
+        }
         if error.is::<rustls::Error>() {
             return ConnectProblem::Tls;
         }
@@ -100,6 +106,22 @@ mod tests {
             ConnectProblem::UnknownHost
         );
         assert_eq!(io(io::ErrorKind::Other, "something"), ConnectProblem::Other);
+    }
+
+    #[test]
+    fn a_password_the_server_asked_for_and_did_not_get_is_named() {
+        #[derive(Debug)]
+        struct Missing;
+        impl std::fmt::Display for Missing {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("password missing")
+            }
+        }
+        impl std::error::Error for Missing {}
+        let wrapped = io::Error::other(Missing);
+        // The wrapper's own words are the cause's; the chain is what counts.
+        assert_eq!(from_chain(&Missing), ConnectProblem::PasswordNeeded);
+        assert_eq!(from_chain(&wrapped), ConnectProblem::PasswordNeeded);
     }
 
     #[test]

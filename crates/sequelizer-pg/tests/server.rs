@@ -40,6 +40,13 @@ mod setup {
             .with_tls(Tls::Off)
     }
 
+    /// The usual login with no password given at all.
+    pub fn without_password() -> ConnectOptions<'static> {
+        ConnectOptions::new("127.0.0.1", "postgres", "postgres")
+            .with_port(port())
+            .with_tls(Tls::Off)
+    }
+
     pub async fn server() -> Server {
         Server::connect(&options()).await.unwrap()
     }
@@ -750,6 +757,14 @@ async fn errors_say_where_in_the_statement() {
 #[tokio::test]
 async fn a_failed_connect_says_why_in_engine_neutral_terms() {
     let problem = |result: Result<Server, Error>| result.map(|_| ()).unwrap_err().connect_problem();
+
+    let no_password = setup::without_password();
+    let missing = Server::connect(&no_password).await.map(|_| ()).unwrap_err();
+    assert_eq!(missing.connect_problem(), ConnectProblem::PasswordNeeded);
+    assert!(
+        missing.to_string().contains("password missing"),
+        "{missing}"
+    );
 
     let wrong_password = options().with_password("not-the-password");
     assert_eq!(

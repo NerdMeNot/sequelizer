@@ -1,5 +1,6 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
+mod assets;
 mod connections;
 mod db;
 mod editor;
@@ -10,6 +11,7 @@ mod local;
 mod secrets;
 mod shell;
 mod theme;
+mod ui;
 mod units;
 
 use std::io::Write as _;
@@ -21,20 +23,24 @@ use gpui::{
 
 use crate::shell::Shell;
 
-actions!(sequelizer, [Quit, CloseWindow, Cancel]);
+actions!(sequelizer, [Quit, Cancel]);
 
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 
 fn main() {
     let launched = std::time::Instant::now();
-    Application::new().run(move |cx: &mut App| {
-        if let Err(error) = start(cx, launched) {
-            std::io::stderr()
-                .write_all(format!("Sequelizer could not open its window: {error:#}\n").as_bytes())
-                .ok();
-            std::process::exit(1);
-        }
-    });
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            if let Err(error) = start(cx, launched) {
+                std::io::stderr()
+                    .write_all(
+                        format!("Sequelizer could not open its window: {error:#}\n").as_bytes(),
+                    )
+                    .ok();
+                std::process::exit(1);
+            }
+        });
 }
 
 fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
@@ -50,22 +56,43 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         async {}
     })
     .detach();
+    assets::load_fonts(cx)?;
     cx.on_action(quit);
     editor::bind_keys(cx);
     field::bind_keys(cx);
+    shell::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-.", Cancel, None),
     ]);
-    cx.set_menus(vec![Menu {
-        name: "Sequelizer".into(),
-        items: vec![
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Quit Sequelizer", Quit),
-        ],
-    }]);
+    cx.set_menus(vec![
+        Menu {
+            name: "Sequelizer".into(),
+            items: vec![
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Quit Sequelizer", Quit),
+            ],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Query Tab", shell::NewTab),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", shell::CloseTab),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Show or Hide the List", shell::ToggleList),
+                MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
+                MenuItem::separator(),
+                MenuItem::action("Next Tab", shell::NextTab),
+                MenuItem::action("Previous Tab", shell::PreviousTab),
+            ],
+        },
+    ]);
     // One window for now: closing it ends the app, as on the design's first run.
     cx.on_window_closed(|cx| {
         if cx.windows().is_empty() {
@@ -86,6 +113,8 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
+        // Below this the rail, list, editor and results no longer fit.
+        window_min_size: Some(size(px(900.0), px(560.0))),
         ..WindowOptions::default()
     };
     let measuring = std::env::var_os("SEQUELIZER_BENCH_START").is_some();

@@ -49,6 +49,10 @@ rustls-platform-verifier = { version = "0.7.1", default-features = false }
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 tokio = { version = "1.54.1", default-features = false }
+# macOS Keychain for connection passwords. Already built for the TLS
+# certificate check (via rustls-platform-verifier), so this adds no code;
+# the passwords module needs no extra features.
+security-framework = { version = "3.7.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

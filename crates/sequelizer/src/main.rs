@@ -4,6 +4,7 @@ mod db;
 mod editor;
 mod grid;
 mod io;
+mod secrets;
 mod shell;
 mod theme;
 mod units;

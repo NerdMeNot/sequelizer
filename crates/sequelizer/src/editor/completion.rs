@@ -1,12 +1,12 @@
-//! The completion menu: what `sqz_sql::complete` offers at the cursor.
+//! The completion menu: what `sequelizer_sql::complete` offers at the cursor.
 
 use std::ops::Range;
 
 use gpui::{
     AnyElement, IntoElement, ParentElement, Pixels, Point, Styled, anchored, deferred, div, px, rgb,
 };
-use sqz_context::Catalog;
-use sqz_sql::{Completion, CompletionKind, Dialect};
+use sequelizer_context::Catalog;
+use sequelizer_sql::{Completion, CompletionKind, Dialect};
 
 use crate::theme::Code;
 
@@ -33,7 +33,7 @@ impl Menu {
         search_path: &[&str],
         open_anyway: bool,
     ) -> Option<Self> {
-        let found = sqz_sql::complete(dialect, text, offset, catalog, search_path, LIMIT);
+        let found = sequelizer_sql::complete(dialect, text, offset, catalog, search_path, LIMIT);
         let typed =
             !found.replace.is_empty() || text.get(..offset).is_some_and(|t| t.ends_with('.'));
         (!found.items.is_empty() && (typed || open_anyway)).then_some(Self {

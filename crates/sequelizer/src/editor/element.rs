@@ -7,7 +7,7 @@ use gpui::{
     Pixels, ShapedLine, SharedString, Style, TextRun, UnderlineStyle, Window, fill, font, point,
     px, relative, rgb, rgba, size,
 };
-use sqz_sql::Highlight;
+use sequelizer_sql::Highlight;
 
 use super::{Layout, SqlEditor};
 use crate::theme::Code;
@@ -186,7 +186,7 @@ fn metrics(
 fn selection_quads(
     shaped: &ShapedLine,
     range: std::ops::Range<usize>,
-    selections: &[sqz_editor::Selection],
+    selections: &[sequelizer_editor::Selection],
     origin: gpui::Point<Pixels>,
     line_height: Pixels,
     char_width: Pixels,

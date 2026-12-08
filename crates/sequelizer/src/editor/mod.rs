@@ -1,6 +1,6 @@
-//! The SQL editor view: draws `sqz_editor::Editor` with `sqz_sql`'s
+//! The SQL editor view: draws `sequelizer_editor::Editor` with `sequelizer_sql`'s
 //! highlighting, and turns keys, the mouse and macOS text input into
-//! editor commands. Completion comes from `sqz_sql::complete` over the
+//! editor commands. Completion comes from `sequelizer_sql::complete` over the
 //! connection's cached catalog, so it costs no round trip.
 
 mod completion;
@@ -16,9 +16,9 @@ use gpui::{
     Pixels, Point, ScrollWheelEvent, ShapedLine, UTF16Selection, Window, actions, div, point,
     prelude::*, px,
 };
-use sqz_context::Catalog;
-use sqz_editor::{Editor, Motion, Selection};
-use sqz_sql::Dialect;
+use sequelizer_context::Catalog;
+use sequelizer_editor::{Editor, Motion, Selection};
+use sequelizer_sql::Dialect;
 
 use crate::theme::Appearance;
 use completion::Menu;
@@ -366,7 +366,7 @@ impl SqlEditor {
         // Words and lines grow by whole units from where the drag began.
         let head = match self.drag {
             Some(Drag::Words) => {
-                let word = sqz_editor::text::word_at(self.editor.text(), offset);
+                let word = sequelizer_editor::text::word_at(self.editor.text(), offset);
                 if offset < newest.anchor {
                     word.start
                 } else {
@@ -590,7 +590,7 @@ impl SqlEditor {
         .on_action(cx.listener(|v, _: &RunStatement, _, cx| {
             let newest = v.editor.newest();
             let range = if newest.is_empty() {
-                sqz_sql::statement_at(v.source.dialect, v.editor.text(), newest.head)
+                sequelizer_sql::statement_at(v.source.dialect, v.editor.text(), newest.head)
             } else {
                 Some(newest.range())
             };
@@ -715,7 +715,7 @@ impl EntityInputHandler for SqlEditor {
         let continues = text
             .chars()
             .last()
-            .is_some_and(|c| sqz_editor::text::is_word(c) || c == '.');
+            .is_some_and(|c| sequelizer_editor::text::is_word(c) || c == '.');
         if continues {
             self.refresh_menu(false);
         } else {

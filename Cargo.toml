@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sequelizer", "crates/sqz-ai", "crates/sqz-context", "crates/sqz-editor", "crates/sqz-engine", "crates/sqz-pg", "crates/sqz-sql", "crates/sqz-store"]
+members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-store"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,20 +13,20 @@ publish = false
 # only the features it uses: Cargo unifies features across the build, so a feature
 # turned on here is paid for by every crate.
 [workspace.dependencies]
-sqz-ai = { path = "crates/sqz-ai" }
-sqz-context = { path = "crates/sqz-context" }
-sqz-editor = { path = "crates/sqz-editor" }
-sqz-engine = { path = "crates/sqz-engine" }
-sqz-pg = { path = "crates/sqz-pg" }
-sqz-sql = { path = "crates/sqz-sql" }
-sqz-store = { path = "crates/sqz-store" }
+sequelizer-ai = { path = "crates/sequelizer-ai" }
+sequelizer-context = { path = "crates/sequelizer-context" }
+sequelizer-editor = { path = "crates/sequelizer-editor" }
+sequelizer-engine = { path = "crates/sequelizer-engine" }
+sequelizer-pg = { path = "crates/sequelizer-pg" }
+sequelizer-sql = { path = "crates/sequelizer-sql" }
+sequelizer-store = { path = "crates/sequelizer-store" }
 
 # Native UI. Default features pull in Wayland and X11; macOS needs only font-kit.
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
 
 # AI gateway. `reqwest` gives `Catalog::connect` its HTTP client; rustls avoids OpenSSL.
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
-# Bedrock brings the AWS SDK and tokio "full", so it sits behind sqz-ai's `bedrock` feature.
+# Bedrock brings the AWS SDK and tokio "full", so it sits behind sequelizer-ai's `bedrock` feature.
 rig-bedrock = { version = "0.47.2" }
 
 # Sequelizer's own store on this Mac. `bundled` compiles the SQLite it ships with

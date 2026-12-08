@@ -1,0 +1,13 @@
+[package]
+name = "sequelizer-engine"
+description = "Engine-neutral facts: which database engines Sequelizer speaks, which versions, and what each can do."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

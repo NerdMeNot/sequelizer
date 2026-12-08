@@ -1,0 +1,25 @@
+//! SQL intelligence for the editor, with no IO: an exact lexer per dialect
+//! (whole texts, or line by line for incremental highlighting), statement
+//! splitting, and ranked completions from a database's
+//! [`sequelizer_context::Catalog`].
+//!
+//! Each dialect (PostgreSQL, SQLite) is data: one set of rules read by the
+//! one lexer, splitter and completer.
+
+mod complete;
+mod dialect;
+pub mod keywords;
+mod lex;
+mod scope;
+mod split;
+
+pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};
+pub use lex::{
+    Highlight, LineState, StringKind, Token, TokenKind, Tokens, highlights, highlights_in,
+    lex_line, line_tokens, tokens, tokens_from,
+};
+pub use split::{statement_at, statements};
+
+/// Which SQL a text is written in. Defined with the engine facts so a
+/// connection's `Capabilities` can name it.
+pub use sequelizer_engine::Dialect;

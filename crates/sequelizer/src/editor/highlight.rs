@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use sqz_editor::{Buffer, LinesChanged};
-use sqz_sql::{Dialect, Highlight, LineState};
+use sequelizer_editor::{Buffer, LinesChanged};
+use sequelizer_sql::{Dialect, Highlight, LineState};
 
 #[derive(Debug, Clone)]
 struct Lexed {
@@ -75,7 +75,7 @@ impl Highlights {
                 state = self.end_of(line.checked_sub(1));
                 continue;
             }
-            let (spans, end) = sqz_sql::lex_line(self.dialect, buffer.line(line), &state);
+            let (spans, end) = sequelizer_sql::lex_line(self.dialect, buffer.line(line), &state);
             if let Some(slot) = self.lines.get_mut(line) {
                 *slot = Some(Lexed {
                     // The line keeps its end state and the next line starts in it.
@@ -98,8 +98,8 @@ impl Highlights {
 
 #[cfg(test)]
 mod tests {
-    use sqz_editor::Editor;
-    use sqz_sql::{Dialect, Highlight};
+    use sequelizer_editor::Editor;
+    use sequelizer_sql::{Dialect, Highlight};
 
     use super::Highlights;
 

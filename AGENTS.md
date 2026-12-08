@@ -20,10 +20,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-If you touched `sqz-ai`, also run clippy and tests with `--features sqz-ai/bedrock`.
-If you touched `sqz-pg`, also run its server tests against PostgreSQL 14 and the
-newest release (`SQZ_PG_PORT=<port> cargo test -p sqz-pg --features server-tests`;
-see `crates/sqz-pg/tests/server.rs` for the server they expect).
+If you touched `sequelizer-ai`, also run clippy and tests with `--features sequelizer-ai/bedrock`.
+If you touched `sequelizer-pg`, also run its server tests against PostgreSQL 14 and the
+newest release (`SEQUELIZER_PG_PORT=<port> cargo test -p sequelizer-pg --features server-tests`;
+see `crates/sequelizer-pg/tests/server.rs` for the server they expect).
 CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency change.
 
 ## Toolchain and versions
@@ -42,14 +42,14 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | Path | What |
 |---|---|
 | `crates/sequelizer` | The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `src/editor/`: it draws only the lines in view and re-lexes only lines an edit reached. |
-| `crates/sqz-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
-| `crates/sqz-context` | What the assistant is told about a database: `Catalog`, `select` (tables a question needs, packed to a token budget). No IO. |
-| `crates/sqz-pg` | PostgreSQL: connect (TLS checked against the Keychain), version check, catalog into `sqz-context`, catalog fingerprint, `AiSession`, the AI's read-only session, and the AI's own login (`plan_ai_login`, `AiServer`, which refuses a login that can do more than read). Async on tokio. |
-| `crates/sqz-store` | Sequelizer's own SQLite file: history (searchable), audit log (append-only), table memory, cached catalogs. Blocking: call it off the UI thread. |
-| `crates/sqz-editor` | The text editor's model, no dependencies: buffer, multiple cursors, undo, input-method ranges. Knows nothing of SQL or drawing. |
-| `crates/sqz-sql` | SQL intelligence per dialect, no IO: lexer (whole text or line by line), statement splitting, completions from a `Catalog`. A dialect is data: one `Rules` value in `src/dialect/<dialect>.rs`, read by one shared lexer, splitter and completer. Add a dialect there, never as `if dialect == …` in shared code. |
-| `crates/sqz-ai` | The AI gateway over rig. Library: errors are its own `thiserror` enum. |
-| `crates/sqz-ai/examples/ask.rs` | Try a model from the terminal. |
+| `crates/sequelizer-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
+| `crates/sequelizer-context` | What the assistant is told about a database: `Catalog`, `select` (tables a question needs, packed to a token budget). No IO. |
+| `crates/sequelizer-pg` | PostgreSQL: connect (TLS checked against the Keychain), version check, catalog into `sequelizer-context`, catalog fingerprint, `AiSession`, the AI's read-only session, and the AI's own login (`plan_ai_login`, `AiServer`, which refuses a login that can do more than read). Async on tokio. |
+| `crates/sequelizer-store` | Sequelizer's own SQLite file: history (searchable), audit log (append-only), table memory, cached catalogs. Blocking: call it off the UI thread. |
+| `crates/sequelizer-editor` | The text editor's model, no dependencies: buffer, multiple cursors, undo, input-method ranges. Knows nothing of SQL or drawing. |
+| `crates/sequelizer-sql` | SQL intelligence per dialect, no IO: lexer (whole text or line by line), statement splitting, completions from a `Catalog`. A dialect is data: one `Rules` value in `src/dialect/<dialect>.rs`, read by one shared lexer, splitter and completer. Add a dialect there, never as `if dialect == …` in shared code. |
+| `crates/sequelizer-ai` | The AI gateway over rig. Library: errors are its own `thiserror` enum. |
+| `crates/sequelizer-ai/examples/ask.rs` | Try a model from the terminal. |
 
 New domain logic goes in a library crate under `crates/`, not in the app.
 Tests that use only the public API go in that crate's `tests/`.
@@ -127,7 +127,7 @@ Tests that use only the public API go in that crate's `tests/`.
   explain, what an engine lacks. Version differences (PG 14 vs 16) are
   decided once in `Engine::capabilities`, not in screens.
 - Engine-specific code (SQL text, catalog queries, wire drivers) lives in a
-  driver crate per engine (`sqz-pg` first), behind an engine-neutral API.
+  driver crate per engine (`sequelizer-pg` first), behind an engine-neutral API.
 - A screen shared by several engines uses words that fit all of them; a
   screen only one engine has uses that engine's own words (schema, role).
 - Every screen belongs to one `Surface`. Work: browse, query, chart, explain.
@@ -135,12 +135,12 @@ Tests that use only the public API go in that crate's `tests/`.
   server settings, replication. Never put an Admin action on a Work screen;
   link to it instead.
 
-## The AI gateway (sqz-ai)
+## The AI gateway (sequelizer-ai)
 
-- All model access goes through `sqz_ai::Gateway`. Nothing else talks to a
+- All model access goes through `sequelizer_ai::Gateway`. Nothing else talks to a
   provider.
-- Providers and models come from rig's catalog (`sqz_ai::providers()`,
-  `sqz_ai::models(vendor)`). Do not hard-code provider or model lists.
+- Providers and models come from rig's catalog (`sequelizer_ai::providers()`,
+  `sequelizer_ai::models(vendor)`). Do not hard-code provider or model lists.
 - Keys come from the macOS Keychain and are passed as `Credential::Key`.
   Never log, print, serialise or store a key anywhere else.
 - Bedrock uses the AWS credential chain; we never handle AWS secrets.
@@ -162,8 +162,8 @@ Tests that use only the public API go in that crate's `tests/`.
   login. Creating or changing that login is an Admin action the person runs.
 - The AI never runs schema changes or Admin operations, at any level.
 - Writes always wait for a person's approval, each one. Every statement the AI
-  runs, and every Admin action, goes to `sqz-store`'s audit log.
-- Context for the model comes from `sqz-context`: catalog facts only. Data
+  runs, and every Admin action, goes to `sequelizer-store`'s audit log.
+- Context for the model comes from `sequelizer-context`: catalog facts only. Data
   values (rows, `pg_stats` common values) only if the connection's AI privacy
   setting allows it.
 

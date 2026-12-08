@@ -1,0 +1,409 @@
+//! Sequelizer's own store on this Mac: one SQLite file.
+//!
+//! It holds what Sequelizer learns and does, never the user's table rows:
+//! query history (searchable), the audit log of what the AI and Admin ran,
+//! notes about tables ("table memory"), and each database's cached
+//! [`Catalog`] so the assistant starts warm.
+//!
+//! Every call blocks on file IO. Call it from a background executor, never
+//! from the UI thread.
+//!
+//! The file is ordinary SQLite, so anyone can open it and see exactly what
+//! Sequelizer keeps.
+
+mod catalog;
+mod schema;
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sequelizer_context::{Catalog, Name};
+use sequelizer_engine::Surface;
+
+/// What can go wrong with the local store.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("local store: {0}")]
+    Sqlite(Box<rusqlite::Error>),
+    #[error(
+        "the local store was written by a newer Sequelizer (schema {found}; this build knows {known})"
+    )]
+    TooNew { found: i64, known: i64 },
+    #[error("the local store holds a value this build cannot read: {0}")]
+    Unreadable(Box<str>),
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(Box::new(error))
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Which database something belongs to: a saved connection and a database
+/// on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scope<'a> {
+    pub connection: &'a str,
+    pub database: &'a str,
+}
+
+/// Who ran a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    Person,
+    Ai,
+}
+
+impl Actor {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Ai => "ai",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        match text {
+            "person" => Ok(Self::Person),
+            "ai" => Ok(Self::Ai),
+            other => Err(Error::Unreadable(format!("actor {other:?}").into())),
+        }
+    }
+}
+
+/// A statement that ran, for the history.
+#[derive(Debug, Clone, Copy)]
+pub struct Ran<'a> {
+    pub scope: Scope<'a>,
+    pub sql: &'a str,
+    pub actor: Actor,
+    pub duration_ms: u32,
+    /// Rows returned or changed, when the driver knows.
+    pub rows: Option<u64>,
+    /// The server's error text, if it failed.
+    pub error: Option<&'a str>,
+}
+
+/// One history entry read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub id: i64,
+    /// Unix seconds.
+    pub ran_at: i64,
+    pub sql: Box<str>,
+    pub actor: Actor,
+    pub duration_ms: u32,
+    pub rows: Option<u64>,
+    pub error: Option<Box<str>>,
+}
+
+/// An action for the audit log: anything the AI ran, and every Admin action.
+#[derive(Debug, Clone, Copy)]
+pub struct Audit<'a> {
+    pub scope: Scope<'a>,
+    pub actor: Actor,
+    pub surface: Surface,
+    pub sql: &'a str,
+    /// The question the AI was answering, when the AI ran it.
+    pub question: Option<&'a str>,
+    /// Who approved it, when approval was needed.
+    pub approved_by: Option<&'a str>,
+    /// What happened: "ok, 3 rows", or the error.
+    pub outcome: &'a str,
+}
+
+/// One audit entry read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: i64,
+    pub actor: Actor,
+    pub surface: Surface,
+    pub sql: Box<str>,
+    pub question: Option<Box<str>>,
+    pub approved_by: Option<Box<str>>,
+    pub outcome: Box<str>,
+}
+
+/// The local store. One per app; not shared across threads.
+#[derive(Debug)]
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    /// Opens (or creates) the store at `path` and brings its schema up to date.
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        // WAL: readers never wait for the writer, and a crash loses at most
+        // the last transaction. Returns the new mode, which we do not need.
+        db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        Self::prepare(db)
+    }
+
+    /// A store that lives only in memory, for tests and previews.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Self> {
+        // A 2 MiB page cache at most (negative = KiB), so the store's memory
+        // stays small however large the file grows.
+        db.execute_batch(
+            "PRAGMA cache_size = -2048;
+             PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 2000;",
+        )?;
+        schema::migrate(&mut db)?;
+        Ok(Self { db })
+    }
+
+    /// Adds a statement to the history. Returns its id.
+    pub fn record(&self, ran: &Ran<'_>) -> Result<i64> {
+        let rows =
+            ran.rows.map(i64::try_from).transpose().map_err(|_| {
+                Error::Unreadable("a row count larger than SQLite can store".into())
+            })?;
+        self.db
+            .prepare(
+                "INSERT INTO history (connection, database, sql, actor, duration_ms, rows, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?
+            .execute(params![
+                ran.scope.connection,
+                ran.scope.database,
+                ran.sql,
+                ran.actor.as_str(),
+                ran.duration_ms,
+                rows,
+                ran.error,
+            ])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The newest history entries for `scope`, optionally only those whose
+    /// SQL contains every word of `search` (prefix match, any case).
+    pub fn history(
+        &self,
+        scope: Scope<'_>,
+        search: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<HistoryEntry>> {
+        let query = search.map(fts_query).filter(|q| !q.is_empty());
+        let sql = if query.is_some() {
+            "SELECT h.id, h.ran_at, h.sql, h.actor, h.duration_ms, h.rows, h.error
+             FROM history_text t JOIN history h ON h.id = t.rowid
+             WHERE history_text MATCH ?3 AND h.connection = ?1 AND h.database = ?2
+             ORDER BY h.ran_at DESC, h.id DESC LIMIT ?4"
+        } else {
+            "SELECT id, ran_at, sql, actor, duration_ms, rows, error
+             FROM history WHERE connection = ?1 AND database = ?2 AND ?3 IS NULL
+             ORDER BY ran_at DESC, id DESC LIMIT ?4"
+        };
+        let mut statement = self.db.prepare(sql)?;
+        let rows = statement.query_map(
+            params![scope.connection, scope.database, query, limit],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, u32>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )?;
+        rows.map(|row| {
+            let (id, ran_at, sql, actor, duration_ms, count, error) = row?;
+            Ok(HistoryEntry {
+                id,
+                ran_at,
+                sql: sql.into_boxed_str(),
+                actor: Actor::parse(&actor)?,
+                duration_ms,
+                rows: count.map(non_negative).transpose()?,
+                error: error.map(String::into_boxed_str),
+            })
+        })
+        .collect()
+    }
+
+    /// Appends to the audit log. The log cannot be edited or deleted from
+    /// through SQL: triggers refuse it.
+    pub fn audit(&self, entry: &Audit<'_>) -> Result<i64> {
+        self.db
+            .prepare(
+                "INSERT INTO audit (connection, database, actor, surface, sql, question, approved_by, outcome)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?
+            .execute(params![
+                entry.scope.connection,
+                entry.scope.database,
+                entry.actor.as_str(),
+                surface_str(entry.surface),
+                entry.sql,
+                entry.question,
+                entry.approved_by,
+                entry.outcome,
+            ])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The newest audit entries for `scope`.
+    pub fn audit_log(&self, scope: Scope<'_>, limit: u32) -> Result<Vec<AuditEntry>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, at, actor, surface, sql, question, approved_by, outcome
+             FROM audit WHERE connection = ?1 AND database = ?2
+             ORDER BY at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database, limit], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, at, actor, surface, sql, question, approved_by, outcome) = row?;
+            Ok(AuditEntry {
+                id,
+                at,
+                actor: Actor::parse(&actor)?,
+                surface: parse_surface(&surface)?,
+                sql: sql.into_boxed_str(),
+                question: question.map(String::into_boxed_str),
+                approved_by: approved_by.map(String::into_boxed_str),
+                outcome: outcome.into_boxed_str(),
+            })
+        })
+        .collect()
+    }
+
+    /// Keeps a note about a table, confirmed by the person ("amount is in
+    /// cents"). Notes go to the model with the table's card.
+    pub fn remember(&self, scope: Scope<'_>, table: &Name, note: &str) -> Result<i64> {
+        self.db
+            .prepare(
+                "INSERT INTO memory (connection, database, schema, tbl, note) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?
+            .execute(params![
+                scope.connection,
+                scope.database,
+                &*table.schema,
+                &*table.table,
+                note
+            ])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Notes about a table, oldest first.
+    pub fn notes(&self, scope: Scope<'_>, table: &Name) -> Result<Vec<Box<str>>> {
+        let mut statement = self.db.prepare(
+            "SELECT note FROM memory WHERE connection = ?1 AND database = ?2 AND schema = ?3 AND tbl = ?4 ORDER BY id",
+        )?;
+        let notes = statement.query_map(
+            params![
+                scope.connection,
+                scope.database,
+                &*table.schema,
+                &*table.table
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        notes
+            .map(|n| Ok(n?.into_boxed_str()))
+            .collect::<Result<_>>()
+    }
+
+    /// Forgets one note.
+    pub fn forget(&self, note_id: i64) -> Result<bool> {
+        let changed = self
+            .db
+            .prepare("DELETE FROM memory WHERE id = ?1")?
+            .execute([note_id])?;
+        Ok(changed > 0)
+    }
+
+    /// Replaces the cached catalog of `scope`. `fingerprint` identifies the
+    /// catalog version it was read from, so a later connect can tell whether
+    /// it changed without reading it all again.
+    pub fn save_catalog(
+        &mut self,
+        scope: Scope<'_>,
+        fingerprint: &str,
+        catalog: &Catalog,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        catalog::save(&tx, scope, fingerprint, catalog)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The cached catalog of `scope` and its fingerprint, if one was saved.
+    pub fn load_catalog(&self, scope: Scope<'_>) -> Result<Option<(Box<str>, Catalog)>> {
+        let fingerprint = self
+            .db
+            .prepare("SELECT fingerprint FROM ctx_meta WHERE connection = ?1 AND database = ?2")?
+            .query_row(params![scope.connection, scope.database], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?;
+        fingerprint
+            .map(|f| Ok((f.into_boxed_str(), catalog::load(&self.db, scope)?)))
+            .transpose()
+    }
+}
+
+/// Turns what a person typed into an FTS5 query: each word quoted (so
+/// punctuation cannot break the syntax) and matched as a prefix.
+fn fts_query(text: &str) -> String {
+    text.split_whitespace()
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn non_negative(n: i64) -> Result<u64> {
+    u64::try_from(n).map_err(|_| Error::Unreadable(format!("negative count {n}").into()))
+}
+
+const fn surface_str(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Work => "work",
+        Surface::Admin => "admin",
+    }
+}
+
+fn parse_surface(text: &str) -> Result<Surface> {
+    match text {
+        "work" => Ok(Surface::Work),
+        "admin" => Ok(Surface::Admin),
+        other => Err(Error::Unreadable(format!("surface {other:?}").into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_search_cannot_break_fts_syntax() {
+        assert_eq!(fts_query("order\" OR 1"), "\"order\"\"\"* \"OR\"* \"1\"*");
+        assert_eq!(fts_query("   "), "");
+    }
+
+    #[test]
+    fn errors_stay_small() {
+        assert!(size_of::<Error>() <= 3 * size_of::<usize>());
+    }
+}

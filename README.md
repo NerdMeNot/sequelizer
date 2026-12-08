@@ -6,7 +6,7 @@ macOS first.
 
 PostgreSQL (14 and newer) is the first engine. MySQL, MariaDB, SQLite, Turso,
 Snowflake, ClickHouse and others may follow, possibly engines that are not
-SQL. Screens ask an engine what it can do (`sqz-engine`'s `Capabilities`),
+SQL. Screens ask an engine what it can do (`sequelizer-engine`'s `Capabilities`),
 never which engine it is, so a new engine is a driver, not a rewrite.
 
 Every database has two separate surfaces: **Work** (browse, query, chart,
@@ -36,7 +36,7 @@ cargo deny check                   # optional: cargo install --locked cargo-deny
 
 ## AI
 
-The assistant reaches models through `sqz-ai`, a thin gateway over
+The assistant reaches models through `sequelizer-ai`, a thin gateway over
 [rig](https://github.com/0xPlaygrounds/rig). Every provider rig's catalog
 knows works: Anthropic, OpenAI, Gemini, Mistral, DeepSeek, Groq, xAI,
 OpenRouter, Together, Azure OpenAI and more, plus local servers such as Ollama
@@ -44,8 +44,8 @@ and llama.cpp. Amazon Bedrock is behind a feature, because it brings the AWS
 SDK:
 
 ```sh
-cargo test -p sqz-ai --features bedrock
-ANTHROPIC_API_KEY=... cargo run -p sqz-ai --example ask -- anthropic/claude-sonnet-5-5 "What is a BRIN index?"
+cargo test -p sequelizer-ai --features bedrock
+ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/claude-sonnet-5-5 "What is a BRIN index?"
 ```
 
 ## Layout
@@ -53,11 +53,11 @@ ANTHROPIC_API_KEY=... cargo run -p sqz-ai --example ask -- anthropic/claude-sonn
 | Path | What |
 |---|---|
 | `crates/sequelizer` | The app: GPUI views. |
-| `crates/sqz-engine` | Engines, supported versions, capabilities, Work vs Admin, AI access levels. |
-| `crates/sqz-context` | The assistant's context: catalog facts, choosing tables for a question. |
-| `crates/sqz-pg` | PostgreSQL: connecting, reading the catalog, the AI's read-only session. |
-| `crates/sqz-store` | Sequelizer's own SQLite file: history, audit log, table memory, cached catalogs. |
-| `crates/sqz-editor` | The editor's text model: cursors, undo, input methods. |
-| `crates/sqz-sql` | SQL lexing, statement splitting and completion. |
-| `crates/sqz-ai` | The AI gateway. |
+| `crates/sequelizer-engine` | Engines, supported versions, capabilities, Work vs Admin, AI access levels. |
+| `crates/sequelizer-context` | The assistant's context: catalog facts, choosing tables for a question. |
+| `crates/sequelizer-pg` | PostgreSQL: connecting, reading the catalog, the AI's read-only session. |
+| `crates/sequelizer-store` | Sequelizer's own SQLite file: history, audit log, table memory, cached catalogs. |
+| `crates/sequelizer-editor` | The editor's text model: cursors, undo, input methods. |
+| `crates/sequelizer-sql` | SQL lexing, statement splitting and completion. |
+| `crates/sequelizer-ai` | The AI gateway. |
 | `AGENTS.md` | Rules for coding assistants (`CLAUDE.md` imports it). |

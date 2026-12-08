@@ -9,10 +9,10 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
-sqz-context.workspace = true
-sqz-editor.workspace = true
-sqz-engine.workspace = true
-sqz-sql.workspace = true
+sequelizer-context.workspace = true
+sequelizer-editor.workspace = true
+sequelizer-engine.workspace = true
+sequelizer-sql.workspace = true
 
 [lints]
 workspace = true

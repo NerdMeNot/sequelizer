@@ -18,6 +18,6 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p sqz-ai --all-targets --features bedrock --locked -- -D warnings
+      - run: cargo clippy -p sequelizer-ai --all-targets --features bedrock --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo test -p sqz-ai --features bedrock --locked
+      - run: cargo test -p sequelizer-ai --features bedrock --locked

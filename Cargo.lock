@@ -4927,10 +4927,68 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
- "sqz-context",
- "sqz-editor",
- "sqz-engine",
- "sqz-sql",
+ "sequelizer-context",
+ "sequelizer-editor",
+ "sequelizer-engine",
+ "sequelizer-sql",
+]
+
+[[package]]
+name = "sequelizer-ai"
+version = "0.1.0"
+dependencies = [
+ "rig-bedrock",
+ "rig-core",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sequelizer-context"
+version = "0.1.0"
+
+[[package]]
+name = "sequelizer-editor"
+version = "0.1.0"
+
+[[package]]
+name = "sequelizer-engine"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sequelizer-pg"
+version = "0.1.0"
+dependencies = [
+ "postgres-protocol",
+ "rustls",
+ "rustls-platform-verifier",
+ "sequelizer-context",
+ "sequelizer-engine",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "sequelizer-sql"
+version = "0.1.0"
+dependencies = [
+ "sequelizer-context",
+ "sequelizer-engine",
+]
+
+[[package]]
+name = "sequelizer-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sequelizer-context",
+ "sequelizer-engine",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5221,64 +5279,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
-]
-
-[[package]]
-name = "sqz-ai"
-version = "0.1.0"
-dependencies = [
- "rig-bedrock",
- "rig-core",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "sqz-context"
-version = "0.1.0"
-
-[[package]]
-name = "sqz-editor"
-version = "0.1.0"
-
-[[package]]
-name = "sqz-engine"
-version = "0.1.0"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sqz-pg"
-version = "0.1.0"
-dependencies = [
- "postgres-protocol",
- "rustls",
- "rustls-platform-verifier",
- "sqz-context",
- "sqz-engine",
- "thiserror 2.0.21",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
-]
-
-[[package]]
-name = "sqz-sql"
-version = "0.1.0"
-dependencies = [
- "sqz-context",
- "sqz-engine",
-]
-
-[[package]]
-name = "sqz-store"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "sqz-context",
- "sqz-engine",
- "thiserror 2.0.21",
 ]
 
 [[package]]

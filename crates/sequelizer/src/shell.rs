@@ -8,8 +8,8 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
     Styled, Window, div, prelude::*, px, rgb,
 };
-use sqz_context::{Catalog, Column, Name, Reference, Table};
-use sqz_engine::{Engine, Version};
+use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+use sequelizer_engine::{Engine, Version};
 
 use crate::editor::{Source, SqlEditor};
 

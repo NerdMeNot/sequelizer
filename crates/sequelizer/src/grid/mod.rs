@@ -88,6 +88,21 @@ pub struct Bench {
 /// How many frames the bench draws.
 const BENCH_FRAMES: u32 = 900;
 
+/// What the result area tells its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultEvent {
+    /// A statement finished: how long it took, the rows it returned or
+    /// changed when known, and the server's error with where in the
+    /// statement it was found.
+    Finished {
+        took: Duration,
+        rows: Option<u64>,
+        error: Option<(Box<str>, Option<usize>)>,
+    },
+}
+
+impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
+
 pub struct ResultGrid {
     state: State,
     focus: FocusHandle,
@@ -129,6 +144,23 @@ impl ResultGrid {
             let outcome = running.await;
             this.update(cx, |grid, cx| {
                 let took = started.elapsed();
+                let finished = match &outcome {
+                    Ok(Outcome::Rows(open)) => ResultEvent::Finished {
+                        took,
+                        rows: open.len,
+                        error: None,
+                    },
+                    Ok(Outcome::Done { rows }) => ResultEvent::Finished {
+                        took,
+                        rows: *rows,
+                        error: None,
+                    },
+                    Err(error) => ResultEvent::Finished {
+                        took,
+                        rows: None,
+                        error: Some((error.to_string().into(), error.position())),
+                    },
+                };
                 grid.state = match outcome {
                     Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows {
                         connection,
@@ -153,6 +185,7 @@ impl ResultGrid {
                         took,
                     },
                 };
+                cx.emit(finished);
                 cx.notify();
             })
             // The grid closed before the reply: nobody to show it to.

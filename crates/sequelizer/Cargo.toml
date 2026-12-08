@@ -14,6 +14,7 @@ sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
 sequelizer-pg.workspace = true
 sequelizer-sql.workspace = true
+sequelizer-store.workspace = true
 # The IO thread's runtime: current-thread only (`rt`) and its channels
 # (`sync`). Sockets and timers come through sequelizer-pg's driver.
 tokio = { workspace = true, features = ["rt", "sync"] }

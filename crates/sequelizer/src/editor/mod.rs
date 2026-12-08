@@ -185,6 +185,8 @@ pub struct SqlEditor {
     menu: Option<Menu>,
     source: Source,
     appearance: Appearance,
+    /// Where the server last found an error, until the next edit.
+    error: Option<Range<usize>>,
 }
 
 /// What the editor knows of the connection it writes for. The dialect comes
@@ -232,6 +234,45 @@ impl SqlEditor {
             menu: None,
             source,
             appearance: Appearance::default(),
+            error: None,
+        }
+    }
+
+    /// Marks the word at `offset` as where the server found an error, and
+    /// puts the cursor there.
+    pub fn mark_error(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.editor.buffer().clamp(offset);
+        let word = sequelizer_editor::text::word_at(self.editor.text(), offset);
+        // An error at punctuation or a space still gets one character marked.
+        let end = if word.is_empty() {
+            self.editor.buffer().clamp(offset + 1).max(offset)
+        } else {
+            word.end
+        };
+        self.error = Some(word.start.min(offset)..end);
+        self.editor.click(offset);
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    /// Replaces the whole text, as one undoable edit.
+    pub fn replace_all(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.act(cx, |editor| {
+            editor.select_all();
+            editor.type_text(text);
+        });
+    }
+
+    /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
+    pub fn run_statement(&self, cx: &mut Context<Self>) {
+        let newest = self.editor.newest();
+        let range = if newest.is_empty() {
+            sequelizer_sql::statement_at(self.source.dialect, self.editor.text(), newest.head)
+        } else {
+            Some(newest.range())
+        };
+        if let Some(range) = range {
+            cx.emit(EditorEvent::Run(range));
         }
     }
 
@@ -263,6 +304,8 @@ impl SqlEditor {
         let changes = self.editor.take_changes();
         if !changes.is_empty() {
             self.highlights.apply(&changes, self.editor.buffer());
+            // The text changed, so the error's place may no longer be right.
+            self.error = None;
         }
         self.autoscroll = true;
         cx.notify();
@@ -593,17 +636,7 @@ impl SqlEditor {
             v.refresh_menu(true);
             cx.notify();
         }))
-        .on_action(cx.listener(|v, _: &RunStatement, _, cx| {
-            let newest = v.editor.newest();
-            let range = if newest.is_empty() {
-                sequelizer_sql::statement_at(v.source.dialect, v.editor.text(), newest.head)
-            } else {
-                Some(newest.range())
-            };
-            if let Some(range) = range {
-                cx.emit(EditorEvent::Run(range));
-            }
-        }))
+        .on_action(cx.listener(|v, _: &RunStatement, _, cx| v.run_statement(cx)))
         .on_action(cx.listener(|_, _: &ShowCharacterPalette, window, _| {
             window.show_character_palette();
         }))

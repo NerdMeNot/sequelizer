@@ -56,6 +56,8 @@ enum Request {
 #[derive(Debug, Clone)]
 pub struct Connection {
     requests: mpsc::Sender<Request>,
+    /// Which database it is connected to, for history and the status bar.
+    database: Box<str>,
     canceller: Canceller,
     capabilities: Capabilities,
 }
@@ -86,6 +88,7 @@ impl Connection {
             let (requests, queue) = mpsc::channel(8);
             let connection = Self {
                 requests,
+                database: target.database,
                 canceller: server.canceller(),
                 capabilities: server.capabilities(),
             };
@@ -94,6 +97,10 @@ impl Connection {
             Ok(connection)
         });
         async move { task.await.map_err(|_| gone())? }
+    }
+
+    pub fn database(&self) -> &str {
+        &self.database
     }
 
     /// What the server can do: screens read this, never the engine.

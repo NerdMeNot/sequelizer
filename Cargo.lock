@@ -4932,6 +4932,7 @@ dependencies = [
  "sequelizer-engine",
  "sequelizer-pg",
  "sequelizer-sql",
+ "sequelizer-store",
  "tokio",
 ]
 

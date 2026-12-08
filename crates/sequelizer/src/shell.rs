@@ -14,8 +14,9 @@ use sequelizer_pg::Tls;
 
 use crate::db::{Connection, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
-use crate::grid::ResultGrid;
+use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
+use crate::local::Local;
 
 use crate::{Cancel, CloseWindow};
 
@@ -35,7 +36,11 @@ pub struct Shell {
     editor: Entity<SqlEditor>,
     results: Entity<ResultGrid>,
     link: Link,
+    /// The statement running now and where it starts in the editor, so a
+    /// finished run can be recorded and its error shown in place.
+    running: Option<(Box<str>, usize)>,
     _run: Subscription,
+    _finished: Subscription,
 }
 
 /// The one connection the shell has until the connections screen lands.
@@ -47,7 +52,7 @@ enum Link {
     },
     Open {
         label: Box<str>,
-        connection: Connection,
+        connection: Box<Connection>,
     },
     Failed {
         label: Box<str>,
@@ -107,6 +112,11 @@ impl Shell {
                 EditorEvent::Run(range) => shell.run(&editor, range.clone(), cx),
             },
         );
+        let finished = cx.subscribe(&results, |shell, _, event: &ResultEvent, cx| match event {
+            ResultEvent::Finished { took, rows, error } => {
+                shell.finished(*took, *rows, error.as_ref(), cx);
+            }
+        });
         let link = dev_target().map_or(Link::None, |(target, password)| {
             Self::connect(target, password, cx)
         });
@@ -116,7 +126,9 @@ impl Shell {
             editor,
             results,
             link,
+            running: None,
             _run: run,
+            _finished: finished,
         }
     }
 
@@ -137,20 +149,27 @@ impl Shell {
                 shell.link = match opened {
                     Ok(connection) => {
                         shell.load_catalog(&connection, cx);
-                        // SEQUELIZER_DEV_RUN: a statement to run at once, for the
-                        // grid bench and for trying results without typing.
-                        if let Ok(sql) = std::env::var("SEQUELIZER_DEV_RUN") {
-                            shell
-                                .results
-                                .update(cx, |results, cx| results.run(&connection, &sql, cx));
+                        Link::Open {
+                            label,
+                            connection: Box::new(connection),
                         }
-                        Link::Open { label, connection }
                     }
                     Err(error) => Link::Failed {
                         label,
                         message: error.to_string().into(),
                     },
                 };
+                // SEQUELIZER_DEV_RUN: a statement put in the editor and run
+                // at once, the way Cmd-Enter would, for the grid bench and
+                // for trying results without typing.
+                if let (Link::Open { .. }, Ok(sql)) =
+                    (&shell.link, std::env::var("SEQUELIZER_DEV_RUN"))
+                {
+                    shell.editor.update(cx, |editor, cx| {
+                        editor.replace_all(&sql, cx);
+                        editor.run_statement(cx);
+                    });
+                }
                 cx.notify();
             })
             .ok();
@@ -183,7 +202,7 @@ impl Shell {
     }
 
     fn run(
-        &self,
+        &mut self,
         editor: &Entity<SqlEditor>,
         range: std::ops::Range<usize>,
         cx: &mut Context<Self>,
@@ -191,10 +210,52 @@ impl Shell {
         let Link::Open { connection, .. } = &self.link else {
             return;
         };
-        // Copied: the editor's text is borrowed from `cx`, which running needs.
-        let sql = editor.read(cx).slice(range).to_owned();
+        // Copied: the editor's text is borrowed from `cx`, which running
+        // needs, and the history entry keeps the statement as it ran.
+        let sql: Box<str> = editor.read(cx).slice(range.clone()).into();
         self.results
             .update(cx, |results, cx| results.run(connection, &sql, cx));
+        self.running = Some((sql, range.start));
+    }
+
+    /// Records the run in history and shows an error where it was found.
+    fn finished(
+        &mut self,
+        took: std::time::Duration,
+        rows: Option<u64>,
+        error: Option<&(Box<str>, Option<usize>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((sql, offset)) = self.running.take() else {
+            return;
+        };
+        if let Some(at) = error.and_then(|(_, at)| *at) {
+            self.editor
+                .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
+        }
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        // Copied into the job: the store's thread outlives this call.
+        let connection_label = label.clone();
+        let database: Box<str> = connection.database().into();
+        let error = error.map(|(message, _)| message.clone());
+        let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
+        cx.global::<Local>().send(move |store| {
+            let ran = sequelizer_store::Ran {
+                scope: sequelizer_store::Scope {
+                    connection: &connection_label,
+                    database: &database,
+                },
+                sql: &sql,
+                actor: sequelizer_store::Actor::Person,
+                duration_ms,
+                rows,
+                error: error.as_deref(),
+            };
+            // History is a convenience: a failed write must not stop work.
+            store.record(&ran).ok();
+        });
     }
 
     fn status(&self) -> String {

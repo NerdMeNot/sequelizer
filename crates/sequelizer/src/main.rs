@@ -4,6 +4,7 @@ mod db;
 mod editor;
 mod grid;
 mod io;
+mod local;
 mod shell;
 mod theme;
 mod units;
@@ -36,9 +37,13 @@ fn main() {
 fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     // Database IO runs on its own thread; it idles until a connection opens.
     cx.set_global(io::Io::start()?);
+    // Sequelizer's own file, opened on its own thread.
+    cx.set_global(local::Local::start(local::default_path())?);
     cx.on_app_quit(|cx| {
         // Open connections get a moment to close politely.
         cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
+        // Queued history writes finish before the store's thread ends.
+        cx.update_global::<local::Local, _>(|local, _| local.stop());
         async {}
     })
     .detach();

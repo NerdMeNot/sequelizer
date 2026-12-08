@@ -83,6 +83,7 @@ fn runs(
     len: usize,
     code: &Code,
     marked: Option<std::ops::Range<usize>>,
+    error: Option<std::ops::Range<usize>>,
 ) -> Vec<TextRun> {
     let plain = |n: usize| TextRun {
         len: n,
@@ -113,22 +114,48 @@ fn runs(
     if len > at {
         out.push(plain(len - at));
     }
-    // Text being composed by an input method is underlined.
+    // Text being composed by an input method is underlined; where the
+    // server found an error gets a wavy line in the error colour.
     if let Some(marked) = marked {
-        let mut pos = 0;
-        for run in &mut out {
-            let end = pos + run.len;
-            if pos < marked.end && end > marked.start {
-                run.underline = Some(UnderlineStyle {
-                    color: Some(run.color),
-                    thickness: px(1.),
-                    wavy: false,
-                });
-            }
-            pos = end;
-        }
+        underline(&mut out, &marked, None, false);
+    }
+    if let Some(error) = error {
+        underline(&mut out, &error, Some(rgb(code.error).into()), true);
     }
     out
+}
+
+/// Underlines the runs overlapping `range`, in `color` or the run's own.
+fn underline(
+    runs: &mut [TextRun],
+    range: &std::ops::Range<usize>,
+    color: Option<Hsla>,
+    wavy: bool,
+) {
+    let mut pos = 0;
+    for run in runs {
+        let end = pos + run.len;
+        if pos < range.end && end > range.start {
+            run.underline = Some(UnderlineStyle {
+                color: Some(color.unwrap_or(run.color)),
+                thickness: px(1.),
+                wavy,
+            });
+        }
+        pos = end;
+    }
+}
+
+/// The part of `range` (in the text) that falls on the line at `line`,
+/// relative to the line's start.
+fn on_line(
+    range: Option<&std::ops::Range<usize>>,
+    line: &std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
+    range.and_then(|m| {
+        (m.start < line.end + 1 && m.end > line.start)
+            .then(|| m.start.saturating_sub(line.start)..m.end.min(line.end) - line.start)
+    })
 }
 
 /// The width of one character, of the gutter, and where the text goes.
@@ -278,15 +305,16 @@ impl Element for EditorElement {
             let range = buffer.line_range(line);
             // Shaping needs its own copy of the line's text.
             let content = SharedString::from(buffer.line(line).to_owned());
-            let line_marked = marked.as_ref().and_then(|m| {
-                (m.start < range.end + 1 && m.end > range.start).then(|| {
-                    m.start.saturating_sub(range.start)..m.end.min(range.end) - range.start
-                })
-            });
             let shaped = text_system.shape_line(
                 content,
                 font_size,
-                &runs(view.highlights.spans(line), range.len(), code, line_marked),
+                &runs(
+                    view.highlights.spans(line),
+                    range.len(),
+                    code,
+                    on_line(marked.as_ref(), &range),
+                    on_line(view.error.as_ref(), &range),
+                ),
                 None,
             );
             let top = top_of(line);
@@ -400,5 +428,23 @@ impl Element for EditorElement {
         });
         let layout = frame.layout;
         self.view.update(cx, |v, _| v.layout = Some(layout));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_line;
+
+    #[test]
+    fn a_range_is_cut_to_each_line_it_touches() {
+        // Lines "ab\n" (0..2) and "cde" (3..6); the range covers "b\ncd".
+        let range = 1..5;
+        assert_eq!(on_line(Some(&range), &(0..2)), Some(1..2));
+        assert_eq!(on_line(Some(&range), &(3..6)), Some(0..2));
+        // A line it does not reach, and no range at all.
+        assert_eq!(on_line(Some(&(4..5)), &(0..2)), None);
+        assert_eq!(on_line(None, &(0..2)), None);
+        // An error at the very end of a line still marks that line.
+        assert_eq!(on_line(Some(&(2..3)), &(0..2)), Some(2..2));
     }
 }

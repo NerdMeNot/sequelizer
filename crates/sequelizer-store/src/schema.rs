@@ -160,6 +160,24 @@ const MIGRATIONS: &[&str] = &[
         FOREIGN KEY (connection, database, qualifier, schema, tbl) REFERENCES ctx_table ON DELETE CASCADE
     ) WITHOUT ROWID;
     ",
+    // 3: saved connections. Passwords are never here: they live in the
+    // Keychain, under the connection's id.
+    "
+    CREATE TABLE saved_connection (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT    NOT NULL UNIQUE,
+        engine       TEXT    NOT NULL,
+        host         TEXT    NOT NULL,
+        port         INTEGER NOT NULL,
+        database     TEXT    NOT NULL,
+        login        TEXT    NOT NULL,
+        tls          TEXT    NOT NULL,
+        environment  TEXT    NOT NULL,
+        ai_access    TEXT    NOT NULL,
+        created_at   INTEGER NOT NULL,
+        last_used_at INTEGER
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -213,6 +231,10 @@ mod tests {
             count("SELECT count(*) FROM pragma_table_info('ctx_table') WHERE name = 'qualifier'"),
             1
         );
-        assert_eq!(count("PRAGMA user_version"), 2);
+        // Brought all the way up, past 2 to the newest.
+        assert_eq!(
+            count("PRAGMA user_version"),
+            i64::try_from(MIGRATIONS.len()).unwrap()
+        );
     }
 }

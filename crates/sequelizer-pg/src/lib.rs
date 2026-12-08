@@ -16,8 +16,10 @@
 pub mod ai;
 pub mod ai_login;
 mod catalog;
+mod problem;
 pub mod results;
 mod tls;
+mod url;
 
 use std::fmt;
 use std::time::Duration;
@@ -30,6 +32,7 @@ use tokio_postgres::{Client, NoTls};
 pub use ai::{AiSession, Limits, Refused, Rows};
 pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
+pub use url::{ParsedUrl, parse_url};
 
 /// What can go wrong talking to PostgreSQL.
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +113,16 @@ pub enum Tls {
     /// Encrypted, and the certificate must be valid for the host name,
     /// checked against the macOS Keychain (libpq's `verify-full`).
     VerifyFull,
+}
+
+impl From<sequelizer_engine::TlsMode> for Tls {
+    fn from(mode: sequelizer_engine::TlsMode) -> Self {
+        match mode {
+            sequelizer_engine::TlsMode::Off => Self::Off,
+            sequelizer_engine::TlsMode::Require => Self::Require,
+            sequelizer_engine::TlsMode::Verify => Self::VerifyFull,
+        }
+    }
 }
 
 /// Where and how to connect. The password comes from the Keychain and is

@@ -18,7 +18,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Name};
-use sequelizer_engine::Surface;
+use sequelizer_engine::{AiAccess, Engine, Environment, Surface, TlsMode};
 
 /// What can go wrong with the local store.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +31,8 @@ pub enum Error {
     TooNew { found: i64, known: i64 },
     #[error("the local store holds a value this build cannot read: {0}")]
     Unreadable(Box<str>),
+    #[error("a connection named {0:?} is already saved")]
+    NameTaken(Box<str>),
 }
 
 impl From<rusqlite::Error> for Error {
@@ -125,6 +127,38 @@ pub struct AuditEntry {
     pub question: Option<Box<str>>,
     pub approved_by: Option<Box<str>>,
     pub outcome: Box<str>,
+}
+
+/// A connection's settings, as the person entered them. The password is
+/// never part of it: it goes to the Keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionSettings<'a> {
+    pub name: &'a str,
+    pub engine: Engine,
+    pub host: &'a str,
+    pub port: u16,
+    pub database: &'a str,
+    pub user: &'a str,
+    pub tls: TlsMode,
+    pub environment: Environment,
+    pub ai_access: AiAccess,
+}
+
+/// A saved connection read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedConnection {
+    pub id: i64,
+    pub name: Box<str>,
+    pub engine: Engine,
+    pub host: Box<str>,
+    pub port: u16,
+    pub database: Box<str>,
+    pub user: Box<str>,
+    pub tls: TlsMode,
+    pub environment: Environment,
+    pub ai_access: AiAccess,
+    /// Unix seconds, when it was last opened.
+    pub last_used_at: Option<i64>,
 }
 
 /// The local store. One per app; not shared across threads.
@@ -337,6 +371,147 @@ impl Store {
     /// Replaces the cached catalog of `scope`. `fingerprint` identifies the
     /// catalog version it was read from, so a later connect can tell whether
     /// it changed without reading it all again.
+    /// Saves a connection: a new one when `id` is `None`, else replaces
+    /// the settings of `id`. Returns its id. Names are unique.
+    pub fn save_connection(
+        &self,
+        id: Option<i64>,
+        settings: &ConnectionSettings<'_>,
+    ) -> Result<i64> {
+        let ConnectionSettings {
+            name,
+            engine,
+            host,
+            port,
+            database,
+            user,
+            tls,
+            environment,
+            ai_access,
+        } = *settings;
+        let values = params![
+            name,
+            engine.key(),
+            host,
+            port,
+            database,
+            user,
+            tls.key(),
+            environment.key(),
+            ai_access.key()
+        ];
+        let saved = match id {
+            None => self
+                .db
+                .execute(
+                    "INSERT INTO saved_connection
+                     (name, engine, host, port, database, login, tls, environment, ai_access, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, unixepoch())",
+                    values,
+                )
+                .map(|_| self.db.last_insert_rowid()),
+            Some(id) => self
+                .db
+                .execute(
+                    "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
+                     database = ?5, login = ?6, tls = ?7, environment = ?8, ai_access = ?9
+                     WHERE id = ?10",
+                    params![
+                        name,
+                        engine.key(),
+                        host,
+                        port,
+                        database,
+                        user,
+                        tls.key(),
+                        environment.key(),
+                        ai_access.key(),
+                        id
+                    ],
+                )
+                .map(|_| id),
+        };
+        saved.map_err(|error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => Error::NameTaken(name.into()),
+            _ => error.into(),
+        })
+    }
+
+    /// Every saved connection, the most recently used first.
+    pub fn connections(&self) -> Result<Vec<SavedConnection>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, name, engine, host, port, database, login, tls, environment, ai_access, last_used_at
+             FROM saved_connection
+             ORDER BY last_used_at IS NULL, last_used_at DESC, name",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, u16>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (
+                id,
+                name,
+                engine,
+                host,
+                port,
+                database,
+                user,
+                tls,
+                environment,
+                ai_access,
+                last_used_at,
+            ) = row?;
+            let unreadable =
+                |what: &str, value: &str| Error::Unreadable(format!("{what} {value:?}").into());
+            Ok(SavedConnection {
+                id,
+                engine: Engine::from_key(&engine).ok_or_else(|| unreadable("engine", &engine))?,
+                tls: TlsMode::from_key(&tls).ok_or_else(|| unreadable("TLS mode", &tls))?,
+                environment: Environment::from_key(&environment)
+                    .ok_or_else(|| unreadable("environment", &environment))?,
+                ai_access: AiAccess::from_key(&ai_access)
+                    .ok_or_else(|| unreadable("AI access", &ai_access))?,
+                name: name.into(),
+                host: host.into(),
+                port,
+                database: database.into(),
+                user: user.into(),
+                last_used_at,
+            })
+        })
+        .collect()
+    }
+
+    /// Notes that `id` was just opened, so it sorts first.
+    pub fn connection_used(&self, id: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE saved_connection SET last_used_at = unixepoch() WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a saved connection. Its Keychain entry is the caller's to
+    /// remove. Returns whether there was one.
+    pub fn forget_connection(&self, id: i64) -> Result<bool> {
+        let changed = self
+            .db
+            .execute("DELETE FROM saved_connection WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
     pub fn save_catalog(
         &mut self,
         scope: Scope<'_>,

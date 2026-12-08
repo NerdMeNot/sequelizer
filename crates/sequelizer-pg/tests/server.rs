@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use sequelizer_context::Name;
-use sequelizer_engine::{AiAccess, Version};
+use sequelizer_engine::{AiAccess, ConnectProblem, Version};
 use sequelizer_pg::{
     AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
 };
@@ -744,4 +744,61 @@ async fn errors_say_where_in_the_statement() {
     let sql = "SELECT 1 FROM no_such_table_here";
     let error = server.run(sql, 10).await.unwrap_err();
     assert_eq!(error.position(), sql.find("no_such"), "{error}");
+}
+
+/// What connecting reports, for each way it commonly fails.
+#[tokio::test]
+async fn a_failed_connect_says_why_in_engine_neutral_terms() {
+    let problem = |result: Result<Server, Error>| result.map(|_| ()).unwrap_err().connect_problem();
+
+    let wrong_password = options().with_password("not-the-password");
+    assert_eq!(
+        problem(Server::connect(&wrong_password).await),
+        ConnectProblem::PasswordRefused
+    );
+
+    assert_eq!(
+        problem(Server::connect(&options_for("no_such_database_here")).await),
+        ConnectProblem::NoSuchDatabase
+    );
+
+    // A role that exists but may not log in.
+    let admin = admin().await;
+    admin
+        .batch_execute(
+            "DROP ROLE IF EXISTS sequelizer_nologin;
+             CREATE ROLE sequelizer_nologin NOLOGIN PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    let nologin = options().with_user("sequelizer_nologin");
+    assert_eq!(
+        problem(Server::connect(&nologin).await),
+        ConnectProblem::NotAllowed
+    );
+    admin
+        .batch_execute("DROP ROLE sequelizer_nologin")
+        .await
+        .unwrap();
+
+    // Port 9 on this Mac: nothing listens there.
+    let closed = options().with_port(9);
+    assert_eq!(
+        problem(Server::connect(&closed).await),
+        ConnectProblem::Unreachable
+    );
+
+    // `.invalid` never resolves (RFC 2606).
+    let nowhere =
+        sequelizer_pg::ConnectOptions::new("db.sequelizer.invalid", "postgres", "postgres")
+            .with_port(setup::port())
+            .with_tls(Tls::Off);
+    assert_eq!(
+        problem(Server::connect(&nowhere).await),
+        ConnectProblem::UnknownHost
+    );
+
+    // The test servers' certificate is self-signed, so verifying it fails.
+    let verify = options().with_tls(Tls::VerifyFull);
+    assert_eq!(problem(Server::connect(&verify).await), ConnectProblem::Tls);
 }

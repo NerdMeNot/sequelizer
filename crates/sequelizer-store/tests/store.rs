@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
-use sequelizer_engine::Surface;
-use sequelizer_store::{Actor, Audit, Error, Ran, Scope, Store};
+use sequelizer_engine::{AiAccess, Engine, Environment, Surface, TlsMode};
+use sequelizer_store::{Actor, Audit, ConnectionSettings, Error, Ran, Scope, Store};
 
 const PROD: Scope<'static> = Scope {
     connection: "prod-orders",
@@ -233,4 +233,119 @@ fn a_file_from_a_newer_build_is_refused() {
         Err(Error::TooNew { found: 99, .. }) => {}
         other => panic!("expected TooNew, got {other:?}"),
     }
+}
+
+fn settings(name: &str) -> ConnectionSettings<'_> {
+    ConnectionSettings {
+        name,
+        engine: Engine::Postgres,
+        host: "orders-db.internal",
+        port: 5432,
+        database: "orders",
+        user: "app_readonly",
+        tls: TlsMode::Verify,
+        environment: Environment::Production,
+        ai_access: AiAccess::SuggestOnly,
+    }
+}
+
+#[test]
+fn connections_are_saved_edited_listed_by_use_and_forgotten() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.connections().unwrap(), []);
+
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let local = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                host: "127.0.0.1",
+                tls: TlsMode::Off,
+                environment: Environment::Local,
+                ai_access: AiAccess::Read,
+                ..settings("local")
+            },
+        )
+        .unwrap();
+
+    // Never used: by name.
+    let names: Vec<_> = store
+        .connections()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(names, ["local".into(), "prod-orders".into()]);
+
+    // Used: first.
+    store.connection_used(prod).unwrap();
+    let all = store.connections().unwrap();
+    assert_eq!(all[0].id, prod);
+    assert!(all[0].last_used_at.is_some());
+    assert_eq!(all[1].tls, TlsMode::Off);
+    assert_eq!(all[1].environment, Environment::Local);
+
+    // Edited in place, keeping its id.
+    let again = store
+        .save_connection(
+            Some(local),
+            &ConnectionSettings {
+                port: 5433,
+                ..settings("local")
+            },
+        )
+        .unwrap();
+    assert_eq!(again, local);
+    let edited = store
+        .connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == local)
+        .unwrap();
+    assert_eq!(
+        (edited.port, edited.environment),
+        (5433, Environment::Production)
+    );
+
+    assert!(store.forget_connection(prod).unwrap());
+    assert!(!store.forget_connection(prod).unwrap());
+    assert_eq!(store.connections().unwrap().len(), 1);
+}
+
+#[test]
+fn a_second_connection_with_the_same_name_is_refused_by_name() {
+    let store = Store::open_in_memory().unwrap();
+    let first = store.save_connection(None, &settings("orders")).unwrap();
+    let error = store
+        .save_connection(None, &settings("orders"))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NameTaken(name) if &**name == "orders"),
+        "{error}"
+    );
+    // Renaming another one onto it is refused the same way.
+    let other = store.save_connection(None, &settings("billing")).unwrap();
+    assert!(matches!(
+        store.save_connection(Some(other), &settings("orders")),
+        Err(Error::NameTaken(_))
+    ));
+    assert_ne!(first, other);
+}
+
+#[test]
+fn a_saved_value_this_build_does_not_know_is_an_error_not_a_guess() {
+    let file = TempFile::new("unknown-engine");
+    {
+        let store = Store::open(&file.0).unwrap();
+        store.save_connection(None, &settings("orders")).unwrap();
+    }
+    // As a newer Sequelizer with another engine might leave it.
+    rusqlite::Connection::open(&file.0)
+        .unwrap()
+        .execute("UPDATE saved_connection SET engine = 'oracle'", [])
+        .unwrap();
+    let store = Store::open(&file.0).unwrap();
+    assert!(matches!(store.connections(), Err(Error::Unreadable(_))));
 }

@@ -39,6 +39,28 @@ impl Engine {
         }
     }
 
+    /// A stable name for saving, never shown.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+        }
+    }
+
+    /// The engine saved under `key`, if this build knows it.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|engine| engine.key() == key)
+    }
+
+    /// The port a server of this engine listens on unless told otherwise.
+    #[must_use]
+    pub const fn default_port(self) -> u16 {
+        match self {
+            Self::Postgres => 5432,
+        }
+    }
+
     /// The oldest server version supported. Older servers are refused at
     /// connect time with this reason, never half-supported.
     #[must_use]
@@ -347,6 +369,111 @@ pub enum Environment {
     Local,
 }
 
+impl Environment {
+    /// In the order a person picks from.
+    pub const ALL: [Self; 4] = [
+        Self::Local,
+        Self::Development,
+        Self::Staging,
+        Self::Production,
+    ];
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Production => "Production",
+            Self::Staging => "Staging",
+            Self::Development => "Development",
+            Self::Local => "Local",
+        }
+    }
+
+    /// A stable name for saving, never shown.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Staging => "staging",
+            Self::Development => "development",
+            Self::Local => "local",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|environment| environment.key() == key)
+    }
+}
+
+/// How a connection is secured on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TlsMode {
+    /// No encryption. Only for a server on this Mac or a trusted network.
+    Off,
+    /// Encrypted, but the server's certificate is not checked.
+    Require,
+    /// Encrypted, and the certificate must be valid for the host name.
+    #[default]
+    Verify,
+}
+
+impl TlsMode {
+    /// Strongest first: the order a person picks from.
+    pub const ALL: [Self; 3] = [Self::Verify, Self::Require, Self::Off];
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Require => "Encrypted, certificate not checked",
+            Self::Verify => "Encrypted and verified (recommended)",
+        }
+    }
+
+    /// A stable name for saving, never shown.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Require => "require",
+            Self::Verify => "verify",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+}
+
+/// Why a connection could not be opened, in terms that hold for every
+/// engine. Drivers sort their own errors into these, so the connection
+/// screens can say what went wrong and what to try, without knowing the
+/// engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectProblem {
+    /// The host name could not be found.
+    UnknownHost,
+    /// Nothing is listening there, or the network refused.
+    Unreachable,
+    /// No answer within the connect timeout.
+    TimedOut,
+    /// The secure connection could not be made or the certificate failed.
+    Tls,
+    /// The server checked the password and refused it.
+    PasswordRefused,
+    /// The server does not let this login in from here, or at all.
+    NotAllowed,
+    /// The login worked but the database does not exist.
+    NoSuchDatabase,
+    /// The server is older than Sequelizer supports.
+    TooOld(Unsupported),
+    /// Something else; the driver's message says what.
+    Other,
+}
+
 /// What a statement does, as the driver classifies it before running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatementKind {
@@ -385,6 +512,23 @@ pub enum AiVerdict {
 }
 
 impl AiAccess {
+    pub const ALL: [Self; 3] = [Self::SuggestOnly, Self::Read, Self::DraftWrites];
+
+    /// A stable name for saving, never shown.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::SuggestOnly => "suggest",
+            Self::Read => "read",
+            Self::DraftWrites => "draft-writes",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|access| access.key() == key)
+    }
+
     /// The level a new connection starts at. Production starts at the bottom.
     #[must_use]
     pub const fn default_for(environment: Environment) -> Self {
@@ -417,6 +561,25 @@ impl AiAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_keys_round_trip_and_unknown_keys_are_none() {
+        for engine in Engine::ALL {
+            assert_eq!(Engine::from_key(engine.key()), Some(engine));
+        }
+        for environment in Environment::ALL {
+            assert_eq!(Environment::from_key(environment.key()), Some(environment));
+        }
+        for mode in TlsMode::ALL {
+            assert_eq!(TlsMode::from_key(mode.key()), Some(mode));
+        }
+        for access in AiAccess::ALL {
+            assert_eq!(AiAccess::from_key(access.key()), Some(access));
+        }
+        assert_eq!(Engine::from_key("oracle"), None);
+        assert_eq!(Environment::from_key("Production"), None);
+        assert_eq!(TlsMode::from_key(""), None);
+    }
 
     #[test]
     fn postgres_13_is_refused_with_the_reason() {

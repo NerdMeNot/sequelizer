@@ -16,6 +16,7 @@
 pub mod ai;
 pub mod ai_login;
 mod catalog;
+pub mod results;
 mod tls;
 
 use std::fmt;
@@ -28,6 +29,7 @@ use tokio_postgres::{Client, NoTls};
 
 pub use ai::{AiSession, Limits, Refused, Rows};
 pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
+pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
 
 /// What can go wrong talking to PostgreSQL.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +46,33 @@ pub enum Error {
     Unexpected(Box<str>),
     #[error("the system's secure random number generator failed")]
     Random,
+}
+
+impl Error {
+    /// The server's SQLSTATE, when the server reported the error.
+    #[must_use]
+    pub fn sql_state(&self) -> Option<&str> {
+        match self {
+            Self::Postgres(error) => error.code().map(tokio_postgres::error::SqlState::code),
+            _ => None,
+        }
+    }
+
+    /// Where in the statement the server found the problem, as a byte
+    /// offset into the text that was sent, when it says.
+    #[must_use]
+    pub fn position(&self) -> Option<usize> {
+        let Self::Postgres(error) = self else {
+            return None;
+        };
+        match error.as_db_error()?.position()? {
+            // The server counts characters from 1.
+            tokio_postgres::error::ErrorPosition::Original(n) => {
+                usize::try_from(*n).ok()?.checked_sub(1)
+            }
+            tokio_postgres::error::ErrorPosition::Internal { .. } => None,
+        }
+    }
 }
 
 impl From<tokio_postgres::Error> for Error {
@@ -138,6 +167,10 @@ impl<'a> ConnectOptions<'a> {
 /// One open connection to a PostgreSQL server.
 pub struct Server {
     client: Client,
+    /// How the connection was secured, so a cancel request goes the same way.
+    tls: Tls,
+    /// The result being browsed, if any: see [`results`].
+    open: Option<results::Open>,
     /// Drives the socket. Kept so the task is owned, not dropped by
     /// accident; it ends by itself when `client` is dropped.
     driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
@@ -173,9 +206,21 @@ impl Server {
         Engine::Postgres.check(version)?;
         Ok(Self {
             client,
+            tls: options.tls,
+            open: None,
             driver,
             version,
         })
+    }
+
+    /// A handle that stops whatever this connection is running, from any
+    /// task, while the connection itself is busy awaiting the statement.
+    #[must_use]
+    pub fn canceller(&self) -> Canceller {
+        Canceller {
+            token: self.client.cancel_token(),
+            tls: self.tls,
+        }
     }
 
     #[must_use]
@@ -193,6 +238,39 @@ impl Server {
     #[must_use]
     pub fn is_open(&self) -> bool {
         !self.client.is_closed()
+    }
+}
+
+/// Stops the statement a connection is running. PostgreSQL takes the
+/// request on a new connection, so it never waits behind the statement.
+/// The statement then fails with SQLSTATE 57014 (`query_canceled`); a
+/// connection that is idle ignores the request.
+#[derive(Clone)]
+pub struct Canceller {
+    token: tokio_postgres::CancelToken,
+    tls: Tls,
+}
+
+impl fmt::Debug for Canceller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The token holds the backend's secret key: never print it.
+        f.debug_struct("Canceller")
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Canceller {
+    pub async fn cancel(&self) -> Result<()> {
+        match self.tls {
+            Tls::Off => self.token.cancel_query(NoTls).await?,
+            Tls::Require | Tls::VerifyFull => {
+                self.token
+                    .cancel_query(tls::Connector::new(self.tls == Tls::VerifyFull)?)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 }
 

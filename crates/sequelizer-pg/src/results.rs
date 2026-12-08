@@ -1,0 +1,513 @@
+//! The person's own statements, and their rows read a page at a time.
+//!
+//! A query's rows stay on the server, behind a scrollable cursor, and the
+//! grid asks for the pages it shows: memory on this side is bounded by the
+//! pages kept, not by the size of the result. A query and its first page
+//! cost one round trip; each further page, one.
+//!
+//! The cursor lives in a transaction, so while a result is open the
+//! connection holds a snapshot and `ACCESS SHARE` locks on what it read.
+//! Callers close a result when it is no longer browsed (the app does so
+//! after a quiet spell); [`Server::close_rows`] ends the transaction if it
+//! was ours. Inside a transaction the person began, the cursor sits in a
+//! savepoint, so an error while reading never aborts their transaction.
+
+use std::fmt::Write as _;
+
+use tokio_postgres::types::Type;
+use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow};
+
+use crate::{Error, Result, Server};
+
+const CURSOR: &str = "sequelizer_rows";
+const SAVEPOINT: &str = "sequelizer_rows";
+
+/// Stored text per cell, at most. Longer values are cut at a character
+/// boundary and marked, so one huge JSON value cannot fill memory; the full
+/// value is read on demand.
+pub const CELL_LIMIT: usize = 4096;
+
+/// A column of a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultColumn {
+    pub name: Box<str>,
+    /// As PostgreSQL names it (`int8`, `text`, a domain or enum's own name).
+    pub type_name: Box<str>,
+    /// Numbers are right-aligned in the grid.
+    pub numeric: bool,
+}
+
+/// What running a statement gave.
+#[derive(Debug)]
+pub enum Outcome {
+    /// Rows, read with [`Server::fetch`]. The first page is already here.
+    Rows(RowsOpen),
+    /// No rows: how many the statement touched, when it says.
+    Done { rows: Option<u64> },
+}
+
+/// A result being browsed.
+#[derive(Debug)]
+pub struct RowsOpen {
+    pub columns: Box<[ResultColumn]>,
+    /// The first rows, read together with the query.
+    pub first: Page,
+    /// The number of rows, once the end has been seen.
+    pub len: Option<u64>,
+}
+
+/// Consecutive rows of a result, stored as one block of text with the end
+/// of each cell, so a page of 50 columns is three allocations, not one per
+/// cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Page {
+    /// Row number of the first row, from 0.
+    pub start: u64,
+    columns: usize,
+    text: String,
+    /// End of each cell in `text`, row by row.
+    ends: Vec<u32>,
+    /// One bit per cell: NULL.
+    nulls: Vec<u64>,
+    /// One bit per cell: cut at [`CELL_LIMIT`].
+    cut: Vec<u64>,
+}
+
+/// A cell of a [`Page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell<'a> {
+    Null,
+    Text { text: &'a str, cut: bool },
+}
+
+impl Page {
+    fn new(start: u64, columns: usize) -> Self {
+        Self {
+            start,
+            columns,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.ends.len().checked_div(self.columns).unwrap_or(0)
+    }
+
+    /// Bytes this page holds, for keeping a cache within a budget.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        self.text.capacity()
+            + self.ends.capacity() * 4
+            + (self.nulls.capacity() + self.cut.capacity()) * 8
+    }
+
+    /// The cell at `row` (within the page) and `column`, if both exist.
+    #[must_use]
+    pub fn cell(&self, row: usize, column: usize) -> Option<Cell<'_>> {
+        if column >= self.columns {
+            return None;
+        }
+        let index = row.checked_mul(self.columns)?.checked_add(column)?;
+        let end = usize::try_from(*self.ends.get(index)?).ok()?;
+        let start = match index.checked_sub(1) {
+            Some(previous) => usize::try_from(*self.ends.get(previous)?).ok()?,
+            None => 0,
+        };
+        if bit(&self.nulls, index) {
+            return Some(Cell::Null);
+        }
+        Some(Cell::Text {
+            text: self.text.get(start..end)?,
+            cut: bit(&self.cut, index),
+        })
+    }
+
+    fn push(&mut self, value: Option<&str>) -> Result<()> {
+        let index = self.ends.len();
+        match value {
+            None => set(&mut self.nulls, index),
+            Some(text) if text.len() > CELL_LIMIT => {
+                self.text.push_str(
+                    text.get(..text.floor_char_boundary(CELL_LIMIT))
+                        .unwrap_or_default(),
+                );
+                set(&mut self.cut, index);
+            }
+            Some(text) => self.text.push_str(text),
+        }
+        let end = u32::try_from(self.text.len())
+            .map_err(|_| Error::Unexpected("a page of more than 4 GiB".into()))?;
+        self.ends.push(end);
+        Ok(())
+    }
+
+    fn push_row(&mut self, row: &SimpleQueryRow) -> Result<()> {
+        (0..self.columns).try_for_each(|i| self.push(row.get(i)))
+    }
+}
+
+fn bit(bits: &[u64], index: usize) -> bool {
+    bits.get(index / 64)
+        .is_some_and(|word| word & (1 << (index % 64)) != 0)
+}
+
+fn set(bits: &mut Vec<u64>, index: usize) {
+    let word = index / 64;
+    if bits.len() <= word {
+        bits.resize(word + 1, 0);
+    }
+    if let Some(w) = bits.get_mut(word) {
+        *w |= 1 << (index % 64);
+    }
+}
+
+/// How the open cursor was made, so closing it undoes exactly that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// We began the transaction: COMMIT ends it and the cursor.
+    OurTransaction,
+    /// The person's transaction: release our savepoint, keep theirs.
+    TheirTransaction,
+}
+
+/// Whether `sql` is a query a cursor can hold: it starts (after comments
+/// and parentheses) with SELECT, VALUES, TABLE or WITH. Anything else runs
+/// as written.
+fn is_query(sql: &str) -> bool {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, next)| next);
+        } else if rest.starts_with("/*") {
+            rest = skip_block_comment(rest);
+        } else {
+            break;
+        }
+    }
+    let word: String = rest
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .take(7)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE" | "WITH")
+}
+
+/// Past a (nested) block comment at the start of `text`.
+fn skip_block_comment(text: &str) -> &str {
+    let mut depth = 0_usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match (c, chars.peek().map(|&(_, next)| next)) {
+            ('/', Some('*')) => {
+                depth += 1;
+                chars.next();
+            }
+            ('*', Some('/')) => {
+                chars.next();
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return text.get(i + 2..).unwrap_or("");
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn numeric(ty: &Type) -> bool {
+    [
+        Type::INT2,
+        Type::INT4,
+        Type::INT8,
+        Type::FLOAT4,
+        Type::FLOAT8,
+        Type::NUMERIC,
+        Type::OID,
+        Type::MONEY,
+    ]
+    .contains(ty)
+}
+
+/// The rows of a simple-query reply, from `start`, and whether fewer came
+/// than were asked for (the end).
+fn page_of(messages: &[SimpleQueryMessage], start: u64, columns: usize) -> Result<Page> {
+    let mut page = Page::new(start, columns);
+    for message in messages {
+        if let SimpleQueryMessage::Row(row) = message {
+            page.push_row(row)?;
+        }
+    }
+    Ok(page)
+}
+
+impl Server {
+    /// Runs one statement the person wrote. A query opens a cursor and
+    /// reads its first `first_page` rows in the same round trip; anything
+    /// else runs as written. Opening a result closes the one before.
+    pub async fn run(&mut self, sql: &str, first_page: u32) -> Result<Outcome> {
+        self.close_rows().await?;
+        if !is_query(sql) {
+            return self.run_plain(sql).await;
+        }
+        let declare = format!("DECLARE {CURSOR} SCROLL CURSOR FOR {sql}");
+        let fetch = format!("FETCH FORWARD {first_page} FROM {CURSOR}");
+        let start_transaction = format!("BEGIN; SAVEPOINT {SAVEPOINT}");
+        // One round trip, sent in this order: whether the person is inside a
+        // transaction (the timestamps differ there), the column types, our
+        // transaction and savepoint, the cursor, its first page. The cursor
+        // goes through the extended protocol, which takes exactly one
+        // statement: `SELECT 1; DROP TABLE t` is refused, never half run.
+        // BEGIN inside the person's transaction is only a warning.
+        let (inside, described, begun, declared, first) = tokio::join!(
+            // Simple protocol: one message, so outside a transaction block
+            // the two timestamps are equal. (Under the extended protocol the
+            // implicit transaction starts at Parse and they differ.)
+            self.client
+                .simple_query("SELECT statement_timestamp() <> transaction_timestamp()"),
+            self.client.prepare(sql),
+            self.client.batch_execute(&start_transaction),
+            self.client.execute_typed(&declare, &[]),
+            self.client.simple_query(&fetch),
+        );
+        let inside = inside?.iter().find_map(|m| match m {
+            SimpleQueryMessage::Row(row) => row.get(0).map(|v| v == "t"),
+            _ => None,
+        });
+        let Some(inside) = inside else {
+            return Err(Error::Unexpected(
+                "no row from the transaction check".into(),
+            ));
+        };
+        let open = if inside {
+            Open::TheirTransaction
+        } else {
+            Open::OurTransaction
+        };
+        if let Err(error) = begun {
+            self.undo(open).await;
+            return Err(error.into());
+        }
+        let described = match (described, declared) {
+            (Ok(statement), Ok(_)) => statement,
+            (described, declared) => {
+                self.undo(open).await;
+                // A query DECLARE cannot hold (one with a data-modifying
+                // WITH) still runs, as written.
+                let cannot_hold = declared
+                    .as_ref()
+                    .err()
+                    .and_then(tokio_postgres::Error::code)
+                    == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED);
+                return match (described, declared) {
+                    (Ok(_), Err(_)) if cannot_hold => self.run_plain(sql).await,
+                    (Err(error), _) | (_, Err(error)) => Err(error.into()),
+                    (Ok(_), Ok(_)) => Err(Error::Unexpected(
+                        "a cursor that both opened and failed".into(),
+                    )),
+                };
+            }
+        };
+        let messages = match first {
+            Ok(messages) => messages,
+            Err(error) => {
+                self.undo(open).await;
+                return Err(error.into());
+            }
+        };
+        let columns: Box<[ResultColumn]> = described
+            .columns()
+            .iter()
+            .map(|c| ResultColumn {
+                name: c.name().into(),
+                type_name: c.type_().name().into(),
+                numeric: numeric(c.type_()),
+            })
+            .collect();
+        let first = page_of(&messages, 0, columns.len())?;
+        let len = (first.rows() < usize::try_from(first_page).unwrap_or(usize::MAX))
+            .then(|| u64::try_from(first.rows()).unwrap_or(u64::MAX));
+        self.open = Some(open);
+        Ok(Outcome::Rows(RowsOpen {
+            columns,
+            first,
+            len,
+        }))
+    }
+
+    /// Rows `start..start + count` of the open result. Fewer come back at
+    /// the end. An error closes the result; the connection stays usable.
+    pub async fn fetch(&mut self, start: u64, count: u32, columns: usize) -> Result<Page> {
+        let Some(open) = self.open else {
+            return Err(Error::Unexpected("a fetch with no open result".into()));
+        };
+        let mut sql = String::with_capacity(96);
+        // MOVE ABSOLUTE n leaves the cursor on row n (from 1), so the next
+        // FETCH starts at row n + 1: the 0-based `start`.
+        write!(
+            sql,
+            "MOVE ABSOLUTE {start} IN {CURSOR}; FETCH FORWARD {count} FROM {CURSOR}"
+        )
+        .map_err(|_| Error::Unexpected("formatting a fetch".into()))?;
+        match self.client.simple_query(&sql).await {
+            Ok(messages) => page_of(&messages, start, columns),
+            Err(error) => {
+                self.undo(open).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// The number of rows in the open result. The server runs the query to
+    /// its end to know, so the grid asks only when the person wants it.
+    pub async fn count_rows(&mut self) -> Result<u64> {
+        let Some(open) = self.open else {
+            return Err(Error::Unexpected("a count with no open result".into()));
+        };
+        let sql = format!("MOVE ABSOLUTE 0 IN {CURSOR}; MOVE FORWARD ALL IN {CURSOR}");
+        match self.client.simple_query(&sql).await {
+            Ok(messages) => Ok(messages
+                .iter()
+                .filter_map(|m| match m {
+                    SimpleQueryMessage::CommandComplete(n) => Some(*n),
+                    _ => None,
+                })
+                .last()
+                .unwrap_or(0)),
+            Err(error) => {
+                self.undo(open).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Closes the open result, if any, and ends the transaction if it was
+    /// ours. The person's own transaction is left as it was.
+    pub async fn close_rows(&mut self) -> Result<()> {
+        let sql = match self.open.take() {
+            None => return Ok(()),
+            Some(Open::OurTransaction) => "COMMIT".to_owned(),
+            Some(Open::TheirTransaction) => {
+                format!("CLOSE {CURSOR}; RELEASE SAVEPOINT {SAVEPOINT}")
+            }
+        };
+        self.client.batch_execute(&sql).await?;
+        Ok(())
+    }
+
+    /// Whether a result is open on this connection.
+    #[must_use]
+    pub const fn has_open_rows(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// After an error inside our cursor's transaction: back to where the
+    /// person was. Best effort: if this fails too, the connection reports
+    /// its own state on the next statement.
+    async fn undo(&mut self, open: Open) {
+        self.open = None;
+        let sql = match open {
+            Open::OurTransaction => "ROLLBACK".to_owned(),
+            Open::TheirTransaction => {
+                format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}; RELEASE SAVEPOINT {SAVEPOINT}")
+            }
+        };
+        // The original error is what the person needs to see.
+        self.client.batch_execute(&sql).await.ok();
+    }
+
+    /// A statement that is not a query: run as written. Rows it returns
+    /// (EXPLAIN, SHOW, RETURNING) are read whole into one page.
+    async fn run_plain(&self, sql: &str) -> Result<Outcome> {
+        let messages = self.client.simple_query(sql).await?;
+        let described = messages.iter().find_map(|m| match m {
+            SimpleQueryMessage::RowDescription(columns) => Some(columns),
+            _ => None,
+        });
+        let Some(described) = described else {
+            let rows = messages.iter().find_map(|m| match m {
+                SimpleQueryMessage::CommandComplete(n) => Some(*n),
+                _ => None,
+            });
+            return Ok(Outcome::Done { rows });
+        };
+        let columns: Box<[ResultColumn]> = described
+            .iter()
+            .map(|c| ResultColumn {
+                name: c.name().into(),
+                // The simple protocol does not say; shown as text.
+                type_name: "text".into(),
+                numeric: false,
+            })
+            .collect();
+        let first = page_of(&messages, 0, columns.len())?;
+        let len = Some(u64::try_from(first.rows()).unwrap_or(u64::MAX));
+        Ok(Outcome::Rows(RowsOpen {
+            columns,
+            first,
+            len,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cell, Page, is_query};
+
+    #[test]
+    fn queries_are_told_from_other_statements() {
+        for sql in [
+            "select 1",
+            "  (SELECT 1)",
+            "-- c\nWITH x AS (SELECT 1) TABLE x",
+            "/* a /* b */ */ values (1)",
+            "table t",
+        ] {
+            assert!(is_query(sql), "{sql}");
+        }
+        for sql in [
+            "update t set a = 1",
+            "explain select 1",
+            "show work_mem",
+            "/* select */ delete from t",
+            "selected",
+            "",
+        ] {
+            assert!(!is_query(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_page_keeps_nulls_empty_strings_and_cut_values_apart() {
+        let mut page = Page::new(10, 2);
+        let long = "é".repeat(super::CELL_LIMIT);
+        for value in [Some("a"), None, Some(""), Some(long.as_str())] {
+            page.push(value).unwrap();
+        }
+        assert_eq!(page.rows(), 2);
+        assert_eq!(
+            page.cell(0, 0),
+            Some(Cell::Text {
+                text: "a",
+                cut: false
+            })
+        );
+        assert_eq!(page.cell(0, 1), Some(Cell::Null));
+        assert_eq!(
+            page.cell(1, 0),
+            Some(Cell::Text {
+                text: "",
+                cut: false
+            })
+        );
+        let Some(Cell::Text { text, cut: true }) = page.cell(1, 1) else {
+            panic!("the long value is cut");
+        };
+        assert!(text.len() <= super::CELL_LIMIT && text.chars().all(|c| c == 'é'));
+        assert_eq!(page.cell(2, 0), None);
+        assert_eq!(page.cell(0, 2), None);
+    }
+}

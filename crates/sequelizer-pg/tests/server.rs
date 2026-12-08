@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use sequelizer_context::Name;
 use sequelizer_engine::{AiAccess, Version};
-use sequelizer_pg::{AiServer, Error, Limits, LoginProblem, Refused, Server, Tls, new_password};
+use sequelizer_pg::{
+    AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
+};
 
 /// Setup shared by the tests; a test that cannot reach its server fails.
 #[cfg(test)]
@@ -574,4 +576,172 @@ async fn a_failed_read_explains_itself() {
             .unwrap_err();
         assert!(error.to_string().contains("does not exist"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn results_are_read_in_windows_in_any_order() {
+    let mut server = server().await;
+    let sql = "SELECT g AS n, repeat('x', g % 5) AS s, NULLIF(g % 3, 0) AS maybe \
+               FROM generate_series(1, 1000) g ORDER BY g";
+    let Outcome::Rows(open) = server.run(sql, 100).await.unwrap() else {
+        panic!("a query gives rows");
+    };
+    let names: Vec<&str> = open.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["n", "s", "maybe"]);
+    assert!(open.columns[0].numeric && !open.columns[1].numeric);
+    assert_eq!(open.first.rows(), 100);
+    assert_eq!(open.len, None, "the end is not known yet");
+
+    let n = |page: &sequelizer_pg::Page, row| match page.cell(row, 0) {
+        Some(Cell::Text { text, .. }) => text.parse::<u64>().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let middle = server.fetch(500, 10, 3).await.unwrap();
+    assert_eq!((middle.start, middle.rows(), n(&middle, 0)), (500, 10, 501));
+    // Backwards works too: the cursor scrolls.
+    let earlier = server.fetch(100, 5, 3).await.unwrap();
+    assert_eq!(n(&earlier, 0), 101);
+    assert_eq!(earlier.cell(1, 2), Some(Cell::Null), "102 % 3 = 0 is NULL");
+    let end = server.fetch(995, 10, 3).await.unwrap();
+    assert_eq!(end.rows(), 5, "fewer rows at the end");
+    assert_eq!(server.count_rows().await.unwrap(), 1000);
+
+    // Closing ends our transaction: seen from another connection, the
+    // session is idle, not idle in transaction.
+    server.close_rows().await.unwrap();
+    assert!(!server.has_open_rows());
+    let Outcome::Rows(pid) = server.run("SELECT pg_backend_pid()", 1).await.unwrap() else {
+        panic!("rows");
+    };
+    let Some(Cell::Text { text: pid, .. }) = pid.first.cell(0, 0) else {
+        panic!("a pid");
+    };
+    let pid: i32 = pid.parse().unwrap();
+    server.close_rows().await.unwrap();
+    let state: String = admin()
+        .await
+        .query_one("SELECT state FROM pg_stat_activity WHERE pid = $1", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "idle");
+}
+
+#[tokio::test]
+async fn a_second_statement_hidden_in_a_query_never_runs() {
+    let mut server = server().await;
+    let admin = admin().await;
+    admin
+        .batch_execute("DROP TABLE IF EXISTS sqz_never")
+        .await
+        .unwrap();
+    let error = server
+        .run("SELECT 1; CREATE TABLE sqz_never ()", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(error.sql_state(), Some("42601"), "{error}");
+    let exists: bool = admin
+        .query_one("SELECT to_regclass('sqz_never') IS NOT NULL", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!exists);
+    // The connection is clean afterwards.
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+}
+
+#[tokio::test]
+async fn an_error_while_reading_leaves_the_persons_transaction_alive() {
+    let mut server = server().await;
+    server.run("BEGIN", 10).await.unwrap();
+    server
+        .run("CREATE TEMP TABLE kept (x int)", 10)
+        .await
+        .unwrap();
+    server.run("INSERT INTO kept VALUES (1)", 10).await.unwrap();
+    let error = server
+        .run("SELECT 1 / (x - 1) FROM kept", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(error.sql_state(), Some("22012"), "{error}");
+    // Still inside their transaction, with their work.
+    let Outcome::Rows(rows) = server.run("SELECT count(*) FROM kept", 10).await.unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(
+        rows.first.cell(0, 0),
+        Some(Cell::Text {
+            text: "1",
+            cut: false
+        })
+    );
+    server.close_rows().await.unwrap();
+    server.run("ROLLBACK", 10).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_query_a_cursor_cannot_hold_runs_once_as_written() {
+    let mut server = server().await;
+    server
+        .run("CREATE TEMP TABLE once (x int)", 10)
+        .await
+        .unwrap();
+    let Outcome::Rows(rows) = server
+        .run(
+            "WITH added AS (INSERT INTO once VALUES (7) RETURNING x) SELECT x FROM added",
+            10,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rows");
+    };
+    assert_eq!(
+        rows.first.cell(0, 0),
+        Some(Cell::Text {
+            text: "7",
+            cut: false
+        })
+    );
+    let Outcome::Rows(count) = server.run("SELECT count(*) FROM once", 10).await.unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(
+        count.first.cell(0, 0),
+        Some(Cell::Text {
+            text: "1",
+            cut: false
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_running_statement_can_be_cancelled_from_another_task() {
+    let mut server = server().await;
+    let canceller = server.canceller();
+    let started = std::time::Instant::now();
+    let (ran, stopped) = tokio::join!(server.run("SELECT pg_sleep(30)", 10), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel().await
+    });
+    stopped.unwrap();
+    let error = ran.unwrap_err();
+    assert_eq!(error.sql_state(), Some("57014"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The connection is usable afterwards.
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+}
+
+#[tokio::test]
+async fn errors_say_where_in_the_statement() {
+    let mut server = server().await;
+    let sql = "SELECT 1 FROM no_such_table_here";
+    let error = server.run(sql, 10).await.unwrap_err();
+    assert_eq!(error.position(), sql.find("no_such"), "{error}");
 }

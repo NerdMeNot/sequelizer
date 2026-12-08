@@ -4930,7 +4930,9 @@ dependencies = [
  "sequelizer-context",
  "sequelizer-editor",
  "sequelizer-engine",
+ "sequelizer-pg",
  "sequelizer-sql",
+ "tokio",
 ]
 
 [[package]]

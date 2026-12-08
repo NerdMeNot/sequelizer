@@ -11,6 +11,7 @@ use sequelizer_sql::Highlight;
 
 use super::{Layout, SqlEditor};
 use crate::theme::Code;
+use crate::units::{index_of, px_of};
 
 /// The editor's font: Menlo ships with every Mac.
 const FAMILY: &str = "Menlo";
@@ -18,32 +19,6 @@ const FONT_SIZE: f32 = 12.5;
 const LINE_HEIGHT: f32 = 20.0;
 const GUTTER_PAD: f32 = 16.0;
 const TEXT_PAD: f32 = 8.0;
-
-/// `n` as a pixel count.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "line and column counts stay far below 2^24, where f32 is exact"
-)]
-pub fn px_of(n: usize) -> f32 {
-    n as f32
-}
-
-/// A non-negative pixel ratio as an index, clamped to `0..=max` first.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is finite, floored and clamped into 0..=max before the cast"
-)]
-pub fn index_of(value: f32, max: usize) -> usize {
-    let value = value.floor();
-    if !value.is_finite() || value <= 0.0 {
-        0
-    } else if value >= px_of(max) {
-        max
-    } else {
-        value as usize
-    }
-}
 
 pub struct EditorElement {
     view: Entity<SqlEditor>,

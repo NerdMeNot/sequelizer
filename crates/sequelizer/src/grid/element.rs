@@ -1,0 +1,504 @@
+//! Drawing a result: a sticky header and row numbers, and only the cells
+//! on screen, each shaped from at most what fits its column.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, Entity, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
+    Style, TextRun, Window, fill, font, point, px, relative, rgb, size,
+};
+use sequelizer_pg::Cell;
+
+use super::{BENCH_FRAMES, ResultGrid, State};
+use crate::theme::Palette;
+
+const FAMILY: &str = "Menlo";
+const FONT_SIZE: f32 = 12.0;
+const ROW_HEIGHT: f32 = 22.0;
+const HEADER_HEIGHT: f32 = 26.0;
+const PAD: f32 = 8.0;
+/// Characters a column is sized for at most from its first rows.
+const WIDEST: usize = 40;
+
+/// What the element measured, kept by the view for scrolling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Metrics {
+    pub row_height: Pixels,
+    pub body: gpui::Size<Pixels>,
+    pub content_width: Pixels,
+}
+
+impl Metrics {
+    /// `scroll` kept within the content.
+    pub fn clamp(&self, scroll: Point<Pixels>, rows: u64) -> Point<Pixels> {
+        let height =
+            self.row_height * crate::units::px_of(usize::try_from(rows).unwrap_or(usize::MAX));
+        let max_y = (height - self.body.height + self.row_height).max(px(0.));
+        let max_x = (self.content_width - self.body.width).max(px(0.));
+        point(scroll.x.clamp(px(0.), max_x), scroll.y.clamp(px(0.), max_y))
+    }
+}
+
+pub struct GridElement {
+    view: Entity<ResultGrid>,
+}
+
+impl GridElement {
+    pub const fn new(view: Entity<ResultGrid>) -> Self {
+        Self { view }
+    }
+}
+
+impl IntoElement for GridElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+pub struct Frame {
+    started: Instant,
+    quads: Vec<PaintQuad>,
+    header: Vec<(Point<Pixels>, ShapedLine)>,
+    gutter: Vec<(Point<Pixels>, ShapedLine)>,
+    cells: Vec<(Point<Pixels>, ShapedLine)>,
+    body: Bounds<Pixels>,
+    header_strip: Bounds<Pixels>,
+    gutter_strip: Bounds<Pixels>,
+    row_height: Pixels,
+}
+
+fn run(len: usize, color: Hsla, weight: FontWeight) -> TextRun {
+    TextRun {
+        len,
+        font: gpui::Font {
+            weight,
+            ..font(FAMILY)
+        },
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+/// The first line of `text`, cut to `room` characters with an ellipsis.
+fn fit(text: &str, room: usize) -> SharedString {
+    let line = text.lines().next().unwrap_or("");
+    let more = line.chars().nth(room).is_some() || line.len() < text.trim_end().len();
+    if more {
+        let kept: String = line.chars().take(room.saturating_sub(1)).collect();
+        SharedString::from(format!("{kept}…"))
+    } else {
+        // Shaping takes an owned string.
+        SharedString::from(line.to_owned())
+    }
+}
+
+fn px_of(n: usize) -> f32 {
+    crate::units::px_of(n)
+}
+
+/// Column widths from the header and the first rows, in characters.
+fn widths(grid: &super::Rows) -> Vec<usize> {
+    grid.columns
+        .iter()
+        .enumerate()
+        .map(|(column, c)| {
+            let widest = (0..100_u64)
+                .filter_map(|row| grid.pages.row(row))
+                .filter_map(|(page, row)| match page.cell(row, column) {
+                    Some(Cell::Text { text, .. }) => {
+                        Some(text.lines().next().unwrap_or("").chars().count())
+                    }
+                    Some(Cell::Null) => Some(4),
+                    None => None,
+                })
+                .max()
+                .unwrap_or(0);
+            widest.max(c.name.chars().count()).clamp(4, WIDEST)
+        })
+        .collect()
+}
+
+impl Element for GridElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Frame>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the visible rows and columns; split, it would pass a dozen values around"
+    )]
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Frame> {
+        let started = Instant::now();
+        let font_size = px(FONT_SIZE);
+        let row_height = px(ROW_HEIGHT);
+        let header_height = px(HEADER_HEIGHT);
+        let text_system = window.text_system();
+        let char_width = text_system
+            .shape_line(
+                SharedString::new_static("0"),
+                font_size,
+                &[run(1, Hsla::default(), FontWeight::NORMAL)],
+                None,
+            )
+            .width;
+
+        let grid = self.view.read(cx);
+        let palette: &Palette = grid.appearance.palette();
+        let State::Rows(rows) = &grid.state else {
+            return None;
+        };
+        let extent = rows.pages.extent();
+        let digits = extent.max(10).ilog10() as usize + 1;
+        let gutter_width = char_width * px_of(digits) + px(PAD * 2.);
+        let widths: Vec<Pixels> = widths(rows)
+            .into_iter()
+            .map(|chars| char_width * px_of(chars) + px(PAD * 2.))
+            .collect();
+        let content_width = widths.iter().fold(px(0.), |sum, w| sum + *w);
+        let body = Bounds::new(
+            point(
+                bounds.origin.x + gutter_width,
+                bounds.origin.y + header_height,
+            ),
+            size(
+                bounds.size.width - gutter_width,
+                bounds.size.height - header_height,
+            ),
+        );
+        let metrics = Metrics {
+            row_height,
+            body: body.size,
+            content_width,
+        };
+        let scroll = metrics.clamp(rows.scroll, extent);
+
+        let first_row =
+            u64::try_from(crate::units::index_of(scroll.y / row_height, usize::MAX)).unwrap_or(0);
+        let on_screen = u64::try_from(crate::units::index_of(
+            body.size.height / row_height,
+            usize::MAX,
+        ))
+        .unwrap_or(0)
+            + 2;
+        let visible = first_row.min(extent)..(first_row + on_screen).min(extent);
+
+        // Columns on screen, with their left edge in content coordinates.
+        let mut x = px(0.);
+        let mut columns = Vec::new();
+        for (index, width) in widths.iter().enumerate() {
+            if x + *width > scroll.x && x < scroll.x + body.size.width {
+                columns.push((index, x, *width));
+            }
+            x += *width;
+        }
+
+        let text = rgb(palette.work_text).into();
+        let muted: Hsla = rgb(palette.muted).into();
+        let line: Hsla = rgb(palette.border).into();
+        let mut quads = vec![
+            fill(
+                Bounds::new(bounds.origin, size(bounds.size.width, header_height)),
+                rgb(palette.tabs),
+            ),
+            fill(
+                Bounds::new(bounds.origin, size(gutter_width, bounds.size.height)),
+                rgb(palette.tabs),
+            ),
+        ];
+        let mut header = Vec::with_capacity(columns.len());
+        let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
+        let mut gutter = Vec::with_capacity(usize::try_from(on_screen).unwrap_or(0));
+
+        for &(index, left, width) in &columns {
+            let Some(column) = rows.columns.get(index) else {
+                continue;
+            };
+            let room = crate::units::index_of((width - px(PAD * 2.)) / char_width, usize::MAX);
+            let name = fit(&column.name, room);
+            let shaped = text_system.shape_line(
+                name.clone(),
+                font_size,
+                &[run(name.len(), text, FontWeight::SEMIBOLD)],
+                None,
+            );
+            let x = body.origin.x + left - scroll.x;
+            header.push((
+                point(
+                    x + px(PAD),
+                    bounds.origin.y + (header_height - row_height) / 2.,
+                ),
+                shaped,
+            ));
+            quads.push(fill(
+                Bounds::new(
+                    point(x + width - px(1.), bounds.origin.y),
+                    size(px(1.), bounds.size.height),
+                ),
+                line,
+            ));
+        }
+        quads.push(fill(
+            Bounds::new(
+                point(bounds.origin.x, body.origin.y - px(1.)),
+                size(bounds.size.width, px(1.)),
+            ),
+            line,
+        ));
+
+        for row in visible.clone() {
+            let top = body.origin.y
+                + row_height * px_of(usize::try_from(row).unwrap_or(usize::MAX))
+                - scroll.y;
+            let number = SharedString::from((row + 1).to_string());
+            let shaped = text_system.shape_line(
+                number.clone(),
+                font_size,
+                &[run(number.len(), muted, FontWeight::NORMAL)],
+                None,
+            );
+            gutter.push((
+                point(bounds.origin.x + gutter_width - px(PAD) - shaped.width, top),
+                shaped,
+            ));
+            let held = rows.pages.row(row);
+            for &(index, left, width) in &columns {
+                let Some((page, within)) = held else {
+                    continue;
+                };
+                let room = crate::units::index_of((width - px(PAD * 2.)) / char_width, usize::MAX);
+                let (value, color) = match page.cell(within, index) {
+                    Some(Cell::Text { text: value, .. }) => (fit(value, room), text),
+                    Some(Cell::Null) => (SharedString::new_static("NULL"), muted),
+                    None => continue,
+                };
+                if value.is_empty() {
+                    continue;
+                }
+                let shaped = text_system.shape_line(
+                    value.clone(),
+                    font_size,
+                    &[run(value.len(), color, FontWeight::NORMAL)],
+                    None,
+                );
+                let x = body.origin.x + left - scroll.x;
+                let numeric = rows.columns.get(index).is_some_and(|c| c.numeric);
+                let at = if numeric {
+                    x + width - px(PAD) - shaped.width
+                } else {
+                    x + px(PAD)
+                };
+                cells.push((point(at, top), shaped));
+            }
+            quads.push(fill(
+                Bounds::new(
+                    point(bounds.origin.x, top + row_height - px(1.)),
+                    size(bounds.size.width, px(1.)),
+                ),
+                Hsla { a: 0.35, ..line },
+            ));
+        }
+
+        self.view.update(cx, |grid, cx| {
+            if let State::Rows(rows) = &mut grid.state {
+                rows.scroll = scroll;
+            }
+            grid.seen(visible, metrics, cx);
+        });
+
+        Some(Frame {
+            started,
+            quads,
+            header,
+            gutter,
+            cells,
+            body,
+            header_strip: Bounds::new(
+                point(body.origin.x, bounds.origin.y),
+                size(body.size.width, header_height),
+            ),
+            gutter_strip: Bounds::new(
+                point(bounds.origin.x, body.origin.y),
+                size(gutter_width, body.size.height),
+            ),
+            row_height,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        frame: &mut Option<Frame>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(frame) = frame.take() else {
+            return;
+        };
+        let row_height = frame.row_height;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for quad in frame.quads {
+                window.paint_quad(quad);
+            }
+            // A glyph that fails to rasterise leaves one cell blank; the rest draws.
+            window.with_content_mask(Some(ContentMask { bounds: frame.body }), |window| {
+                for (origin, line) in &frame.cells {
+                    line.paint(*origin, row_height, window, cx).ok();
+                }
+            });
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: frame.header_strip,
+                }),
+                |window| {
+                    for (origin, line) in &frame.header {
+                        line.paint(*origin, row_height, window, cx).ok();
+                    }
+                },
+            );
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: frame.gutter_strip,
+                }),
+                |window| {
+                    for (origin, line) in &frame.gutter {
+                        line.paint(*origin, row_height, window, cx).ok();
+                    }
+                },
+            );
+        });
+        let took = frame.started.elapsed();
+        let bench = self.view.update(cx, |grid, cx| grid.bench_step(took, cx));
+        if bench {
+            window.request_animation_frame();
+        }
+    }
+}
+
+impl ResultGrid {
+    /// One frame of the bench: record, move, and at the end report and quit.
+    /// Returns whether to keep drawing frames.
+    fn bench_step(&mut self, took: Duration, cx: &mut gpui::Context<Self>) -> bool {
+        let State::Rows(rows) = &mut self.state else {
+            return false;
+        };
+        let (Some(bench), Some(metrics)) = (rows.bench.as_mut(), rows.metrics) else {
+            return false;
+        };
+        if rows.counting.is_some() {
+            // Frames start once the count is in; until then, just keep drawing.
+            return true;
+        }
+        bench.frames.push(took);
+        bench.frame += 1;
+        let first_frame = bench.frame == 1;
+        let extent = rows.pages.extent();
+        let next = match bench.frame {
+            // Smooth scrolling down, three rows a frame.
+            0..300 => point(rows.scroll.x, rows.scroll.y + metrics.row_height * 3.),
+            // Jumps anywhere in what is known of the result.
+            300..600 => {
+                bench.jumps = bench
+                    .jumps
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let row = (bench.jumps >> 33) % extent.max(1);
+                point(
+                    rows.scroll.x,
+                    metrics.row_height * px_of(usize::try_from(row).unwrap_or(0)),
+                )
+            }
+            // Sideways across the columns.
+            _ => point(rows.scroll.x + px(24.), rows.scroll.y),
+        };
+        rows.scroll = metrics.clamp(next, extent);
+        cx.notify();
+        if first_frame {
+            // Count first, so the jumps reach the whole result.
+            bench.counted = Some(Instant::now());
+            self.count(cx);
+            return true;
+        }
+        if bench.frame < BENCH_FRAMES {
+            return true;
+        }
+        let mut frames = std::mem::take(&mut bench.frames);
+        frames.sort_unstable();
+        let at = |q: usize| {
+            frames
+                .get(frames.len() * q / 100)
+                .copied()
+                .unwrap_or_default()
+        };
+        let mut fetches = std::mem::take(&mut bench.fetch_times);
+        fetches.sort_unstable();
+        let fetch_at = |q: usize| {
+            fetches
+                .get(fetches.len() * q / 100)
+                .copied()
+                .unwrap_or_default()
+        };
+        let rss = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map_or_else(|| "?".into(), |s| s.trim().to_owned());
+        let report = format!(
+            "bench: {} rows, first page {} ms, counted in {:?}; {} frames, layout p50 {:?} p95 {:?} max {:?}; {} fetches (p50 {:?}, max {:?}); {} pages held, {} KiB; rss {rss} KiB\n",
+            rows.pages
+                .len()
+                .map_or_else(|| "?".into(), |n| n.to_string()),
+            rows.took.as_millis(),
+            bench.count_took.unwrap_or_default(),
+            frames.len(),
+            at(50),
+            at(95),
+            frames.last().copied().unwrap_or_default(),
+            rows.fetches,
+            fetch_at(50),
+            fetches.last().copied().unwrap_or_default(),
+            rows.pages.held(),
+            rows.pages.weight() / 1024,
+        );
+        // The bench's report is its output; a closed stdout loses nothing else.
+        std::io::Write::write_all(&mut std::io::stdout(), report.as_bytes()).ok();
+        cx.quit();
+        false
+    }
+}

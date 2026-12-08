@@ -1,0 +1,204 @@
+//! Which pages of a result are held, and which to fetch next.
+//!
+//! The grid keeps a few pages around what is on screen, within a byte
+//! budget; scrolling far away and back costs a fetch, never unbounded
+//! memory. Pages on screen are never evicted.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use sequelizer_pg::Page;
+
+/// Rows per page: a screenful or two, so a jump costs one round trip.
+pub const PAGE_ROWS: u32 = 256;
+/// Bytes of cell text and bookkeeping held at most, beyond the visible pages.
+pub const BUDGET: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct Pages {
+    by_index: BTreeMap<u64, Page>,
+    pending: BTreeSet<u64>,
+    /// Rows in the result, once the end has been seen.
+    len: Option<u64>,
+    budget: usize,
+}
+
+const fn page_of(row: u64) -> u64 {
+    row / PAGE_ROWS as u64
+}
+
+/// The pages covering `rows`, one page beyond at each end.
+fn wanted(rows: &Range<u64>) -> Range<u64> {
+    page_of(rows.start).saturating_sub(1)..page_of(rows.end.saturating_sub(1)) + 2
+}
+
+impl Pages {
+    /// Starts with the first page, read together with the query.
+    pub fn new(first: Page, len: Option<u64>) -> Self {
+        Self::with_budget(first, len, BUDGET)
+    }
+
+    pub fn with_budget(first: Page, len: Option<u64>, budget: usize) -> Self {
+        let mut pages = BTreeMap::new();
+        pages.insert(0, first);
+        Self {
+            by_index: pages,
+            pending: BTreeSet::new(),
+            len,
+            budget,
+        }
+    }
+
+    /// The page holding `row`, and the row's index within it.
+    pub fn row(&self, row: u64) -> Option<(&Page, usize)> {
+        let page = self.by_index.get(&page_of(row))?;
+        let within = usize::try_from(row.checked_sub(page.start)?).ok()?;
+        (within < page.rows()).then_some((page, within))
+    }
+
+    /// Rows in the result if known, otherwise how far it is known to go:
+    /// the furthest page held, plus one page, so the scrollbar keeps room
+    /// to go on.
+    pub fn extent(&self) -> u64 {
+        self.len.unwrap_or_else(|| {
+            let furthest = self
+                .by_index
+                .values()
+                .map(|p| p.start + u64::try_from(p.rows()).unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            furthest + u64::from(PAGE_ROWS)
+        })
+    }
+
+    pub const fn len(&self) -> Option<u64> {
+        self.len
+    }
+
+    pub const fn set_len(&mut self, len: u64) {
+        self.len = Some(len);
+    }
+
+    /// The next page to fetch for `visible` rows: on screen first, then the
+    /// neighbours. `None` when everything wanted is held or on its way.
+    pub fn next(&self, visible: &Range<u64>) -> Option<u64> {
+        let last_page = self.len.map(|len| page_of(len.saturating_sub(1)));
+        let range = wanted(visible);
+        let on_screen = page_of(visible.start)..=page_of(visible.end.saturating_sub(1));
+        on_screen
+            .chain(range)
+            .filter(|i| last_page.is_none_or(|last| *i <= last))
+            .find(|i| !self.by_index.contains_key(i) && !self.pending.contains(i))
+    }
+
+    /// Row and count to ask the server for, for page `index`.
+    pub const fn request(index: u64) -> (u64, u32) {
+        (index * PAGE_ROWS as u64, PAGE_ROWS)
+    }
+
+    pub fn begin(&mut self, index: u64) {
+        self.pending.insert(index);
+    }
+
+    pub fn failed(&mut self, index: u64) {
+        self.pending.remove(&index);
+    }
+
+    /// Stores a fetched page. A short page marks the end. Then pages far
+    /// from `visible` go until the rest fits the budget.
+    pub fn insert(&mut self, index: u64, page: Page, visible: &Range<u64>) {
+        self.pending.remove(&index);
+        if page.rows() < PAGE_ROWS as usize {
+            self.len = Some(page.start + u64::try_from(page.rows()).unwrap_or(0));
+        }
+        self.by_index.insert(index, page);
+        self.evict(visible);
+    }
+
+    /// Bytes held now.
+    pub fn weight(&self) -> usize {
+        self.by_index.values().map(Page::weight).sum()
+    }
+
+    pub fn held(&self) -> usize {
+        self.by_index.len()
+    }
+
+    fn evict(&mut self, visible: &Range<u64>) {
+        let keep = wanted(visible);
+        let centre = page_of(visible.start);
+        while self.weight() > self.budget {
+            let furthest = self
+                .by_index
+                .keys()
+                .copied()
+                .filter(|i| !keep.contains(i))
+                .max_by_key(|i| i.abs_diff(centre));
+            match furthest {
+                Some(index) => {
+                    self.by_index.remove(&index);
+                }
+                // Only wanted pages left: they stay, whatever they weigh.
+                None => break,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sequelizer_pg::Page;
+
+    use super::{PAGE_ROWS, Pages};
+
+    /// A page of `rows` rows of one cell each, starting at page `index`.
+    fn page(index: u64, rows: usize) -> Page {
+        Page::from_cells(
+            index * u64::from(PAGE_ROWS),
+            1,
+            (0..rows).map(|_| Some("abcdefgh")),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fetches_what_is_on_screen_first_then_neighbours() {
+        let pages = Pages::new(page(0, 256), None);
+        // Looking at rows 800..840: page 3 (rows 768..1024) is on screen.
+        assert_eq!(pages.next(&(800..840)), Some(3));
+        let mut pages = pages;
+        pages.begin(3);
+        assert_eq!(pages.next(&(800..840)), Some(2), "then the one before");
+        pages.begin(2);
+        assert_eq!(pages.next(&(800..840)), Some(4), "then the one after");
+        pages.begin(4);
+        assert_eq!(pages.next(&(800..840)), None);
+    }
+
+    #[test]
+    fn a_short_page_marks_the_end_and_nothing_past_it_is_fetched() {
+        let mut pages = Pages::new(page(0, 256), None);
+        assert_eq!(pages.extent(), 512, "room to scroll on");
+        pages.insert(1, page(1, 10), &(256..300));
+        assert_eq!(pages.len(), Some(266));
+        assert_eq!(pages.extent(), 266);
+        assert_eq!(pages.next(&(250..266)), None);
+        assert!(pages.row(265).is_some() && pages.row(266).is_none());
+    }
+
+    #[test]
+    fn far_pages_go_when_over_budget_and_visible_ones_stay() {
+        let one = page(0, 256).weight();
+        let mut pages = Pages::with_budget(page(0, 256), None, one * 3);
+        for index in 1..=10 {
+            let at = index * u64::from(PAGE_ROWS);
+            pages.insert(index, page(index, 256), &(at..at + 40));
+        }
+        assert!(pages.weight() <= one * 3, "{} pages held", pages.held());
+        // The last screen is still there; the first page went.
+        assert!(pages.row(10 * 256 + 5).is_some());
+        assert!(pages.row(5).is_none());
+        // Scrolling back asks for it again.
+        assert_eq!(pages.next(&(0..40)), Some(0));
+    }
+}

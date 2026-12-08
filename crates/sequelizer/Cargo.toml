@@ -12,7 +12,15 @@ gpui.workspace = true
 sequelizer-context.workspace = true
 sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
+sequelizer-pg.workspace = true
 sequelizer-sql.workspace = true
+# The IO thread's runtime: current-thread only (`rt`) and its channels
+# (`sync`). Sockets and timers come through sequelizer-pg's driver.
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[features]
+# Tests that need a running PostgreSQL (SEQUELIZER_PG_PORT); see scripts/test-servers.sh.
+server-tests = []
 
 [lints]
 workspace = true

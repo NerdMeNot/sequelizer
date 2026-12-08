@@ -89,6 +89,23 @@ impl Page {
         }
     }
 
+    /// A page from cell values, row by row; `None` is NULL. Values longer
+    /// than [`CELL_LIMIT`] are cut, as when read from the server.
+    pub fn from_cells<'a>(
+        start: u64,
+        columns: usize,
+        cells: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<Self> {
+        let mut page = Self::new(start, columns);
+        cells.into_iter().try_for_each(|cell| page.push(cell))?;
+        Ok(page)
+    }
+
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.columns
+    }
+
     #[must_use]
     pub fn rows(&self) -> usize {
         self.ends.len().checked_div(self.columns).unwrap_or(0)

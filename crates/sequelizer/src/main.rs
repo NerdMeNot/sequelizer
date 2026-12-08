@@ -1,25 +1,30 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
+mod db;
 mod editor;
+mod grid;
+mod io;
 mod shell;
 mod theme;
+mod units;
 
 use std::io::Write as _;
 
 use gpui::{
-    App, AppContext as _, Application, Bounds, KeyBinding, Menu, MenuItem, SystemMenuType,
-    TitlebarOptions, WindowBounds, WindowOptions, actions, point, px, size,
+    App, AppContext as _, Application, BorrowAppContext as _, Bounds, KeyBinding, Menu, MenuItem,
+    SystemMenuType, TitlebarOptions, WindowBounds, WindowOptions, actions, point, px, size,
 };
 
 use crate::shell::Shell;
 
-actions!(sequelizer, [Quit, CloseWindow]);
+actions!(sequelizer, [Quit, CloseWindow, Cancel]);
 
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        if let Err(error) = start(cx) {
+    let launched = std::time::Instant::now();
+    Application::new().run(move |cx: &mut App| {
+        if let Err(error) = start(cx, launched) {
             std::io::stderr()
                 .write_all(format!("Sequelizer could not open its window: {error:#}\n").as_bytes())
                 .ok();
@@ -28,12 +33,21 @@ fn main() {
     });
 }
 
-fn start(cx: &mut App) -> anyhow::Result<()> {
+fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
+    // Database IO runs on its own thread; it idles until a connection opens.
+    cx.set_global(io::Io::start()?);
+    cx.on_app_quit(|cx| {
+        // Open connections get a moment to close politely.
+        cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
+        async {}
+    })
+    .detach();
     cx.on_action(quit);
     editor::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-.", Cancel, None),
     ]);
     cx.set_menus(vec![Menu {
         name: "Sequelizer".into(),
@@ -65,7 +79,22 @@ fn start(cx: &mut App) -> anyhow::Result<()> {
         }),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)))?;
+    let measuring = std::env::var_os("SEQUELIZER_BENCH_START").is_some();
+    cx.open_window(options, move |window, cx| {
+        if measuring {
+            // SEQUELIZER_BENCH_START: report the time to the first frame, then
+            // quit. For the start-up baseline, never in normal use.
+            window.on_next_frame(move |_, cx| {
+                let report = format!(
+                    "start: first frame {} ms after launch\n",
+                    launched.elapsed().as_millis()
+                );
+                std::io::stdout().write_all(report.as_bytes()).ok();
+                cx.quit();
+            });
+        }
+        cx.new(|cx| Shell::new(window, cx))
+    })?;
     cx.activate(true);
     Ok(())
 }

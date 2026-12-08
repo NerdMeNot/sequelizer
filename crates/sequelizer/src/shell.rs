@@ -6,14 +6,18 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Styled, Window, div, prelude::*, px, rgb,
+    Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{Engine, Version};
+use sequelizer_pg::Tls;
 
-use crate::editor::{Source, SqlEditor};
+use crate::db::{Connection, Target};
+use crate::editor::{EditorEvent, Source, SqlEditor};
+use crate::grid::ResultGrid;
+use crate::io::Io;
 
-use crate::CloseWindow;
+use crate::{Cancel, CloseWindow};
 
 use crate::theme::{Appearance, Palette};
 
@@ -25,11 +29,62 @@ const TABS_HEIGHT: f32 = 34.0;
 
 /// The root view. Its state is the appearance and where keyboard focus sits;
 /// everything it draws is derived from those on each frame.
-#[derive(Debug)]
 pub struct Shell {
     appearance: Appearance,
     focus: FocusHandle,
     editor: Entity<SqlEditor>,
+    results: Entity<ResultGrid>,
+    link: Link,
+    _run: Subscription,
+}
+
+/// The one connection the shell has until the connections screen lands.
+enum Link {
+    None,
+    Connecting {
+        label: Box<str>,
+        _task: Task<()>,
+    },
+    Open {
+        label: Box<str>,
+        connection: Connection,
+    },
+    Failed {
+        label: Box<str>,
+        message: Box<str>,
+    },
+}
+
+impl std::fmt::Debug for Shell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shell")
+            .field("appearance", &self.appearance)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `SEQUELIZER_DEV_PG=host:port:user:database[:tls]` and
+/// `SEQUELIZER_DEV_PASSWORD`: a connection to work against until the
+/// connections screen and the Keychain land. `tls` is `off`, `require` or
+/// `verify` (the default).
+fn dev_target() -> Option<(Target, Option<Box<str>>)> {
+    let spec = std::env::var("SEQUELIZER_DEV_PG").ok()?;
+    let mut parts = spec.split(':');
+    let (host, port, user, database) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let tls = match parts.next() {
+        Some("off") => Tls::Off,
+        Some("require") => Tls::Require,
+        _ => Tls::VerifyFull,
+    };
+    let target = Target {
+        host: host.into(),
+        port: port.parse().ok()?,
+        user: user.into(),
+        database: database.into(),
+        tls,
+    };
+    let password = std::env::var("SEQUELIZER_DEV_PASSWORD").ok().map(Box::from);
+    Some((target, password))
 }
 
 impl Shell {
@@ -45,10 +100,112 @@ impl Shell {
         // Typing goes to the editor; window shortcuts still reach the shell,
         // which is its parent.
         editor.read(cx).focus_handle(cx).focus(window);
+        let results = cx.new(|cx| ResultGrid::new(cx));
+        let run = cx.subscribe(
+            &editor,
+            |shell, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::Run(range) => shell.run(&editor, range.clone(), cx),
+            },
+        );
+        let link = dev_target().map_or(Link::None, |(target, password)| {
+            Self::connect(target, password, cx)
+        });
         Self {
             appearance: Appearance::default(),
             focus,
             editor,
+            results,
+            link,
+            _run: run,
+        }
+    }
+
+    fn connect(target: Target, password: Option<Box<str>>, cx: &Context<Self>) -> Link {
+        let label: Box<str> = format!(
+            "{}@{}:{}/{}",
+            target.user, target.host, target.port, target.database
+        )
+        .into();
+        let opening = Connection::open(cx.global::<Io>(), target, password);
+        let task = cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |shell, cx| {
+                let label = match &shell.link {
+                    Link::Connecting { label, .. } => label.clone(),
+                    _ => return,
+                };
+                shell.link = match opened {
+                    Ok(connection) => {
+                        shell.load_catalog(&connection, cx);
+                        // SEQUELIZER_DEV_RUN: a statement to run at once, for the
+                        // grid bench and for trying results without typing.
+                        if let Ok(sql) = std::env::var("SEQUELIZER_DEV_RUN") {
+                            shell
+                                .results
+                                .update(cx, |results, cx| results.run(&connection, &sql, cx));
+                        }
+                        Link::Open { label, connection }
+                    }
+                    Err(error) => Link::Failed {
+                        label,
+                        message: error.to_string().into(),
+                    },
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        Link::Connecting { label, _task: task }
+    }
+
+    /// Completion moves from the sample to the real catalog once it is read.
+    fn load_catalog(&self, connection: &Connection, cx: &Context<Self>) {
+        let dialect = connection.capabilities().dialect;
+        let reading = connection.catalog();
+        let editor = self.editor.downgrade();
+        cx.spawn(async move |_, cx| {
+            // Without the catalog, completion keeps the sample; nothing else waits on it.
+            let Ok(catalog) = reading.await else { return };
+            editor
+                .update(cx, |editor, cx| {
+                    editor.set_source(
+                        Source {
+                            dialect,
+                            catalog: Arc::new(catalog),
+                            search_path: vec!["public".into()],
+                        },
+                        cx,
+                    );
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn run(
+        &self,
+        editor: &Entity<SqlEditor>,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Link::Open { connection, .. } = &self.link else {
+            return;
+        };
+        // Copied: the editor's text is borrowed from `cx`, which running needs.
+        let sql = editor.read(cx).slice(range).to_owned();
+        self.results
+            .update(cx, |results, cx| results.run(connection, &sql, cx));
+    }
+
+    fn status(&self) -> String {
+        match &self.link {
+            Link::None => "Not connected · completion uses a sample catalog".into(),
+            Link::Connecting { label, .. } => format!("Connecting to {label}…"),
+            Link::Open { label, connection } => format!(
+                "Connected · {label} · {}",
+                connection.capabilities().dialect.display_name()
+            ),
+            Link::Failed { label, message } => format!("Could not connect to {label}: {message}"),
         }
     }
 }
@@ -71,12 +228,20 @@ impl Render for Shell {
                 shell
                     .editor
                     .update(cx, |e, cx| e.set_appearance(appearance, cx));
+                shell
+                    .results
+                    .update(cx, |r, cx| r.set_appearance(appearance, cx));
                 cx.notify();
             }));
 
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
+                if let Link::Open { connection, .. } = &shell.link {
+                    shell.results.read(cx).cancel(connection, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -88,10 +253,14 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(sidebar(palette))
-                    .child(work_area(palette, self.editor.clone().into_any_element()))
+                    .child(work_area(
+                        palette,
+                        self.editor.clone().into_any_element(),
+                        self.results.clone().into_any_element(),
+                    ))
                     .child(dock(palette)),
             )
-            .child(status_bar(palette))
+            .child(status_bar(palette, self.status()))
     }
 }
 
@@ -124,7 +293,7 @@ fn sidebar(palette: &Palette) -> impl IntoElement {
         .child("Connections")
 }
 
-fn work_area(palette: &Palette, editor: AnyElement) -> impl IntoElement {
+fn work_area(palette: &Palette, editor: AnyElement, results: AnyElement) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()
@@ -138,6 +307,14 @@ fn work_area(palette: &Palette, editor: AnyElement) -> impl IntoElement {
                 .border_color(rgb(palette.border)),
         )
         .child(div().flex_1().min_h_0().bg(rgb(palette.work)).child(editor))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .child(results),
+        )
 }
 
 fn dock(palette: &Palette) -> impl IntoElement {
@@ -152,7 +329,7 @@ fn dock(palette: &Palette) -> impl IntoElement {
         .child("Assistant")
 }
 
-fn status_bar(palette: &Palette) -> impl IntoElement {
+fn status_bar(palette: &Palette, status: String) -> impl IntoElement {
     div()
         .h(px(STATUS_HEIGHT))
         .px_3()
@@ -163,7 +340,7 @@ fn status_bar(palette: &Palette) -> impl IntoElement {
         .border_color(rgb(palette.border))
         .text_xs()
         .text_color(rgb(palette.status_text))
-        .child("Not connected · completion uses a sample catalog")
+        .child(status)
 }
 
 /// What the editor opens with until a connection is open.

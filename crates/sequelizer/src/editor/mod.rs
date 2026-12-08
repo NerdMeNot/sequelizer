@@ -235,6 +235,12 @@ impl SqlEditor {
         }
     }
 
+    /// The text in `range`, clamped to the buffer.
+    pub fn slice(&self, range: Range<usize>) -> &str {
+        let buffer = self.editor.buffer();
+        buffer.slice(buffer.clamp(range.start)..buffer.clamp(range.end))
+    }
+
     /// Points the editor at a connection: its dialect, catalog and search
     /// path. A new dialect re-lexes the text, since every colour may change.
     pub fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -274,7 +280,7 @@ impl SqlEditor {
 
     fn page(&self) -> usize {
         self.layout.as_ref().map_or(20, |l| {
-            element::index_of(l.bounds.size.height / l.line_height, usize::MAX).max(1)
+            crate::units::index_of(l.bounds.size.height / l.line_height, usize::MAX).max(1)
         })
     }
 
@@ -319,7 +325,7 @@ impl SqlEditor {
         if y < px(0.) {
             return 0;
         }
-        let line = element::index_of(
+        let line = crate::units::index_of(
             y / layout.line_height,
             buffer.line_count().saturating_sub(1),
         );
@@ -328,7 +334,7 @@ impl SqlEditor {
             .checked_sub(layout.first_line)
             .and_then(|i| layout.lines.get(i))
             .map_or_else(
-                || element::index_of((x / layout.char_width).round(), buffer.line(line).len()),
+                || crate::units::index_of((x / layout.char_width).round(), buffer.line(line).len()),
                 |shaped| shaped.closest_index_for_x(x),
             );
         buffer.clamp(buffer.line_start(line) + column.min(buffer.line(line).len()))
@@ -397,7 +403,7 @@ impl SqlEditor {
             return;
         };
         let delta = event.delta.pixel_delta(layout.line_height);
-        let lines = element::px_of(self.editor.buffer().line_count());
+        let lines = crate::units::px_of(self.editor.buffer().line_count());
         let max_y = (layout.line_height * lines - layout.bounds.size.height
             + layout.line_height * 3.)
             .max(px(0.));
@@ -419,7 +425,7 @@ impl SqlEditor {
             return;
         }
         let (line, column) = self.editor.buffer().point(self.editor.newest().head);
-        let top = line_height * element::px_of(line);
+        let top = line_height * crate::units::px_of(line);
         let margin = line_height * 2.;
         let height = viewport.size.height;
         self.scroll.y = if top < self.scroll.y + margin {
@@ -429,7 +435,7 @@ impl SqlEditor {
         } else {
             self.scroll.y
         };
-        let x = char_width * element::px_of(column);
+        let x = char_width * crate::units::px_of(column);
         let width = viewport.size.width;
         self.scroll.x = if x < self.scroll.x {
             (x - char_width * 4.).max(px(0.))
@@ -651,12 +657,13 @@ impl SqlEditor {
             .lines
             .get(line.checked_sub(layout.first_line)?)
             .map_or_else(
-                || layout.char_width * element::px_of(column),
+                || layout.char_width * crate::units::px_of(column),
                 |l| l.x_for_index(column),
             );
         Some(point(
             layout.text_origin.x + x - self.scroll.x,
-            layout.text_origin.y + layout.line_height * element::px_of(line + 1) - self.scroll.y,
+            layout.text_origin.y + layout.line_height * crate::units::px_of(line + 1)
+                - self.scroll.y,
         ))
     }
 }
@@ -747,7 +754,8 @@ impl EntityInputHandler for SqlEditor {
         let buffer = self.editor.buffer();
         let (line, column) = buffer.point(buffer.from_utf16(range_utf16.start));
         let shaped = layout.lines.get(line.checked_sub(layout.first_line)?)?;
-        let top = layout.text_origin.y + layout.line_height * element::px_of(line) - self.scroll.y;
+        let top =
+            layout.text_origin.y + layout.line_height * crate::units::px_of(line) - self.scroll.y;
         let left = layout.text_origin.x + shaped.x_for_index(column) - self.scroll.x;
         Some(Bounds::new(
             point(left, top),

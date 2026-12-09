@@ -495,6 +495,10 @@ pub enum ConnectProblem {
     SshRefused,
     /// No ssh-agent to ask, or it holds no keys.
     SshNoKeys,
+    /// The key file is locked with a passphrase and none was given.
+    SshPassphraseNeeded,
+    /// The passphrase given does not unlock the key file.
+    SshPassphraseRefused,
     /// The bastion could not open the tunnel to the database's host.
     SshTunnel,
     /// Something else; the driver's message says what.

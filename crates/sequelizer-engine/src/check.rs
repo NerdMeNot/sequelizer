@@ -86,14 +86,15 @@ pub struct Route {
     pub key: SshKey,
 }
 
-/// Which key signs in to the bastion. Sequelizer never holds a private key
-/// or its passphrase: the agent signs, or an unencrypted file is read.
+/// Which key signs in to the bastion: the agent signs, or a key file is
+/// read when connecting. A file's passphrase, if it has one, is a secret
+/// and travels apart from the route (Sequelizer keeps it in the Keychain).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SshKey {
     /// Each key ssh-agent holds, in turn (macOS keeps passphrase-protected
     /// keys there).
     Agent,
-    /// A private key file without a passphrase.
+    /// A private key file, with or without a passphrase.
     File(Box<str>),
 }
 

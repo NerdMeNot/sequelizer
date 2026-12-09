@@ -17,7 +17,7 @@ use sequelizer_store::{ConnectionSettings, SavedConnection};
 
 use crate::assets::Icon;
 use crate::checks::TestRequest;
-use crate::db::{self, Connection, Password, Target};
+use crate::db::{self, Connection, Credentials, Password, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -91,6 +91,9 @@ pub struct ConnectionForm {
     ssh_port: Entity<TextField>,
     ssh_user: Entity<TextField>,
     ssh_key: Entity<TextField>,
+    /// The key file's passphrase: typed, or left empty to keep the one in
+    /// the Keychain.
+    ssh_passphrase: Entity<TextField>,
     key_from: KeyFrom,
     /// What the URL was read as, or why it could not be.
     url_note: Option<Result<Box<str>, Box<str>>>,
@@ -208,18 +211,7 @@ impl ConnectionForm {
         let port = field(&port, "", cx);
         let database = field(saved.map_or("", |s| &s.database), "", cx);
         let user = field(saved.map_or("", |s| &s.user), "", cx);
-        let password_hint = if saved.is_some() {
-            "Unchanged: stored in the Keychain"
-        } else {
-            "Stored in the macOS Keychain"
-        };
-        let password = cx.new(|cx| {
-            let mut field = TextField::new("", cx)
-                .secret()
-                .with_placeholder(password_hint);
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let password = secret_field(appearance, saved.is_some(), cx);
         let route = saved.and_then(|s| s.route.as_ref());
         let ssh_host = field(route.map_or("", |r| &r.host), "bastion.example.com", cx);
         let ssh_port = field(&route.map_or(22, |r| r.port).to_string(), "", cx);
@@ -235,6 +227,7 @@ impl ConnectionForm {
             field.set_appearance(appearance, cx);
             field
         });
+        let ssh_passphrase = secret_field(appearance, saved.is_some(), cx);
         let url = cx.new(|cx| {
             let mut field = TextField::new("", cx)
                 .mono()
@@ -244,8 +237,17 @@ impl ConnectionForm {
         });
 
         let mut subscriptions: Vec<Subscription> = [
-            &name, &host, &port, &database, &user, &password, &ssh_host, &ssh_port, &ssh_user,
+            &name,
+            &host,
+            &port,
+            &database,
+            &user,
+            &password,
+            &ssh_host,
+            &ssh_port,
+            &ssh_user,
             &ssh_key,
+            &ssh_passphrase,
         ]
         .into_iter()
         .map(|field| {
@@ -285,6 +287,7 @@ impl ConnectionForm {
             ssh_port,
             ssh_user,
             ssh_key,
+            ssh_passphrase,
             url_note: None,
             state: State::Idle,
             pending_test: None,
@@ -321,6 +324,11 @@ impl ConnectionForm {
                 self.key_from = KeyFrom::File;
                 self.ssh_key.update(cx, |f, cx| f.set_text(key, cx));
             }
+            // SEQUELIZER_DEV_SSH_PASSPHRASE: the key file's passphrase.
+            if let Ok(passphrase) = std::env::var("SEQUELIZER_DEV_SSH_PASSPHRASE") {
+                self.ssh_passphrase
+                    .update(cx, |f, cx| f.set_text(&passphrase, cx));
+            }
         }
         match press {
             Some("test") => self.test(cx),
@@ -354,6 +362,7 @@ impl ConnectionForm {
             &self.ssh_port,
             &self.ssh_user,
             &self.ssh_key,
+            &self.ssh_passphrase,
         ] {
             field.update(cx, |f, cx| f.set_appearance(appearance, cx));
         }
@@ -505,18 +514,17 @@ impl ConnectionForm {
         }
     }
 
-    /// The password to try: what was typed, else the stored one when
-    /// editing, else none.
-    fn password(&self, remember_as: Option<i64>, cx: &App) -> Password {
-        let typed = self.password.read(cx).text();
-        match (typed.is_empty(), remember_as, &self.editing) {
-            (false, Some(id), _) => Password::Remember {
-                account: db::account_for(id),
-                password: typed.into(),
-            },
-            (false, None, _) => Password::Given(typed.into()),
-            (true, _, Some(saved)) => Password::Keychain(db::account_for(saved.id)),
-            (true, _, None) => Password::None,
+    /// The secrets to try, for the test: what was typed, else the stored
+    /// ones when editing, else none. Nothing typed is stored.
+    fn credentials(&self, cx: &App) -> Credentials {
+        let editing = self.editing.as_ref().map(|saved| saved.id);
+        Credentials {
+            password: secret(&self.password, editing.map(db::account_for), cx),
+            passphrase: secret(
+                &self.ssh_passphrase,
+                editing.map(db::passphrase_account_for),
+                cx,
+            ),
         }
     }
 
@@ -528,7 +536,7 @@ impl ConnectionForm {
         };
         let request = TestRequest {
             target: typed.target(),
-            password: self.password(None, cx),
+            credentials: self.credentials(cx),
             engine: self.engine,
             environment: self.environment,
             editing: self.editing.is_some(),
@@ -554,20 +562,16 @@ impl ConnectionForm {
             f.set_text(&format!("{} copy", original.name), cx);
         });
         let appearance = self.appearance;
-        self.password = cx.new(|cx| {
-            let mut field = TextField::new("", cx)
-                .secret()
-                .with_placeholder("Stored in the macOS Keychain");
-            field.set_appearance(appearance, cx);
-            field
-        });
-        self.fields.push(cx.subscribe(
-            &self.password,
-            |form, _, event: &FieldEvent, cx| match event {
-                FieldEvent::Changed => form.edited(cx),
-                FieldEvent::Submit => form.save_and_connect(cx),
-            },
-        ));
+        self.password = secret_field(appearance, false, cx);
+        self.ssh_passphrase = secret_field(appearance, false, cx);
+        for field in [&self.password, &self.ssh_passphrase] {
+            self.fields.push(
+                cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
+                    FieldEvent::Changed => form.edited(cx),
+                    FieldEvent::Submit => form.save_and_connect(cx),
+                }),
+            );
+        }
         cx.notify();
     }
 
@@ -588,11 +592,13 @@ impl ConnectionForm {
         };
         let engine = self.engine;
         let id = self.editing.as_ref().map(|saved| saved.id);
-        let typed_password: Option<Box<str>> = {
-            let text = self.password.read(cx).text();
-            // Copied once to reach the IO thread; dropped after connecting.
+        // Copied once to reach the IO thread; dropped after connecting.
+        let typed_in = |field: &Entity<TextField>| -> Option<Box<str>> {
+            let text = field.read(cx).text();
             (!text.is_empty()).then(|| text.into())
         };
+        let (typed_password, typed_passphrase) =
+            (typed_in(&self.password), typed_in(&self.ssh_passphrase));
         let task = cx.spawn(async move |form, cx| {
             let saving = cx.update(|cx| {
                 // The settings are owned by the job on the store's thread.
@@ -624,12 +630,19 @@ impl ConnectionForm {
                     .ok();
                 return;
             }
-            let password = match typed_password {
-                Some(password) => Password::Remember {
-                    account: db::account_for(saved.id),
-                    password,
-                },
-                None => Password::Keychain(db::account_for(saved.id)),
+            // Typed ones are stored once accepted; otherwise the stored ones.
+            let stored = Credentials::saved(saved.id);
+            let typed_or = |typed: Option<Box<str>>, account: Box<str>, stored| match typed {
+                Some(password) => Password::Remember { account, password },
+                None => stored,
+            };
+            let credentials = Credentials {
+                password: typed_or(typed_password, db::account_for(saved.id), stored.password),
+                passphrase: typed_or(
+                    typed_passphrase,
+                    db::passphrase_account_for(saved.id),
+                    stored.passphrase,
+                ),
             };
             let Ok(ready) =
                 cx.update(|cx| windows::with_trusted_hosts(windows::target_of(&saved), cx))
@@ -637,7 +650,8 @@ impl ConnectionForm {
                 return;
             };
             let target = ready.await;
-            let Ok(opening) = cx.update(|cx| Connection::open(cx.global::<Io>(), target, password))
+            let Ok(opening) =
+                cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
             else {
                 return;
             };
@@ -675,7 +689,7 @@ impl ConnectionForm {
     fn forget(&mut self, cx: &mut Context<Self>) {
         let Some(saved) = &self.editing else { return };
         let id = saved.id;
-        let forgetting = db::forget_password(cx.global::<Io>(), db::account_for(id));
+        let forgetting = db::forget_password(cx.global::<Io>(), id);
         let removing = cx
             .global::<Local>()
             .ask(move |store| store.forget_connection(id));
@@ -702,6 +716,32 @@ impl ConnectionForm {
         self.state = State::Invalid(why);
         cx.notify();
     }
+}
+
+/// A secret typed in `field`: tried, and stored under `account` once it
+/// is accepted when the connection is saved; empty means the one stored
+/// under `account`, if any.
+fn secret(field: &Entity<TextField>, stored: Option<Box<str>>, cx: &App) -> Password {
+    let typed = field.read(cx).text();
+    match (typed.is_empty(), stored) {
+        (false, _) => Password::Given(typed.into()),
+        (true, Some(account)) => Password::Keychain(account),
+        (true, None) => Password::None,
+    }
+}
+
+/// A field for a secret: dots, and a hint saying where it is kept.
+fn secret_field(appearance: Appearance, editing: bool, cx: &mut App) -> Entity<TextField> {
+    let hint = if editing {
+        "Unchanged: stored in the Keychain"
+    } else {
+        "Stored in the macOS Keychain"
+    };
+    cx.new(|cx| {
+        let mut field = TextField::new("", cx).secret().with_placeholder(hint);
+        field.set_appearance(appearance, cx);
+        field
+    })
 }
 
 /// What to say about a failed connect: a headline and what to try. The
@@ -761,7 +801,15 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ),
         ConnectProblem::SshNoKeys => (
             "No key to sign in to the bastion with".into(),
-            "ssh-agent has no keys, or the key file couldn’t be read. A key with a passphrase goes in ssh-agent: ssh-add --apple-use-keychain, then the file.",
+            "ssh-agent has no keys, or the key file couldn’t be read. Check the key file’s path, or add a key to ssh-agent with ssh-add.",
+        ),
+        ConnectProblem::SshPassphraseNeeded => (
+            "The key file needs its passphrase".into(),
+            "It is locked with one. Type it in the Passphrase field: it is kept in the macOS Keychain, never in Sequelizer’s own files.",
+        ),
+        ConnectProblem::SshPassphraseRefused => (
+            "The passphrase doesn’t unlock the key file".into(),
+            "Check it and type it again. The key file itself was read.",
         ),
         ConnectProblem::SshTunnel => (
             "The bastion couldn’t reach the database".into(),
@@ -1006,7 +1054,10 @@ impl ConnectionForm {
                 (2., key_picker),
             ]))
             .when(self.key_from == KeyFrom::File, |d| {
-                d.child(labeled(palette, "Key file, without a passphrase", &self.ssh_key))
+                d.child(row([
+                    (3., labeled(palette, "Key file", &self.ssh_key)),
+                    (2., labeled(palette, "Passphrase, if it has one", &self.ssh_passphrase)),
+                ]))
             })
             .child(row([
                 (
@@ -1030,7 +1081,7 @@ impl ConnectionForm {
                 1.,
                 note_text(
                     palette,
-                    "The bastion’s key is checked against ~/.ssh/known_hosts and the keys you trusted here. Keys with a passphrase sign in through ssh-agent; Sequelizer never holds a private key.",
+                    "The bastion’s key is checked against ~/.ssh/known_hosts and the keys you trusted here. A key file is read only while signing in, and its passphrase is kept in the macOS Keychain.",
                 )
                 .into_any_element(),
             )]))

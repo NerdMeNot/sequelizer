@@ -852,7 +852,7 @@ mod bastion {
 
     use sequelizer_engine::{Route, SshKey};
 
-    fn dir() -> PathBuf {
+    pub fn dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-ssh")
     }
 
@@ -1022,6 +1022,63 @@ async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
     );
     // What was tried, beside why it failed.
     assert_eq!(&*steps.last().unwrap().detail, "127.0.0.1:2222 as tunnel");
+}
+
+#[tokio::test]
+async fn a_key_file_locked_with_a_passphrase_signs_in_with_it() {
+    let dir = std::env::temp_dir().join(format!("sequelizer-ssh-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The bastion's own key, copied and locked: a few rounds, to stay quick.
+    let key = dir.join("locked");
+    std::fs::copy(bastion::dir().join("id_ed25519"), &key).unwrap();
+    let locked = std::process::Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-p",
+            "-a",
+            "2",
+            "-P",
+            "",
+            "-N",
+            "sqz passphrase",
+            "-f",
+        ])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(locked.success());
+    let route = bastion::route().with_key(sequelizer_engine::SshKey::File(
+        key.to_str().unwrap().into(),
+    ));
+    let trusted = bastion::trusted();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+
+    let without = Server::connect(&options).await.unwrap_err();
+    let wrong = Server::connect(&options.with_ssh_passphrase("not it"))
+        .await
+        .unwrap_err();
+    let right = Server::connect(&options.with_ssh_passphrase("sqz passphrase")).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        without.connect_problem(),
+        ConnectProblem::SshPassphraseNeeded,
+        "{without}"
+    );
+    assert_eq!(
+        wrong.connect_problem(),
+        ConnectProblem::SshPassphraseRefused,
+        "{wrong}"
+    );
+    let mut server = right.unwrap();
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
 }
 
 #[tokio::test]
@@ -1251,7 +1308,7 @@ async fn peeking_reads_a_views_columns_in_order_and_skips_dropped_ones() {
         ]
     );
     assert_eq!(names(&matview), [("id".into(), "integer".into())]);
-    assert!(missing.is_empty());
+    assert_eq!(missing, []);
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ use sequelizer_pg::Tested;
 
 use crate::assets::Icon;
 use crate::connections::{card, explain, note_text};
-use crate::db::{self, Password, Target};
+use crate::db::{self, Credentials, Target};
 use crate::io::Io;
 use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S6};
 use crate::theme::ty::Type as _;
@@ -48,7 +48,7 @@ pub enum TestEvent {
 #[derive(Debug)]
 pub struct TestRequest {
     pub target: Target,
-    pub password: Password,
+    pub credentials: Credentials,
     pub engine: Engine,
     pub environment: Environment,
     /// Editing a saved connection rather than making one.
@@ -101,7 +101,7 @@ impl TestScreen {
     pub fn start(request: TestRequest, appearance: Appearance, cx: &Context<Self>) -> Self {
         let TestRequest {
             target,
-            password,
+            credentials,
             engine,
             environment,
             editing,
@@ -134,7 +134,7 @@ impl TestScreen {
         let task = cx.spawn(async move |screen, cx| {
             let target = ready.await;
             let Ok((mut steps, testing)) =
-                cx.update(|cx| db::test(cx.global::<Io>(), target, password))
+                cx.update(|cx| db::test(cx.global::<Io>(), target, credentials))
             else {
                 return;
             };

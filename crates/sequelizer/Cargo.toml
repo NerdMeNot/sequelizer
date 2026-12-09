@@ -20,6 +20,11 @@ security-framework.workspace = true
 # (`sync`). Sockets and timers come through sequelizer-pg's driver.
 tokio = { workspace = true, features = ["rt", "sync"] }
 
+[dev-dependencies]
+# GPUI's test context (`TestAppContext`, `#[gpui::test]`): views driven by
+# tests without a screen. Tests only; the app is built without it.
+gpui = { workspace = true, features = ["test-support"] }
+
 [features]
 # Tests that need a running PostgreSQL (SEQUELIZER_PG_PORT); see scripts/test-servers.sh.
 server-tests = []

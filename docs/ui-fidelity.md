@@ -121,8 +121,9 @@ Differences, the app over the boards:
       beside it; "Ready to save" with Save and open; "What this login can see".
 - [x] An SSH bastion whose key is unknown shows its SHA-256 fingerprint and
       "Trust this key and retry"; trusted keys are kept per host and port.
-- [x] Reach by Host & port, URL or SSH tunnel (ssh-agent or a key file
-      without a passphrase).
+- [x] Reach by Host & port, URL or SSH tunnel (ssh-agent, or a key file
+      with its passphrase, if it has one, kept in the Keychain under
+      `connection-<id>-ssh-key` once the bastion accepted it).
 
 Differences, the app over the boards:
 - NewConn's Safety and Assistant cards wait for M7; the form keeps "Test
@@ -130,6 +131,8 @@ Differences, the app over the boards:
 - Over TLS, signing in binds the channel (SCRAM-SHA-256-PLUS with the
   certificate's hash) whenever the server offers it; a certificate signed
   with SHA-512, RSA-PSS or Ed25519 signs in with plain SCRAM.
-- Passphrase-protected key files still go through ssh-agent: reading them
-  needs russh's `key-encryption`, which brings crates not yet in the build
-  (asked 2026-12-09). SSH host certificates are out (decided 2026-12-09).
+- Key files locked with a passphrase are read with russh's `key-encryption`
+  (approved 2026-12-09): OpenSSH, PEM and PKCS#8 files. A PKCS#8 file locked
+  with SHA-1 (what macOS's LibreSSL `ssh-keygen -m PKCS8` writes) can't be
+  read; the message says to rewrite it with `ssh-keygen -p`. SSH host
+  certificates are out (decided 2026-12-09).

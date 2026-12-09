@@ -11,7 +11,7 @@ use std::future::Future;
 
 use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::{
-    Capabilities, Checked, Dialect, Engine, Listing, ObjectKind, Route, Version,
+    Capabilities, Checked, Dialect, Engine, Listing, ObjectKind, Route, SshKey, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
@@ -35,6 +35,45 @@ pub enum Password {
         account: Box<str>,
         password: Box<str>,
     },
+}
+
+/// A connection's secrets, each from wherever it comes: the server's
+/// password, and the passphrase of the SSH key file, if it has one. The
+/// passphrase is read only when the route signs in with a key file.
+#[derive(Debug)]
+pub struct Credentials {
+    pub password: Password,
+    pub passphrase: Password,
+}
+
+impl Credentials {
+    /// A saved connection's, from the Keychain.
+    pub fn saved(id: i64) -> Self {
+        Self {
+            password: Password::Keychain(account_for(id)),
+            passphrase: Password::Keychain(passphrase_account_for(id)),
+        }
+    }
+
+    /// A password, and no passphrase.
+    pub const fn password(password: Password) -> Self {
+        Self {
+            password,
+            passphrase: Password::None,
+        }
+    }
+
+    /// Typed passphrases are tried; neither is stored.
+    fn tried_only(self) -> Self {
+        let tried = |secret| match secret {
+            Password::Remember { password, .. } => Password::Given(password),
+            other => other,
+        };
+        Self {
+            password: tried(self.password),
+            passphrase: tried(self.passphrase),
+        }
+    }
 }
 
 /// Where to connect, owned so it can travel to the IO thread. The password
@@ -115,20 +154,18 @@ pub fn local_servers(io: &Io) -> impl Future<Output = Vec<LocalServer>> + use<> 
 pub fn test(
     io: &Io,
     target: Target,
-    password: Password,
+    credentials: Credentials,
 ) -> (
     mpsc::UnboundedReceiver<Checked>,
     impl Future<Output = Result<Tested, Error>> + use<>,
 ) {
     let (steps, checked) = mpsc::unbounded_channel();
     let task = io.spawn(async move {
-        let password = match password {
-            // A test never stores: Remember is only tried.
-            Password::Remember { password, .. } => Password::Given(password),
-            other => other,
-        };
-        let (password, _) = read_password(password).await?;
-        let options = options(&target, password.as_deref());
+        // A test never stores: Remember is only tried.
+        let credentials = credentials.tried_only();
+        let (password, _) = read_password(credentials.password).await?;
+        let (passphrase, _) = read_passphrase(&target, credentials.passphrase).await?;
+        let options = options(&target, password.as_deref(), passphrase.as_deref());
         // A view that went away stops listening; the test still finishes.
         sequelizer_pg::test(&options, &mut |step| {
             steps.send(step).ok();
@@ -154,16 +191,22 @@ pub fn account_for(id: i64) -> Box<str> {
     format!("connection-{id}").into()
 }
 
-/// Forgets a saved connection's password, off the UI thread.
-pub fn forget_password(
-    io: &Io,
-    account: Box<str>,
-) -> impl Future<Output = Result<(), Error>> + 'static {
+/// The Keychain account a saved connection's SSH key passphrase lives under.
+pub fn passphrase_account_for(id: i64) -> Box<str> {
+    format!("connection-{id}-ssh-key").into()
+}
+
+/// Forgets a saved connection's password and key passphrase, off the UI
+/// thread.
+pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Error>> + 'static {
     let task = io.spawn(async move {
-        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.delete(&account))
-            .await
-            .map_err(|_| gone())?
-            .map_err(|error| Error::Unexpected(error.to_string().into()))
+        tokio::task::spawn_blocking(move || {
+            Secrets::CONNECTIONS.delete(&account_for(id))?;
+            Secrets::CONNECTIONS.delete(&passphrase_account_for(id))
+        })
+        .await
+        .map_err(|_| gone())?
+        .map_err(|error| Error::Unexpected(error.to_string().into()))
     });
     async move { task.await.map_err(|_| gone())? }
 }
@@ -186,13 +229,46 @@ async fn read_password(password: Password) -> Result<(Option<Box<str>>, Option<B
     })
 }
 
-fn options<'a>(target: &'a Target, password: Option<&'a str>) -> ConnectOptions<'a> {
+/// The key file's passphrase, when the route signs in with a key file;
+/// otherwise the Keychain is not asked.
+async fn read_passphrase(
+    target: &Target,
+    passphrase: Password,
+) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
+    let key_file = target
+        .route
+        .as_ref()
+        .is_some_and(|route| matches!(route.key, SshKey::File(_)));
+    if key_file {
+        read_password(passphrase).await
+    } else {
+        Ok((None, None))
+    }
+}
+
+/// Stores a secret the server (or the bastion) has just accepted.
+async fn remember(account: Box<str>, secret: Box<str>) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &secret))
+        .await
+        .map_err(|_| gone())?
+        .map_err(|error| Error::Unexpected(error.to_string().into()))
+}
+
+fn options<'a>(
+    target: &'a Target,
+    password: Option<&'a str>,
+    passphrase: Option<&'a str>,
+) -> ConnectOptions<'a> {
     let options = ConnectOptions::new(&target.host, &target.user, &target.database)
         .with_port(target.port)
         .with_tls(target.tls)
         .with_trusted_hosts(&target.trusted_hosts);
     let options = match &target.route {
         Some(route) => options.with_route(route),
+        None => options,
+    };
+    let options = match passphrase {
+        Some(passphrase) => options.with_ssh_passphrase(passphrase),
         None => options,
     };
     match password {
@@ -203,16 +279,18 @@ fn options<'a>(target: &'a Target, password: Option<&'a str>) -> ConnectOptions<
 
 /// Opens a `Server`, reading or storing the password as `password` says.
 /// Runs on the IO thread; the Keychain is touched on its blocking pool.
-async fn connect(target: &Target, password: Password) -> Result<Server, Error> {
-    let (password, remember) = read_password(password).await?;
-    let server = Server::connect(&options(target, password.as_deref())).await?;
-    // Stored only after the server accepted it: a typo never lands in the
+async fn connect(target: &Target, credentials: Credentials) -> Result<Server, Error> {
+    let (password, remember_password) = read_password(credentials.password).await?;
+    let (passphrase, remember_passphrase) = read_passphrase(target, credentials.passphrase).await?;
+    let server =
+        Server::connect(&options(target, password.as_deref(), passphrase.as_deref())).await?;
+    // Stored only after they were accepted: a typo never lands in the
     // Keychain.
-    if let (Some(account), Some(password)) = (remember, password) {
-        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &password))
-            .await
-            .map_err(|_| gone())?
-            .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+    if let (Some(account), Some(password)) = (remember_password, password) {
+        remember(account, password).await?;
+    }
+    if let (Some(account), Some(passphrase)) = (remember_passphrase, passphrase) {
+        remember(account, passphrase).await?;
     }
     Ok(server)
 }
@@ -227,10 +305,10 @@ impl Connection {
     pub fn open(
         io: &Io,
         target: Target,
-        password: Password,
+        credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
-            let server = connect(&target, password).await?;
+            let server = connect(&target, credentials).await?;
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
             let connection = Self {
@@ -473,7 +551,7 @@ mod server_tests {
         let connection = wait(Connection::open(
             &io,
             target(),
-            super::Password::Given("sqz".into()),
+            super::Credentials::password(super::Password::Given("sqz".into())),
         ))
         .unwrap();
         assert!(connection.capabilities().has_schemas());
@@ -520,5 +598,51 @@ mod server_tests {
         let quitting = Instant::now();
         io.stop(super::super::io::QUIT_GRACE);
         assert!(quitting.elapsed() < Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sequelizer_engine::{Route, SshKey};
+    use sequelizer_pg::Tls;
+
+    use super::{Password, Target, read_passphrase};
+
+    fn target(route: Option<Route>) -> Target {
+        Target {
+            host: "db".into(),
+            port: 5432,
+            user: "me".into(),
+            database: "app".into(),
+            tls: Tls::VerifyFull,
+            route,
+            trusted_hosts: Box::default(),
+        }
+    }
+
+    fn read(target: &Target, passphrase: Password) -> Option<Box<str>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(read_passphrase(target, passphrase))
+            .unwrap()
+            .0
+    }
+
+    /// The Keychain may ask the person, so a passphrase is read only when a
+    /// key file signs in. A given passphrase stands in for the Keychain:
+    /// it comes back only when it was read.
+    #[test]
+    fn a_passphrase_is_read_only_for_a_key_file() {
+        let given = || Password::Given("sqz passphrase".into());
+        let agent = Route::new("bastion", "me");
+        let file = Route::new("bastion", "me").with_key(SshKey::File("~/.ssh/id".into()));
+        assert_eq!(read(&target(None), given()), None);
+        assert_eq!(read(&target(Some(agent)), given()), None);
+        assert_eq!(
+            read(&target(Some(file)), given()).as_deref(),
+            Some("sqz passphrase")
+        );
     }
 }

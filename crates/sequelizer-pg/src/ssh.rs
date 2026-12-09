@@ -6,8 +6,8 @@
 //! from the one recorded is refused outright and never offered to trust.
 //!
 //! Keys come from ssh-agent (where macOS keeps passphrase-protected keys) or
-//! from a key file without a passphrase. Sequelizer never asks for or keeps a
-//! passphrase.
+//! from a key file, unlocked with its passphrase when it has one. The
+//! passphrase is only borrowed here; the app keeps it in the Keychain.
 //!
 //! The session lives in a task of its own, which owns it: tunnels are asked
 //! for through a channel, so any task (a connection, a cancel request) can
@@ -138,6 +138,7 @@ impl Tunnel {
 /// for the test: "bastion-eu-1 as srini, key `id_ed25519` (from ssh-agent)".
 pub async fn open(
     route: &Route,
+    passphrase: Option<&str>,
     trusted: &[Box<str>],
     stream: TcpStream,
 ) -> Result<(Tunnel, String), SshFailure> {
@@ -160,7 +161,7 @@ pub async fn open(
         Ok(handle) => handle,
         Err(error) => return Err(refused(&error, verdict.await.ok())),
     };
-    let signed_in = sign_in(&mut handle, route).await?;
+    let signed_in = sign_in(&mut handle, route, passphrase).await?;
     let (requests, queue) = mpsc::channel(4);
     // Detached on purpose: the task ends when the last `Tunnel` is dropped,
     // and closing the queue is what ends the session.
@@ -205,7 +206,11 @@ fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
 }
 
 /// Signs in with the route's key. Returns how, for the test.
-async fn sign_in(handle: &mut Handle<Bastion>, route: &Route) -> Result<String, SshFailure> {
+async fn sign_in(
+    handle: &mut Handle<Bastion>,
+    route: &Route,
+    passphrase: Option<&str>,
+) -> Result<String, SshFailure> {
     // RSA keys sign with the strongest hash the bastion accepts.
     let rsa_hash = handle
         .best_supported_rsa_hash()
@@ -257,21 +262,18 @@ async fn sign_in(handle: &mut Handle<Bastion>, route: &Route) -> Result<String, 
         }
         SshKey::File(path) => {
             // Reading the key is file IO: off the async threads, with its own
-            // copy of the path, `~/` read as the home folder.
+            // copy of the path (`~/` read as the home folder) and of the
+            // passphrase, dropped once the key is read.
             let owned = home_relative(path, std::env::var_os("HOME").as_deref());
-            let key =
-                tokio::task::spawn_blocking(move || russh::keys::load_secret_key(owned, None))
-                    .await
-                    .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
-                    .map_err(|error| {
-                        SshFailure::new(
-                            ConnectProblem::SshNoKeys,
-                            format!(
-                                "couldn't read {path}: {error}. A key with a passphrase goes in \
-                         ssh-agent: ssh-add --apple-use-keychain {path}"
-                            ),
-                        )
-                    })?;
+            let passphrase: Option<Box<str>> = passphrase.map(Into::into);
+            let key = tokio::task::spawn_blocking(move || {
+                std::fs::read_to_string(owned)
+                    .map_err(KeyFile::Unreadable)
+                    .and_then(|text| unlock(&text, passphrase.as_deref()))
+            })
+            .await
+            .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
+            .map_err(|failure| failure.explain(path))?;
             let hash = if key.algorithm().is_rsa() {
                 rsa_hash
             } else {
@@ -292,6 +294,66 @@ async fn sign_in(handle: &mut Handle<Bastion>, route: &Route) -> Result<String, 
         }
     }
 }
+
+/// Why a key file could not be used.
+#[derive(Debug)]
+enum KeyFile {
+    Unreadable(std::io::Error),
+    /// Not a private key russh can read.
+    Unknown(russh::keys::Error),
+    Locked,
+    WrongPassphrase,
+}
+
+impl KeyFile {
+    fn explain(self, path: &str) -> SshFailure {
+        match self {
+            Self::Unreadable(error) => SshFailure::new(
+                ConnectProblem::SshNoKeys,
+                format!("couldn't read {path}: {error}"),
+            ),
+            Self::Unknown(error) => SshFailure::new(
+                ConnectProblem::SshNoKeys,
+                format!("{path} isn't a private key Sequelizer can read: {error}"),
+            ),
+            Self::Locked => SshFailure::new(
+                ConnectProblem::SshPassphraseNeeded,
+                format!("{path} is locked with a passphrase"),
+            ),
+            Self::WrongPassphrase => SshFailure::new(
+                ConnectProblem::SshPassphraseRefused,
+                format!(
+                    "the passphrase doesn't unlock {path}. A PKCS#8 file locked with \
+                     SHA-1 can't be read either: ssh-keygen -p -f {path} rewrites it \
+                     in OpenSSH's format"
+                ),
+            ),
+        }
+    }
+}
+
+/// The private key in `text`, unlocked with `passphrase` if it is locked.
+/// An unlocked key ignores the passphrase. Blocking: the key derivation
+/// is deliberately slow.
+fn unlock(text: &str, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey, KeyFile> {
+    // russh reads a locked PKCS#8 file as plain without a passphrase, and
+    // fails on its encrypted contents: its header says it is locked.
+    let locked = |error: &russh::keys::Error| {
+        matches!(error, russh::keys::Error::KeyIsEncrypted) || text.contains(LOCKED_PKCS8)
+    };
+    match (russh::keys::decode_secret_key(text, None), passphrase) {
+        (Ok(key), _) => Ok(key),
+        (Err(error), None) if locked(&error) => Err(KeyFile::Locked),
+        (Err(error), Some(passphrase)) if locked(&error) => {
+            russh::keys::decode_secret_key(text, Some(passphrase))
+                .map_err(|_| KeyFile::WrongPassphrase)
+        }
+        (Err(error), _) => Err(KeyFile::Unknown(error)),
+    }
+}
+
+/// The header of a PKCS#8 private key locked with a passphrase.
+const LOCKED_PKCS8: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
 
 /// Owns the session; opens tunnels until every `Tunnel` is gone.
 async fn serve(handle: Handle<Bastion>, mut queue: mpsc::Receiver<Open>) {
@@ -323,7 +385,84 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    use super::home_relative;
+    use super::{KeyFile, home_relative, unlock};
+
+    /// Test keys made with ssh-keygen, locked with this passphrase (few
+    /// rounds, so the tests stay quick). They sign in nowhere.
+    const PASSPHRASE: &str = "sqz passphrase";
+
+    fn key(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/keys")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_locked_key_opens_with_its_passphrase_in_each_format() {
+        for name in ["locked-ed25519", "locked-rsa-pem"] {
+            let text = key(name);
+            assert!(
+                unlock(&text, Some(PASSPHRASE)).is_ok(),
+                "{name} with its passphrase"
+            );
+            assert!(
+                matches!(unlock(&text, None), Err(KeyFile::Locked)),
+                "{name} without one"
+            );
+            assert!(
+                matches!(unlock(&text, Some("not it")), Err(KeyFile::WrongPassphrase)),
+                "{name} with the wrong one"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pkcs8_key_locked_by_a_modern_tool_opens() {
+        let open = russh::keys::decode_secret_key(&key("open-ed25519"), None).unwrap();
+        let mut pem = Vec::new();
+        russh::keys::encode_pkcs8_pem_encrypted(&open, PASSPHRASE.as_bytes(), 2, &mut pem).unwrap();
+        let text = String::from_utf8(pem).unwrap();
+        assert!(unlock(&text, Some(PASSPHRASE)).is_ok());
+        assert!(matches!(unlock(&text, None), Err(KeyFile::Locked)));
+        assert!(matches!(
+            unlock(&text, Some("not it")),
+            Err(KeyFile::WrongPassphrase)
+        ));
+    }
+
+    /// macOS's `ssh-keygen -m PKCS8` (built on `LibreSSL`) locks with SHA-1, which
+    /// this build does not read: it must say the file is locked and that
+    /// the passphrase did not open it, never that it is not a key.
+    #[test]
+    fn a_pkcs8_key_locked_with_sha1_is_reported_as_locked() {
+        let text = key("locked-rsa-pkcs8-sha1");
+        assert!(matches!(unlock(&text, None), Err(KeyFile::Locked)));
+        assert!(matches!(
+            unlock(&text, Some(PASSPHRASE)),
+            Err(KeyFile::WrongPassphrase)
+        ));
+    }
+
+    #[test]
+    fn an_unlocked_key_ignores_a_passphrase() {
+        let text = key("open-ed25519");
+        assert!(unlock(&text, None).is_ok());
+        assert!(unlock(&text, Some(PASSPHRASE)).is_ok());
+    }
+
+    #[test]
+    fn something_that_is_not_a_key_says_so() {
+        assert!(matches!(
+            unlock("not a key", Some(PASSPHRASE)),
+            Err(KeyFile::Unknown(_))
+        ));
+        let truncated = key("locked-ed25519");
+        let half = truncated.get(..truncated.len() / 2).unwrap();
+        assert!(unlock(half, Some(PASSPHRASE)).is_err());
+    }
 
     #[test]
     fn a_key_path_may_start_from_home() {

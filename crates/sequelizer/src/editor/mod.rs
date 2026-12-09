@@ -7,6 +7,8 @@ mod completion;
 mod dragged;
 mod element;
 mod highlight;
+#[cfg(test)]
+mod tests;
 
 use std::ops::Range;
 use std::sync::Arc;

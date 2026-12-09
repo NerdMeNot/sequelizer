@@ -13,7 +13,7 @@ use gpui::{
 };
 use sequelizer_store::SavedConnection;
 
-use crate::db::{self, Connection, Password, Target};
+use crate::db::{Connection, Credentials, Target};
 use crate::launcher::{Ask, Launcher};
 use crate::local::Local;
 use crate::shell::Shell;
@@ -25,7 +25,8 @@ pub enum Opening {
     /// Connect when the window opens.
     Connect {
         target: Target,
-        password: Password,
+        /// Boxed: two secrets' sources make it the enum's large variant.
+        credentials: Box<Credentials>,
         label: Box<str>,
         saved: Option<SavedConnection>,
     },
@@ -227,7 +228,7 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
         cx.update(|cx| {
             let opening = Opening::Connect {
                 target,
-                password: Password::Keychain(db::account_for(id)),
+                credentials: Box::new(Credentials::saved(id)),
                 label,
                 saved: Some(saved),
             };

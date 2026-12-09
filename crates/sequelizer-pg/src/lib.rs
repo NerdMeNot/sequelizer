@@ -189,6 +189,9 @@ pub struct ConnectOptions<'a> {
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints, beside `~/.ssh/known_hosts`.
     pub trusted_hosts: &'a [Box<str>],
+    /// Unlocks the route's key file when it has a passphrase. Borrowed,
+    /// like the password, and never kept.
+    pub ssh_passphrase: Option<&'a str>,
     /// Refuse to sign in without SCRAM channel binding. Otherwise it is
     /// used whenever TLS is on and the server offers it.
     pub channel_binding_required: bool,
@@ -208,6 +211,7 @@ impl<'a> ConnectOptions<'a> {
             connect_timeout: Duration::from_secs(10),
             route: None,
             trusted_hosts: &[],
+            ssh_passphrase: None,
             channel_binding_required: false,
         }
     }
@@ -225,6 +229,15 @@ impl<'a> ConnectOptions<'a> {
     pub const fn with_route(self, route: &'a Route) -> Self {
         Self {
             route: Some(route),
+            ..self
+        }
+    }
+
+    /// The passphrase of the route's key file.
+    #[must_use]
+    pub const fn with_ssh_passphrase(self, passphrase: &'a str) -> Self {
+        Self {
+            ssh_passphrase: Some(passphrase),
             ..self
         }
     }

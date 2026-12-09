@@ -61,10 +61,13 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
             let (stream, _) = dial::first_answering(&addresses, timeout)
                 .await
                 .map_err(|error| Error::Network(Box::new(error)))?;
-            tokio::time::timeout(timeout, ssh::open(route, options.trusted_hosts, stream))
-                .await
-                .map_err(|_| Error::Network(Box::new(timed_out())))?
-                .map_err(|failure| Error::Ssh(Box::new(failure)))
+            tokio::time::timeout(
+                timeout,
+                ssh::open(route, options.ssh_passphrase, options.trusted_hosts, stream),
+            )
+            .await
+            .map_err(|_| Error::Network(Box::new(timed_out())))?
+            .map_err(|failure| Error::Ssh(Box::new(failure)))
         }
         .await;
         // The step's words are a copy of how it signed in: shown, not kept.

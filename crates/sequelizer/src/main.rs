@@ -94,7 +94,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         );
         let opening = Opening::Connect {
             target,
-            password,
+            credentials: Box::new(db::Credentials::password(password)),
             label: label.into(),
             saved: None,
         };

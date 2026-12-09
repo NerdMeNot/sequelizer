@@ -20,7 +20,7 @@ use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
 
 use crate::Cancel;
-use crate::db::{Connection, Password, Target};
+use crate::db::{Connection, Credentials, Password, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
@@ -251,11 +251,17 @@ impl Shell {
         let (link, saved) = match opening {
             Opening::Connect {
                 target,
-                password,
+                credentials,
                 label,
                 saved,
             } => (
-                Self::connect(target, password, label, saved.as_ref().map(|s| s.id), cx),
+                Self::connect(
+                    target,
+                    *credentials,
+                    label,
+                    saved.as_ref().map(|s| s.id),
+                    cx,
+                ),
                 saved,
             ),
             Opening::Open { saved, connection } => {
@@ -429,14 +435,14 @@ impl Shell {
 
     fn connect(
         target: Target,
-        password: Password,
+        credentials: Credentials,
         label: Box<str>,
         saved: Option<i64>,
         cx: &Context<Self>,
     ) -> Link {
         // Kept to reconnect with, if this attempt fails.
         let kept = target.clone();
-        let opening = Connection::open(cx.global::<Io>(), target, password);
+        let opening = Connection::open(cx.global::<Io>(), target, credentials);
         let task = cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |shell, cx| {
@@ -620,46 +626,47 @@ impl Shell {
         }
     }
 
-    /// Connects the window to another database on the same server, with
-    /// the saved connection's settings and Keychain password. A connection
-    /// that isn't saved has no password to reconnect with, except the
-    /// development one from the environment.
-    /// Where this window's password comes from when it connects again:
-    /// the Keychain for a saved connection, the environment for the
+    /// Where this window's secrets come from when it connects again: the
+    /// Keychain for a saved connection, the environment for the
     /// development one. Every window a person opens is a saved
     /// connection's, so there is always one.
-    fn password(&self) -> Option<Password> {
+    fn credentials(&self) -> Option<Credentials> {
         match &self.saved {
-            Some(saved) => Some(Password::Keychain(crate::db::account_for(saved.id))),
-            None => dev_target().map(|(_, password)| password),
+            Some(saved) => Some(Credentials::saved(saved.id)),
+            None => dev_target().map(|(_, password)| Credentials::password(password)),
         }
     }
 
     /// Tries the failed connection again, where it tried before.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
-        let (Link::Failed { label, target, .. }, Some(password)) = (&self.link, self.password())
+        let (Link::Failed { label, target, .. }, Some(credentials)) =
+            (&self.link, self.credentials())
         else {
             return;
         };
         // The new attempt's own copies: the failed link is replaced.
         let (target, label) = (target.clone(), label.clone());
         let saved = self.saved.as_ref().map(|s| s.id);
-        self.link = Self::connect(target, password, label, saved, cx);
+        self.link = Self::connect(target, credentials, label, saved, cx);
         cx.notify();
     }
 
+    /// Connects the window to another database on the same server, with
+    /// the saved connection's settings and Keychain secrets. A connection
+    /// that isn't saved has none to reconnect with, except the development
+    /// one from the environment.
     fn switch_database(&self, database: &str, cx: &Context<Self>) {
-        let (target, password, label, id) = if let Some(saved) = &self.saved {
+        let (target, credentials, label, id) = if let Some(saved) = &self.saved {
             (
                 windows::target_of(saved),
-                Password::Keychain(crate::db::account_for(saved.id)),
+                Credentials::saved(saved.id),
                 // The new link's own copy of the name.
                 saved.name.clone(),
                 Some(saved.id),
             )
         } else if let Some((target, password)) = dev_target() {
             let label = format!("{}@{}/{database}", target.user, target.host);
-            (target, password, label.into(), None)
+            (target, Credentials::password(password), label.into(), None)
         } else {
             return;
         };
@@ -675,7 +682,7 @@ impl Shell {
                     for tab in &shell.tabs {
                         tab.results.update(cx, ResultGrid::release);
                     }
-                    shell.link = Self::connect(target, password, label, id, cx);
+                    shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);
                     cx.notify();
                 })

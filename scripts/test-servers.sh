@@ -2,7 +2,10 @@
 # Starts the PostgreSQL servers the sequelizer-pg server tests expect:
 # PostgreSQL 14 on 127.0.0.1:5514 and 17 on 127.0.0.1:5517, user and
 # password as in crates/sequelizer-pg/tests/server.rs, TLS on with a
-# throwaway self-signed certificate.
+# throwaway self-signed certificate. Also an SSH bastion on 127.0.0.1:2222
+# (user `tunnel`) that reaches both servers by container name, for the
+# tunnel tests; its client key and host key fingerprint are written to
+# target/test-ssh/.
 #
 #   scripts/test-servers.sh          start (or restart) both
 #   scripts/test-servers.sh stop     remove both containers
@@ -14,6 +17,8 @@ versions="14 17"
 
 if [ "${1:-}" = "stop" ]; then
     for v in $versions; do docker rm -f "sequelizer-pg$v" >/dev/null 2>&1 || true; done
+    docker rm -f sequelizer-ssh >/dev/null 2>&1 || true
+    docker network rm sequelizer-net >/dev/null 2>&1 || true
     exit 0
 fi
 
@@ -50,3 +55,32 @@ for v in $versions; do
         -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()" >/dev/null
     echo "$name: $(docker exec "$name" psql -U postgres -qAt -c 'SHOW server_version') on 127.0.0.1:55$v, ssl $(docker exec "$name" psql -U postgres -qAt -c 'SHOW ssl')"
 done
+
+# The bastion: sshd with forwarding on and one ed25519 host key, so the
+# fingerprint the tests trust is the one it presents.
+ssh_dir="$(cd "$(dirname "$0")/.." && pwd)/target/test-ssh"
+mkdir -p "$ssh_dir"
+rm -f "$ssh_dir/id_ed25519" "$ssh_dir/id_ed25519.pub"
+ssh-keygen -q -t ed25519 -N "" -C sequelizer-tests -f "$ssh_dir/id_ed25519"
+docker network create sequelizer-net >/dev/null 2>&1 || true
+for v in $versions; do docker network connect sequelizer-net "sequelizer-pg$v" 2>/dev/null || true; done
+docker rm -f sequelizer-ssh >/dev/null 2>&1 || true
+docker run -d --name sequelizer-ssh --network sequelizer-net -p 127.0.0.1:2222:22 alpine:3 sh -c '
+    apk add --no-cache openssh >/dev/null &&
+    ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key &&
+    adduser -D -s /bin/sh tunnel && passwd -u tunnel >/dev/null 2>&1;
+    mkdir -p /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh &&
+    touch /ready-for-key && while [ ! -s /home/tunnel/.ssh/authorized_keys ]; do sleep 0.2; done;
+    exec /usr/sbin/sshd -D -e -o HostKey=/etc/ssh/ssh_host_ed25519_key \
+        -o AllowTcpForwarding=yes -o PasswordAuthentication=no' >/dev/null
+tries=0
+until docker exec sequelizer-ssh test -f /ready-for-key 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || { echo "sequelizer-ssh did not start" >&2; exit 1; }
+    sleep 1
+done
+docker cp "$ssh_dir/id_ed25519.pub" sequelizer-ssh:/home/tunnel/.ssh/authorized_keys
+docker exec sequelizer-ssh sh -c 'chown -R tunnel /home/tunnel/.ssh && chmod 600 /home/tunnel/.ssh/authorized_keys'
+docker exec sequelizer-ssh ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }' > "$ssh_dir/host-fingerprint"
+until nc -z 127.0.0.1 2222 2>/dev/null; do sleep 0.5; done
+echo "sequelizer-ssh: bastion on 127.0.0.1:2222, host key $(cat "$ssh_dir/host-fingerprint")"

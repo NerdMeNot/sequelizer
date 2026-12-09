@@ -28,6 +28,8 @@ pub const SMALL: f32 = 12.;
 pub const BODY: f32 = 13.;
 /// A card's or section's title.
 pub const TITLE: f32 = 15.;
+/// A screen's one headline: "Connected in 290 ms", a connection's name.
+pub const HEADLINE: f32 = 22.;
 /// The SQL editor's text: the same size as data, so a value reads the
 /// same in the statement and in its result (the `UXComponents` board: "Data and SQL 12").
 pub const CODE: f32 = 12.;
@@ -43,6 +45,7 @@ pub const LH_SMALL: f32 = 16.;
 /// One line of `BODY`: the window's line.
 pub const LH: f32 = 18.;
 pub const LH_TITLE: f32 = 20.;
+pub const LH_HEADLINE: f32 = 28.;
 /// The editor's line: room between lines of code to find the cursor.
 pub const LH_CODE: f32 = 21.;
 /// A result row's height, its line centred in it: the boards' comfortable
@@ -80,6 +83,11 @@ pub trait Type: Styled + Sized {
     fn title(self) -> Self {
         self.text_size(px(TITLE))
             .line_height(px(LH_TITLE))
+            .font_weight(SEMIBOLD)
+    }
+    fn headline(self) -> Self {
+        self.text_size(px(HEADLINE))
+            .line_height(px(LH_HEADLINE))
             .font_weight(SEMIBOLD)
     }
     /// Code and values in `IBM Plex Mono`, a size under the text around it

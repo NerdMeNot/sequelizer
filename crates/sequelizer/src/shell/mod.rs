@@ -19,14 +19,15 @@ use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
 
 use crate::Cancel;
-use crate::connections::{ConnectionForm, FormEvent};
-use crate::db::{self, Connection, Password, Target};
+use crate::db::{Connection, Password, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
+use crate::launcher::Ask;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
+use crate::windows::{self, Opening};
 use history::{History, HistoryEvent};
 
 actions!(
@@ -87,10 +88,11 @@ pub struct Shell {
     link: Link,
     /// The tab that ran last on the connection, which owns its one cursor.
     cursor_owner: Option<u32>,
-    /// Saved connections, most recently used first.
+    /// Saved connections, most recently used first: the list, until the
+    /// explorer takes its place.
     saved: Vec<SavedConnection>,
-    /// The connection screen, while it is open in the work area.
-    form: Option<Form>,
+    /// The connection's environment, which marks the window.
+    environment: Option<Environment>,
     /// The section's list beside the rail; Cmd-B hides it.
     list_open: bool,
     /// While the divider between editor and results is held.
@@ -99,6 +101,7 @@ pub struct Shell {
     /// connection's, not a tab's.
     history: Entity<History>,
     _history_events: Subscription,
+    _activation: Subscription,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -136,15 +139,9 @@ pub(super) struct LastRun {
     pub(super) failed: bool,
 }
 
-struct Form {
-    view: Entity<ConnectionForm>,
-    _events: Subscription,
-}
-
 /// The connection the window works on. `saved` is the saved connection's
 /// id, when it is one.
 enum Link {
-    None,
     Connecting {
         label: Box<str>,
         saved: Option<i64>,
@@ -165,7 +162,6 @@ enum Link {
 impl Link {
     const fn saved(&self) -> Option<i64> {
         match self {
-            Self::None => None,
             Self::Connecting { saved, .. }
             | Self::Open { saved, .. }
             | Self::Failed { saved, .. } => *saved,
@@ -194,7 +190,7 @@ impl std::fmt::Debug for Shell {
 /// at start, for development. `tls` is `off`, `require` or `verify` (the
 /// default). The password is the Keychain's, under the account `dev`;
 /// `SEQUELIZER_DEV_PASSWORD` overrides it for one run.
-fn dev_target() -> Option<(Target, Password)> {
+pub fn dev_target() -> Option<(Target, Password)> {
     let spec = std::env::var("SEQUELIZER_DEV_PG").ok()?;
     let mut parts = spec.split(':');
     let (host, port, user, database) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -209,6 +205,8 @@ fn dev_target() -> Option<(Target, Password)> {
         user: user.into(),
         database: database.into(),
         tls,
+        route: None,
+        trusted_hosts: Box::default(),
     };
     // SEQUELIZER_DEV_PASSWORD: empty for none; with SEQUELIZER_DEV_REMEMBER
     // set, stored in the Keychain once the server accepts it.
@@ -225,39 +223,39 @@ fn dev_target() -> Option<(Target, Password)> {
 }
 
 impl Shell {
-    /// A shell with one query tab, holding focus so window shortcuts reach
-    /// it from anywhere inside.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let link = dev_target().map_or(Link::None, |(target, password)| {
-            let label = format!(
-                "{}@{}:{}/{}",
-                target.user, target.host, target.port, target.database
-            );
-            Self::connect(target, password, label.into(), None, cx)
-        });
-        // The saved list arrives from the store's thread; until then the
-        // list is empty. Detached on purpose: it ends by itself.
-        let loading = cx.global::<Local>().ask(|store| store.connections());
-        cx.spawn(async move |shell, cx| {
-            if let Some(Ok(saved)) = loading.await {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.saved = saved;
-                        // SEQUELIZER_DEV_SAVED=<id>: opens that saved
-                        // connection, as a click on it would. For
-                        // development, never in normal use.
-                        if let Some(id) = std::env::var("SEQUELIZER_DEV_SAVED")
-                            .ok()
-                            .and_then(|id| id.parse().ok())
-                        {
-                            shell.open_saved(id, cx);
-                        }
-                        cx.notify();
-                    })
-                    .ok();
+    /// A work window on one connection, with one query tab, holding
+    /// focus so window shortcuts reach it from anywhere inside.
+    pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (link, environment) = match opening {
+            Opening::Connect {
+                target,
+                password,
+                label,
+                saved,
+            } => (
+                Self::connect(target, password, label, saved.as_ref().map(|s| s.id), cx),
+                saved.map(|s| s.environment),
+            ),
+            Opening::Open { saved, connection } => {
+                Self::load_catalog(&connection, cx);
+                record_opened(saved.id, &connection, cx);
+                (
+                    Link::Open {
+                        label: saved.name,
+                        saved: Some(saved.id),
+                        connection,
+                    },
+                    Some(saved.environment),
+                )
             }
-        })
-        .detach();
+        };
+        // The list is read again whenever the window comes forward: another
+        // window may have saved or forgotten a connection meanwhile.
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                Self::reload_saved(cx);
+            }
+        });
         // SEQUELIZER_DEV_DARK: start dark, for screenshots without changing
         // the system's setting. For development, never in normal use.
         let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
@@ -276,6 +274,7 @@ impl Shell {
         let mut shell = Self {
             history,
             _history_events: history_events,
+            _activation: activation,
             appearance,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
@@ -285,27 +284,30 @@ impl Shell {
             link,
             cursor_owner: None,
             saved: Vec::new(),
-            form: None,
+            environment,
             list_open: true,
             dragging: false,
         };
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
+        Self::reload_saved(cx);
         shell
     }
 
-    /// `SEQUELIZER_DEV_OPEN=<url>`: opens the connection screen with that
-    /// URL typed in; `SEQUELIZER_DEV_PRESS=test|save|connect` then presses
-    /// that button. For development and screenshots, never in normal use.
-    pub fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(url) = std::env::var("SEQUELIZER_DEV_OPEN") else {
-            return;
-        };
-        let press = std::env::var("SEQUELIZER_DEV_PRESS").ok();
-        self.open_form(None, window, cx);
-        if let Some(form) = &self.form {
-            form.view
-                .update(cx, |form, cx| form.drive(&url, press.as_deref(), cx));
-        }
+    /// Reads the saved list from the store's thread.
+    fn reload_saved(cx: &Context<Self>) {
+        let loading = cx.global::<Local>().ask(|store| store.connections());
+        // Detached on purpose: it ends by itself.
+        cx.spawn(async move |shell, cx| {
+            if let Some(Ok(saved)) = loading.await {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.saved = saved;
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     // ---- Tabs ----
@@ -380,7 +382,6 @@ impl Shell {
         };
         tab.editor.read(cx).focus_handle(cx).focus(window);
         self.active = index;
-        self.form = None;
         cx.notify();
     }
 
@@ -417,92 +418,29 @@ impl Shell {
 
     // ---- The connection ----
 
-    /// Opens a saved connection with its password from the Keychain.
-    fn open_saved(&mut self, id: i64, cx: &mut Context<Self>) {
-        let Some(saved) = self.saved.iter().find(|s| s.id == id) else {
-            return;
-        };
-        // The target travels to the IO thread on its own.
-        let target = Target {
-            host: saved.host.clone(),
-            port: saved.port,
-            user: saved.user.clone(),
-            database: saved.database.clone(),
-            tls: saved.tls.into(),
-        };
-        let label = saved.name.clone();
-        self.link = Self::connect(
-            target,
-            Password::Keychain(db::account_for(id)),
-            label,
-            Some(id),
-            cx,
-        );
-        cx.global::<Local>().send(move |store| {
-            // Only the order of the list depends on it.
-            store.connection_used(id).ok();
-        });
-        cx.notify();
-    }
-
-    /// The open (or opening) connection's environment, when it is a saved
-    /// one; it decides the colour the window is marked with.
-    fn environment(&self) -> Option<Environment> {
-        let id = self.link.saved()?;
-        self.saved
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.environment)
-    }
-
-    /// Shows the connection screen in the work area: a new connection, or
-    /// the saved one with `id`.
-    fn open_form(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
-        // The form edits its own copy until it is saved.
-        let editing = id.and_then(|id| self.saved.iter().find(|s| s.id == id).cloned());
-        let appearance = self.appearance;
-        let view = cx.new(|cx| ConnectionForm::new(editing, appearance, cx));
-        view.read(cx).focus(window, cx);
-        let events = cx.subscribe_in(&view, window, |shell, _, event: &FormEvent, window, cx| {
-            shell.form_event(event, window, cx);
-        });
-        self.form = Some(Form {
-            view,
-            _events: events,
-        });
-        cx.notify();
-    }
-
-    fn form_event(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            FormEvent::Cancelled => {}
-            FormEvent::Saved(saved) => self.remember(saved),
-            FormEvent::Opened { saved, connection } => {
-                self.remember(saved);
-                Self::load_catalog(connection, cx);
-                self.link = Link::Open {
-                    label: saved.name.clone(),
-                    saved: Some(saved.id),
-                    // A handle on the connection's task, not a new connection.
-                    connection: connection.clone(),
-                };
-                self.cursor_owner = None;
-            }
-            FormEvent::Forgotten(id) => {
-                self.saved.retain(|s| s.id != *id);
-                if self.link.saved() == Some(*id) {
-                    self.link = Link::None;
-                }
-            }
+    /// Opens another saved connection in its own window, or brings its
+    /// window forward.
+    fn open_other(&self, id: i64, cx: &mut Context<Self>) {
+        if let Some(saved) = self.saved.iter().find(|s| s.id == id) {
+            // Its window keeps its own copy of the settings.
+            let saved = saved.clone();
+            cx.defer(move |cx| windows::open_saved(saved, cx));
         }
-        self.show_tab(self.active, window, cx);
     }
 
-    /// Puts a saved connection first in the list, replacing an older copy.
-    fn remember(&mut self, saved: &SavedConnection) {
-        self.saved.retain(|s| s.id != saved.id);
-        // The list keeps its own copy of what the form saved.
-        self.saved.insert(0, saved.clone());
+    /// Shows the Connections window, asked to show `ask`.
+    fn show_launcher(ask: Ask, cx: &mut Context<Self>) {
+        cx.defer(move |cx| {
+            if let Err(error) = windows::show_launcher(ask, cx) {
+                windows::report(&error);
+            }
+        });
+    }
+
+    /// The connection's environment, when it is a saved one; it decides
+    /// the colour the window is marked with.
+    const fn environment(&self) -> Option<Environment> {
+        self.environment
     }
 
     fn connect(
@@ -525,6 +463,9 @@ impl Shell {
                 shell.link = match opened {
                     Ok(connection) => {
                         Self::load_catalog(&connection, cx);
+                        if let Some(id) = saved {
+                            record_opened(id, &connection, cx);
+                        }
                         Link::Open {
                             label,
                             saved,
@@ -718,10 +659,6 @@ impl Shell {
             tab.results
                 .update(cx, |r, cx| r.set_appearance(appearance, cx));
         }
-        if let Some(form) = &self.form {
-            form.view
-                .update(cx, |f, cx| f.set_appearance(appearance, cx));
-        }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
         cx.notify();
@@ -769,6 +706,16 @@ impl Shell {
     }
 }
 
+/// Notes the saved connection `id` was opened, and on what version, so the
+/// Connections window lists it first and says what it runs.
+fn record_opened(id: i64, connection: &Connection, cx: &App) {
+    let version = connection.version().to_string();
+    cx.global::<Local>().send(move |store| {
+        // Only the list's order and its version line depend on it.
+        store.connection_opened(id, &version).ok();
+    });
+}
+
 /// The editor's share when the divider is at `y`, between the work area's
 /// `top` and `bottom`, kept inside [`SPLIT_RANGE`].
 fn split_at(y: f32, top: f32, bottom: f32) -> f32 {
@@ -788,26 +735,14 @@ fn split_at(y: f32, top: f32, bottom: f32) -> f32 {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let work = match &self.form {
-            // The connection screen takes the work area while open.
-            Some(form) => div()
-                .flex_1()
-                .min_w_0()
-                .child(form.view.clone())
-                .into_any_element(),
-            None => self.work_area(palette, cx).into_any_element(),
-        };
+        let work = self.work_area(palette, cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &NewTab, window, cx| {
                 shell.new_tab("", window, cx);
             }))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
-                if shell.form.is_some() {
-                    shell.show_tab(shell.active, window, cx);
-                } else {
-                    shell.close_tab(shell.active, window, cx);
-                }
+                shell.close_tab(shell.active, window, cx);
             }))
             .on_action(
                 cx.listener(|shell, SelectTab(index): &SelectTab, window, cx| {

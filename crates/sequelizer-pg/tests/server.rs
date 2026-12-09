@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use sequelizer_context::Name;
-use sequelizer_engine::{AiAccess, ConnectProblem, Version};
+use sequelizer_engine::{AiAccess, ConnectProblem, Level, Step, Version};
 use sequelizer_pg::{
     AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
 };
@@ -838,4 +838,217 @@ async fn a_failed_connect_says_why_in_engine_neutral_terms() {
     // The test servers' certificate is self-signed, so verifying it fails.
     let verify = options().with_tls(Tls::VerifyFull);
     assert_eq!(problem(Server::connect(&verify).await), ConnectProblem::Tls);
+}
+
+// ---- Connecting step by step, and through an SSH bastion ----
+//
+// The bastion is scripts/test-servers.sh's: 127.0.0.1:2222, user `tunnel`,
+// reaching the servers by container name; its key and host fingerprint are
+// in target/test-ssh/.
+
+#[cfg(test)]
+mod bastion {
+    use std::path::PathBuf;
+
+    use sequelizer_engine::{Route, SshKey};
+
+    fn dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-ssh")
+    }
+
+    pub fn route() -> Route {
+        let key = dir().join("id_ed25519");
+        Route::new("127.0.0.1", "tunnel")
+            .with_port(2222)
+            .with_key(SshKey::File(key.to_str().unwrap().into()))
+    }
+
+    /// The bastion's host key, as trusted in Sequelizer.
+    pub fn trusted() -> Vec<Box<str>> {
+        let text = std::fs::read_to_string(dir().join("host-fingerprint"))
+            .expect("run scripts/test-servers.sh: it writes the bastion's fingerprint");
+        vec![text.trim().into()]
+    }
+
+    /// The server under test, by its name on the bastion's network.
+    pub fn database_host() -> &'static str {
+        match super::setup::port() {
+            5514 => "sequelizer-pg14",
+            5517 => "sequelizer-pg17",
+            other => panic!("no bastion route for port {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_test_reports_every_step_in_order_and_what_the_login_can_see() {
+    let mut steps = Vec::new();
+    let tested = sequelizer_pg::test(&options(), &mut |checked| steps.push(checked))
+        .await
+        .unwrap();
+    let order: Vec<Step> = steps.iter().map(|c| c.step).collect();
+    // No bastion: no SSH step.
+    assert_eq!(
+        order,
+        [
+            Step::Dns,
+            Step::Tcp,
+            Step::Tls,
+            Step::SignIn,
+            Step::Version,
+            Step::Privileges,
+            Step::Extensions,
+            Step::Clock
+        ]
+    );
+    assert!(steps.iter().all(|c| c.level != Level::Failed), "{steps:#?}");
+    // TLS off is said, not hidden.
+    assert_eq!(steps[2].level, Level::Note);
+    assert!(steps[0].detail.contains("127.0.0.1"), "{}", steps[0].detail);
+    assert!(tested.version >= Version::new(14, 0));
+    assert_eq!(tested.reach.len(), 7);
+    // The superuser can see every role's sessions and create objects.
+    assert_eq!(tested.reach[1].level, Level::Ok, "{:?}", tested.reach[1]);
+}
+
+#[tokio::test]
+async fn a_test_over_tls_names_the_protocol() {
+    let mut steps = Vec::new();
+    sequelizer_pg::test(&options().with_tls(Tls::Require), &mut |c| steps.push(c))
+        .await
+        .unwrap();
+    let tls = steps.iter().find(|c| c.step == Step::Tls).unwrap();
+    assert_eq!(tls.level, Level::Ok);
+    assert!(tls.detail.starts_with("TLSv1."), "{}", tls.detail);
+    assert!(tls.detail.contains("not checked"), "{}", tls.detail);
+}
+
+#[tokio::test]
+async fn a_refused_password_stops_at_sign_in_with_the_servers_words() {
+    let mut steps = Vec::new();
+    let error = sequelizer_pg::test(&options().with_password("wrong"), &mut |c| steps.push(c))
+        .await
+        .unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::PasswordRefused);
+    let last = steps.last().unwrap();
+    assert_eq!((last.step, last.level), (Step::SignIn, Level::Failed));
+    assert!(last.error.as_deref().unwrap().contains("28P01"), "{last:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_host_stops_at_dns() {
+    let mut steps = Vec::new();
+    let options =
+        sequelizer_pg::ConnectOptions::new("no-such-host.invalid", "postgres", "postgres")
+            .with_tls(Tls::Off);
+    let error = sequelizer_pg::test(&options, &mut |c| steps.push(c))
+        .await
+        .unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::UnknownHost);
+    assert_eq!(steps.len(), 1);
+    assert_eq!((steps[0].step, steps[0].level), (Step::Dns, Level::Failed));
+    // What was tried, beside why it failed.
+    assert_eq!(&*steps[0].detail, "no-such-host.invalid");
+}
+
+#[tokio::test]
+async fn connects_through_the_bastion_and_cancels_through_it_too() {
+    let route = bastion::route();
+    let trusted = bastion::trusted();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+    let mut steps = Vec::new();
+    sequelizer_pg::test(&options, &mut |c| steps.push(c))
+        .await
+        .unwrap();
+    let ssh = steps.iter().find(|c| c.step == Step::Ssh).unwrap();
+    assert_eq!(ssh.level, Level::Ok);
+    assert!(ssh.detail.contains("as tunnel"), "{}", ssh.detail);
+    let tcp = steps.iter().find(|c| c.step == Step::Tcp).unwrap();
+    assert!(tcp.detail.ends_with("from the bastion"), "{}", tcp.detail);
+
+    let mut server = Server::connect(&options).await.unwrap();
+    let canceller = server.canceller();
+    let (ran, stopped) = tokio::join!(server.run("SELECT pg_sleep(30)", 10), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel().await
+    });
+    stopped.unwrap();
+    assert_eq!(ran.unwrap_err().sql_state(), Some("57014"));
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+}
+
+#[tokio::test]
+async fn tls_works_inside_the_tunnel() {
+    let route = bastion::route();
+    let trusted = bastion::trusted();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Require)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+    let server = Server::connect(&options).await.unwrap();
+    assert!(server.is_open());
+}
+
+#[tokio::test]
+async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
+    let route = bastion::route();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(&route);
+    let mut steps = Vec::new();
+    let error = sequelizer_pg::test(&options, &mut |c| steps.push(c))
+        .await
+        .unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::SshHostUnknown);
+    assert_eq!(
+        error.unknown_host_key(),
+        bastion::trusted().first().map(|f| &**f)
+    );
+    assert_eq!(
+        (steps.last().unwrap().step, steps.last().unwrap().level),
+        (Step::Ssh, Level::Failed)
+    );
+    // What was tried, beside why it failed.
+    assert_eq!(&*steps.last().unwrap().detail, "127.0.0.1:2222 as tunnel");
+}
+
+#[tokio::test]
+async fn a_key_the_bastion_does_not_know_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sequelizer-ssh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("other");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let route = bastion::route().with_key(sequelizer_engine::SshKey::File(
+        key.to_str().unwrap().into(),
+    ));
+    let trusted = bastion::trusted();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_tls(Tls::Off)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+    let error = Server::connect(&options).await.unwrap_err();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        error.connect_problem(),
+        ConnectProblem::SshRefused,
+        "{error}"
+    );
 }

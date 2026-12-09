@@ -33,17 +33,45 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       scope, a filter, kind tabs with counts, PINNED, then every table with a
       size bar and row estimate; a hint along its foot.
 
-## Connections (Connections, V_ConnEmpty, V_ConnDark, V_ConnLost)
+## Connections (Connections, V_ConnEmpty, V_ConnDark, V_ConnLost, Welcome, V_First*)
 
-- [ ] Connections is its own window: a filter, connections grouped by
-      environment, each with its host, version and when it was last used or
-      that it is open; a detail pane (Connection, Safety, Pick up where you
-      left off) with Edit, Duplicate and Open window.
-- [ ] Each connection opens its own work window.
-- [ ] No connections yet: "Connect to your first database", three ways to start.
+- [x] Connections is its own window (one at a time; ⌘⇧O brings it back): a
+      filter, connections grouped Production, Staging, Development, Local,
+      each with its host, engine and version, and "open" or when it was last
+      used; a detail pane (Connection, Safety, Pick up where you left off)
+      with Edit, Duplicate and Open window.
+- [x] Each connection opens its own work window; opening one that is open
+      brings its window forward. The app quits when the last window closes.
+- [x] No connections yet: "Connect to your first database" with New
+      connection and Paste a URL.
+- [x] First run shows Welcome once (remembered in the store's settings).
+- [x] The macOS menu bar: Sequelizer, File, Edit, View, Query, Window.
+
+Differences, the app over the boards:
+- "Start a local one" (Docker) and "Found on this Mac" are not built: both
+  need discovery work that no other screen uses yet.
+- Welcome has no page dots: it is one page.
+- Safety shows the environment and what the assistant may do; the boards'
+  Writes and Timeout rows wait for per-connection safety settings (M7).
+- Pick up where you left off lists recent runs but they don't open yet.
+- The Edit menu carries the editor's actions only; there is no Help menu yet.
+- A work window whose connection fails has no Reconnect button yet.
 
 ## New connection and Test (NewConn, ConnTest, V_Test*)
 
-- [ ] Test is a list of the checks it made, in order, each with its time
-      (DNS, TCP, TLS, sign in, version), stopping at the one that failed and
-      saying why beside it; "Ready to save" with Save and open.
+- [x] Test is a list of the checks it made, in order, each with its time
+      (DNS, SSH tunnel, TCP, TLS, sign in, version, privileges, extensions,
+      clock), stopping at the one that failed, saying what was tried and why
+      beside it; "Ready to save" with Save and open; "What this login can see".
+- [x] An SSH bastion whose key is unknown shows its SHA-256 fingerprint and
+      "Trust this key and retry"; trusted keys are kept per host and port.
+- [x] Reach by Host & port, URL or SSH tunnel (ssh-agent or a key file
+      without a passphrase).
+
+Differences, the app over the boards:
+- NewConn's Safety and Assistant cards wait for M7; the form keeps "Test
+  before saving" on the right.
+- The SSH tab's long note wraps one word past the card's edge (a text
+  measuring quirk; the other notes wrap correctly).
+- Not built: passphrase-protected key files (ssh-agent holds those), SSH
+  host certificates, and TLS channel binding.

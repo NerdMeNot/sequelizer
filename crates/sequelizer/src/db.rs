@@ -8,11 +8,10 @@
 //! Dropping the last handle ends the task, which closes the connection.
 
 use std::future::Future;
-use std::time::{Duration, Instant};
 
 use sequelizer_context::Catalog;
-use sequelizer_engine::{Capabilities, Engine, Version};
-use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tls};
+use sequelizer_engine::{Capabilities, Checked, Engine, Route, Version};
+use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::io::Io;
@@ -44,6 +43,10 @@ pub struct Target {
     pub user: Box<str>,
     pub database: Box<str>,
     pub tls: Tls,
+    /// The SSH bastion the server is reached through, if any.
+    pub route: Option<Route>,
+    /// The bastion's host keys the person trusted in Sequelizer.
+    pub trusted_hosts: Box<[Box<str>]>,
 }
 
 /// Requests a connection's task answers, one at a time.
@@ -85,34 +88,33 @@ pub struct Connection {
     version: Version,
 }
 
-/// What a test connect found: the server's version and how long it took.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tested {
-    pub version: Version,
-    pub took: Duration,
-}
-
-/// Connects, reads the version, and disconnects: the connection screen's
-/// Test. Nothing is stored, whatever the password.
+/// Connects step by step, checks what the login can see, and disconnects:
+/// the Test screen. Each step arrives on the receiver as it finishes.
+/// Nothing is stored, whatever the password.
 pub fn test(
     io: &Io,
     target: Target,
     password: Password,
-) -> impl Future<Output = Result<Tested, Error>> + 'static {
+) -> (
+    mpsc::UnboundedReceiver<Checked>,
+    impl Future<Output = Result<Tested, Error>> + use<>,
+) {
+    let (steps, checked) = mpsc::unbounded_channel();
     let task = io.spawn(async move {
-        let started = Instant::now();
         let password = match password {
             // A test never stores: Remember is only tried.
             Password::Remember { password, .. } => Password::Given(password),
             other => other,
         };
-        let server = connect(&target, password).await?;
-        Ok(Tested {
-            version: server.version(),
-            took: started.elapsed(),
+        let (password, _) = read_password(password).await?;
+        let options = options(&target, password.as_deref());
+        // A view that went away stops listening; the test still finishes.
+        sequelizer_pg::test(&options, &mut |step| {
+            steps.send(step).ok();
         })
+        .await
     });
-    async move { task.await.map_err(|_| gone())? }
+    (checked, async move { task.await.map_err(|_| gone())? })
 }
 
 /// Reads a connection URL in `engine`'s format.
@@ -145,10 +147,10 @@ pub fn forget_password(
     async move { task.await.map_err(|_| gone())? }
 }
 
-/// Opens a `Server`, reading or storing the password as `password` says.
-/// Runs on the IO thread; the Keychain is touched on its blocking pool.
-async fn connect(target: &Target, password: Password) -> Result<Server, Error> {
-    let (password, remember) = match password {
+/// The password to try, and the Keychain account to store it under once
+/// the server accepts it. The Keychain is read on the blocking pool.
+async fn read_password(password: Password) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
+    Ok(match password {
         Password::None => (None, None),
         Password::Given(password) => (Some(password), None),
         Password::Remember { account, password } => (Some(password), Some(account)),
@@ -160,15 +162,29 @@ async fn connect(target: &Target, password: Password) -> Result<Server, Error> {
                 .map_err(|error| Error::Unexpected(error.to_string().into()))?;
             (stored, None)
         }
-    };
+    })
+}
+
+fn options<'a>(target: &'a Target, password: Option<&'a str>) -> ConnectOptions<'a> {
     let options = ConnectOptions::new(&target.host, &target.user, &target.database)
         .with_port(target.port)
-        .with_tls(target.tls);
-    let options = match password.as_deref() {
-        Some(password) => options.with_password(password),
+        .with_tls(target.tls)
+        .with_trusted_hosts(&target.trusted_hosts);
+    let options = match &target.route {
+        Some(route) => options.with_route(route),
         None => options,
     };
-    let server = Server::connect(&options).await?;
+    match password {
+        Some(password) => options.with_password(password),
+        None => options,
+    }
+}
+
+/// Opens a `Server`, reading or storing the password as `password` says.
+/// Runs on the IO thread; the Keychain is touched on its blocking pool.
+async fn connect(target: &Target, password: Password) -> Result<Server, Error> {
+    let (password, remember) = read_password(password).await?;
+    let server = Server::connect(&options(target, password.as_deref())).await?;
     // Stored only after the server accepted it: a typo never lands in the
     // Keychain.
     if let (Some(account), Some(password)) = (remember, password) {
@@ -355,6 +371,8 @@ mod server_tests {
             user: "postgres".into(),
             database: "postgres".into(),
             tls: Tls::Require,
+            route: None,
+            trusted_hosts: Box::default(),
         }
     }
 

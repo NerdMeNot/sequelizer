@@ -18,7 +18,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Name};
-use sequelizer_engine::{AiAccess, Engine, Environment, Surface, TlsMode};
+use sequelizer_engine::{AiAccess, Engine, Environment, Route, SshKey, Surface, TlsMode};
 
 /// What can go wrong with the local store.
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +142,8 @@ pub struct ConnectionSettings<'a> {
     pub tls: TlsMode,
     pub environment: Environment,
     pub ai_access: AiAccess,
+    /// The SSH bastion it is reached through, if any.
+    pub route: Option<&'a Route>,
 }
 
 /// A saved connection read back.
@@ -157,6 +159,9 @@ pub struct SavedConnection {
     pub tls: TlsMode,
     pub environment: Environment,
     pub ai_access: AiAccess,
+    pub route: Option<Route>,
+    /// The server's version when it was last opened, as it reported it.
+    pub server_version: Option<Box<str>>,
     /// Unix seconds, when it was last opened.
     pub last_used_at: Option<i64>,
 }
@@ -400,7 +405,12 @@ impl Store {
             tls,
             environment,
             ai_access,
+            route,
         } = *settings;
+        let key = route.and_then(|route| match &route.key {
+            SshKey::Agent => None,
+            SshKey::File(path) => Some(&**path),
+        });
         let values = params![
             name,
             engine.key(),
@@ -410,15 +420,22 @@ impl Store {
             user,
             tls.key(),
             environment.key(),
-            ai_access.key()
+            ai_access.key(),
+            route.map(|route| &*route.host),
+            route.map(|route| route.port),
+            route.map(|route| &*route.user),
+            key,
+            id,
         ];
         let saved = match id {
             None => self
                 .db
                 .execute(
+                    // ?14, the id, is NULL here: SQLite picks one.
                     "INSERT INTO saved_connection
-                     (name, engine, host, port, database, login, tls, environment, ai_access, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, unixepoch())",
+                     (id, name, engine, host, port, database, login, tls, environment, ai_access,
+                      ssh_host, ssh_port, ssh_user, ssh_key, created_at)
+                     VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, unixepoch())",
                     values,
                 )
                 .map(|_| self.db.last_insert_rowid()),
@@ -426,20 +443,10 @@ impl Store {
                 .db
                 .execute(
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
-                     database = ?5, login = ?6, tls = ?7, environment = ?8, ai_access = ?9
-                     WHERE id = ?10",
-                    params![
-                        name,
-                        engine.key(),
-                        host,
-                        port,
-                        database,
-                        user,
-                        tls.key(),
-                        environment.key(),
-                        ai_access.key(),
-                        id
-                    ],
+                     database = ?5, login = ?6, tls = ?7, environment = ?8, ai_access = ?9,
+                     ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13
+                     WHERE id = ?14",
+                    values,
                 )
                 .map(|_| id),
         };
@@ -452,7 +459,8 @@ impl Store {
     /// Every saved connection, the most recently used first.
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {
         let mut statement = self.db.prepare(
-            "SELECT id, name, engine, host, port, database, login, tls, environment, ai_access, last_used_at
+            "SELECT id, name, engine, host, port, database, login, tls, environment, ai_access,
+                    last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version
              FROM saved_connection
              ORDER BY last_used_at IS NULL, last_used_at DESC, name",
         )?;
@@ -469,6 +477,13 @@ impl Store {
                 row.get::<_, String>(8)?,
                 row.get::<_, String>(9)?,
                 row.get::<_, Option<i64>>(10)?,
+                (
+                    row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<u16>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
+                ),
+                row.get::<_, Option<String>>(15)?,
             ))
         })?;
         rows.map(|row| {
@@ -484,6 +499,8 @@ impl Store {
                 environment,
                 ai_access,
                 last_used_at,
+                (ssh_host, ssh_port, ssh_user, ssh_key),
+                server_version,
             ) = row?;
             let unreadable =
                 |what: &str, value: &str| Error::Unreadable(format!("{what} {value:?}").into());
@@ -500,10 +517,63 @@ impl Store {
                 port,
                 database: database.into(),
                 user: user.into(),
+                route: route(ssh_host, ssh_port, ssh_user, ssh_key)?,
+                server_version: server_version.map(String::into_boxed_str),
                 last_used_at,
             })
         })
         .collect()
+    }
+
+    /// Notes that `id` was just opened on a server reporting `version`, so
+    /// it sorts first and the list can say what it runs.
+    pub fn connection_opened(&self, id: i64, version: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE saved_connection SET last_used_at = unixepoch(), server_version = ?2
+             WHERE id = ?1",
+            params![id, version],
+        )?;
+        Ok(())
+    }
+
+    /// One of the app's own settings, if it was ever set.
+    pub fn setting(&self, key: &str) -> Result<Option<Box<str>>> {
+        let value = self
+            .db
+            .query_row("SELECT value FROM setting WHERE key = ?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
+        Ok(value.map(String::into_boxed_str))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Trusts `fingerprint` as the host key of the SSH server at
+    /// `host:port`, as the person confirmed it.
+    pub fn trust_host_key(&self, host: &str, port: u16, fingerprint: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO ssh_host_key (host, port, fingerprint) VALUES (?1, ?2, ?3)",
+            params![host, port, fingerprint],
+        )?;
+        Ok(())
+    }
+
+    /// The host keys trusted for the SSH server at `host:port`.
+    pub fn trusted_host_keys(&self, host: &str, port: u16) -> Result<Vec<Box<str>>> {
+        let mut statement = self.db.prepare(
+            "SELECT fingerprint FROM ssh_host_key WHERE host = ?1 AND port = ?2 ORDER BY trusted_at",
+        )?;
+        let rows = statement.query_map(params![host, port], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(row.map(String::into_boxed_str)?))
+            .collect()
     }
 
     /// Notes that `id` was just opened, so it sorts first.
@@ -576,6 +646,26 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "work" => Ok(Surface::Work),
         "admin" => Ok(Surface::Admin),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
+    }
+}
+
+/// A saved bastion, read back: all three of host, port and user, or none.
+fn route(
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    key: Option<String>,
+) -> Result<Option<Route>> {
+    match (host, port, user) {
+        (None, None, None) => Ok(None),
+        (Some(host), Some(port), Some(user)) => {
+            Ok(Some(Route::new(&host, &user).with_port(port).with_key(
+                key.map_or(SshKey::Agent, |path| SshKey::File(path.into())),
+            )))
+        }
+        _ => Err(Error::Unreadable(
+            "an SSH bastion missing its host, port or user".into(),
+        )),
     }
 }
 

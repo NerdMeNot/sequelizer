@@ -16,21 +16,26 @@
 pub mod ai;
 pub mod ai_login;
 mod catalog;
+mod connect;
+mod dial;
 mod problem;
 pub mod results;
+mod ssh;
 mod tls;
 mod url;
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use sequelizer_engine::{Capabilities, Engine, Version};
+use sequelizer_engine::{Capabilities, Engine, Route, Version};
 use tokio::task::JoinHandle;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, NoTls};
 
 pub use ai::{AiSession, Limits, Refused, Rows};
 pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
+pub use connect::{Report, Tested, test};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
 pub use url::{ParsedUrl, parse_url};
 
@@ -49,6 +54,12 @@ pub enum Error {
     Unexpected(Box<str>),
     #[error("the system's secure random number generator failed")]
     Random,
+    /// Finding or reaching the host failed, or it took too long.
+    #[error("{0}")]
+    Network(Box<std::io::Error>),
+    /// The SSH bastion could not be used.
+    #[error("{}", .0.message)]
+    Ssh(Box<ssh::SshFailure>),
 }
 
 impl Error {
@@ -85,6 +96,22 @@ impl Error {
                 usize::try_from(*n).ok()?.checked_sub(1)
             }
             tokio_postgres::error::ErrorPosition::Internal { .. } => None,
+        }
+    }
+}
+
+impl Error {
+    /// The SSH bastion's host key fingerprint, when connecting stopped
+    /// because it is not known yet: what the person checks before trusting.
+    #[must_use]
+    pub fn unknown_host_key(&self) -> Option<&str> {
+        match self {
+            Self::Ssh(failure)
+                if failure.problem == sequelizer_engine::ConnectProblem::SshHostUnknown =>
+            {
+                failure.fingerprint.as_deref()
+            }
+            _ => None,
         }
     }
 }
@@ -154,6 +181,11 @@ pub struct ConnectOptions<'a> {
     pub password: Option<&'a str>,
     pub tls: Tls,
     pub connect_timeout: Duration,
+    /// Through an SSH bastion, if set.
+    pub route: Option<&'a Route>,
+    /// Bastion host keys the person trusted in Sequelizer, as SHA256
+    /// fingerprints, beside `~/.ssh/known_hosts`.
+    pub trusted_hosts: &'a [Box<str>],
 }
 
 impl<'a> ConnectOptions<'a> {
@@ -168,6 +200,24 @@ impl<'a> ConnectOptions<'a> {
             password: None,
             tls: Tls::VerifyFull,
             connect_timeout: Duration::from_secs(10),
+            route: None,
+            trusted_hosts: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_route(self, route: &'a Route) -> Self {
+        Self {
+            route: Some(route),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_trusted_hosts(self, trusted_hosts: &'a [Box<str>]) -> Self {
+        Self {
+            trusted_hosts,
+            ..self
         }
     }
 
@@ -198,8 +248,11 @@ impl<'a> ConnectOptions<'a> {
 /// One open connection to a PostgreSQL server.
 pub struct Server {
     client: Client,
-    /// How the connection was secured, so a cancel request goes the same way.
+    /// How the connection was secured and reached, so a cancel request
+    /// goes the same way.
     tls: Tls,
+    host: Box<str>,
+    dialer: dial::Dialer,
     /// The result being browsed, if any: see [`results`].
     open: Option<results::Open>,
     /// Drives the socket. Kept so the task is owned, not dropped by
@@ -220,27 +273,15 @@ impl fmt::Debug for Server {
 impl Server {
     /// Connects, then refuses a server older than Sequelizer supports.
     pub async fn connect(options: &ConnectOptions<'_>) -> Result<Self> {
-        let config = pg_config(options);
-        let (client, driver) = match options.tls {
-            Tls::Off => {
-                let (client, connection) = config.connect(NoTls).await?;
-                (client, tokio::spawn(connection))
-            }
-            Tls::Require | Tls::VerifyFull => {
-                let (client, connection) = config
-                    .connect(tls::Connector::new(options.tls == Tls::VerifyFull)?)
-                    .await?;
-                (client, tokio::spawn(connection))
-            }
-        };
-        let version = server_version(&client).await?;
-        Engine::Postgres.check(version)?;
+        let opened = connect::open(options, &mut |_| {}).await?;
         Ok(Self {
-            client,
+            client: opened.client,
             tls: options.tls,
+            host: options.host.into(),
+            dialer: opened.dialer,
             open: None,
-            driver,
-            version,
+            driver: opened.driver,
+            version: opened.version,
         })
     }
 
@@ -251,6 +292,8 @@ impl Server {
         Canceller {
             token: self.client.cancel_token(),
             tls: self.tls,
+            host: Arc::from(&*self.host),
+            dialer: self.dialer.clone(),
         }
     }
 
@@ -280,6 +323,8 @@ impl Server {
 pub struct Canceller {
     token: tokio_postgres::CancelToken,
     tls: Tls,
+    host: Arc<str>,
+    dialer: dial::Dialer,
 }
 
 impl fmt::Debug for Canceller {
@@ -292,16 +337,31 @@ impl fmt::Debug for Canceller {
 }
 
 impl Canceller {
-    pub async fn cancel(&self) -> Result<()> {
-        match self.tls {
-            Tls::Off => self.token.cancel_query(NoTls).await?,
-            Tls::Require | Tls::VerifyFull => {
-                self.token
-                    .cancel_query(tls::Connector::new(self.tls == Tls::VerifyFull)?)
-                    .await?;
+    /// Built from copies of the handle's parts (pointers and an address),
+    /// so the future borrows nothing and outlives the handle.
+    pub fn cancel(&self) -> impl Future<Output = Result<()>> + Send + 'static {
+        let token = self.token.clone();
+        let dialer = self.dialer.clone();
+        let connect = match self.tls {
+            Tls::Off => None,
+            Tls::Require | Tls::VerifyFull => Some(
+                tls::Connector::new(self.tls == Tls::VerifyFull)
+                    .map_err(Error::from)
+                    .and_then(|connector| {
+                        connector
+                            .connect_to(&self.host, None)
+                            .map_err(|error| Error::Unexpected(error.to_string().into()))
+                    }),
+            ),
+        };
+        async move {
+            let stream = dialer.dial(Duration::from_secs(10)).await?;
+            match connect {
+                None => token.cancel_query_raw(stream, NoTls).await?,
+                Some(connect) => token.cancel_query_raw(stream, connect?).await?,
             }
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -326,9 +386,16 @@ fn pg_config(options: &ConnectOptions<'_>) -> tokio_postgres::Config {
     config
 }
 
+/// No parameters, with `'static` lifetimes: an inline `&[]` leaves rustc
+/// unable to prove a connecting future `Send` for every lifetime.
+pub(crate) const NO_PARAMS: &[(
+    &(dyn tokio_postgres::types::ToSql + Sync),
+    tokio_postgres::types::Type,
+)] = &[];
+
 async fn server_version(client: &Client) -> Result<Version> {
     let row = client
-        .query_typed_one("SELECT current_setting('server_version_num')", &[])
+        .query_typed_one("SELECT current_setting('server_version_num')", NO_PARAMS)
         .await?;
     let text: &str = row.try_get(0)?;
     parse_version_num(text)
@@ -353,6 +420,26 @@ mod tests {
         assert_eq!(parse_version_num("140012").unwrap(), Version::new(14, 12));
         assert!(parse_version_num("sixteen").is_err());
         assert!(parse_version_num("99999999999").is_err());
+    }
+
+    fn is_send<T: Send>(_: &T) {}
+
+    #[expect(
+        dead_code,
+        reason = "type-checked only: there is no server to cancel on"
+    )]
+    fn cancelling_can_be_spawned(canceller: &Canceller) {
+        is_send(&canceller.cancel());
+    }
+
+    /// Compiles only if connecting and cancelling can be spawned on the IO
+    /// runtime: a `'static` bound in the TLS impl once made them not `Send`.
+    #[test]
+    fn connecting_can_be_spawned() {
+        let options = ConnectOptions::new("localhost", "user", "database");
+        let connecting = Server::connect(&options);
+        is_send(&connecting);
+        drop(connecting);
     }
 
     #[test]

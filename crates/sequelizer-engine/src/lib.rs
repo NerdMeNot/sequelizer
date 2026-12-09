@@ -17,6 +17,9 @@
 
 use std::fmt;
 
+mod check;
+pub use check::{Checked, Level, Reach, Route, SshKey, Step};
+
 /// A database engine Sequelizer can connect to.
 ///
 /// `non_exhaustive` so that code outside this crate already handles engines
@@ -36,6 +39,14 @@ impl Engine {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
+        }
+    }
+
+    /// The short name in tight places, before a version: "PG 16.4".
+    #[must_use]
+    pub const fn short_name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PG",
         }
     }
 
@@ -472,6 +483,18 @@ pub enum ConnectProblem {
     NoSuchDatabase,
     /// The server is older than Sequelizer supports.
     TooOld(Unsupported),
+    /// The bastion's host key is in neither `~/.ssh/known_hosts` nor
+    /// Sequelizer's own list: the person must check its fingerprint.
+    SshHostUnknown,
+    /// The bastion's host key differs from the one recorded: someone may
+    /// be in the middle. Never offered to trust.
+    SshHostChanged,
+    /// The bastion refused every key offered.
+    SshRefused,
+    /// No ssh-agent to ask, or it holds no keys.
+    SshNoKeys,
+    /// The bastion could not open the tunnel to the database's host.
+    SshTunnel,
     /// Something else; the driver's message says what.
     Other,
 }

@@ -178,6 +178,28 @@ const MIGRATIONS: &[&str] = &[
         last_used_at INTEGER
     );
     ",
+    // 4: reaching a connection through an SSH bastion, and the bastion host
+    // keys the person trusted. No private key is ever here: `ssh_key` is a
+    // file's path, NULL meaning ssh-agent's keys. Also the server version
+    // last seen, for the list, and the app's own settings.
+    "
+    ALTER TABLE saved_connection ADD COLUMN server_version TEXT;
+    CREATE TABLE setting (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ALTER TABLE saved_connection ADD COLUMN ssh_host TEXT;
+    ALTER TABLE saved_connection ADD COLUMN ssh_port INTEGER;
+    ALTER TABLE saved_connection ADD COLUMN ssh_user TEXT;
+    ALTER TABLE saved_connection ADD COLUMN ssh_key  TEXT;
+    CREATE TABLE ssh_host_key (
+        host        TEXT    NOT NULL,
+        port        INTEGER NOT NULL,
+        fingerprint TEXT    NOT NULL,
+        trusted_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+        PRIMARY KEY (host, port, fingerprint)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

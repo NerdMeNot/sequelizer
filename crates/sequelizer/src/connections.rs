@@ -1,6 +1,7 @@
-//! The connection screen, from the design's `NewConn` and `ConnTest` boards:
-//! where the database is, what it is called, what it is for, a test, and
-//! Save & connect. Words fit every engine; the engine's own name and
+//! The connection screen, from the design's `NewConn` board: where the
+//! database is (directly, from a URL, or through an SSH bastion), what it
+//! is called, what it is for, and Save & connect. Test opens the stepwise
+//! test (`checks.rs`). Words fit every engine; the engine's own name and
 //! oldest supported version come from `sequelizer-engine`.
 //!
 //! Passwords go from the field to the IO thread and into the Keychain
@@ -11,19 +12,20 @@ use gpui::{
     ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window, div,
     prelude::*, px, rgb,
 };
-use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Environment, TlsMode};
+use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Environment, Route, SshKey, TlsMode};
 use sequelizer_store::{ConnectionSettings, SavedConnection};
 
 use crate::assets::Icon;
-use crate::db::{self, Connection, Password, Target, Tested};
+use crate::checks::TestRequest;
+use crate::db::{self, Connection, Password, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S2, S3, S6, TABS};
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S2, S3, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, button_shadow, dot, icon};
-use crate::units;
+use crate::windows;
 
 /// What the screen tells the shell.
 pub enum FormEvent {
@@ -36,14 +38,25 @@ pub enum FormEvent {
     },
     /// Saved without connecting.
     Saved(SavedConnection),
+    /// Test what is typed, step by step, on the test screen: the request
+    /// waits in `take_test` (an event is shared, and a password isn't).
+    Test,
     /// The saved connection was forgotten, password and all.
-    Forgotten(i64),
+    Forgotten,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     HostAndPort,
     Url,
+    Ssh,
+}
+
+/// How the bastion is signed in to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyFrom {
+    Agent,
+    File,
 }
 
 /// Where the screen is: idle, busy, or showing what the last try found.
@@ -53,7 +66,6 @@ enum State {
         what: &'static str,
         _task: Task<()>,
     },
-    Tested(Tested),
     Failed {
         problem: ConnectProblem,
         message: Box<str>,
@@ -75,12 +87,20 @@ pub struct ConnectionForm {
     user: Entity<TextField>,
     password: Entity<TextField>,
     url: Entity<TextField>,
+    ssh_host: Entity<TextField>,
+    ssh_port: Entity<TextField>,
+    ssh_user: Entity<TextField>,
+    ssh_key: Entity<TextField>,
+    key_from: KeyFrom,
     /// What the URL was read as, or why it could not be.
     url_note: Option<Result<Box<str>, Box<str>>>,
     tls: TlsMode,
     environment: Environment,
     state: State,
-    _fields: Vec<Subscription>,
+    /// What Test asked for, until the window takes it.
+    pending_test: Option<TestRequest>,
+    /// The fields' events, kept to stay subscribed.
+    fields: Vec<Subscription>,
 }
 
 /// The settings as typed, owned so they can go to the store's thread.
@@ -93,6 +113,7 @@ struct Typed {
     tls: TlsMode,
     environment: Environment,
     ai_access: AiAccess,
+    route: Option<Route>,
 }
 
 impl Typed {
@@ -107,9 +128,12 @@ impl Typed {
             tls: self.tls,
             environment: self.environment,
             ai_access: self.ai_access,
+            route: self.route.as_ref(),
         }
     }
 
+    /// Where to connect; the bastion's trusted keys are added just before
+    /// connecting (`windows::with_trusted_hosts`).
     fn target(&self) -> Target {
         // The target travels to the IO thread on its own.
         Target {
@@ -118,6 +142,8 @@ impl Typed {
             user: self.user.clone(),
             database: self.database.clone(),
             tls: self.tls.into(),
+            route: self.route.clone(),
+            trusted_hosts: Box::default(),
         }
     }
 
@@ -133,6 +159,8 @@ impl Typed {
             tls: self.tls,
             environment: self.environment,
             ai_access: self.ai_access,
+            route: self.route,
+            server_version: None,
             last_used_at: None,
         }
     }
@@ -192,6 +220,21 @@ impl ConnectionForm {
             field.set_appearance(appearance, cx);
             field
         });
+        let route = saved.and_then(|s| s.route.as_ref());
+        let ssh_host = field(route.map_or("", |r| &r.host), "bastion.example.com", cx);
+        let ssh_port = field(&route.map_or(22, |r| r.port).to_string(), "", cx);
+        let ssh_user = field(route.map_or("", |r| &r.user), "", cx);
+        let (key_from, key_path) = match route.map(|r| &r.key) {
+            Some(SshKey::File(path)) => (KeyFrom::File, &**path),
+            _ => (KeyFrom::Agent, ""),
+        };
+        let ssh_key = cx.new(|cx| {
+            let mut field = TextField::new(key_path, cx)
+                .mono()
+                .with_placeholder("~/.ssh/id_ed25519");
+            field.set_appearance(appearance, cx);
+            field
+        });
         let url = cx.new(|cx| {
             let mut field = TextField::new("", cx)
                 .mono()
@@ -200,16 +243,18 @@ impl ConnectionForm {
             field
         });
 
-        let mut subscriptions: Vec<Subscription> =
-            [&name, &host, &port, &database, &user, &password]
-                .into_iter()
-                .map(|field| {
-                    cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
-                        FieldEvent::Changed => form.edited(cx),
-                        FieldEvent::Submit => form.save_and_connect(cx),
-                    })
-                })
-                .collect();
+        let mut subscriptions: Vec<Subscription> = [
+            &name, &host, &port, &database, &user, &password, &ssh_host, &ssh_port, &ssh_user,
+            &ssh_key,
+        ]
+        .into_iter()
+        .map(|field| {
+            cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => form.edited(cx),
+                FieldEvent::Submit => form.save_and_connect(cx),
+            })
+        })
+        .collect();
         subscriptions.push(
             cx.subscribe(&url, |form, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Changed => form.read_url(cx),
@@ -222,8 +267,13 @@ impl ConnectionForm {
             engine,
             tls: saved.map_or_else(TlsMode::default, |s| s.tls),
             environment: saved.map_or(Environment::Development, |s| s.environment),
+            reach: if route.is_some() {
+                Reach::Ssh
+            } else {
+                Reach::HostAndPort
+            },
+            key_from,
             editing,
-            reach: Reach::HostAndPort,
             name,
             host,
             port,
@@ -231,9 +281,14 @@ impl ConnectionForm {
             user,
             password,
             url,
+            ssh_host,
+            ssh_port,
+            ssh_user,
+            ssh_key,
             url_note: None,
             state: State::Idle,
-            _fields: subscriptions,
+            pending_test: None,
+            fields: subscriptions,
         }
     }
 
@@ -246,6 +301,27 @@ impl ConnectionForm {
         // The field's change event arrives after this update; read now so
         // the button below sees the filled fields.
         self.read_url(cx);
+        // SEQUELIZER_DEV_SSH=user@host:port[:key file]: the SSH tunnel tab
+        // filled in, the URL's host then being the database's as the
+        // bastion sees it.
+        if let Some((user, rest)) = std::env::var("SEQUELIZER_DEV_SSH")
+            .ok()
+            .as_deref()
+            .and_then(|spec| spec.split_once('@'))
+        {
+            let mut parts = rest.splitn(3, ':');
+            let (host, port, key) = (parts.next(), parts.next(), parts.next());
+            self.reach = Reach::Ssh;
+            self.ssh_user.update(cx, |f, cx| f.set_text(user, cx));
+            self.ssh_host
+                .update(cx, |f, cx| f.set_text(host.unwrap_or_default(), cx));
+            self.ssh_port
+                .update(cx, |f, cx| f.set_text(port.unwrap_or("22"), cx));
+            if let Some(key) = key {
+                self.key_from = KeyFrom::File;
+                self.ssh_key.update(cx, |f, cx| f.set_text(key, cx));
+            }
+        }
         match press {
             Some("test") => self.test(cx),
             Some("save") => self.save(false, cx),
@@ -259,6 +335,7 @@ impl ConnectionForm {
         let first = match self.reach {
             Reach::HostAndPort => &self.host,
             Reach::Url => &self.url,
+            Reach::Ssh => &self.ssh_host,
         };
         first.read(cx).focus_handle(cx).focus(window);
     }
@@ -273,6 +350,10 @@ impl ConnectionForm {
             &self.user,
             &self.password,
             &self.url,
+            &self.ssh_host,
+            &self.ssh_port,
+            &self.ssh_user,
+            &self.ssh_key,
         ] {
             field.update(cx, |f, cx| f.set_appearance(appearance, cx));
         }
@@ -380,7 +461,48 @@ impl ConnectionForm {
             tls: self.tls,
             environment: self.environment,
             ai_access,
+            route: self.route(cx)?,
         })
+    }
+
+    /// The bastion, when the SSH tunnel tab is the way in.
+    fn route(&self, cx: &App) -> Result<Option<Route>, Box<str>> {
+        if self.reach != Reach::Ssh {
+            return Ok(None);
+        }
+        let text = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
+        let (host, user) = (text(&self.ssh_host), text(&self.ssh_user));
+        if host.is_empty() || user.is_empty() {
+            return Err("Fill in the SSH host and user.".into());
+        }
+        let port_text = text(&self.ssh_port);
+        let port = if port_text.is_empty() {
+            22
+        } else {
+            port_text.parse().map_err(|_| {
+                format!("The SSH port is a number from 1 to 65535, not {port_text:?}.")
+            })?
+        };
+        let key = match self.key_from {
+            KeyFrom::Agent => SshKey::Agent,
+            KeyFrom::File => {
+                let path = text(&self.ssh_key);
+                if path.is_empty() {
+                    return Err("Fill in the key file, or sign in with ssh-agent.".into());
+                }
+                SshKey::File(path)
+            }
+        };
+        Ok(Some(Route::new(&host, &user).with_port(port).with_key(key)))
+    }
+
+    /// The title the window shows over the form.
+    pub const fn title(&self) -> &'static str {
+        if self.editing.is_some() {
+            "Edit connection"
+        } else {
+            "New connection"
+        }
     }
 
     /// The password to try: what was typed, else the stored one when
@@ -398,37 +520,61 @@ impl ConnectionForm {
         }
     }
 
-    fn test(&mut self, cx: &mut Context<Self>) {
+    /// Asks for the test screen with what is typed. Nothing is saved.
+    pub fn test(&mut self, cx: &mut Context<Self>) {
         let typed = match self.typed(cx) {
             Ok(typed) => typed,
             Err(why) => return self.invalid(why, cx),
         };
-        let testing = db::test(cx.global::<Io>(), typed.target(), self.password(None, cx));
-        let task = cx.spawn(async move |form, cx| {
-            let result = testing.await;
-            form.update(cx, |form, cx| {
-                form.state = match result {
-                    Ok(tested) => State::Tested(tested),
-                    Err(error) => State::Failed {
-                        problem: error.connect_problem(),
-                        message: error.to_string().into(),
-                    },
-                };
-                cx.notify();
-            })
-            .ok();
-        });
-        self.state = State::Busy {
-            what: "Testing…",
-            _task: task,
+        let request = TestRequest {
+            target: typed.target(),
+            password: self.password(None, cx),
+            engine: self.engine,
+            environment: self.environment,
+            editing: self.editing.is_some(),
         };
+        self.state = State::Idle;
+        self.pending_test = Some(request);
+        cx.emit(FormEvent::Test);
+        cx.notify();
+    }
+
+    /// The test Test asked for, once.
+    pub const fn take_test(&mut self, _: &mut Context<Self>) -> Option<TestRequest> {
+        self.pending_test.take()
+    }
+
+    /// Turns an edit into a new connection with the same settings: Duplicate.
+    /// The password stays with the original; a copy asks for it.
+    pub fn make_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(original) = self.editing.take() else {
+            return;
+        };
+        self.name.update(cx, |f, cx| {
+            f.set_text(&format!("{} copy", original.name), cx);
+        });
+        let appearance = self.appearance;
+        self.password = cx.new(|cx| {
+            let mut field = TextField::new("", cx)
+                .secret()
+                .with_placeholder("Stored in the macOS Keychain");
+            field.set_appearance(appearance, cx);
+            field
+        });
+        self.fields.push(cx.subscribe(
+            &self.password,
+            |form, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => form.edited(cx),
+                FieldEvent::Submit => form.save_and_connect(cx),
+            },
+        ));
         cx.notify();
     }
 
     /// Saves, then connects with what was typed. The password is stored
     /// only once the server accepts it. If connecting fails the settings
     /// stay saved, and the form stays open to fix them.
-    fn save_and_connect(&mut self, cx: &mut Context<Self>) {
+    pub fn save_and_connect(&mut self, cx: &mut Context<Self>) {
         self.save(true, cx);
     }
 
@@ -485,26 +631,19 @@ impl ConnectionForm {
                 },
                 None => Password::Keychain(db::account_for(saved.id)),
             };
-            let opening = cx.update(|cx| {
-                // The target travels to the IO thread on its own.
-                let target = Target {
-                    host: saved.host.clone(),
-                    port: saved.port,
-                    user: saved.user.clone(),
-                    database: saved.database.clone(),
-                    tls: saved.tls.into(),
-                };
-                Connection::open(cx.global::<Io>(), target, password)
-            });
-            let Ok(opening) = opening else { return };
+            let Ok(ready) =
+                cx.update(|cx| windows::with_trusted_hosts(windows::target_of(&saved), cx))
+            else {
+                return;
+            };
+            let target = ready.await;
+            let Ok(opening) = cx.update(|cx| Connection::open(cx.global::<Io>(), target, password))
+            else {
+                return;
+            };
             let opened = opening.await;
             form.update(cx, |form, cx| match opened {
                 Ok(connection) => {
-                    let id = saved.id;
-                    cx.global::<Local>().send(move |store| {
-                        // Only the order of the list depends on it.
-                        store.connection_used(id).ok();
-                    });
                     cx.emit(FormEvent::Opened {
                         saved,
                         connection: Box::new(connection),
@@ -543,7 +682,7 @@ impl ConnectionForm {
         let task = cx.spawn(async move |form, cx| {
             let (password, removed) = (forgetting.await, removing.await);
             form.update(cx, |form, cx| match (password, removed) {
-                (Ok(()), Some(Ok(_))) => cx.emit(FormEvent::Forgotten(id)),
+                (Ok(()), Some(Ok(_))) => cx.emit(FormEvent::Forgotten),
                 (Err(error), _) => {
                     form.invalid(format!("The Keychain entry stays: {error}").into(), cx);
                 }
@@ -567,7 +706,7 @@ impl ConnectionForm {
 
 /// What to say about a failed connect: a headline and what to try. The
 /// words hold for every engine.
-fn explain(problem: ConnectProblem) -> (String, &'static str) {
+pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
     match problem {
         ConnectProblem::UnknownHost => (
             "The host name wasn’t found".into(),
@@ -608,6 +747,26 @@ fn explain(problem: ConnectProblem) -> (String, &'static str) {
             ),
             "Sequelizer works with the versions still getting security fixes. The connection is saved but won’t open.",
         ),
+        ConnectProblem::SshHostUnknown => (
+            "This bastion’s key isn’t known yet".into(),
+            "Sequelizer hasn’t met this SSH server before, and it isn’t in ~/.ssh/known_hosts. Check the fingerprint with whoever runs the bastion, then trust it.",
+        ),
+        ConnectProblem::SshHostChanged => (
+            "The bastion’s key has changed".into(),
+            "It doesn’t match the key known for this host. The server may have been rebuilt, or something may be in the middle. Sequelizer won’t connect until the old key is removed from ~/.ssh/known_hosts.",
+        ),
+        ConnectProblem::SshRefused => (
+            "The bastion refused the key".into(),
+            "No key offered was accepted for this SSH user. Check the user, and that the key is in ssh-agent (ssh-add -l) or that the key file is the right one.",
+        ),
+        ConnectProblem::SshNoKeys => (
+            "No key to sign in to the bastion with".into(),
+            "ssh-agent has no keys, or the key file couldn’t be read. A key with a passphrase goes in ssh-agent: ssh-add --apple-use-keychain, then the file.",
+        ),
+        ConnectProblem::SshTunnel => (
+            "The bastion couldn’t reach the database".into(),
+            "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
+        ),
         ConnectProblem::Other => ("Couldn’t connect".into(), "The server’s message says why."),
     }
 }
@@ -622,11 +781,6 @@ const GAP: f32 = 18.;
 impl Render for ConnectionForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let title = if self.editing.is_some() {
-            "Edit connection"
-        } else {
-            "New connection"
-        };
         let left = div()
             .flex_1()
             .min_w_0()
@@ -650,29 +804,6 @@ impl Render for ConnectionForm {
             .bg(rgb(palette.input))
             .text_color(rgb(palette.work_text))
             .body()
-            .child(
-                div()
-                    .h(px(TABS))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(S2))
-                    .bg(rgb(palette.tabs))
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        div().flex_1().child(
-                            Button::new("back", "Connections")
-                                .kind(Kind::Quiet)
-                                .icon(Icon::ChevronLeft)
-                                .small()
-                                .render(palette)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
-                        ),
-                    )
-                    .child(div().semibold().child(title))
-                    .child(div().flex_1()),
-            )
             .child(
                 div()
                     .id("form-body")
@@ -759,6 +890,7 @@ impl ConnectionForm {
             [
                 (Reach::HostAndPort, "Host & port", None),
                 (Reach::Url, "URL", None),
+                (Reach::Ssh, "SSH tunnel", None),
             ],
             self.reach,
             cx,
@@ -770,6 +902,7 @@ impl ConnectionForm {
         );
         let reach = match self.reach {
             Reach::HostAndPort => div()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(S3))
@@ -786,6 +919,7 @@ impl ConnectionForm {
                     (1., self.tls_picker(palette, cx)),
                 ]))
                 .into_any_element(),
+            Reach::Ssh => self.ssh_fields(palette, cx),
             Reach::Url => {
                 let note = match &self.url_note {
                     None => None,
@@ -833,6 +967,72 @@ impl ConnectionForm {
             .child(div().title().child("How do you reach it?"))
             .child(div().flex().child(tabs))
             .child(reach)
+    }
+
+    /// The SSH tunnel tab: the bastion, how to sign in to it, and the
+    /// database as the bastion sees it.
+    fn ssh_fields(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let key_picker = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(label(palette, "Sign in with"))
+            .child(div().flex().child(segmented(
+                palette,
+                [
+                    (KeyFrom::Agent, "ssh-agent", None),
+                    (KeyFrom::File, "Key file", None),
+                ],
+                self.key_from,
+                cx,
+                |form, key_from, _, cx| {
+                    form.key_from = key_from;
+                    form.edited(cx);
+                    cx.notify();
+                },
+            )))
+            .into_any_element();
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(S3))
+            .child(row([
+                (3., labeled(palette, "SSH host", &self.ssh_host)),
+                (1., labeled(palette, "SSH port", &self.ssh_port)),
+            ]))
+            .child(row([
+                (2., labeled(palette, "SSH user", &self.ssh_user)),
+                (2., key_picker),
+            ]))
+            .when(self.key_from == KeyFrom::File, |d| {
+                d.child(labeled(palette, "Key file, without a passphrase", &self.ssh_key))
+            })
+            .child(row([
+                (
+                    3.,
+                    labeled(palette, "Database host, as the bastion sees it", &self.host),
+                ),
+                (1., labeled(palette, "Port", &self.port)),
+            ]))
+            .child(row([
+                (1., labeled(palette, "Database", &self.database)),
+                (1., labeled(palette, "User", &self.user)),
+            ]))
+            .child(row([
+                (1., labeled(palette, "Password", &self.password)),
+                (1., self.tls_picker(palette, cx)),
+            ]))
+            // In a row of one, so it wraps at the column's width.
+            .child(row([(
+                1.,
+                note_text(
+                    palette,
+                    "The bastion’s key is checked against ~/.ssh/known_hosts and the keys you trusted here. Keys with a passphrase sign in through ssh-agent; Sequelizer never holds a private key.",
+                )
+                .into_any_element(),
+            )]))
+            .into_any_element()
     }
 
     /// The name people will know it by, and what it is for.
@@ -913,26 +1113,12 @@ impl ConnectionForm {
                 .child(headline(Icon::Database, palette.muted, "Test before saving".into()))
                 .child(note_text(
                     palette,
-                    "Test connects, reads the server’s version and disconnects. Nothing is stored, the password included.",
+                    "Test takes each step of connecting and shows what it found and how long it took. Nothing is stored, the password included.",
                 ))
                 .into_any_element(),
             State::Busy { what, .. } => card(palette)
                 .child(headline(Icon::Play, palette.accent, (*what).to_owned()))
                 .child(note_text(palette, "The window stays usable meanwhile."))
-                .into_any_element(),
-            State::Tested(tested) => card(palette)
-                .border_color(rgb(palette.ok))
-                .child(headline(
-                    Icon::Check,
-                    palette.ok,
-                    format!("Connected in {}", units::duration(tested.took)),
-                ))
-                .child(fact(
-                    palette,
-                    "Server",
-                    format!("{} {}", self.engine.display_name(), tested.version),
-                ))
-                .child(fact(palette, "TLS", self.tls.display_name().to_owned()))
                 .into_any_element(),
             State::Failed { problem, message } => {
                 let (title, advice) = explain(*problem);
@@ -1011,7 +1197,7 @@ impl ConnectionForm {
 }
 
 /// A raised surface holding one group of the form.
-fn card(palette: &Palette) -> Div {
+pub fn card(palette: &Palette) -> Div {
     div()
         .p(px(GAP))
         .rounded(px(RADIUS_LARGE))
@@ -1033,31 +1219,18 @@ fn label(palette: &Palette, text: &'static str) -> Div {
 }
 
 /// A sentence under a group: what a choice means.
-fn note_text(palette: &Palette, text: impl Into<SharedString>) -> Div {
+pub fn note_text(palette: &Palette, text: impl Into<SharedString>) -> Div {
     div()
+        // Wrapped at the width it is given, never wider.
+        .w_full()
         .small()
         .text_color(rgb(palette.muted))
         .child(text.into())
 }
 
-/// One fact in the result card: a name and its value.
-fn fact(palette: &Palette, name: &'static str, value: String) -> Div {
-    div()
-        .flex()
-        .gap(px(S3))
-        .child(
-            div()
-                .w(px(64.))
-                .flex_none()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(name),
-        )
-        .child(div().small().child(value))
-}
-
 fn labeled(palette: &Palette, text: &'static str, field: &Entity<TextField>) -> AnyElement {
     div()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(6.))
@@ -1069,16 +1242,27 @@ fn labeled(palette: &Palette, text: &'static str, field: &Entity<TextField>) -> 
 
 /// Side by side, each taking its share of the width.
 fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> impl IntoElement {
+    let total: f32 = cells.iter().map(|(share, _)| share).sum();
     div()
+        .w_full()
         .flex()
-        .gap(px(S3))
-        .children(cells.into_iter().map(|(share, cell)| {
-            div()
-                .flex_grow()
-                .flex_basis(gpui::relative(share / 4.))
-                .min_w_0()
-                .child(cell)
-        }))
+        .children(
+            cells
+                .into_iter()
+                .enumerate()
+                .map(move |(index, (share, cell))| {
+                    // Exactly its share of the row; the space between is the
+                    // cell's own padding, inside that share.
+                    div()
+                        .flex_none()
+                        .w(gpui::relative(share / total))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .when(index + 1 < N, |d| d.pr(px(S3)))
+                        .child(cell)
+                }),
+        )
 }
 
 /// A row of choices, one picked: the picked one is raised on the track.

@@ -45,6 +45,12 @@ postgres-protocol = { version = "0.6.13", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
+# SSH tunnels to a database behind a bastion (approved 2026-12-09). Crypto is
+# aws-lc-rs, already compiled for rustls. Ciphers AES-GCM and AES-CTR, ECDH key
+# exchange beside curve25519, RSA and ECDSA keys (Ed25519 is always in). Left
+# out: compression, legacy DH and SHA-1, ML-KEM, and reading passphrase-protected
+# key files: ssh-agent holds those and signs for us.
+russh = { version = "0.66.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh", "key-rsa", "key-ecdsa"] }
 
 thiserror = "2.0.21"
 anyhow = "1.0.105"

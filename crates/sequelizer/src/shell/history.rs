@@ -129,7 +129,7 @@ fn row(
     } else {
         first_line.trim_end().to_owned()
     });
-    let when = u64::try_from(entry.ran_at).map_or_else(|_| String::new(), |at| ago(now, at));
+    let when = u64::try_from(entry.ran_at).map_or_else(|_| String::new(), |at| units::ago(now, at));
     let took = units::duration(std::time::Duration::from_millis(u64::from(
         entry.duration_ms,
     )));
@@ -201,18 +201,6 @@ fn row(
         .into_any_element()
 }
 
-/// How long ago `at` was, the way people say it.
-fn ago(now: u64, at: u64) -> String {
-    let seconds = now.saturating_sub(at);
-    match seconds {
-        0..60 => "just now".to_owned(),
-        60..3_600 => format!("{} min ago", seconds / 60),
-        3_600..86_400 => format!("{} h ago", seconds / 3_600),
-        86_400..172_800 => "yesterday".to_owned(),
-        _ => format!("{} days ago", seconds / 86_400),
-    }
-}
-
 impl Render for History {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
@@ -255,7 +243,7 @@ impl Render for History {
 
 #[cfg(test)]
 mod tests {
-    use super::ago;
+    use crate::units::ago;
 
     #[test]
     fn times_read_as_people_say_them() {

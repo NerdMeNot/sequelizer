@@ -1,0 +1,263 @@
+//! The app's windows: one Connections window (the launcher) and one work
+//! window per connection, from the design's F1 anatomy. Opening a saved
+//! connection that already has a window brings that window forward.
+//!
+//! The registry is app state, changed only from the UI thread through
+//! `cx.update_global`; a closed window drops out when GPUI says it closed.
+
+use std::future::Future;
+
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Bounds, Size, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
+};
+use sequelizer_store::SavedConnection;
+
+use crate::db::{self, Connection, Password, Target};
+use crate::launcher::{Ask, Launcher};
+use crate::local::Local;
+use crate::shell::Shell;
+
+/// How a work window gets its connection.
+pub enum Opening {
+    /// Connect when the window opens.
+    Connect {
+        target: Target,
+        password: Password,
+        label: Box<str>,
+        saved: Option<SavedConnection>,
+    },
+    /// Already connected: the connection screen's Save and open.
+    Open {
+        saved: SavedConnection,
+        connection: Box<Connection>,
+    },
+}
+
+impl Opening {
+    const fn saved_id(&self) -> Option<i64> {
+        match self {
+            Self::Connect { saved, .. } => match saved {
+                Some(saved) => Some(saved.id),
+                None => None,
+            },
+            Self::Open { saved, .. } => Some(saved.id),
+        }
+    }
+}
+
+struct Work {
+    /// The saved connection it works on; `None` for one opened from a URL
+    /// or the development switches.
+    saved: Option<i64>,
+    handle: WindowHandle<Shell>,
+}
+
+#[derive(Default)]
+pub struct Windows {
+    launcher: Option<WindowHandle<Launcher>>,
+    work: Vec<Work>,
+}
+
+impl gpui::Global for Windows {}
+
+/// The work window's size at first, and the least it can shrink to before
+/// the rail, list, editor and results no longer fit.
+const WORK: (f32, f32) = (1440., 900.);
+const WORK_MIN: (f32, f32) = (900., 560.);
+/// The Connections window: a list and one connection's details.
+const LAUNCHER: (f32, f32) = (1180., 760.);
+const LAUNCHER_MIN: (f32, f32) = (820., 520.);
+
+fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width), px(height)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            // The title is the system's (the Window menu, Mission Control);
+            // the bar itself is drawn by the view.
+            title: Some(title.to_owned().into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.0), px(12.0))),
+        }),
+        window_min_size: Some(Size {
+            width: px(min.0),
+            height: px(min.1),
+        }),
+        ..WindowOptions::default()
+    }
+}
+
+/// Starts keeping track of windows: one that closes leaves the registry,
+/// and the launcher hears of it (its list marks open connections). The app
+/// quits when its last window closes.
+pub fn start(cx: &mut App) {
+    cx.set_global(Windows::default());
+    cx.on_window_closed(|cx| {
+        let open = cx.windows();
+        let launcher = cx.update_global::<Windows, _>(|windows, _| {
+            windows.work.retain(|work| {
+                open.iter()
+                    .any(|w| w.window_id() == work.handle.window_id())
+            });
+            windows.launcher = windows
+                .launcher
+                .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
+            windows.launcher
+        });
+        if let Some(launcher) = launcher {
+            // A window that is closing can't be updated; that's fine.
+            launcher.update(cx, |_, _, cx| cx.notify()).ok();
+        }
+        if open.is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+/// The saved connections that have a window now.
+pub fn open_ids(cx: &App) -> impl Iterator<Item = i64> + '_ {
+    cx.global::<Windows>().work.iter().filter_map(|w| w.saved)
+}
+
+/// Shows the Connections window, opening it if need be, and asks it to
+/// show `ask`.
+pub fn show_launcher(ask: Ask, cx: &mut App) -> anyhow::Result<()> {
+    let open = cx.windows();
+    let alive = cx
+        .global::<Windows>()
+        .launcher
+        .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
+    if let Some(handle) = alive {
+        return handle.update(cx, |launcher, window, cx| {
+            launcher.show(ask, window, cx);
+            window.activate_window();
+        });
+    }
+    let handle = cx.open_window(
+        options("Connections", LAUNCHER, LAUNCHER_MIN, cx),
+        |window, cx| {
+            cx.new(|cx| {
+                let mut launcher = Launcher::new(window, cx);
+                launcher.show(ask, window, cx);
+                launcher
+            })
+        },
+    )?;
+    cx.update_global::<Windows, _>(|windows, _| windows.launcher = Some(handle));
+    Ok(())
+}
+
+/// Opens a work window for `opening`, or brings forward the one its saved
+/// connection already has (dropping a connection opened meanwhile: the
+/// window keeps its own).
+pub fn open_work(opening: Opening, cx: &mut App) -> anyhow::Result<()> {
+    let saved = opening.saved_id();
+    let existing = saved.and_then(|id| {
+        cx.global::<Windows>()
+            .work
+            .iter()
+            .find(|w| w.saved == Some(id))
+            .map(|w| w.handle)
+    });
+    if let Some(handle) = existing
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return Ok(());
+    }
+    let title = match &opening {
+        Opening::Connect { label, .. } => label.to_string(),
+        Opening::Open { saved, .. } => saved.name.to_string(),
+    };
+    let handle = cx.open_window(options(&title, WORK, WORK_MIN, cx), move |window, cx| {
+        cx.new(|cx| Shell::new(opening, window, cx))
+    })?;
+    cx.update_global::<Windows, _>(|windows, _| windows.work.push(Work { saved, handle }));
+    notify_launcher(cx);
+    Ok(())
+}
+
+/// Opens a saved connection in its own window, with its password from the
+/// Keychain and its bastion's trusted keys from the store.
+pub fn open_saved(saved: SavedConnection, cx: &App) {
+    let id = saved.id;
+    let target = target_of(&saved);
+    let label = saved.name.clone();
+    let ready = with_trusted_hosts(target, cx);
+    cx.spawn(async move |cx| {
+        let target = ready.await;
+        cx.update(|cx| {
+            let opening = Opening::Connect {
+                target,
+                password: Password::Keychain(db::account_for(id)),
+                label,
+                saved: Some(saved),
+            };
+            if let Err(error) = open_work(opening, cx) {
+                report(&error);
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// Where a saved connection is, owned for the IO thread. The trusted keys
+/// come separately: see [`with_trusted_hosts`].
+pub fn target_of(saved: &SavedConnection) -> Target {
+    // Copied: the target travels to the IO thread on its own.
+    Target {
+        host: saved.host.clone(),
+        port: saved.port,
+        user: saved.user.clone(),
+        database: saved.database.clone(),
+        tls: saved.tls.into(),
+        route: saved.route.clone(),
+        trusted_hosts: Box::default(),
+    }
+}
+
+/// `target` with the host keys the person trusted for its bastion, read
+/// from the store just before connecting, so a key trusted a moment ago
+/// counts. Without a bastion there is nothing to read.
+pub fn with_trusted_hosts(target: Target, cx: &App) -> impl Future<Output = Target> + use<> {
+    let asking = target.route.as_ref().map(|route| {
+        // The bastion's address, copied for the store's thread.
+        let (host, port) = (route.host.clone(), route.port);
+        cx.global::<Local>()
+            .ask(move |store| store.trusted_host_keys(&host, port))
+    });
+    async move {
+        let trusted = match asking {
+            Some(asking) => asking.await,
+            None => None,
+        };
+        match trusted {
+            // A store that can't be read trusts nothing beyond known_hosts.
+            Some(Ok(keys)) => Target {
+                trusted_hosts: keys.into_boxed_slice(),
+                ..target
+            },
+            _ => target,
+        }
+    }
+}
+
+fn notify_launcher(cx: &mut App) {
+    if let Some(launcher) = cx.global::<Windows>().launcher {
+        // Closed meanwhile: nothing to tell.
+        launcher.update(cx, |_, _, cx| cx.notify()).ok();
+    }
+}
+
+/// A window that could not open: said on stderr, the only place left.
+pub fn report(error: &anyhow::Error) {
+    let note = format!("Sequelizer could not open a window: {error:#}\n");
+    std::io::Write::write_all(&mut std::io::stderr(), note.as_bytes()).ok();
+}

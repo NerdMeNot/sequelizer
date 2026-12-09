@@ -1,31 +1,47 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
 mod assets;
+mod checks;
 mod connections;
 mod db;
 mod editor;
 mod field;
 mod grid;
 mod io;
+mod launcher;
 mod local;
 mod secrets;
 mod shell;
 mod theme;
 mod ui;
 mod units;
+mod windows;
 
 use std::io::Write as _;
 
 use gpui::{
-    App, AppContext as _, Application, BorrowAppContext as _, Bounds, KeyBinding, Menu, MenuItem,
-    SystemMenuType, TitlebarOptions, WindowBounds, WindowOptions, actions, point, px, size,
+    App, Application, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window,
+    actions,
 };
 
-use crate::shell::Shell;
+use crate::launcher::Ask;
+use crate::windows::Opening;
 
-actions!(sequelizer, [Quit, Cancel]);
-
-const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
+actions!(
+    sequelizer,
+    [
+        Quit,
+        Cancel,
+        Hide,
+        HideOthers,
+        ShowAll,
+        NewConnection,
+        ShowConnections,
+        CloseWindow,
+        Minimize,
+        Zoom
+    ]
+);
 
 fn main() {
     let launched = std::time::Instant::now();
@@ -57,20 +73,114 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     })
     .detach();
     assets::load_fonts(cx)?;
-    cx.on_action(quit);
+    windows::start(cx);
     editor::bind_keys(cx);
     field::bind_keys(cx);
     shell::bind_keys(cx);
     grid::bind_keys(cx);
+    bind_app(cx);
+    cx.set_menus(menus());
+
+    if let Some((target, password)) = shell::dev_target() {
+        // SEQUELIZER_DEV_PG: straight to a work window on that server.
+        let label = format!(
+            "{}@{}:{}/{}",
+            target.user, target.host, target.port, target.database
+        );
+        let opening = Opening::Connect {
+            target,
+            password,
+            label: label.into(),
+            saved: None,
+        };
+        windows::open_work(opening, cx)?;
+    } else {
+        windows::show_launcher(dev_ask(), cx)?;
+    }
+    if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
+        // SEQUELIZER_BENCH_START: report the time to the first frame, then
+        // quit. For the start-up baseline, never in normal use.
+        if let Some(first) = cx.windows().first() {
+            first.update(cx, |_, window, _| {
+                window.on_next_frame(move |_, cx| {
+                    let report = format!(
+                        "start: first frame {} ms after launch\n",
+                        launched.elapsed().as_millis()
+                    );
+                    std::io::stdout().write_all(report.as_bytes()).ok();
+                    cx.quit();
+                });
+            })?;
+        }
+    }
+    cx.activate(true);
+    Ok(())
+}
+
+/// What the Connections window shows first. For development and
+/// screenshots: `SEQUELIZER_DEV_OPEN=<url>` opens the connection screen
+/// with that URL typed in (`SEQUELIZER_DEV_PRESS=test|save|connect` then
+/// presses that button); `SEQUELIZER_DEV_SAVED=<id>` opens that saved
+/// connection. Neither is for normal use.
+fn dev_ask() -> Ask {
+    if let Ok(url) = std::env::var("SEQUELIZER_DEV_OPEN") {
+        return Ask::New(Some(url.into()));
+    }
+    std::env::var("SEQUELIZER_DEV_SAVED")
+        .ok()
+        .and_then(|id| id.parse().ok())
+        .map_or(Ask::List, Ask::Open)
+}
+
+/// The app's own shortcuts, which work in every window.
+fn bind_app(cx: &mut App) {
+    cx.on_action(quit);
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &NewConnection, cx| launch(Ask::New(None), cx));
+    cx.on_action(|_: &ShowConnections, cx| launch(Ask::List, cx));
+    cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
+    cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-.", Cancel, None),
+        KeyBinding::new("cmd-n", NewConnection, None),
+        KeyBinding::new("cmd-shift-o", ShowConnections, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", Minimize, None),
     ]);
-    cx.set_menus(vec![
+}
+
+fn launch(ask: Ask, cx: &mut App) {
+    if let Err(error) = windows::show_launcher(ask, cx) {
+        windows::report(&error);
+    }
+}
+
+/// Runs `act` on the window in front, if there is one.
+fn with_window(cx: &mut App, act: impl FnOnce(&mut Window)) {
+    if let Some(front) = cx.active_window() {
+        // A window closing meanwhile has nothing left to act on.
+        front.update(cx, |_, window, _| act(window)).ok();
+    }
+}
+
+/// The menu bar. Edit's items are the editor's: elsewhere (a field, the
+/// results) the same keys work, and the items wait for the editor.
+fn menus() -> Vec<Menu> {
+    vec![
         Menu {
             name: "Sequelizer".into(),
             items: vec![
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide Sequelizer", Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
                 MenuItem::separator(),
                 MenuItem::action("Quit Sequelizer", Quit),
             ],
@@ -78,9 +188,27 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("New Connection…", NewConnection),
+                MenuItem::action("Connections", ShowConnections),
+                MenuItem::separator(),
                 MenuItem::action("New Query Tab", shell::NewTab),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", shell::CloseTab),
+                MenuItem::action("Close Window", CloseWindow),
+            ],
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Undo", editor::Undo),
+                MenuItem::action("Redo", editor::Redo),
+                MenuItem::separator(),
+                MenuItem::action("Cut", editor::Cut),
+                MenuItem::action("Copy", editor::Copy),
+                MenuItem::action("Paste", editor::Paste),
+                MenuItem::action("Select All", editor::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Comment", editor::ToggleComment),
             ],
         },
         Menu {
@@ -93,53 +221,23 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
                 MenuItem::action("Previous Tab", shell::PreviousTab),
             ],
         },
-    ]);
-    // One window for now: closing it ends the app, as on the design's first run.
-    cx.on_window_closed(|cx| {
-        if cx.windows().is_empty() {
-            cx.quit();
-        }
-    })
-    .detach();
-
-    let (width, height) = WINDOW_SIZE;
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(width), px(height)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Sequelizer".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(12.0))),
-        }),
-        // Below this the rail, list, editor and results no longer fit.
-        window_min_size: Some(size(px(900.0), px(560.0))),
-        ..WindowOptions::default()
-    };
-    let measuring = std::env::var_os("SEQUELIZER_BENCH_START").is_some();
-    cx.open_window(options, move |window, cx| {
-        if measuring {
-            // SEQUELIZER_BENCH_START: report the time to the first frame, then
-            // quit. For the start-up baseline, never in normal use.
-            window.on_next_frame(move |_, cx| {
-                let report = format!(
-                    "start: first frame {} ms after launch\n",
-                    launched.elapsed().as_millis()
-                );
-                std::io::stdout().write_all(report.as_bytes()).ok();
-                cx.quit();
-            });
-        }
-        cx.new(|cx| {
-            let mut shell = Shell::new(window, cx);
-            shell.dev_open(window, cx);
-            shell
-        })
-    })?;
-    cx.activate(true);
-    Ok(())
+        Menu {
+            name: "Query".into(),
+            items: vec![
+                MenuItem::action("Run Statement", editor::RunStatement),
+                MenuItem::action("Stop", Cancel),
+            ],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+                MenuItem::separator(),
+                MenuItem::action("Connections", ShowConnections),
+            ],
+        },
+    ]
 }
 
 fn quit(_: &Quit, cx: &mut App) {

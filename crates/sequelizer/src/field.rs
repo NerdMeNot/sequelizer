@@ -10,8 +10,8 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ShapedLine, SharedString, Style,
-    TextRun, UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative,
-    rgb, rgba, size,
+    TextRun, UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, rgb, rgba,
+    size,
 };
 use sequelizer_editor::{Editor, Motion, Settings};
 
@@ -367,6 +367,7 @@ impl Render for TextField {
             .track_focus(&self.focus)
             .h(px(HEIGHT))
             .w_full()
+            .flex()
             .px(px(PAD))
             .rounded(px(RADIUS))
             .border_1()
@@ -440,10 +441,7 @@ impl Element for FieldElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout(text_style(), [], cx), ())
     }
 
     fn prepaint(
@@ -486,15 +484,7 @@ impl Element for FieldElement {
             }
         };
         let cursor_x = x_of(newest.head);
-        // Keep the cursor in view: scroll just enough.
-        let width = bounds.size.width;
-        let scroll = if cursor_x - view.scroll > width - px(2.) {
-            cursor_x - width + px(2.)
-        } else if cursor_x < view.scroll {
-            cursor_x
-        } else {
-            view.scroll
-        };
+        let scroll = scrolled(view.scroll, cursor_x, line.width, bounds.size.width);
         let top = bounds.origin.y + (bounds.size.height - line_height) / 2.;
         let origin = point(bounds.origin.x, top);
         let selection = (!newest.is_empty()).then(|| {
@@ -651,9 +641,69 @@ impl EntityInputHandler for TextField {
     }
 }
 
+/// The text's box: the rest of the field's row, at the field's full
+/// height. A percentage size does not resolve inside the field's box: it
+/// came out zero high, and nothing in the field was drawn.
+fn text_style() -> Style {
+    let default = Style::default();
+    Style {
+        flex_grow: 1.,
+        flex_basis: px(0.).into(),
+        min_size: gpui::Size {
+            width: px(0.).into(),
+            ..default.min_size
+        },
+        align_self: Some(gpui::AlignSelf::Stretch),
+        ..default
+    }
+}
+
+/// How far to scroll the text left so the cursor stays in view: just
+/// enough, and never past the text's end, so a field that grows (or was
+/// filled before it had a width) shows as much text as fits.
+fn scrolled(current: Pixels, cursor_x: Pixels, text_width: Pixels, width: Pixels) -> Pixels {
+    // The cursor's own width at the end.
+    let room = px(2.);
+    let wanted = if cursor_x - current > width - room {
+        cursor_x - width + room
+    } else if cursor_x < current {
+        cursor_x
+    } else {
+        current
+    };
+    wanted
+        .min((text_width - width + room).max(px(0.)))
+        .max(px(0.))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use gpui::px;
+
+    use super::{one_line, scrolled, text_style};
+
+    #[test]
+    fn a_field_filled_before_it_had_a_width_shows_its_text_once_it_has_one() {
+        // First frame: no width yet, so the text scrolls to its end.
+        let first = scrolled(px(0.), px(400.), px(400.), px(0.));
+        assert_eq!(first, px(402.));
+        // Then the field is 880 wide: all 400 px of text fit, unscrolled.
+        assert_eq!(scrolled(first, px(400.), px(400.), px(880.)), px(0.));
+        // Text wider than the field keeps the cursor at the end in view.
+        assert_eq!(scrolled(px(0.), px(1000.), px(1000.), px(880.)), px(122.));
+        // Moving to the start scrolls back.
+        assert_eq!(scrolled(px(122.), px(0.), px(1000.), px(880.)), px(0.));
+    }
+
+    #[test]
+    fn the_text_fills_the_field_without_a_percentage_size() {
+        let style = text_style();
+        // Sized by the field's flex row, not by a percentage of a box
+        // that has no definite inner size.
+        assert_eq!(style.size, gpui::Style::default().size);
+        assert!(style.flex_grow > 0.);
+        assert_eq!(style.align_self, Some(gpui::AlignSelf::Stretch));
+    }
 
     #[test]
     fn line_breaks_become_spaces_and_spaces_stay() {

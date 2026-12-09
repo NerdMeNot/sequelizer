@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
-use sequelizer_engine::{AiAccess, Engine, Environment, Surface, TlsMode};
+use sequelizer_engine::{AiAccess, Engine, Environment, Route, SshKey, Surface, TlsMode};
 use sequelizer_store::{Actor, Audit, ConnectionSettings, Error, Ran, Scope, Store};
 
 const PROD: Scope<'static> = Scope {
@@ -248,6 +248,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         tls: TlsMode::Verify,
         environment: Environment::Production,
         ai_access: AiAccess::SuggestOnly,
+        route: None,
     }
 }
 
@@ -314,6 +315,81 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
     assert!(store.forget_connection(prod).unwrap());
     assert!(!store.forget_connection(prod).unwrap());
     assert_eq!(store.connections().unwrap().len(), 1);
+}
+
+#[test]
+fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
+    let store = Store::open_in_memory().unwrap();
+    let agent = Route::new("bastion.example.com", "deploy");
+    let filed = Route::new("bastion.example.com", "deploy")
+        .with_port(2222)
+        .with_key(SshKey::File("/Users/me/.ssh/id_ed25519".into()));
+    let id = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                route: Some(&agent),
+                ..settings("behind")
+            },
+        )
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].route.as_ref(), Some(&agent));
+
+    store
+        .save_connection(
+            Some(id),
+            &ConnectionSettings {
+                route: Some(&filed),
+                ..settings("behind")
+            },
+        )
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].route.as_ref(), Some(&filed));
+
+    store
+        .save_connection(Some(id), &settings("behind"))
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].route, None);
+}
+
+#[test]
+fn an_opened_connection_remembers_the_servers_version() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.save_connection(None, &settings("v")).unwrap();
+    assert_eq!(store.connections().unwrap()[0].server_version, None);
+    store.connection_opened(id, "16.4").unwrap();
+    let saved = &store.connections().unwrap()[0];
+    assert_eq!(saved.server_version.as_deref(), Some("16.4"));
+    assert!(saved.last_used_at.is_some());
+}
+
+#[test]
+fn settings_are_kept_and_replaced() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.setting("welcomed").unwrap(), None);
+    store.set_setting("welcomed", "1").unwrap();
+    store.set_setting("welcomed", "2").unwrap();
+    assert_eq!(store.setting("welcomed").unwrap().as_deref(), Some("2"));
+}
+
+#[test]
+fn host_keys_are_trusted_per_server_once_each() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(
+        store.trusted_host_keys("bastion", 22).unwrap(),
+        [] as [Box<str>; 0]
+    );
+    store.trust_host_key("bastion", 22, "SHA256:aaa").unwrap();
+    store.trust_host_key("bastion", 22, "SHA256:aaa").unwrap();
+    store.trust_host_key("bastion", 2222, "SHA256:bbb").unwrap();
+    assert_eq!(
+        store.trusted_host_keys("bastion", 22).unwrap(),
+        ["SHA256:aaa".into()]
+    );
+    assert_eq!(
+        store.trusted_host_keys("bastion", 2222).unwrap(),
+        ["SHA256:bbb".into()]
+    );
 }
 
 #[test]

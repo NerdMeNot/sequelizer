@@ -13,6 +13,7 @@ use sequelizer_store::SavedConnection;
 use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, ToggleList};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
+use crate::launcher::Ask;
 use crate::theme::size::{
     ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
     STATUS, TABS, TITLE_BAR, TOOLBAR,
@@ -42,7 +43,6 @@ impl Shell {
         let environment = self.environment();
         let marked = environment.map(|e| palette.environment(e));
         let (name, database) = match &self.link {
-            Link::None => (None, None),
             Link::Connecting { label, .. } | Link::Failed { label, .. } => {
                 (Some(label.to_string()), None)
             }
@@ -178,7 +178,7 @@ impl Shell {
                 match self.link {
                     Link::Connecting { .. } => Row::Connecting,
                     Link::Failed { .. } => Row::Failed,
-                    _ => Row::Open,
+                    Link::Open { .. } => Row::Open,
                 }
             } else {
                 Row::Closed
@@ -208,8 +208,8 @@ impl Shell {
                     .child(
                         icon_button("new-connection", Icon::Plus, palette.muted, palette)
                             .tooltip(tip("New connection", None, self.appearance))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_form(None, window, cx);
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                Self::show_launcher(Ask::New(None), cx);
                             })),
                     ),
             )
@@ -258,8 +258,8 @@ impl Shell {
                         .icon(Icon::Plus)
                         .small()
                         .render(palette)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.open_form(None, window, cx);
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            Self::show_launcher(Ask::New(None), cx);
                         })),
                 ),
             )
@@ -303,7 +303,7 @@ impl Shell {
             .cursor_pointer()
             .when(current, |d| d.bg(rgb(palette.chip)))
             .when(!current, |d| d.hover(move |s| s.bg(rgb(hover))))
-            .on_click(cx.listener(move |shell, _, _, cx| shell.open_saved(id, cx)))
+            .on_click(cx.listener(move |shell, _, _, cx| shell.open_other(id, cx)))
             .child(dot(palette.environment(saved.environment), 8.))
             .child(
                 div()
@@ -332,9 +332,9 @@ impl Shell {
                         d.invisible().group_hover(group, Styled::visible)
                     })
                     .tooltip(tip("Edit connection", None, appearance))
-                    .on_click(cx.listener(move |shell, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        shell.open_form(Some(id), window, cx);
+                        Self::show_launcher(Ask::Edit(id), cx);
                     })),
             )
     }
@@ -543,7 +543,7 @@ impl Shell {
         let note: Div = match &self.link {
             Link::Open { .. } => div(),
             Link::Connecting { .. } => div().text_color(rgb(palette.muted)).child("Connecting…"),
-            Link::None | Link::Failed { .. } => div()
+            Link::Failed { .. } => div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -726,7 +726,6 @@ impl Shell {
     /// Always there, and only ever what is true now.
     pub(super) fn status_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let (light, state) = match &self.link {
-            Link::None => (palette.strong, "Not connected".to_owned()),
             Link::Connecting { .. } => (palette.staging, "Connecting…".to_owned()),
             Link::Open { connection, .. } => (
                 palette.ok,

@@ -28,6 +28,8 @@ impl Error {
                     None => from_chain(&**error),
                 }
             }
+            Self::Network(error) => from_io(error),
+            Self::Ssh(failure) => failure.problem,
             Self::Refused(_) | Self::Unexpected(_) | Self::Random => ConnectProblem::Other,
         }
     }
@@ -62,7 +64,7 @@ fn from_chain(error: &(dyn StdError + 'static)) -> ConnectProblem {
     ConnectProblem::Other
 }
 
-fn from_io(error: &io::Error) -> ConnectProblem {
+pub(crate) fn from_io(error: &io::Error) -> ConnectProblem {
     match error.kind() {
         io::ErrorKind::TimedOut => ConnectProblem::TimedOut,
         io::ErrorKind::ConnectionRefused

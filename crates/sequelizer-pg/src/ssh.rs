@@ -1,0 +1,339 @@
+//! Through an SSH bastion: open a session, check the bastion is the one it
+//! was before, sign in with a key, then open tunnels to the database.
+//!
+//! The bastion's host key must be in `~/.ssh/known_hosts` (as for `ssh`) or
+//! in the fingerprints the person trusted in Sequelizer. A key that changed
+//! from the one recorded is refused outright and never offered to trust.
+//!
+//! Keys come from ssh-agent (where macOS keeps passphrase-protected keys) or
+//! from a key file without a passphrase. Sequelizer never asks for or keeps a
+//! passphrase.
+//!
+//! The session lives in a task of its own, which owns it: tunnels are asked
+//! for through a channel, so any task (a connection, a cancel request) can
+//! open one. The session closes when the last [`Tunnel`] handle is dropped.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::client::{self, Handle};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::agent::client::AgentClient;
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use sequelizer_engine::{ConnectProblem, Route, SshKey};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::dial::Wire;
+
+/// Why the bastion could not be used.
+#[derive(Debug)]
+pub struct SshFailure {
+    pub problem: ConnectProblem,
+    pub message: Box<str>,
+    /// The bastion's host key, when it is the problem: SHA256 fingerprint.
+    pub fingerprint: Option<Box<str>>,
+}
+
+impl SshFailure {
+    fn new(problem: ConnectProblem, message: impl Into<Box<str>>) -> Self {
+        Self {
+            problem,
+            message: message.into(),
+            fingerprint: None,
+        }
+    }
+}
+
+/// How the bastion's host key compared with what is recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostKey {
+    /// In `~/.ssh/known_hosts`.
+    Known,
+    /// Trusted in Sequelizer.
+    Trusted,
+    Unknown(Box<str>),
+    Changed(Box<str>),
+    /// A host certificate, which this build does not check.
+    Certificate,
+}
+
+/// russh's side of the session: checks the host key, reports the verdict.
+struct Bastion {
+    host: Box<str>,
+    port: u16,
+    trusted: Box<[Box<str>]>,
+    verdict: Option<oneshot::Sender<HostKey>>,
+}
+
+impl client::Handler for Bastion {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let verdict = match key {
+            PublicKeyOrCertificate::Certificate(_) => HostKey::Certificate,
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                let fingerprint: Box<str> = key.fingerprint(HashAlg::Sha256).to_string().into();
+                // known_hosts is a file: read it off the async threads. The
+                // blocking task outlives this borrow, so it gets its own copies.
+                let (host, port, key) = (self.host.to_string(), self.port, key.clone());
+                let recorded = tokio::task::spawn_blocking(move || {
+                    russh::keys::check_known_hosts(&host, port, &key)
+                })
+                .await;
+                match recorded {
+                    Ok(Ok(true)) => HostKey::Known,
+                    Ok(Err(russh::keys::Error::KeyChanged { .. })) => HostKey::Changed(fingerprint),
+                    _ if self.trusted.iter().any(|t| **t == *fingerprint) => HostKey::Trusted,
+                    _ => HostKey::Unknown(fingerprint),
+                }
+            }
+        };
+        let accept = matches!(verdict, HostKey::Known | HostKey::Trusted);
+        if let Some(verdict_to) = self.verdict.take() {
+            // The connect may have given up waiting; then nobody needs it.
+            verdict_to.send(verdict).ok();
+        }
+        Ok(accept)
+    }
+}
+
+/// A request to the session's task for a tunnel to `host:port`.
+struct Open {
+    host: Arc<str>,
+    port: u16,
+    reply: oneshot::Sender<Result<Box<dyn Wire>, russh::Error>>,
+}
+
+/// Opens tunnels through one bastion session. Cheap to clone; the session
+/// closes when the last clone is dropped.
+#[derive(Debug, Clone)]
+pub struct Tunnel {
+    requests: mpsc::Sender<Open>,
+}
+
+impl Tunnel {
+    /// A stream to `host:port`, dialled from the bastion.
+    pub async fn open(&self, host: Arc<str>, port: u16) -> Result<Box<dyn Wire>, SshFailure> {
+        let (reply, answer) = oneshot::channel();
+        let gone = || SshFailure::new(ConnectProblem::SshTunnel, "the SSH session has closed");
+        self.requests
+            .send(Open { host, port, reply })
+            .await
+            .map_err(|_| gone())?;
+        answer.await.map_err(|_| gone())?.map_err(|error| {
+            SshFailure::new(
+                ConnectProblem::SshTunnel,
+                format!("the bastion could not open the tunnel: {error}"),
+            )
+        })
+    }
+}
+
+/// Opens the session over `stream` (already connected to the bastion),
+/// checks its host key and signs in. Returns the tunnel and what signed in,
+/// for the test: "bastion-eu-1 as srini, key `id_ed25519` (from ssh-agent)".
+pub async fn open(
+    route: &Route,
+    trusted: &[Box<str>],
+    stream: TcpStream,
+) -> Result<(Tunnel, String), SshFailure> {
+    let config = Arc::new(client::Config {
+        // A tunnel sits idle between statements; keep NAT and the bastion
+        // from dropping it.
+        keepalive_interval: Some(Duration::from_secs(30)),
+        nodelay: true,
+        ..client::Config::default()
+    });
+    let (verdict_to, verdict) = oneshot::channel();
+    let bastion = Bastion {
+        host: route.host.clone(),
+        port: route.port,
+        // The handler outlives this call, so it keeps its own list.
+        trusted: trusted.into(),
+        verdict: Some(verdict_to),
+    };
+    let mut handle = match client::connect_stream(config, stream, bastion).await {
+        Ok(handle) => handle,
+        Err(error) => return Err(refused(&error, verdict.await.ok())),
+    };
+    let signed_in = sign_in(&mut handle, route).await?;
+    let (requests, queue) = mpsc::channel(4);
+    // Detached on purpose: the task ends when the last `Tunnel` is dropped,
+    // and closing the queue is what ends the session.
+    drop(tokio::spawn(serve(handle, queue)));
+    Ok((
+        Tunnel { requests },
+        format!("{} as {}, {signed_in}", route.host, route.user),
+    ))
+}
+
+/// Why the session could not be opened: the host key, or the network.
+fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
+    match verdict {
+        Some(HostKey::Unknown(fingerprint)) => SshFailure {
+            problem: ConnectProblem::SshHostUnknown,
+            message: format!("the bastion's host key {fingerprint} isn't known yet").into(),
+            fingerprint: Some(fingerprint),
+        },
+        Some(HostKey::Changed(fingerprint)) => SshFailure {
+            problem: ConnectProblem::SshHostChanged,
+            message: format!(
+                "the bastion's host key is now {fingerprint}, not the one in ~/.ssh/known_hosts"
+            )
+            .into(),
+            fingerprint: Some(fingerprint),
+        },
+        Some(HostKey::Certificate) => SshFailure::new(
+            ConnectProblem::SshHostUnknown,
+            "the bastion presents a host certificate, which Sequelizer can't check yet",
+        ),
+        _ => {
+            let problem = match error {
+                russh::Error::IO(io) => crate::problem::from_io(io),
+                russh::Error::ConnectionTimeout | russh::Error::Elapsed(_) => {
+                    ConnectProblem::TimedOut
+                }
+                _ => ConnectProblem::Other,
+            };
+            SshFailure::new(problem, format!("SSH: {error}"))
+        }
+    }
+}
+
+/// Signs in with the route's key. Returns how, for the test.
+async fn sign_in(handle: &mut Handle<Bastion>, route: &Route) -> Result<String, SshFailure> {
+    // RSA keys sign with the strongest hash the bastion accepts.
+    let rsa_hash = handle
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+    let user = &*route.user;
+    match &route.key {
+        SshKey::Agent => {
+            let mut agent = AgentClient::connect_env().await.map_err(|_| {
+                SshFailure::new(
+                    ConnectProblem::SshNoKeys,
+                    "no ssh-agent to ask: SSH_AUTH_SOCK isn't set",
+                )
+            })?;
+            let identities = agent.request_identities().await.map_err(|error| {
+                SshFailure::new(ConnectProblem::SshNoKeys, format!("ssh-agent: {error}"))
+            })?;
+            let mut offered = 0_usize;
+            for identity in identities {
+                let AgentIdentity::PublicKey { key, comment } = identity else {
+                    continue;
+                };
+                offered += 1;
+                let hash = if key.algorithm().is_rsa() {
+                    rsa_hash
+                } else {
+                    None
+                };
+                let signed = handle
+                    .authenticate_publickey_with(user, key, hash, &mut agent)
+                    .await;
+                if signed.is_ok_and(|result| result.success()) {
+                    return Ok(format!("key {comment} (from ssh-agent)"));
+                }
+            }
+            Err(if offered == 0 {
+                SshFailure::new(
+                    ConnectProblem::SshNoKeys,
+                    "ssh-agent holds no keys: add one with ssh-add",
+                )
+            } else {
+                SshFailure::new(
+                    ConnectProblem::SshRefused,
+                    format!("the bastion refused all {offered} keys ssh-agent holds, as {user}"),
+                )
+            })
+        }
+        SshKey::File(path) => {
+            // Reading the key is file IO: off the async threads, with its own
+            // copy of the path, `~/` read as the home folder.
+            let owned = home_relative(path, std::env::var_os("HOME").as_deref());
+            let key =
+                tokio::task::spawn_blocking(move || russh::keys::load_secret_key(owned, None))
+                    .await
+                    .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
+                    .map_err(|error| {
+                        SshFailure::new(
+                            ConnectProblem::SshNoKeys,
+                            format!(
+                                "couldn't read {path}: {error}. A key with a passphrase goes in \
+                         ssh-agent: ssh-add --apple-use-keychain {path}"
+                            ),
+                        )
+                    })?;
+            let hash = if key.algorithm().is_rsa() {
+                rsa_hash
+            } else {
+                None
+            };
+            let result = handle
+                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                .await
+                .map_err(|error| SshFailure::new(ConnectProblem::SshRefused, error.to_string()))?;
+            if result.success() {
+                Ok(format!("key {path}"))
+            } else {
+                Err(SshFailure::new(
+                    ConnectProblem::SshRefused,
+                    format!("the bastion refused {path} for {user}"),
+                ))
+            }
+        }
+    }
+}
+
+/// Owns the session; opens tunnels until every `Tunnel` is gone.
+async fn serve(handle: Handle<Bastion>, mut queue: mpsc::Receiver<Open>) {
+    while let Some(open) = queue.recv().await {
+        let opened = handle
+            .channel_open_direct_tcpip(&*open.host, u32::from(open.port), "127.0.0.1", 0)
+            .await
+            .map(|channel| Box::new(channel.into_stream()) as Box<dyn Wire>);
+        // The asker may have timed out; the tunnel then closes with `opened`.
+        open.reply.send(opened).ok();
+    }
+    // Last tunnel handle dropped: say goodbye rather than just vanish.
+    handle
+        .disconnect(russh::Disconnect::ByApplication, "", "en")
+        .await
+        .ok();
+}
+/// `~/x` as `$HOME/x`, the way people write key paths; any other path as
+/// it is.
+fn home_relative(path: &str, home: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => std::path::Path::new(home).join(rest),
+        _ => path.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    use super::home_relative;
+
+    #[test]
+    fn a_key_path_may_start_from_home() {
+        let home = Some(OsStr::new("/Users/me"));
+        assert_eq!(
+            home_relative("~/.ssh/id_ed25519", home),
+            Path::new("/Users/me/.ssh/id_ed25519")
+        );
+        assert_eq!(home_relative("/etc/key", home), Path::new("/etc/key"));
+        assert_eq!(home_relative("~/.ssh/id", None), Path::new("~/.ssh/id"));
+        assert_eq!(home_relative("~user/id", home), Path::new("~user/id"));
+    }
+}

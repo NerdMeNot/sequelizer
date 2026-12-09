@@ -8,6 +8,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature};
@@ -15,10 +16,11 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
+use tokio::sync::oneshot;
+use tokio_postgres::tls::{ChannelBinding, TlsConnect, TlsStream};
 use tokio_rustls::TlsConnector;
 
-/// Makes one TLS connection per host tokio-postgres dials.
+/// Makes TLS connections to the server, checked or not.
 #[derive(Debug, Clone)]
 pub struct Connector {
     config: Arc<ClientConfig>,
@@ -43,28 +45,34 @@ impl Connector {
             config: Arc::new(config),
         })
     }
-}
 
-impl<S> MakeTlsConnect<S> for Connector
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    type Stream = Stream<S>;
-    type TlsConnect = Connect;
-    type Error = rustls::pki_types::InvalidDnsNameError;
-
-    fn make_tls_connect(&mut self, domain: &str) -> Result<Connect, Self::Error> {
+    /// A handshake with `host`, saying how it went on `report` once done.
+    pub fn connect_to(
+        &self,
+        host: &str,
+        report: Option<oneshot::Sender<Handshake>>,
+    ) -> Result<Connect, rustls::pki_types::InvalidDnsNameError> {
         Ok(Connect {
             connector: TlsConnector::from(Arc::clone(&self.config)),
-            // The handshake outlives `domain`, so the name is owned.
-            name: ServerName::try_from(domain)?.to_owned(),
+            // The handshake outlives `host`, so the name is owned.
+            name: ServerName::try_from(host)?.to_owned(),
+            report,
         })
     }
+}
+
+/// A finished handshake, for the connection test.
+#[derive(Debug, Clone, Copy)]
+pub struct Handshake {
+    /// "TLSv1.3".
+    pub version: Option<&'static str>,
+    pub took: Duration,
 }
 
 pub struct Connect {
     connector: TlsConnector,
     name: ServerName<'static>,
+    report: Option<oneshot::Sender<Handshake>>,
 }
 
 impl fmt::Debug for Connect {
@@ -75,19 +83,61 @@ impl fmt::Debug for Connect {
     }
 }
 
+// No `'static` on `S`: a `'static` bound in this impl leaves rustc unable to
+// prove the connecting future `Send` (rust-lang/rust#64552), so the
+// handshake is a named future, not a boxed one.
 impl<S> TlsConnect<S> for Connect
 where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
     type Stream = Stream<S>;
     type Error = io::Error;
-    type Future = Pin<Box<dyn Future<Output = io::Result<Stream<S>>> + Send>>;
+    type Future = Handshaking<S>;
 
     fn connect(self, stream: S) -> Self::Future {
-        Box::pin(async move {
-            let tls = self.connector.connect(self.name, stream).await?;
-            Ok(Stream(tls))
-        })
+        Handshaking {
+            inner: self.connector.connect(self.name, stream),
+            started: Instant::now(),
+            report: self.report,
+        }
+    }
+}
+
+/// The handshake in progress; reports how it went once it finishes.
+pub struct Handshaking<S> {
+    inner: tokio_rustls::client::Connect<S>,
+    started: Instant,
+    report: Option<oneshot::Sender<Handshake>>,
+}
+
+impl<S> fmt::Debug for Handshaking<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handshaking").finish_non_exhaustive()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Future for Handshaking<S> {
+    type Output = io::Result<Stream<S>>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let tls = std::task::ready!(Pin::new(&mut this.inner).poll(cx))?;
+        if let Some(report) = this.report.take() {
+            // As people write it: rustls's own names read "TLSv1_3".
+            let version = match tls.get_ref().1.protocol_version() {
+                Some(rustls::ProtocolVersion::TLSv1_3) => Some("TLSv1.3"),
+                Some(rustls::ProtocolVersion::TLSv1_2) => Some("TLSv1.2"),
+                _ => None,
+            };
+            // Nobody listening is fine: only the test asks.
+            report
+                .send(Handshake {
+                    version,
+                    took: this.started.elapsed(),
+                })
+                .ok();
+        }
+        Poll::Ready(Ok(Stream(tls)))
     }
 }
 

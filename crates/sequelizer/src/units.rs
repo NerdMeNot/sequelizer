@@ -59,6 +59,18 @@ pub fn duration(took: std::time::Duration) -> String {
     }
 }
 
+/// How long ago `at` was, the way people say it.
+pub fn ago(now: u64, at: u64) -> String {
+    let seconds = now.saturating_sub(at);
+    match seconds {
+        0..60 => "just now".to_owned(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        86_400..172_800 => "yesterday".to_owned(),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

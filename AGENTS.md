@@ -44,7 +44,7 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | `crates/sequelizer` | The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `src/editor/`: it draws only the lines in view and re-lexes only lines an edit reached. |
 | `crates/sequelizer/src/{io,db,local}.rs` | The app's threads: `io` is the one tokio runtime (all database IO), `db::Connection` is a task per connection that views talk to, `local` owns Sequelizer's own SQLite file. Views never block on any of them. |
 | `crates/sequelizer/src/grid/` | The results grid: draws visible cells only, pages through a server cursor within a 16 MiB cache. |
-| `crates/sequelizer/src/shell/` | The window: title bar, rail, connection list, query tabs (one connection, one server cursor: the tab that ran last owns it), status bar. |
+| `crates/sequelizer/src/shell/` | The window: title bar, rail, connection list, query tabs (one connection, one server cursor: the tab that ran last owns it), the results panel's header, the History panel (`history.rs`), status bar. |
 | `crates/sequelizer/src/theme/` | The design system's values: `Palette` (light and dark), `ty` (the type table) and `size` (bars, controls, radii, spacing). |
 | `crates/sequelizer/src/{ui,assets}.rs` | `ui`: the shared pieces (buttons, icon buttons, key chips, badges, tooltips). `assets`: the icons (SVG masks on one 16px grid, compiled in) and the bundled fonts. |
 | `crates/sequelizer-engine` | Engine-neutral facts: engines, supported versions, `Capabilities` (including the engine's SQL `Dialect`), `Surface`, `AiAccess`. |
@@ -112,7 +112,7 @@ Tests that use only the public API go in that crate's `tests/`.
 
 ### Design system
 - Type comes from `theme::ty` only: the `Type` trait (`.body()`, `.caption()`, `.mono()`, `.semibold()`, `.tabular()`) and its constants. No raw `text_size`, `.text_sm()`, `FontWeight::` or `font_family("…")` outside `theme/`; the `no_raw_type` test enforces it.
-- Sizes come from `theme::size`, colours from `Palette`, icons from `assets::Icon`. A new icon is drawn on the same 16px grid with a 1.5px round stroke.
+- Sizes come from `theme::size`, colours from `Palette`, icons from `assets::Icon`. Icons are Phosphor's (MIT, notice in `assets/icons/`): a new one is the bold weight, plus the regular weight in `assets/icons/light/` if it goes on the rail; filled only for Run and Stop. Never draw one by hand or mix in another family.
 - Fonts: the system UI face for the interface; JetBrains Mono NL (Regular, Italic, SemiBold, as static files: GPUI loads a variable font at its default weight only) for code and data. Numbers that change in place use tabular figures.
 - No layout shift: a state change never moves what is around it. Motion is rare: nothing animates continuously (idle CPU is budgeted).
 

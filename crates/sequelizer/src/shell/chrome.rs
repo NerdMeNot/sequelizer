@@ -520,8 +520,9 @@ impl Shell {
         let running = self.active_tab().is_some_and(|tab| tab.running.is_some());
         let connected = self.link.connection().is_some();
         let action = if running {
+            // Cancelling is safe, so it is not red: red is for what destroys.
             Button::new("run", "Cancel")
-                .kind(Kind::Danger)
+                .kind(Kind::Secondary)
                 .icon(Icon::Stop)
                 .keys("⌘.")
         } else {

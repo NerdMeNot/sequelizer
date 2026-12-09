@@ -20,7 +20,7 @@ use crate::theme::{Appearance, Palette};
 /// An icon in `color`, `size` px square.
 pub fn icon(icon: Icon, size: f32, color: u32) -> Svg {
     svg()
-        .path(icon.path())
+        .path(icon.path_at(size))
         .size(px(size))
         .flex_none()
         .text_color(rgb(color))
@@ -35,8 +35,6 @@ pub enum Kind {
     Secondary,
     /// Present but quiet: toolbars, rows' actions.
     Quiet,
-    /// Stops or removes something.
-    Danger,
 }
 
 /// A button, built by value: `Button::new("run", "Run").primary().icon(…)`.
@@ -105,13 +103,6 @@ impl Button {
                 Some(palette.accent),
                 Some(palette.chip_text),
             ),
-            Kind::Danger => (
-                Some(palette.danger),
-                palette.on_accent,
-                None,
-                Some(palette.danger),
-                Some(palette.code.error),
-            ),
             Kind::Secondary => (
                 Some(palette.work),
                 palette.work_text,
@@ -127,7 +118,7 @@ impl Button {
                 Some(palette.line),
             ),
         };
-        let loud = matches!(self.kind, Kind::Primary | Kind::Danger);
+        let loud = self.kind == Kind::Primary;
         let height = if self.small { CONTROL_SMALL } else { CONTROL };
         let enabled = !self.disabled;
         div()

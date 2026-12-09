@@ -858,6 +858,11 @@ impl Shell {
                     }
                 }
                 TableEvent::Audit { what, outcome } => shell.audit(what, outcome, cx),
+                TableEvent::Import => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.run_import(connection, window, cx));
+                    }
+                }
                 TableEvent::NoKey => {
                     let tab = shell.tabs.iter().find(|tab| {
                         tab.object.as_ref().is_some_and(

@@ -14,12 +14,53 @@ use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
+use sequelizer_engine::import::Record;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
+pub use sequelizer_pg::import::{Imported, Rejected, Report, may_hold, type_for, words_for};
+
+/// Runs an import's owned plan on `server`.
+async fn import(
+    server: &mut Server,
+    plan: &ImportPlan,
+    records: &[Record],
+    commit: bool,
+) -> Result<Imported, Error> {
+    let columns: Vec<sequelizer_pg::import::Column<'_>> = plan
+        .columns
+        .iter()
+        .map(|(file, name, type_name)| sequelizer_pg::import::Column {
+            file: *file,
+            name,
+            type_name,
+        })
+        .collect();
+    let key: Vec<&str> = plan.key.iter().map(|k| &**k).collect();
+    let borrowed = sequelizer_pg::import::Plan {
+        schema: &plan.schema,
+        table: &plan.table,
+        columns: &columns,
+        create: plan.create,
+        key: &key,
+    };
+    server.import(&borrowed, records, commit).await
+}
+
+/// An import's plan, owned, to send to the connection: each file column
+/// (its place, the table column, that column's type), whether to make
+/// the table, and the table's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub schema: Box<str>,
+    pub table: Box<str>,
+    pub columns: Vec<(usize, Box<str>, Box<str>)>,
+    pub create: bool,
+    pub key: Vec<Box<str>>,
+}
 pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
@@ -161,6 +202,12 @@ enum Request {
         table: Arc<TableSource>,
         at: PageAt,
         reply: oneshot::Sender<Result<Page, Error>>,
+    },
+    Import {
+        plan: ImportPlan,
+        records: Arc<[Record]>,
+        commit: bool,
+        reply: oneshot::Sender<Result<Imported, Error>>,
     },
     ExportPart {
         table: Arc<TableSource>,
@@ -799,6 +846,23 @@ impl Connection {
         self.request(move |reply| Request::TablePage { table, at, reply })
     }
 
+    /// Imports `records` as `plan` says; with `commit` false, only checks
+    /// what it would do.
+    pub fn import(
+        &self,
+        plan: ImportPlan,
+        records: &Arc<[Record]>,
+        commit: bool,
+    ) -> impl Future<Output = Result<Imported, Error>> + 'static {
+        let records = Arc::clone(records);
+        self.request(move |reply| Request::Import {
+            plan,
+            records,
+            commit,
+            reply,
+        })
+    }
+
     /// Up to `count` rows of a table read by key after `after`, written
     /// whole as `how`: one part of an export.
     pub fn export_part(
@@ -1030,6 +1094,16 @@ async fn answer_table(server: &mut Server, request: Request) {
         } => {
             let rows = server.open_table_rows(&table.query(), count).await;
             reply.send(rows).ok();
+        }
+        Request::Import {
+            plan,
+            records,
+            commit,
+            reply,
+        } => {
+            reply
+                .send(import(server, &plan, &records, commit).await)
+                .ok();
         }
         Request::ExportPart {
             table,

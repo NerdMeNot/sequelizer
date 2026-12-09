@@ -3294,3 +3294,235 @@ async fn exports_read_parts_by_key_and_keep_long_values_whole() {
         .await
         .unwrap();
 }
+
+/// How many promotions there are, and the largest discount.
+async fn promotions(
+    db: &tokio_postgres::Client,
+) -> Result<(i64, Option<i32>), tokio_postgres::Error> {
+    let row = db
+        .query_one(
+            "SELECT count(*), max(percent_off) FROM sqz_import.promotions",
+            &[],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+/// The promotions file: one good record, one per way to fail, a key
+/// repeated, and an update of a row already there.
+const PROMOTIONS_FILE: &str = "code,discount,starts,channel\n\
+    SPRING10,10,2027-03-01,web\n\
+    EASTER5,5,31/03/2027,all\n\
+    NEG,-5,2027-03-01,web\n\
+    APP,5,2027-03-01,app\n\
+    ,5,2027-03-01,web\n\
+    SPRING10,15,2027-03-02,web\n\
+    OLD1,50,2027-04-01,ios\n";
+
+const PROMOTIONS_COLUMNS: [sequelizer_pg::import::Column<'static>; 4] = [
+    sequelizer_pg::import::Column {
+        file: 0,
+        name: "code",
+        type_name: "text",
+    },
+    sequelizer_pg::import::Column {
+        file: 1,
+        name: "percent_off",
+        type_name: "integer",
+    },
+    sequelizer_pg::import::Column {
+        file: 2,
+        name: "starts_on",
+        type_name: "date",
+    },
+    sequelizer_pg::import::Column {
+        file: 3,
+        name: "channel",
+        type_name: "text",
+    },
+];
+
+/// An import checks every record and says, line by line, why each bad
+/// one won't go in: a value that isn't its column's type, a check, a
+/// NOT NULL, a key already earlier in the file. A check changes nothing;
+/// an import adds and updates the good rows and leaves the bad out.
+#[tokio::test]
+async fn imports_check_each_record_then_add_the_good_ones() {
+    use sequelizer_engine::import::read;
+    use sequelizer_pg::import::{Imported, Plan};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_import CASCADE; CREATE SCHEMA sqz_import;
+         CREATE TABLE sqz_import.promotions (
+             code text PRIMARY KEY,
+             percent_off int NOT NULL CHECK (percent_off BETWEEN 0 AND 100),
+             starts_on date,
+             channel text CHECK (channel IN ('web', 'ios', 'android', 'all')));
+         INSERT INTO sqz_import.promotions VALUES ('OLD1', 1, NULL, 'web');",
+    )
+    .await
+    .unwrap();
+    let delimited = read(PROMOTIONS_FILE.as_bytes()).unwrap();
+    let plan = Plan {
+        schema: "sqz_import",
+        table: "promotions",
+        columns: &PROMOTIONS_COLUMNS,
+        create: false,
+        key: &["code"],
+    };
+    let mut server = server().await;
+    server.run("SET DateStyle = 'ISO, MDY'", 1).await.unwrap();
+    let Imported::Done(checked) = server
+        .import(&plan, &delimited.records, false)
+        .await
+        .unwrap()
+    else {
+        panic!("no transaction is open");
+    };
+    assert_eq!((checked.inserted, checked.updated), (1, 1));
+    let rejected: Vec<_> = checked
+        .rejected
+        .iter()
+        .map(|r| (r.line, r.column, &*r.code))
+        .collect();
+    assert_eq!(
+        rejected,
+        [
+            (3, Some(2), "22008"),
+            (4, None, "23514"),
+            (5, None, "23514"),
+            (6, Some(0), "23502"),
+            (7, None, "23505"),
+        ]
+    );
+    assert!(
+        checked
+            .rejected
+            .iter()
+            .any(|r| r.message.contains("promotions_channel_check")),
+        "{:?}",
+        checked.rejected
+    );
+    assert_eq!(checked.lines, [3, 4, 5, 6, 7]);
+    // Nothing was written.
+    assert_eq!(promotions(&db).await.unwrap(), (1, Some(1)));
+
+    let Imported::Done(done) = server
+        .import(&plan, &delimited.records, true)
+        .await
+        .unwrap()
+    else {
+        panic!("no transaction is open");
+    };
+    assert_eq!((done.inserted, done.updated, done.lines.len()), (1, 1, 5));
+    assert_eq!(promotions(&db).await.unwrap(), (2, Some(50)));
+
+    // Into a new table, made from the columns' types.
+    let plan = Plan {
+        table: "spring",
+        create: true,
+        key: &[],
+        ..plan
+    };
+    let Imported::Done(made) = server
+        .import(&plan, &delimited.records, true)
+        .await
+        .unwrap()
+    else {
+        panic!("no transaction is open");
+    };
+    assert_eq!((made.inserted, made.lines.len()), (6, 1));
+
+    // Inside the person's own transaction nothing runs.
+    server.run("BEGIN", 1).await.unwrap();
+    assert_eq!(
+        server
+            .import(&plan, &delimited.records, false)
+            .await
+            .unwrap(),
+        Imported::InTransaction
+    );
+    server.run("ROLLBACK", 1).await.unwrap();
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_import CASCADE")
+        .await
+        .unwrap();
+}
+
+/// An import never cuts a value to fit its column: a value too long, or
+/// a number too large for its precision, is rejected, as an INSERT of it
+/// would be.
+#[tokio::test]
+async fn imports_never_cut_values_to_fit() {
+    use sequelizer_engine::import::read;
+    use sequelizer_pg::import::{Column, Imported, Plan};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_import_fit CASCADE; CREATE SCHEMA sqz_import_fit;
+         CREATE TABLE sqz_import_fit.prices (code text PRIMARY KEY, cc character(2),
+             amount numeric(5,2), name character varying(4));",
+    )
+    .await
+    .unwrap();
+    let file = read(
+        b"code,cc,amount,name\nA,USA,1.00,ab\nB,US,1234.5,ab\nC,US,1.239,abcde\nD,US,1.239,abcd\n",
+    )
+    .unwrap();
+    let columns = [
+        Column {
+            file: 0,
+            name: "code",
+            type_name: "text",
+        },
+        Column {
+            file: 1,
+            name: "cc",
+            type_name: "character(2)",
+        },
+        Column {
+            file: 2,
+            name: "amount",
+            type_name: "numeric(5,2)",
+        },
+        Column {
+            file: 3,
+            name: "name",
+            type_name: "character varying(4)",
+        },
+    ];
+    let plan = Plan {
+        schema: "sqz_import_fit",
+        table: "prices",
+        columns: &columns,
+        create: false,
+        key: &["code"],
+    };
+    let mut server = server().await;
+    let Imported::Done(done) = server.import(&plan, &file.records, true).await.unwrap() else {
+        panic!("no transaction is open");
+    };
+    let rejected: Vec<_> = done.rejected.iter().map(|r| (r.line, &*r.code)).collect();
+    assert_eq!(rejected, [(2, "22001"), (3, "22003"), (4, "22001")]);
+    // What fits goes in as an INSERT would put it: rounded to the scale.
+    let row = db
+        .query_one(
+            "SELECT cc, amount::text, name FROM sqz_import_fit.prices",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, String>(2)
+        ),
+        ("US".to_owned(), "1.24".to_owned(), "abcd".to_owned())
+    );
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_import_fit CASCADE")
+        .await
+        .unwrap();
+}

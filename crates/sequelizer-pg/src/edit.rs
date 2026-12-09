@@ -58,7 +58,7 @@ const NO_EQUALITY: [&str; 8] = [
 
 /// A string literal: `'…'`, or `E'…'` when it holds a backslash, so it
 /// reads the same whatever `standard_conforming_strings` is.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     if text.contains('\\') {
         format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
     } else {

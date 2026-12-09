@@ -929,3 +929,132 @@ fn an_export_writes_every_row_whole_to_the_file(cx: &mut TestAppContext) {
     assert_eq!(events.read_with(cx, |e, _| e.len()), 1);
     wait(connection.run("DROP TABLE sqz_app_export", 1)).unwrap();
 }
+
+/// A file to import is read and its columns matched to the table's;
+/// Check asks the shell to run it; a file that can't be read says why.
+#[gpui::test]
+fn an_import_maps_the_files_columns_then_asks_to_check(cx: &mut TestAppContext) {
+    let (view, events, cx) = editing(cx, None);
+    let path = std::env::temp_dir().join(format!("sqz-import-{}.csv", std::process::id()));
+    std::fs::write(&path, "id,Status,extra\n7,new,x\n8,,y\n").unwrap();
+    view.update_in(cx, |_, window, cx| {
+        TableView::read_import(path.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    std::fs::remove_file(&path).unwrap();
+    // id and Status match the table's id and status (letter case
+    // aside); extra goes nowhere.
+    let targets = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::targets));
+    assert_eq!(targets, Some(vec![Some(0), Some(1), None]));
+    click("import-check", cx);
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), [TableEvent::Import]);
+    click("import-cancel", cx);
+    assert!(view.read_with(cx, |v, _| v.import.is_none()));
+
+    let bad = std::env::temp_dir().join(format!("sqz-import-bad-{}.csv", std::process::id()));
+    std::fs::write(&bad, b"a,\xff\n").unwrap();
+    view.update_in(cx, |_, window, cx| {
+        TableView::read_import(bad.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    std::fs::remove_file(&bad).unwrap();
+    let failed = view.read_with(cx, |v, _| {
+        v.import.as_ref().and_then(super::import::failure)
+    });
+    assert!(
+        failed.as_deref().is_some_and(|f| f.contains("isn't UTF-8")),
+        "{failed:?}"
+    );
+}
+
+/// On a real server: Check finds the bad record and changes nothing;
+/// Import adds the good ones; the grid is read again.
+#[cfg(feature = "server-tests")]
+#[gpui::test]
+fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
+    use crate::db::server_tests::{target, wait};
+    use crate::db::{Connection, Credentials, Password};
+    use crate::io::Io;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let connection = wait(Connection::open(
+        &io,
+        target(),
+        Credentials::password(Password::Given("sqz".into())),
+    ))
+    .unwrap();
+    wait(connection.run(
+        "DROP TABLE IF EXISTS sqz_app_import; \
+         CREATE TABLE sqz_app_import (code text PRIMARY KEY, n int CHECK (n > 0)); \
+         INSERT INTO sqz_app_import VALUES ('A', 1)",
+        1,
+    ))
+    .unwrap();
+    let read = wait(connection.table("public", "sqz_app_import"))
+        .unwrap()
+        .unwrap();
+    let source = read.source().unwrap();
+    let (view, events, cx) = bench_with(cx, read, None);
+    view.update(cx, |view, cx| {
+        view.grid
+            .update(cx, |grid, cx| grid.browse(&connection, source, 1, cx));
+    });
+    let until = |cx: &mut VisualTestContext, done: &dyn Fn(&TableView, &gpui::App) -> bool| {
+        let started = std::time::Instant::now();
+        while !view.read_with(cx, |v, cx| done(v, cx)) {
+            assert!(started.elapsed().as_secs() < 10, "timed out");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    until(cx, &|v, cx| v.grid.read(cx).export_source().is_some());
+
+    let path = std::env::temp_dir().join(format!("sqz-app-import-{}.csv", std::process::id()));
+    std::fs::write(&path, "code,n\nA,5\nB,2\nC,-1\n").unwrap();
+    view.update_in(cx, |_, window, cx| {
+        TableView::read_import(path.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    std::fs::remove_file(&path).unwrap();
+    let run = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.run_import(&connection, window, cx);
+        });
+    };
+    click("import-check", cx);
+    run(cx);
+    until(cx, &|v, _| {
+        v.import.as_ref().is_some_and(super::import::reported)
+    });
+    let counts = view.read_with(cx, |v, _| v.import.as_ref().and_then(super::import::counts));
+    let said = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::said));
+    assert_eq!(counts, Some((1, 1, 1)), "{said:?}");
+    let rows = || {
+        let sequelizer_pg::Outcome::Rows(open) =
+            wait(connection.run("SELECT count(*) FROM sqz_app_import", 1)).unwrap()
+        else {
+            panic!("no count");
+        };
+        let count = match open.first.cell(0, 0) {
+            Some(sequelizer_pg::Cell::Text { text, .. }) => text.to_owned(),
+            other => panic!("{other:?}"),
+        };
+        wait(connection.close_rows()).unwrap();
+        count
+    };
+    assert_eq!(rows(), "1", "a check writes nothing");
+
+    click("import-go", cx);
+    run(cx);
+    until(cx, &|v, _| {
+        v.import.as_ref().is_some_and(super::import::reported)
+    });
+    assert_eq!(rows(), "2");
+    click("import-close", cx);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Import, TableEvent::Import, TableEvent::Filtered]
+    );
+    wait(connection.run("DROP TABLE sqz_app_import", 1)).unwrap();
+}

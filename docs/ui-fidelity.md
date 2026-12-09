@@ -296,3 +296,18 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - Columns marked personal in Memory (★ facts) come with Memory (Release 2); for now only the `[pii]` comment marks them.
   - A new row isn't drawn in the grid before commit; the status bar counts it, and the review shows its INSERT.
 
+## Import (ImportExport, V_ImpErrors, V_ImportDark)
+
+- [x] Import on Data's bar (when the login may insert) opens a file: UTF-8 delimited text (comma, semicolon, tab or bar), header row found, quoted fields with line breaks, a BOM dropped. A file that can't be read says why in the dialog.
+- [x] Map columns: each file column with a sample, its guessed type and where it goes (matched by name, or by a likely name such as `starts` → `starts_on`; any can be changed or skipped), and a check (matches, renamed, values in another date format, or values that may not fit the column's type).
+- [x] Into: the existing table (a record whose key is already there updates that row, `ON CONFLICT … DO UPDATE`), or a new table made from the guessed types (each can be changed).
+- [x] Check all N rows: every record is tried on the server inside a transaction that is rolled back. It shows will insert / will update / rejected, and each rejected line with its column, value and what PostgreSQL said (SQLSTATE included). Past 200, the rest are counted by kind.
+- [x] Import N rows commits the good rows and leaves the rejected out. "Save rejected rows…" writes those records as they were in the file, with its header. On production the connection's name is typed to import.
+- [x] Values are never cut to fit: a value too long or a number too large is rejected, as an INSERT would reject it.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - Records go into the temporary table as batched INSERTs, not `COPY FROM STDIN`: COPY's sink needs a direct `futures` dependency. Each record then goes in on its own (a subtransaction each), which is what lets every bad row be named.
+  - Encodings other than UTF-8 aren't converted; the dialog says to save as UTF-8. Files over 256 MB are turned away in favour of COPY from psql.
+  - For a value too long or out of range, and for foreign keys and checks, the server doesn't name a column, so the Column cell is blank there (the message says which).
+  - Empty fields are NULL; there is no setting for an empty string.
+

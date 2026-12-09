@@ -11,6 +11,7 @@
 
 mod add_row;
 mod export;
+mod import;
 mod review;
 
 use std::sync::Arc;
@@ -119,6 +120,8 @@ pub(super) enum TableEvent {
     Commit,
     /// A file to export to was chosen: read the rows into it.
     Export,
+    /// An import is to be checked or run on the connection.
+    Import,
     /// Something the audit log keeps: what was done, and how it went.
     Audit { what: String, outcome: String },
 }
@@ -180,6 +183,8 @@ pub(super) struct TableView {
     export: Option<export::ExportDialog>,
     /// The "+ Row" form, while open.
     add_row: Option<add_row::AddRow>,
+    /// The Import dialog, while open.
+    import: Option<import::ImportDialog>,
     /// A menu of Data's bar, while open.
     menu: Option<DataMenu>,
     /// `SEQUELIZER_DEV_DATA_OPEN`: what to open once Data's rows come.
@@ -329,6 +334,7 @@ impl TableView {
             confirm,
             export: None,
             add_row: None,
+            import: None,
             menu: None,
             // SEQUELIZER_DEV_DATA_OPEN=export|row|copy-as opens that for
             // screenshots. For development, never in normal use.
@@ -1064,6 +1070,18 @@ impl TableView {
                     )
                     .when(insert, |d| {
                         d.child(
+                            Button::new("import-open", "Import")
+                                .kind(Kind::Secondary)
+                                .small()
+                                .render(palette)
+                                .debug_selector(|| "import-open".to_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    Self::choose_import(window, cx);
+                                })),
+                        )
+                    })
+                    .when(insert, |d| {
+                        d.child(
                             Button::new("add-row-open", "Row")
                                 .kind(Kind::Secondary)
                                 .icon(Icon::Plus)
@@ -1527,6 +1545,11 @@ impl Render for TableView {
             cx.defer_in(window, move |view, window, cx| match asked.as_deref() {
                 Some("export") => view.open_export(window, cx),
                 Some("row") => view.open_add_row(window, cx),
+                Some(path) if path.starts_with("import") => {
+                    let path = path.split_once(':').map_or("", |(_, path)| path);
+                    let path = std::path::PathBuf::from(path);
+                    Self::read_import(path, window, cx);
+                }
                 Some("copy-as") => {
                     view.menu = Some(DataMenu::CopyAs);
                     cx.notify();
@@ -1559,6 +1582,11 @@ impl Render for TableView {
                 self.add_row
                     .as_ref()
                     .map(|form| self.add_row_view(form, palette, cx)),
+            )
+            .children(
+                self.import
+                    .as_ref()
+                    .map(|dialog| self.import_view(dialog, palette, cx)),
             )
     }
 }

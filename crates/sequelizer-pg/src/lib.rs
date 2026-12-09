@@ -21,6 +21,7 @@ pub mod ddl;
 mod dial;
 pub mod discover;
 pub mod edit;
+pub mod import;
 pub mod keyset;
 pub mod object;
 mod objects;

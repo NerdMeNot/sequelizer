@@ -97,7 +97,8 @@ const RELATIONS: &str = concat!(
 );
 
 /// Functions, procedures and aggregates, named with their argument types,
-/// and what they return.
+/// and what they return. The name is null for one dropped after the
+/// query's snapshot was taken: the catalog lookups see the drop.
 const ROUTINES: &str = concat!(
     "SELECT n.nspname,
             p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
@@ -336,10 +337,15 @@ fn routine(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
         "a" => ObjectKind::Aggregate,
         _ => ObjectKind::Function,
     };
+    // Dropped since the listing's snapshot: it has no arguments left to
+    // name, and nothing to open.
+    let Some(name) = row.try_get::<_, Option<&str>>(1)? else {
+        return Ok(None);
+    };
     let returns: Option<&str> = row.try_get(3)?;
     Ok(Some(Object {
         detail: Some(returns.unwrap_or("procedure").into()),
-        ..plain(schema, row.try_get(1)?, kind)
+        ..plain(schema, name, kind)
     }))
 }
 

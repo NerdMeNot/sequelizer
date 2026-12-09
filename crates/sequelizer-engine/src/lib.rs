@@ -21,6 +21,12 @@ mod check;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
 mod objects;
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
+mod table;
+pub use table::{
+    About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
+    Distinct, Grant, Index, IndexKind, Policy, Privileges, Reference, Script, Shape, TabCounts,
+    TableDetails, Trigger, TriggerState,
+};
 
 /// A database engine Sequelizer can connect to.
 ///
@@ -132,6 +138,7 @@ impl Engine {
                 vacuum: true,
                 replication: true,
                 io_stats: version.major >= 16,
+                index_last_used: version.major >= 16,
             },
         }
     }
@@ -215,6 +222,8 @@ pub struct Capabilities {
     pub replication: bool,
     /// Per-backend IO statistics (`pg_stat_io`, PG 16+).
     pub io_stats: bool,
+    /// When each index was last scanned (`last_idx_scan`, PG 16+).
+    pub index_last_used: bool,
 }
 
 impl Capabilities {
@@ -632,8 +641,8 @@ mod tests {
     fn version_dependent_features_follow_the_server() {
         let pg14 = Engine::Postgres.capabilities(Version::new(14, 12));
         let pg16 = Engine::Postgres.capabilities(Version::new(16, 4));
-        assert!(!pg14.generic_plan && !pg14.io_stats);
-        assert!(pg16.generic_plan && pg16.io_stats);
+        assert!(!pg14.generic_plan && !pg14.io_stats && !pg14.index_last_used);
+        assert!(pg16.generic_plan && pg16.io_stats && pg16.index_last_used);
     }
 
     #[test]

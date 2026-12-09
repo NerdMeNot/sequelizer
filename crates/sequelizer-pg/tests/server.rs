@@ -1139,7 +1139,11 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
          CREATE TYPE sqz_obj.money_pair AS (amount bigint, currency text);
          CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sqz_obj;
          CREATE FUNCTION sqz_obj.stamp() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
-         CREATE EVENT TRIGGER sqz_stamp ON ddl_command_end EXECUTE FUNCTION sqz_obj.stamp();
+         -- An event trigger fires on every test's DDL, database-wide: this
+         -- one only on a command no test runs, so dropping it (with the
+         -- schema) never races another test's DDL.
+         CREATE EVENT TRIGGER sqz_stamp ON ddl_command_end WHEN TAG IN ('CREATE COLLATION')
+             EXECUTE FUNCTION sqz_obj.stamp();
          CREATE EVENT TRIGGER sqz_off ON sql_drop EXECUTE FUNCTION sqz_obj.stamp();
          ALTER EVENT TRIGGER sqz_off DISABLE;",
     )
@@ -1334,4 +1338,460 @@ async fn signing_in_over_tls_binds_the_channel() {
     let refused =
         Server::connect(&options().with_tls(Tls::Off).with_channel_binding_required()).await;
     assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn a_tables_details_come_back_in_one_go() {
+    let db = admin().await;
+    db.batch_execute(DETAILS_SETUP).await.unwrap();
+    let server = server().await;
+    let table = server.table("sqz_tv", "orders").await.unwrap().unwrap();
+    let details = &table.details;
+
+    let about = &details.about;
+    assert_eq!(&*about.owner, "postgres");
+    assert_eq!(about.comment.as_deref(), Some("One row per checkout"));
+    assert_eq!(about.rows, Some(400));
+    assert!(about.heap_bytes > 0 && about.index_bytes > 0, "{about:?}");
+    assert!(details.row_security);
+
+    details_columns(&table);
+    details_keys(details, server.version().major);
+    details_rest(details);
+    assert_eq!(server.table("sqz_tv", "nothing").await.unwrap(), None);
+    db.batch_execute(
+        "DROP SCHEMA sqz_tv CASCADE; DROP ROLE sqz_tv_login; DROP ROLE sqz_tv_reader;",
+    )
+    .await
+    .unwrap();
+}
+
+/// The table view tests' setup and checks.
+#[cfg(test)]
+mod table_checks {
+    pub const DETAILS_SETUP: &str = "DROP SCHEMA IF EXISTS sqz_tv CASCADE;
+         DROP ROLE IF EXISTS sqz_tv_login; DROP ROLE IF EXISTS sqz_tv_reader;
+         CREATE ROLE sqz_tv_reader NOLOGIN;
+         CREATE ROLE sqz_tv_login LOGIN IN ROLE sqz_tv_reader;
+         CREATE SCHEMA sqz_tv;
+         CREATE TABLE sqz_tv.customers (id bigint PRIMARY KEY);
+         CREATE TABLE sqz_tv.orders (
+             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+             customer_id bigint NOT NULL REFERENCES sqz_tv.customers (id),
+             status text NOT NULL DEFAULT 'pending' COLLATE \"C\",
+             total_cents bigint NOT NULL CHECK (total_cents >= 0),
+             coupon text,
+             doubled bigint GENERATED ALWAYS AS (total_cents * 2) STORED,
+             parent_id bigint REFERENCES sqz_tv.orders (id));
+         COMMENT ON TABLE sqz_tv.orders IS 'One row per checkout';
+         COMMENT ON COLUMN sqz_tv.orders.total_cents IS 'Minor units';
+         CREATE INDEX orders_status_idx ON sqz_tv.orders (status);
+         CREATE TABLE sqz_tv.order_items (
+             order_id bigint REFERENCES sqz_tv.orders (id), n int);
+         INSERT INTO sqz_tv.customers SELECT g FROM generate_series(1, 10) g;
+         INSERT INTO sqz_tv.orders (customer_id, status, total_cents, coupon)
+             SELECT 1 + g % 10, CASE WHEN g % 2 = 0 THEN 'paid' ELSE 'pending' END, g,
+                    CASE WHEN g % 4 = 0 THEN 'X' END
+             FROM generate_series(1, 400) g;
+         ANALYZE sqz_tv.orders;
+         CREATE FUNCTION sqz_tv.touch() RETURNS trigger LANGUAGE plpgsql
+             AS 'BEGIN RETURN NEW; END';
+         CREATE TRIGGER orders_touch BEFORE UPDATE ON sqz_tv.orders
+             FOR EACH ROW EXECUTE FUNCTION sqz_tv.touch();
+         CREATE TRIGGER orders_audit AFTER UPDATE OF status ON sqz_tv.orders
+             FOR EACH STATEMENT EXECUTE FUNCTION sqz_tv.touch();
+         ALTER TABLE sqz_tv.orders DISABLE TRIGGER orders_audit;
+         ALTER TABLE sqz_tv.orders ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY own_rows ON sqz_tv.orders FOR SELECT TO sqz_tv_reader
+             USING (customer_id = 1);
+         GRANT SELECT, INSERT ON sqz_tv.orders TO sqz_tv_reader;";
+
+    pub fn details_columns(table: &sequelizer_pg::table::Table) {
+        use sequelizer_engine::{ColumnDefault, Distinct};
+
+        let details = &table.details;
+        let names: Vec<&str> = details.columns.iter().map(|c| &*c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "id",
+                "customer_id",
+                "status",
+                "total_cents",
+                "coupon",
+                "doubled",
+                "parent_id"
+            ]
+        );
+        let column = |name: &str| details.columns.iter().find(|c| &*c.name == name).unwrap();
+        assert_eq!(
+            column("id").default,
+            Some(ColumnDefault::Identity { always: true })
+        );
+        assert_eq!(
+            column("status").default,
+            Some(ColumnDefault::Expression("'pending'::text".into()))
+        );
+        assert_eq!(
+            column("doubled").default,
+            Some(ColumnDefault::Generated("(total_cents * 2)".into()))
+        );
+        assert!(!column("status").nullable && column("coupon").nullable);
+        assert_eq!(
+            column("total_cents").comment.as_deref(),
+            Some("Minor units")
+        );
+        assert_eq!(column("status").distinct, Some(Distinct::Count(2.)));
+        assert_eq!(column("id").distinct, Some(Distinct::Share(1.)));
+        let nulls = column("coupon").null_fraction.unwrap();
+        assert!((0.7..0.8).contains(&nulls), "{nulls}");
+        // Only `status` was given a collation of its own.
+        assert_eq!(
+            table.shapes.collations.iter().flatten().collect::<Vec<_>>(),
+            [&Box::<str>::from("C")]
+        );
+    }
+
+    pub fn details_keys(details: &sequelizer_engine::TableDetails, major: u16) {
+        use sequelizer_engine::{ConstraintKind, IndexKind};
+
+        let kinds: Vec<_> = details
+            .constraints
+            .iter()
+            .map(|c| (c.kind, &*c.definition))
+            .collect();
+        assert_eq!(
+            kinds.first(),
+            Some(&(ConstraintKind::PrimaryKey, "PRIMARY KEY (id)"))
+        );
+        assert!(kinds.contains(&(ConstraintKind::Check, "CHECK (total_cents >= 0)")));
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|(k, _)| *k == ConstraintKind::ForeignKey)
+                .count(),
+            2
+        );
+
+        let indexes: Vec<_> = details
+            .indexes
+            .iter()
+            .map(|i| (&*i.name, &*i.definition, i.kind, i.constraint))
+            .collect();
+        assert_eq!(
+            indexes,
+            [
+                ("orders_pkey", "btree (id)", IndexKind::Primary, true),
+                (
+                    "orders_status_idx",
+                    "btree (status)",
+                    IndexKind::Plain,
+                    false
+                )
+            ]
+        );
+        assert_eq!(
+            details.indexes.iter().all(|i| i.last_used.is_none()),
+            major < 16 || details.indexes.iter().all(|i| i.scans == Some(0)),
+        );
+
+        // Out: customers and itself. In: order_items (not indexed) and itself.
+        let out: Vec<_> = details
+            .points_to
+            .iter()
+            .map(|r| (&*r.table, r.columns.join(","), r.other_columns.join(",")))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                ("sqz_tv.customers", "customer_id".into(), "id".into()),
+                ("sqz_tv.orders", "parent_id".into(), "id".into())
+            ]
+        );
+        let incoming: Vec<_> = details
+            .pointed_from
+            .iter()
+            .map(|r| {
+                (
+                    &*r.table,
+                    r.columns.join(","),
+                    r.other_columns.join(","),
+                    r.indexed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            incoming,
+            [
+                ("sqz_tv.order_items", "id".into(), "order_id".into(), false),
+                ("sqz_tv.orders", "id".into(), "parent_id".into(), false)
+            ]
+        );
+        assert_eq!(details.counts().relations, 4);
+    }
+
+    pub fn details_rest(details: &sequelizer_engine::TableDetails) {
+        use sequelizer_engine::{Privileges, TriggerState};
+
+        let triggers: Vec<_> = details
+            .triggers
+            .iter()
+            .map(|t| (&*t.name, &*t.when, &*t.calls, t.state))
+            .collect();
+        assert_eq!(
+            triggers,
+            [
+                (
+                    "orders_audit",
+                    "AFTER UPDATE OF status, each statement",
+                    "sqz_tv.touch()",
+                    TriggerState::Disabled
+                ),
+                (
+                    "orders_touch",
+                    "BEFORE UPDATE, each row",
+                    "sqz_tv.touch()",
+                    TriggerState::Enabled
+                )
+            ]
+        );
+        assert!(
+            details.triggers[1]
+                .statement
+                .starts_with("CREATE TRIGGER orders_touch")
+        );
+
+        let policy = details.policies.first().unwrap();
+        assert_eq!(
+            (&*policy.name, &*policy.command, policy.permissive),
+            ("own_rows", "SELECT", true)
+        );
+        assert_eq!(policy.roles, [Box::<str>::from("sqz_tv_reader")]);
+        assert_eq!(policy.using.as_deref(), Some("(customer_id = 1)"));
+
+        let reader = details
+            .grants
+            .iter()
+            .find(|g| &*g.role == "sqz_tv_reader")
+            .unwrap();
+        assert!(
+            reader
+                .privileges
+                .has(Privileges::SELECT.with(Privileges::INSERT))
+        );
+        assert!(!reader.privileges.has(Privileges::UPDATE));
+        assert_eq!(reader.logins, [Box::<str>::from("sqz_tv_login")]);
+        let owner = details.grants.last().unwrap();
+        assert!(owner.owner && owner.privileges.has(Privileges::TRUNCATE));
+    }
+
+    pub const DDL_SETUP: &str = "DROP SCHEMA IF EXISTS sqz_ddl CASCADE;
+         DROP ROLE IF EXISTS sqz_ddl_reader;
+         CREATE ROLE sqz_ddl_reader NOLOGIN;
+         CREATE SCHEMA sqz_ddl;
+         CREATE TABLE sqz_ddl.customers (id bigint PRIMARY KEY);
+         CREATE FUNCTION sqz_ddl.touch() RETURNS trigger LANGUAGE plpgsql
+             AS 'BEGIN RETURN NEW; END';
+         CREATE TABLE sqz_ddl.\"Order\" (
+             id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+             customer_id bigint NOT NULL REFERENCES sqz_ddl.customers (id),
+             \"user\" text NOT NULL DEFAULT 'it''s' COLLATE \"C\",
+             total_cents bigint NOT NULL CHECK (total_cents >= 0),
+             doubled bigint GENERATED ALWAYS AS (total_cents * 2) STORED,
+             meta jsonb NOT NULL DEFAULT '{}'::jsonb,
+             parent_id bigint REFERENCES sqz_ddl.\"Order\" (id),
+             UNIQUE (customer_id, total_cents)) WITH (fillfactor = 90);
+         COMMENT ON TABLE sqz_ddl.\"Order\" IS 'One row per checkout.\nTwo lines.';
+         COMMENT ON COLUMN sqz_ddl.\"Order\".\"user\" IS 'Who''s';
+         CREATE INDEX order_meta ON sqz_ddl.\"Order\" USING gin (meta jsonb_path_ops);
+         CREATE INDEX order_open ON sqz_ddl.\"Order\" (total_cents DESC) WHERE \"user\" <> 'x';
+         CREATE TRIGGER touch BEFORE UPDATE ON sqz_ddl.\"Order\"
+             FOR EACH ROW EXECUTE FUNCTION sqz_ddl.touch();
+         CREATE TRIGGER audit AFTER INSERT OR UPDATE OF \"user\" ON sqz_ddl.\"Order\"
+             FOR EACH STATEMENT EXECUTE FUNCTION sqz_ddl.touch();
+         ALTER TABLE sqz_ddl.\"Order\" DISABLE TRIGGER audit;
+         ALTER TABLE sqz_ddl.\"Order\" ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY mine ON sqz_ddl.\"Order\" AS RESTRICTIVE FOR UPDATE TO sqz_ddl_reader
+             USING (customer_id = 1) WITH CHECK (total_cents < 100);
+         CREATE POLICY everyone ON sqz_ddl.\"Order\" FOR SELECT USING (true);
+         GRANT SELECT, UPDATE ON sqz_ddl.\"Order\" TO sqz_ddl_reader;";
+
+    /// A table's details but what use and size record.
+    pub fn without_use(
+        table: &sequelizer_pg::table::Table,
+    ) -> (
+        sequelizer_engine::TableDetails,
+        sequelizer_pg::table::Shapes,
+    ) {
+        let mut details = table.details.clone();
+        details.about.rows = None;
+        details.about.heap_bytes = 0;
+        details.about.index_bytes = 0;
+        details.about.toast_bytes = 0;
+        details.about.stats_since = None;
+        for index in &mut details.indexes {
+            index.bytes = 0;
+            index.scans = None;
+            index.last_used = None;
+        }
+        for column in &mut details.columns {
+            column.null_fraction = None;
+            column.distinct = None;
+        }
+        (details, table.shapes.clone())
+    }
+}
+
+use table_checks::{
+    DDL_SETUP, DETAILS_SETUP, details_columns, details_keys, details_rest, without_use,
+};
+
+/// The DDL tab's script makes the same table again: read it, drop the
+/// table, run the script, and read it again.
+#[tokio::test]
+async fn a_tables_ddl_makes_the_same_table_again() {
+    use sequelizer_engine::{DdlOptions, DdlSection};
+    use sequelizer_pg::ddl::table_ddl;
+
+    let db = admin().await;
+    db.batch_execute(DDL_SETUP).await.unwrap();
+    let server = server().await;
+    let before = server.table("sqz_ddl", "Order").await.unwrap().unwrap();
+    let options = DdlOptions {
+        grants: true,
+        ..DdlOptions::default()
+    };
+    let script = table_ddl("sqz_ddl", "Order", &before, options);
+    let sections: Vec<_> = script.sections.iter().map(|(s, _, n)| (*s, *n)).collect();
+    assert_eq!(
+        sections,
+        [
+            (DdlSection::Table, 7),
+            (DdlSection::Constraints, 5),
+            (DdlSection::Indexes, 2),
+            (DdlSection::Triggers, 2),
+            (DdlSection::Policies, 3),
+            (DdlSection::Comments, 2),
+            (DdlSection::Grants, 2),
+        ],
+        "{}",
+        script.text
+    );
+    // Each section's lines are its own, and they follow on.
+    let lines: Vec<&str> = script.text.lines().collect();
+    for (section, range, _) in &script.sections {
+        let first = lines[range.start];
+        let expected = match section {
+            DdlSection::Table => "-- Table: sqz_ddl.\"Order\"",
+            DdlSection::Constraints => "ALTER TABLE sqz_ddl.\"Order\" ADD CONSTRAINT",
+            DdlSection::Indexes | DdlSection::Triggers => "CREATE",
+            DdlSection::Policies => "ALTER TABLE sqz_ddl.\"Order\" ENABLE ROW LEVEL",
+            DdlSection::Comments => "COMMENT ON TABLE",
+            DdlSection::Grants => "ALTER TABLE sqz_ddl.\"Order\" OWNER TO postgres;",
+        };
+        assert!(first.starts_with(expected), "{section:?}: {first}");
+    }
+    assert!(
+        script.text.contains(
+            "\n    \"user\"       text    COLLATE \"C\" NOT NULL DEFAULT 'it''s'::text,\n"
+        ),
+        "{}",
+        script.text
+    );
+
+    db.batch_execute("DROP TABLE sqz_ddl.\"Order\"")
+        .await
+        .unwrap();
+    db.batch_execute(&script.text)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}\n{}", script.text));
+    let after = server.table("sqz_ddl", "Order").await.unwrap().unwrap();
+
+    assert_eq!(without_use(&after), without_use(&before), "{}", script.text);
+    assert_eq!(table_ddl("sqz_ddl", "Order", &after, options), script);
+    db.batch_execute("DROP SCHEMA sqz_ddl CASCADE; DROP ROLE sqz_ddl_reader;")
+        .await
+        .unwrap();
+}
+
+/// Listing while someone else drops objects (a migration running, say)
+/// lists what is still there rather than failing. A function dropped
+/// after the listing's snapshot is still in its rows, but has no
+/// arguments left to name: a transaction begun before the drop makes
+/// that certain.
+#[tokio::test]
+async fn listing_survives_objects_dropped_while_it_reads() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_race CASCADE; CREATE SCHEMA sqz_race;
+         CREATE FUNCTION sqz_race.gone(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION sqz_race.kept(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    server
+        .run("BEGIN ISOLATION LEVEL REPEATABLE READ", 10)
+        .await
+        .unwrap();
+    // The snapshot is taken here, with both functions in it.
+    server.run("SELECT 1", 10).await.unwrap();
+    db.batch_execute("DROP FUNCTION sqz_race.gone(int)")
+        .await
+        .unwrap();
+    let listing = server.objects().await.unwrap();
+    server.run("ROLLBACK", 10).await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_race CASCADE;")
+        .await
+        .unwrap();
+    let schema = listing.schema("sqz_race").unwrap();
+    let names: Vec<&str> = listing
+        .objects()
+        .iter()
+        .filter(|o| o.schema == schema)
+        .map(|o| &*o.name)
+        .collect();
+    assert_eq!(names, ["kept(a integer)"]);
+}
+
+/// A table read while its index, constraint and trigger are dropped
+/// doesn't fail on what went, as the listing doesn't.
+#[tokio::test]
+async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_race_t CASCADE; CREATE SCHEMA sqz_race_t;
+         CREATE FUNCTION sqz_race_t.f() RETURNS trigger LANGUAGE plpgsql
+             AS 'BEGIN RETURN NEW; END';
+         CREATE TABLE sqz_race_t.t (id int PRIMARY KEY, n int CONSTRAINT positive CHECK (n > 0));
+         CREATE INDEX t_n ON sqz_race_t.t (n);
+         CREATE TRIGGER t_f BEFORE UPDATE ON sqz_race_t.t
+             FOR EACH ROW EXECUTE FUNCTION sqz_race_t.f();",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    server
+        .run("BEGIN ISOLATION LEVEL REPEATABLE READ", 10)
+        .await
+        .unwrap();
+    server.run("SELECT 1", 10).await.unwrap();
+    db.batch_execute(
+        "DROP INDEX sqz_race_t.t_n; DROP TRIGGER t_f ON sqz_race_t.t;
+         ALTER TABLE sqz_race_t.t DROP CONSTRAINT positive;",
+    )
+    .await
+    .unwrap();
+    let table = server.table("sqz_race_t", "t").await;
+    server.run("ROLLBACK", 10).await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_race_t CASCADE;")
+        .await
+        .unwrap();
+    let details = table.unwrap().unwrap().details;
+    let indexes: Vec<&str> = details.indexes.iter().map(|i| &*i.name).collect();
+    assert_eq!(indexes, ["t_pkey"]);
+    assert_eq!(details.triggers, []);
+    // A constraint's definition is read from the snapshot, so it still
+    // shows, as it was when the read began.
+    assert_eq!(details.constraints.len(), 2);
 }

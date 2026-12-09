@@ -17,12 +17,14 @@ pub mod ai;
 pub mod ai_login;
 mod catalog;
 mod connect;
+pub mod ddl;
 mod dial;
 pub mod discover;
 mod objects;
 mod problem;
 pub mod results;
 mod ssh;
+pub mod table;
 mod tls;
 mod url;
 

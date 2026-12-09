@@ -61,6 +61,18 @@ pub fn approx_rows(n: u64) -> String {
     }
 }
 
+/// A count, short and without the estimate's tilde: "6", "214 k",
+/// "2.7 M", "48 M", "1.2 B".
+pub fn compact(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{} k", rounded(n, 1_000)),
+        1_000_000..10_000_000 => format!("{} M", tenths(n, 1_000_000)),
+        10_000_000..1_000_000_000 => format!("{} M", rounded(n, 1_000_000)),
+        _ => format!("{} B", tenths(n, 1_000_000_000)),
+    }
+}
+
 /// A size on disk: "8 KB", "49.4 GB".
 pub fn bytes(n: u64) -> String {
     const KB: u64 = 1 << 10;
@@ -142,7 +154,16 @@ pub fn ago(now: u64, at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{approx_rows, bar_share, bytes};
+    use super::{approx_rows, bar_share, bytes, compact};
+
+    #[test]
+    fn counts_read_short_without_a_tilde() {
+        assert_eq!(compact(6), "6");
+        assert_eq!(compact(213_700), "214 k");
+        assert_eq!(compact(2_700_000), "2.7 M");
+        assert_eq!(compact(48_210_000), "48 M");
+        assert_eq!(compact(1_240_000_000), "1.2 B");
+    }
 
     #[test]
     fn row_estimates_read_short() {

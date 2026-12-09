@@ -1139,11 +1139,8 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
          CREATE TYPE sqz_obj.money_pair AS (amount bigint, currency text);
          CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sqz_obj;
          CREATE FUNCTION sqz_obj.stamp() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
-         -- An event trigger fires on every test's DDL, database-wide: this
-         -- one only on a command no test runs, so dropping it (with the
-         -- schema) never races another test's DDL.
-         CREATE EVENT TRIGGER sqz_stamp ON ddl_command_end WHEN TAG IN ('CREATE COLLATION')
-             EXECUTE FUNCTION sqz_obj.stamp();
+         -- Only on a command no test runs, so it never races other tests' DDL.
+         CREATE EVENT TRIGGER sqz_stamp ON ddl_command_end WHEN TAG IN ('CREATE COLLATION') EXECUTE FUNCTION sqz_obj.stamp();
          CREATE EVENT TRIGGER sqz_off ON sql_drop EXECUTE FUNCTION sqz_obj.stamp();
          ALTER EVENT TRIGGER sqz_off DISABLE;",
     )

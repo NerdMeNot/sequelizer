@@ -7,6 +7,7 @@ mod chrome;
 mod explorer;
 mod history;
 mod sample;
+mod table;
 
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
 use explorer::{Explorer, ExplorerEvent};
 use history::{History, HistoryEvent};
+use table::{Opened, TableEvent, TableView};
 
 pub use explorer::bind_keys as bind_explorer_keys;
 
@@ -135,7 +137,16 @@ pub(super) struct QueryTab {
     split: f32,
     /// What the results panel shows.
     panel: Panel,
+    /// A table's tab shows its view instead of the editor; its Data is
+    /// this tab's results.
+    object: Option<ObjectTab>,
     _events: [Subscription; 3],
+}
+
+/// The view an object's tab shows, and the subscription to it.
+pub(super) struct ObjectTab {
+    view: Entity<TableView>,
+    _events: Subscription,
 }
 
 /// The results panel's tabs.
@@ -369,6 +380,7 @@ impl Shell {
             last: None,
             split: SPLIT,
             panel: Panel::Result,
+            object: None,
             _events: [run, finished, moved],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -380,7 +392,10 @@ impl Shell {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        tab.editor.read(cx).focus_handle(cx).focus(window);
+        match &tab.object {
+            Some(object) => object.view.read(cx).focus_handle(cx).focus(window),
+            None => tab.editor.read(cx).focus_handle(cx).focus(window),
+        }
         self.active = index;
         cx.notify();
     }
@@ -557,6 +572,12 @@ impl Shell {
                 keep,
                 beside,
             } => self.open_object(schema, name, *kind, *keep, *beside, window, cx),
+            // An object's tab has no editor to type into: a new tab does.
+            ExplorerEvent::Insert(text)
+                if self.active_tab().is_some_and(|tab| tab.object.is_some()) =>
+            {
+                self.new_tab(text, window, cx);
+            }
             ExplorerEvent::Insert(text) => {
                 if let Some(tab) = self.active_tab() {
                     tab.editor.update(cx, |editor, cx| editor.insert(text, cx));
@@ -603,9 +624,13 @@ impl Shell {
             self.new_tab("", window, cx);
             self.tabs.len().saturating_sub(1)
         };
+        let object = (kind == ObjectKind::Table)
+            .then(|| self.table_view(schema, name, index, window, cx))
+            .flatten();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        tab.object = object;
         tab.title = Some(title);
         tab.preview = !keep && !beside;
         tab.editor.update(cx, |editor, cx| {
@@ -613,6 +638,55 @@ impl Shell {
             editor.run_statement(cx);
         });
         cx.notify();
+    }
+
+    /// The view of table `schema.name` for the tab at `index`, reading its
+    /// details now. Its Data is the tab's results.
+    fn table_view(
+        &self,
+        schema: &str,
+        name: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ObjectTab> {
+        let (Link::Open { label, connection }, Some(tab)) = (&self.link, self.tabs.get(index))
+        else {
+            return None;
+        };
+        let opened = Opened {
+            schema,
+            name,
+            place: format!("{label} · {} · {schema}", connection.database()),
+            // Entity handles are cheap references.
+            grid: tab.results.clone(),
+            index_last_used: connection.capabilities().index_last_used,
+            // The editor holds the source; the catalog in it is shared.
+            source: self.source.clone(),
+            appearance: self.appearance,
+        };
+        let view = cx.new(|cx| {
+            let mut view = TableView::new(opened, cx);
+            view.load(connection, cx);
+            view
+        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |shell, view, event: &TableEvent, window, cx| match event {
+                TableEvent::Refresh => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.load(connection, cx));
+                    }
+                }
+                TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+            },
+        );
+        view.read(cx).focus_handle(cx).focus(window);
+        Some(ObjectTab {
+            view,
+            _events: events,
+        })
     }
 
     /// A preview tab the person edits is theirs: the next object opened
@@ -814,6 +888,11 @@ impl Shell {
                 .update(cx, |e, cx| e.set_appearance(appearance, cx));
             tab.results
                 .update(cx, |r, cx| r.set_appearance(appearance, cx));
+            if let Some(object) = &tab.object {
+                object
+                    .view
+                    .update(cx, |v, cx| v.set_appearance(appearance, cx));
+            }
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));

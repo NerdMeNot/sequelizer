@@ -44,9 +44,27 @@ fn bench<'a>(
     Entity<Vec<EditorEvent>>,
     &'a mut VisualTestContext,
 ) {
+    bench_of(text, false, cx)
+}
+
+fn bench_of<'a>(
+    text: &str,
+    read_only: bool,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<SqlEditor>,
+    Entity<Vec<EditorEvent>>,
+    &'a mut VisualTestContext,
+) {
     cx.update(super::bind_keys);
     let (bench, cx) = cx.add_window_view(|_, cx| Bench {
-        editor: cx.new(|cx| SqlEditor::new(text, cx)),
+        editor: cx.new(|cx| {
+            if read_only {
+                SqlEditor::read_only(text, cx)
+            } else {
+                SqlEditor::new(text, cx)
+            }
+        }),
     });
     let editor = bench.read_with(cx, |bench, _| bench.editor.clone());
     let events = cx.new(|_| Vec::new());
@@ -90,4 +108,37 @@ fn a_name_dragged_from_a_row_is_typed_where_it_is_dropped(cx: &mut TestAppContex
     assert_eq!(text(&editor, cx), "public.orders");
     // A drop is the person's edit: it keeps a preview tab.
     assert!(events.read_with(cx, |events, _| events.contains(&EditorEvent::Edited)));
+}
+
+#[gpui::test]
+fn a_read_only_editor_selects_and_copies_but_never_changes(cx: &mut TestAppContext) {
+    let (editor, events, cx) = bench_of("CREATE TABLE t ();", true, cx);
+    cx.update(|window, cx| editor.read(cx).focus.focus(window));
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("backspace cmd-a cmd-x cmd-v cmd-z enter");
+    assert_eq!(text(&editor, cx), "CREATE TABLE t ();");
+    // Select-all still selected the whole script, for copying.
+    let selected = editor.read_with(cx, |editor, _| editor.editor.newest().range());
+    assert_eq!(selected, 0..18);
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("CREATE TABLE t ();")
+    );
+
+    // Nor does a name dropped on it.
+    cx.run_until_parked();
+    let (on_row, on_editor) = (point(px(40.), px(10.)), point(px(40.), px(60.)));
+    cx.simulate_mouse_down(on_row, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(on_editor, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(on_editor, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "CREATE TABLE t ();");
+    assert!(!events.read_with(cx, |events, _| events.contains(&EditorEvent::Edited)));
+
+    // The app's own replacement still goes in.
+    editor.update(cx, |editor, cx| editor.replace_all("-- none", cx));
+    assert_eq!(text(&editor, cx), "-- none");
 }

@@ -182,6 +182,16 @@ impl Shell {
         let Some(tab) = self.active_tab() else {
             return div().flex_1();
         };
+        if let Some(object) = &tab.object {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(self.tab_strip(palette, cx))
+                // An entity handle is a cheap reference.
+                .child(div().flex_1().min_h_0().child(object.view.clone()));
+        }
         let accent = palette.focus;
         div()
             .flex_1()
@@ -261,8 +271,6 @@ impl Shell {
         let appearance = self.appearance;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let here = index == self.active;
-            let running = tab.running.is_some();
-            let failed = tab.last.is_some_and(|last| last.failed) && !running;
             let group = SharedString::from(format!("tab-{}", tab.number));
             let hover = palette.hover_side;
             div()
@@ -299,17 +307,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_tab(index, window, cx);
                 }))
-                .child(icon(
-                    Icon::Code,
-                    ICON_SMALL,
-                    if running {
-                        palette.accent
-                    } else if failed {
-                        palette.danger
-                    } else {
-                        palette.muted
-                    },
-                ))
+                .child(tab_mark(tab, palette))
                 .child(
                     div().truncate().when(tab.preview, Styled::italic).child(
                         tab.title
@@ -614,7 +612,8 @@ impl Shell {
             (None, Some(last)) => Some((last_words(last), palette.status_text)),
             (None, None) => None,
         });
-        let cursor = tab.map(|tab| {
+        // An object's tab has no editor showing, so no cursor to place.
+        let cursor = tab.filter(|tab| tab.object.is_none()).map(|tab| {
             let (line, column) = tab.editor.read(cx).cursor();
             format!("Ln {line}, Col {column}")
         });
@@ -652,6 +651,29 @@ impl Shell {
                     .child(cursor)
             }))
     }
+}
+
+/// What a tab is, before its title: a query's icon, coloured while it
+/// runs or after it failed; a table's kind mark, as in the explorer.
+fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
+    if tab.object.is_some() {
+        return div()
+            .size(px(9.))
+            .flex_none()
+            .rounded(px(2.))
+            .bg(rgb(palette.kinds.table))
+            .into_any_element();
+    }
+    let running = tab.running.is_some();
+    let failed = tab.last.is_some_and(|last| last.failed) && !running;
+    let ink = if running {
+        palette.accent
+    } else if failed {
+        palette.danger
+    } else {
+        palette.muted
+    };
+    icon(Icon::Code, ICON_SMALL, ink).into_any_element()
 }
 
 /// A thin upright rule between status bar facts.

@@ -95,6 +95,14 @@ pub trait Type: Styled + Sized {
     fn mono(self) -> Self {
         self.font_family(MONO).text_size(px(DATA))
     }
+    /// An object's name over its screen, in the face its name has
+    /// everywhere else.
+    fn mono_headline(self) -> Self {
+        self.font_family(MONO)
+            .text_size(px(HEADLINE))
+            .line_height(px(LH_HEADLINE))
+            .font_weight(SEMIBOLD)
+    }
     fn medium(self) -> Self {
         self.font_weight(MEDIUM)
     }

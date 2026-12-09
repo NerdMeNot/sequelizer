@@ -7,6 +7,9 @@ pub const TABS: f32 = 36.;
 pub const TOOLBAR: f32 = 40.;
 /// The results panel's header: its tabs and the run's summary.
 pub const PANEL_HEAD: f32 = 32.;
+/// A row of a card's table (Structure, Indexes, Grants…), and its head.
+pub const CARD_ROW: f32 = 36.;
+pub const CARD_HEAD: f32 = 32.;
 pub const STATUS: f32 = 26.;
 
 /// The section rail and the list beside it.

@@ -194,6 +194,9 @@ pub struct SqlEditor {
     appearance: Appearance,
     /// Where the server last found an error, until the next edit.
     error: Option<Range<usize>>,
+    /// Shown, not edited: the text moves only by `replace_all`. Moving,
+    /// selecting and copying still work.
+    read_only: bool,
 }
 
 /// What the editor knows of the connection it writes for. The dialect comes
@@ -242,7 +245,24 @@ impl SqlEditor {
             source,
             appearance: Appearance::default(),
             error: None,
+            read_only: false,
         }
+    }
+
+    /// An editor that shows `text` and can't change it, as the DDL tab's.
+    pub fn read_only(text: &str, cx: &Context<Self>) -> Self {
+        Self {
+            read_only: true,
+            ..Self::new(text, cx)
+        }
+    }
+
+    /// Puts the newest cursor at the start of `line` (from 0) and scrolls
+    /// so it shows.
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let buffer = self.editor.buffer();
+        let offset = buffer.line_start(line.min(buffer.line_count().saturating_sub(1)));
+        self.act(cx, |editor| editor.click(offset));
     }
 
     /// Marks the word at `offset` as where the server found an error, and
@@ -274,7 +294,7 @@ impl SqlEditor {
     /// Types `text` at each cursor, replacing any selection, as one
     /// undoable edit.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.act(cx, |editor| editor.type_text(text));
+        self.edit(cx, |editor| editor.type_text(text));
     }
 
     /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
@@ -363,6 +383,14 @@ impl SqlEditor {
         self.changed(cx);
     }
 
+    /// Like [`Self::act`], for a command that changes the text: nothing
+    /// happens in a read-only editor.
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
+        if !self.read_only {
+            self.act(cx, f);
+        }
+    }
+
     fn motion(&mut self, motion: Motion, select: bool, cx: &mut Context<Self>) {
         self.act(cx, |e| e.move_cursors(motion, select));
     }
@@ -434,7 +462,7 @@ impl SqlEditor {
     fn drop_text(&mut self, dropped: &DraggedText, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
         let offset = self.offset_at(window.mouse_position());
-        self.act(cx, |editor| {
+        self.edit(cx, |editor| {
             editor.click(offset);
             editor.type_text(&dropped.text);
         });
@@ -552,18 +580,18 @@ impl SqlEditor {
     fn register_moves(div: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         div.on_action(cx.listener(|v, _: &Backspace, _, cx| {
             let open = v.menu.is_some();
-            v.act(cx, Editor::backspace);
+            v.edit(cx, Editor::backspace);
             if open {
                 v.refresh_menu(false);
             }
         }))
-        .on_action(cx.listener(|v, _: &Delete, _, cx| v.act(cx, Editor::delete)))
-        .on_action(cx.listener(|v, _: &DeleteWordLeft, _, cx| v.act(cx, Editor::delete_word_left)))
+        .on_action(cx.listener(|v, _: &Delete, _, cx| v.edit(cx, Editor::delete)))
+        .on_action(cx.listener(|v, _: &DeleteWordLeft, _, cx| v.edit(cx, Editor::delete_word_left)))
         .on_action(
-            cx.listener(|v, _: &DeleteWordRight, _, cx| v.act(cx, Editor::delete_word_right)),
+            cx.listener(|v, _: &DeleteWordRight, _, cx| v.edit(cx, Editor::delete_word_right)),
         )
         .on_action(
-            cx.listener(|v, _: &DeleteToLineStart, _, cx| v.act(cx, Editor::delete_to_line_start)),
+            cx.listener(|v, _: &DeleteToLineStart, _, cx| v.edit(cx, Editor::delete_to_line_start)),
         )
         .on_action(cx.listener(|v, _: &Left, _, cx| v.motion(Motion::Left, false, cx)))
         .on_action(cx.listener(|v, _: &Right, _, cx| v.motion(Motion::Right, false, cx)))
@@ -641,29 +669,31 @@ impl SqlEditor {
             }))
             .on_action(cx.listener(|v, _: &Newline, _, cx| {
                 if !v.accept_completion(cx) {
-                    v.act(cx, Editor::newline);
+                    v.edit(cx, Editor::newline);
                 }
             }))
             .on_action(cx.listener(|v, _: &Tab, _, cx| {
                 if !v.accept_completion(cx) {
-                    v.act(cx, Editor::tab);
+                    v.edit(cx, Editor::tab);
                 }
             }))
-            .on_action(cx.listener(|v, _: &Outdent, _, cx| v.act(cx, Editor::outdent)))
-            .on_action(cx.listener(|v, _: &ToggleComment, _, cx| v.act(cx, Editor::toggle_comment)))
-            .on_action(cx.listener(|v, _: &MoveLineUp, _, cx| v.act(cx, |e| e.move_lines(false))))
-            .on_action(cx.listener(|v, _: &MoveLineDown, _, cx| v.act(cx, |e| e.move_lines(true))))
+            .on_action(cx.listener(|v, _: &Outdent, _, cx| v.edit(cx, Editor::outdent)))
             .on_action(
-                cx.listener(|v, _: &DuplicateLine, _, cx| v.act(cx, Editor::duplicate_lines)),
+                cx.listener(|v, _: &ToggleComment, _, cx| v.edit(cx, Editor::toggle_comment)),
             )
-            .on_action(cx.listener(|v, _: &DeleteLine, _, cx| v.act(cx, Editor::delete_lines)))
+            .on_action(cx.listener(|v, _: &MoveLineUp, _, cx| v.edit(cx, |e| e.move_lines(false))))
+            .on_action(cx.listener(|v, _: &MoveLineDown, _, cx| v.edit(cx, |e| e.move_lines(true))))
+            .on_action(
+                cx.listener(|v, _: &DuplicateLine, _, cx| v.edit(cx, Editor::duplicate_lines)),
+            )
+            .on_action(cx.listener(|v, _: &DeleteLine, _, cx| v.edit(cx, Editor::delete_lines)))
             .on_action(cx.listener(|v, _: &Undo, _, cx| {
-                v.act(cx, |e| {
+                v.edit(cx, |e| {
                     e.undo();
                 });
             }))
             .on_action(cx.listener(|v, _: &Redo, _, cx| {
-                v.act(cx, |e| {
+                v.edit(cx, |e| {
                     e.redo();
                 });
             }))
@@ -676,6 +706,9 @@ impl SqlEditor {
             cx.write_to_clipboard(clipboard(text, whole));
         }))
         .on_action(cx.listener(|v, _: &Cut, _, cx| {
+            if v.read_only {
+                return;
+            }
             v.menu = None;
             let (text, whole) = v.editor.cut();
             cx.write_to_clipboard(clipboard(text, whole));
@@ -685,11 +718,14 @@ impl SqlEditor {
             if let Some(item) = cx.read_from_clipboard() {
                 let whole = item.metadata().is_some_and(|m| m == WHOLE_LINES);
                 if let Some(text) = item.text() {
-                    v.act(cx, |e| e.paste(&text, whole));
+                    v.edit(cx, |e| e.paste(&text, whole));
                 }
             }
         }))
         .on_action(cx.listener(|v, _: &ShowCompletions, _, cx| {
+            if v.read_only {
+                return;
+            }
             v.refresh_menu(true);
             cx.notify();
         }))
@@ -806,6 +842,9 @@ impl EntityInputHandler for SqlEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.editor.replace_text_in_range(range_utf16, text);
         self.changed(cx);
         // Completion follows typing: open on a word character or a dot,
@@ -829,6 +868,9 @@ impl EntityInputHandler for SqlEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.editor
             .replace_and_mark(range_utf16, text, selected_utf16);
         self.changed(cx);

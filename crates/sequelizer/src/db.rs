@@ -11,7 +11,8 @@ use std::future::Future;
 
 use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::{
-    Capabilities, Checked, Dialect, Engine, Listing, ObjectKind, Route, SshKey, Version,
+    Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectKind, Route, Script, SshKey,
+    TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
@@ -124,6 +125,31 @@ enum Request {
         name: Box<str>,
         reply: oneshot::Sender<Result<Vec<Column>, Error>>,
     },
+    Table {
+        schema: Box<str>,
+        name: Box<str>,
+        reply: oneshot::Sender<Result<Option<sequelizer_pg::table::Table>, Error>>,
+    },
+}
+
+/// A table as the driver read it: what its tabs show, and what its DDL is
+/// built from. Views read only the engine-neutral details.
+#[derive(Debug)]
+pub struct TableRead {
+    schema: Box<str>,
+    name: Box<str>,
+    table: sequelizer_pg::table::Table,
+}
+
+impl TableRead {
+    pub const fn details(&self) -> &TableDetails {
+        &self.table.details
+    }
+
+    /// The DDL that makes the table again, with what `options` include.
+    pub fn ddl(&self, options: DdlOptions) -> Script {
+        sequelizer_pg::ddl::table_ddl(&self.schema, &self.name, &self.table, options)
+    }
 }
 
 /// A handle on an open connection. Cheap to clone; the connection closes
@@ -416,6 +442,31 @@ impl Connection {
         })
     }
 
+    /// Everything a table's tabs show, in one round trip; `None` if it
+    /// isn't there (any more).
+    pub fn table(
+        &self,
+        schema: &str,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<TableRead>, Error>> + 'static {
+        // Copied: the request travels to the connection's task, and the
+        // answer keeps the names to build its DDL with.
+        let (schema, name): (Box<str>, Box<str>) = (schema.into(), name.into());
+        let sent = (schema.clone(), name.clone());
+        let asked = self.request(move |reply| Request::Table {
+            schema: sent.0,
+            name: sent.1,
+            reply,
+        });
+        async move {
+            Ok(asked.await?.map(|table| TableRead {
+                schema,
+                name,
+                table,
+            }))
+        }
+    }
+
     /// The statement that opens an object from the explorer, in this
     /// engine's SQL; `None` for a kind that opens nothing yet.
     pub fn open_sql(&self, schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
@@ -491,6 +542,13 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
                 reply,
             } => {
                 reply.send(server.columns(&schema, &name).await).ok();
+            }
+            Request::Table {
+                schema,
+                name,
+                reply,
+            } => {
+                reply.send(server.table(&schema, &name).await).ok();
             }
         }
     }

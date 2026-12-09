@@ -136,3 +136,49 @@ Differences, the app over the boards:
   with SHA-1 (what macOS's LibreSSL `ssh-keygen -m PKCS8` writes) can't be
   read; the message says to rewrite it with `ssh-keygen -p`. SSH host
   certificates are out (decided 2026-12-09).
+
+## Table view (TableView, V_TvIndexes, V_TvRelations, V_TvTriggers, V_TvPolicies, V_TvGrants, ObjectDDL, V_TvDark)
+
+- [x] Clicking a table opens its tab (preview, italic title, the table's
+      mark): where it is ("connection · database · schema"), its name in
+      mono, "rows (estimate) · heap · indexes · TOAST", then sub-tabs with
+      counts. Everything but Data is one catalog read (eight queries, one
+      round trip); switching sub-tabs reads nothing. Refresh reads again.
+- [x] Data: the table's rows in the results grid.
+- [x] Structure: #, column, type, null, default (identity and generated
+      said in words), null %, distinct ("unique", "unique-ish", a count),
+      comment or "FK table.column"; constraints below (NOT NULL left to the
+      Null column). Each card's footnote says where its figures come from.
+- [x] Indexes: name, definition (· unique, · primary key, · invalid), size,
+      scans (0 in warning), last used ("never" in warning) where the server
+      records it (`Capabilities::index_last_used`, PG 16+); the column is
+      hidden otherwise and the footnote says so.
+- [x] Relations: what the table points to, left; what points to it, right;
+      each with its columns and whether the referencing side is indexed.
+- [x] Triggers: name, when, function, state (disabled in warning).
+- [x] Policies: the board's "Row-level security is off" card; RLS on with
+      no policies says only the owner sees rows; policies otherwise.
+- [x] Grants: role (owner marked), a tick per privilege, the logins that
+      get it through membership.
+- [x] Info & DDL: the facts strip and comment; Constraints / Indexes /
+      Triggers / Comments / Owner & grants / IF NOT EXISTS boxes; sections
+      with counts ("off", "none") that jump to their line; the script in a
+      read-only editor (select, copy; never edited), Copy, Open in SQL tab.
+- [x] Light and dark; loading, missing (dropped since listed) and failed
+      (with Try again) states.
+
+Differences, the app over the boards:
+- Profile waits for M6; "Edit structure" for M4; the index callout ("never
+  used… Test in what-if / Draft DROP") for Optimise; "Draft a policy" for
+  M7; Compare with staging, Depends on / Used by and Change history for a
+  later release; the inferred (dashed) relation needs AI Memory (Release 2).
+- Relations are cards in two columns, not a drawn diagram with arrows
+  between boxes.
+- The info strip shows what the one catalog read has: kind, rows, sizes,
+  owner, row security, when the scan counters were reset. Dead rows, last
+  vacuum/analyze, tablespace and created come with Overview (M6).
+- Data is the tab's cursor-paged grid for now; keyset paging with a row
+  number gutter is M3c.
+- The tab keeps a (hidden) query editor and grid: a table tab is a query
+  tab showing the table view, so Data, history and the one-cursor rule are
+  shared with query tabs.

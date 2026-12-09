@@ -91,6 +91,8 @@ pub enum ExplorerEvent {
     Insert(Box<str>),
     /// Connect to another database on the same server.
     Database(Box<str>),
+    /// `SEQUELIZER_DEV_FIND`: open ⌘P with this typed, for screenshots.
+    Find(Box<str>),
 }
 
 /// Where the listing is.
@@ -317,6 +319,29 @@ impl Explorer {
         self.rebuild(cx);
     }
 
+    /// Every schema's objects, as read on connect.
+    pub(super) const fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    /// Columns and comments, once the editor's catalog is read.
+    pub(super) fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_deref()
+    }
+
+    /// This database's pins.
+    pub(super) fn pins(&self) -> &[Pin] {
+        &self.pins
+    }
+
+    /// A listing and pins made up by a test, as if read.
+    #[cfg(test)]
+    pub(super) fn show(&mut self, listing: Listing, pins: Vec<Pin>, cx: &mut Context<Self>) {
+        self.listing = listing;
+        self.pins = pins;
+        self.rebuild(cx);
+    }
+
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
         self.catalog = Some(catalog);
         cx.notify();
@@ -349,6 +374,10 @@ impl Explorer {
             self.step(true, cx);
         }
         self.read_peek(cx);
+        // SEQUELIZER_DEV_FIND=<text>: ⌘P with that typed.
+        if let Ok(text) = std::env::var("SEQUELIZER_DEV_FIND") {
+            cx.emit(ExplorerEvent::Find(text.into()));
+        }
         // SEQUELIZER_DEV_CLICK=<name>: that object of the kind, in the
         // schema, clicked once.
         if let Ok(name) = std::env::var("SEQUELIZER_DEV_CLICK") {
@@ -765,7 +794,7 @@ fn grouped(n: usize) -> String {
 }
 
 /// A kind's mark: its letter and colour.
-fn mark(kind: ObjectKind, palette: &Palette) -> (&'static str, u32) {
+pub(super) fn mark(kind: ObjectKind, palette: &Palette) -> (&'static str, u32) {
     let kinds = &palette.kinds;
     match kind {
         ObjectKind::Table => ("T", kinds.table),
@@ -782,7 +811,7 @@ fn mark(kind: ObjectKind, palette: &Palette) -> (&'static str, u32) {
 }
 
 /// A small square with a white letter on it.
-fn letter(text: &'static str, color: u32) -> gpui::Div {
+pub(super) fn letter(text: &'static str, color: u32) -> gpui::Div {
     div()
         .size(px(14.))
         .flex_none()

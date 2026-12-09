@@ -220,3 +220,21 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - The view board's "Who can read it" button waits for grants on views. The exposure callout names the readers instead.
   - Profile, Compare with staging, Diff, Change history and Test in what-if come with their milestones.
   - Extensions have no screen here: installing one is an Admin action, and the explorer leaves them out until the Admin surface exists.
+
+## ⌘P, go to anything (UXAnatomy, UXComponents, UXExplorer, ExplorerStates)
+
+- [x] ⌘P (also View › Go to Object…, and the Keyboard Shortcuts window) opens one box over the window that searches every schema, not just the explorer's.
+- [x] Objects and columns are matched locally as you type, from the explorer's listing and the editor's catalog, with no round trip. The ranking: the name itself, then names that start with it, then a word inside the name, then anywhere in it, then its letters in order.
+- [x] Grouped by kind, the group with the best match first; six per kind, then "and N more". Columns are listed as schema.table.column with their type, and open their table.
+- [x] The schema is a faded prefix, and what matched is picked out in the accent colour.
+- [x] `schema.name` narrows by schema; `table.column` narrows columns by table.
+- [x] View definitions: once typing pauses (250 ms, three characters or more), one query of at most 20 views. It searches each view's stored query, never printing it, so a view dropped meanwhile can't fail the search.
+- [x] With nothing typed: Pinned, then objects opened lately in this window.
+- [x] Nothing found: says so, and offers the closest name.
+- [x] ↑ ↓ move, ↵ opens in the preview tab, ⌘↵ opens beside, esc or a click outside closes.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - Saved SQL files aren't searched yet: the Saved section doesn't exist until a later milestone.
+  - Recent objects last only as long as the window. Restoring tabs and windows across restarts is planned separately.
+  - The title bar has no ⌘P hint yet; the menu and the shortcuts window show it.
+  - "Views that mention" also matches a column of a table the view reads, even when the view doesn't use that column: the stored query lists every column of each table it reads.

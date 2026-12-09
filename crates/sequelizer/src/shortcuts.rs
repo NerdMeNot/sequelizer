@@ -36,6 +36,7 @@ fn sections() -> [Section; 6] {
                 ("Close tab", Box::new(shell::CloseTab)),
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),
+                ("Go to a table, view, column…", Box::new(shell::GoToObject)),
                 ("Show or hide the list", Box::new(shell::ToggleList)),
             ],
         ),

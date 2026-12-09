@@ -81,6 +81,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     // After the field's: Up and Down in the explorer's filter move its
     // selection.
     shell::bind_explorer_keys(cx);
+    shell::bind_finder_keys(cx);
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);
@@ -229,6 +230,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "View".into(),
             items: vec![
+                MenuItem::action("Go to Object…", shell::GoToObject),
                 MenuItem::action("Show or Hide the List", shell::ToggleList),
                 MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
                 MenuItem::separator(),

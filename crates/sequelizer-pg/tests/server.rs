@@ -2407,3 +2407,80 @@ async fn a_function_is_found_while_other_types_are_being_dropped() {
         .await
         .unwrap();
 }
+
+/// "Go to anything" finds a view by what its definition reads, ignoring
+/// case, whether plain or materialized; `%` and `_` are only themselves.
+#[tokio::test]
+async fn views_are_found_by_what_their_definitions_mention() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_mention CASCADE; CREATE SCHEMA sqz_mention;
+         CREATE TABLE sqz_mention.Ledger_Lines (amount_pct int);
+         CREATE VIEW sqz_mention.totals AS SELECT sum(amount_pct) FROM sqz_mention.ledger_lines;
+         CREATE MATERIALIZED VIEW sqz_mention.daily AS SELECT amount_pct FROM sqz_mention.ledger_lines;
+         CREATE VIEW sqz_mention.other AS SELECT 1 AS amountxpct;",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let found = server.views_mentioning("LEDGER_lines").await.unwrap();
+    let wildcard = server.views_mentioning("amount_pct").await.unwrap();
+    let nothing = server.views_mentioning("no such words here").await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_mention CASCADE")
+        .await
+        .unwrap();
+    let names = |found: &[(Box<str>, Box<str>, ObjectKind)]| -> Vec<(String, ObjectKind)> {
+        found
+            .iter()
+            .filter(|(schema, _, _)| &**schema == "sqz_mention")
+            .map(|(_, name, kind)| (name.to_string(), *kind))
+            .collect()
+    };
+    assert_eq!(
+        names(&found),
+        [
+            ("daily".to_owned(), ObjectKind::MaterializedView),
+            ("totals".to_owned(), ObjectKind::View)
+        ]
+    );
+    // `_` is not a wildcard: `amountxpct` is not found.
+    assert_eq!(names(&wildcard).len(), 2);
+    assert_eq!(names(&nothing), []);
+}
+
+/// The search of view definitions must not fail while another session
+/// drops a view: printing each view's definition did ("could not open
+/// relation with OID", every run, retries or not), so it searches the
+/// stored query instead, which opens nothing.
+#[tokio::test]
+async fn views_are_searched_while_another_session_drops_one() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_race_v CASCADE; CREATE SCHEMA sqz_race_v;
+         CREATE VIEW sqz_race_v.kept AS SELECT 1 AS mention_me;",
+    )
+    .await
+    .unwrap();
+    let churn = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            db.batch_execute("CREATE VIEW sqz_race_v.brief AS SELECT 1 AS mention_me")
+                .await
+                .unwrap();
+            db.batch_execute("DROP VIEW sqz_race_v.brief")
+                .await
+                .unwrap();
+        }
+        db
+    });
+    let server = server().await;
+    while !churn.is_finished() {
+        let found = server.views_mentioning("mention_me").await;
+        let found = found.unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(found.iter().any(|(_, name, _)| &**name == "kept"));
+    }
+    let db = churn.await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_race_v CASCADE")
+        .await
+        .unwrap();
+}

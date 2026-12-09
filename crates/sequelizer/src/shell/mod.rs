@@ -5,6 +5,7 @@
 
 mod chrome;
 mod explorer;
+mod finder;
 mod history;
 mod object;
 mod sample;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use gpui::{
     Action, AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
     MouseButton, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    Window, actions, div, prelude::*,
+    Window, actions, div, prelude::*, px,
 };
 use sequelizer_engine::{Environment, ObjectKind};
 use sequelizer_pg::Tls;
@@ -32,11 +33,13 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
 use explorer::{Explorer, ExplorerEvent};
+use finder::{Finder, FinderEvent};
 use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
 use table::{TableEvent, TableView};
 
 pub use explorer::bind_keys as bind_explorer_keys;
+pub use finder::bind_keys as bind_finder_keys;
 
 /// The explorer's actions, for the shortcuts window.
 pub mod explorer_actions {
@@ -51,7 +54,8 @@ actions!(
         NextTab,
         PreviousTab,
         ToggleList,
-        ToggleAppearance
+        ToggleAppearance,
+        GoToObject
     ]
 );
 
@@ -70,6 +74,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleList, None),
+        KeyBinding::new("cmd-p", GoToObject, None),
     ]);
     let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     cx.bind_keys(
@@ -106,6 +111,10 @@ pub struct Shell {
     saved: Option<SavedConnection>,
     /// The list beside the rail.
     explorer: Entity<Explorer>,
+    /// ⌘P, shown over the window while `finding`.
+    finder: Entity<Finder>,
+    finding: bool,
+    _finder_events: Subscription,
     _explorer_events: Subscription,
     /// The connection's environment, which marks the window.
     environment: Option<Environment>,
@@ -306,6 +315,32 @@ impl Shell {
             window,
             |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
         );
+        let finder = cx.new(|cx| Finder::new(explorer.clone(), appearance, window, cx));
+        let finder_events = cx.subscribe_in(
+            &finder,
+            window,
+            |shell, finder, event: &FinderEvent, window, cx| match event {
+                FinderEvent::Open {
+                    schema,
+                    name,
+                    kind,
+                    beside,
+                } => {
+                    shell.finding = false;
+                    shell.open_object(schema, name, *kind, *beside, *beside, window, cx);
+                }
+                FinderEvent::Typed => {
+                    if let Some(connection) = shell.link.connection() {
+                        finder.update(cx, |finder, cx| finder.search_mentions(connection, cx));
+                    }
+                }
+                FinderEvent::Closed => {
+                    shell.finding = false;
+                    let active = shell.active;
+                    shell.show_tab(active, window, cx);
+                }
+            },
+        );
         let (link, saved) = match opening {
             Opening::Connect {
                 target,
@@ -348,6 +383,9 @@ impl Shell {
             _history_events: history_events,
             explorer,
             _explorer_events: explorer_events,
+            finder,
+            finding: false,
+            _finder_events: finder_events,
             appearance,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
@@ -514,6 +552,8 @@ impl Shell {
                     _ => return,
                 };
                 shell.cursor_owner = None;
+                // ⌘P's results point into the old database's listing.
+                shell.finding = false;
                 shell.link = match opened {
                     Ok(connection) => {
                         Self::opened(&connection, &label, saved, &shell.explorer, cx);
@@ -597,6 +637,8 @@ impl Shell {
                     shell.explorer.update(cx, |explorer, cx| {
                         explorer.set_catalog(std::sync::Arc::clone(&catalog), cx);
                     });
+                    // ⌘P, if open, can find columns now.
+                    shell.finder.update(cx, Finder::refresh);
                     shell.source = Source {
                         dialect,
                         catalog,
@@ -638,6 +680,7 @@ impl Shell {
                 }
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
+            ExplorerEvent::Find(text) => self.go_to_object(text, window, cx),
         }
     }
 
@@ -697,6 +740,8 @@ impl Shell {
         let run = object.is_none();
         tab.object = object;
         tab.title = Some(title);
+        self.finder
+            .update(cx, |finder, _| finder.opened(schema, name, kind));
         tab.preview = !keep && !beside;
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
@@ -817,6 +862,17 @@ impl Shell {
             view: Shown::Other(view),
             _events: events,
         })
+    }
+
+    /// Shows ⌘P with `text` typed: only once there is a listing to search.
+    fn go_to_object(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.connection().is_none() {
+            return;
+        }
+        self.finding = true;
+        self.finder
+            .update(cx, |finder, cx| finder.open(text, window, cx));
+        cx.notify();
     }
 
     /// A preview tab the person edits is theirs: the next object opened
@@ -1026,6 +1082,8 @@ impl Shell {
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
         self.explorer
             .update(cx, |e, cx| e.set_appearance(appearance, cx));
+        self.finder
+            .update(cx, |f, cx| f.set_appearance(appearance, cx));
         cx.notify();
     }
 
@@ -1136,6 +1194,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &ToggleAppearance, _, cx| shell.toggle_appearance(cx)),
             )
+            .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
+                shell.go_to_object("", window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
@@ -1169,6 +1230,27 @@ impl Render for Shell {
                     .child(work),
             )
             .child(self.status_bar(palette, cx))
+            .relative()
+            .when(self.finding, |d| {
+                d.child(
+                    div()
+                        .id("finder-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .pt(px(72.))
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .occlude()
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.finding = false;
+                            let active = shell.active;
+                            shell.show_tab(active, window, cx);
+                        }))
+                        // An entity handle is a cheap reference.
+                        .child(self.finder.clone()),
+                )
+            })
     }
 }
 

@@ -22,6 +22,7 @@ pub use check::{Checked, Level, Reach, Route, SshKey, Step};
 mod objects;
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
 mod object;
+pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
     TypeDetails, TypeShape, ViewDetails, Volatility,

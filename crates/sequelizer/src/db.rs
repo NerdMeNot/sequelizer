@@ -138,6 +138,10 @@ enum Request {
         kind: ObjectKind,
         reply: oneshot::Sender<Result<Option<ObjectDetails>, Error>>,
     },
+    ViewsMentioning {
+        text: Box<str>,
+        reply: oneshot::Sender<Result<Vec<Mention>, Error>>,
+    },
     OpenTableRows {
         table: Arc<TableSource>,
         count: u32,
@@ -153,6 +157,10 @@ enum Request {
         reply: oneshot::Sender<Result<u64, Error>>,
     },
 }
+
+/// A view whose definition mentions what was searched: schema, name and
+/// whether it is materialized.
+pub type Mention = (Box<str>, Box<str>, ObjectKind);
 
 /// One object's details, and the statements its screen drafts for the
 /// person to run, in the connection's dialect.
@@ -595,6 +603,17 @@ impl Connection {
         }
     }
 
+    /// Views (plain and materialized) whose definitions mention `text`,
+    /// ignoring case; at most 20.
+    pub fn views_mentioning(
+        &self,
+        text: &str,
+    ) -> impl Future<Output = Result<Vec<Mention>, Error>> + 'static {
+        // The request's own copy: it outlives this borrow.
+        let text: Box<str> = text.into();
+        self.request(move |reply| Request::ViewsMentioning { text, reply })
+    }
+
     /// The details of a view, materialized view, function, sequence or
     /// type, for its screen; `None` when it is gone.
     pub fn object(
@@ -745,6 +764,9 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
                 reply,
             } => {
                 reply.send(server.object(&schema, &name, kind).await).ok();
+            }
+            Request::ViewsMentioning { text, reply } => {
+                reply.send(server.views_mentioning(&text).await).ok();
             }
             Request::OpenTableRows {
                 table,

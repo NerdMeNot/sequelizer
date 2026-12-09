@@ -160,6 +160,24 @@ const DATABASES: &str = "SELECT d.datname FROM pg_catalog.pg_database d
 const BLOAT_PERCENT: i32 = 20;
 const BLOAT_BYTES: i64 = 1 << 30;
 
+/// Views whose stored query holds `$1`: the `_RETURN` rule's query tree
+/// as the catalog keeps it, which names each table the view reads (with
+/// its columns) and each column the view returns. Searched as text, never
+/// printed: printing a view (`pg_get_viewdef`, `pg_get_ruledef`) opens it
+/// and what it reads, and fails when another session drops one of them
+/// meanwhile; it also costs a deparse per view. `strpos` rather than
+/// `LIKE`, so `%` and `_` in what was typed are only themselves.
+const VIEWS_MENTIONING: &str = "SELECT n.nspname, c.relname, c.relkind::text
+     FROM pg_catalog.pg_rewrite r
+     JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE r.rulename = '_RETURN' AND c.relkind IN ('v', 'm')
+       AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+       AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+       AND pg_catalog.strpos(pg_catalog.lower(r.ev_action::text), pg_catalog.lower($1)) > 0
+     ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\"
+     LIMIT 20";
+
 /// How many times a listing query is tried when the server loses track of
 /// an object that another session dropped while the query read it.
 const LISTING_TRIES: u32 = 5;
@@ -181,13 +199,48 @@ impl Server {
         &self,
         sql: &str,
     ) -> std::result::Result<Vec<Row>, tokio_postgres::Error> {
+        self.retrying(sql, &[]).await
+    }
+
+    async fn retrying(
+        &self,
+        sql: &str,
+        params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
+    ) -> std::result::Result<Vec<Row>, tokio_postgres::Error> {
         let mut tried = 1;
         loop {
-            match self.client.query_typed(sql, &[]).await {
+            match self.client.query_typed(sql, params).await {
                 Err(error) if tried < LISTING_TRIES && dropped_while_read(&error) => tried += 1,
                 answer => return answer,
             }
         }
+    }
+
+    /// Views and materialized views whose stored queries mention `text`
+    /// (ignoring case): a table they read, one of its columns, or a column
+    /// they return. At most 20 of them, by schema and
+    /// name: for "go to anything" to find a view by what it reads.
+    pub async fn views_mentioning(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(Box<str>, Box<str>, ObjectKind)>> {
+        let rows = self
+            .retrying(VIEWS_MENTIONING, &[(&text, Type::TEXT)])
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let kind = if row.try_get::<_, &str>(2)? == "m" {
+                    ObjectKind::MaterializedView
+                } else {
+                    ObjectKind::View
+                };
+                Ok((
+                    row.try_get::<_, &str>(0)?.into(),
+                    row.try_get::<_, &str>(1)?.into(),
+                    kind,
+                ))
+            })
+            .collect()
     }
 
     /// Every schema this login may use and the objects in them.

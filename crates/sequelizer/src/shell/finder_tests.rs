@@ -1,0 +1,318 @@
+//! ⌘P's results worked out from a made-up listing and catalog, and the
+//! finder driven as a person would in GPUI's test window: typed into,
+//! moved through with the arrows, picked with Return.
+
+use std::sync::Arc;
+
+use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*};
+use sequelizer_context::{Catalog, Column, Name, Table};
+use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
+use sequelizer_store::Pin;
+
+use super::{Finder, FinderEvent, Line, Recent, results};
+use crate::shell::explorer::Explorer;
+use crate::theme::Appearance;
+
+fn listing() -> Listing {
+    let schema = |name: &str| Schema {
+        name: name.into(),
+        owner: "app".into(),
+        can_create: true,
+    };
+    let object = |schema, name: &str, kind| Object {
+        schema,
+        name: name.into(),
+        kind,
+        detail: None,
+        rows: None,
+        bytes: None,
+        care: None,
+    };
+    let tables = (0..9).map(|i| object(1, &format!("order_part_{i}"), ObjectKind::Table));
+    Listing::new(
+        vec![schema("billing"), schema("shop")],
+        vec![
+            object(0, "invoices", ObjectKind::Table),
+            object(1, "orders", ObjectKind::Table),
+            object(1, "order_summary", ObjectKind::View),
+            object(1, "weekly", ObjectKind::View),
+            object(1, "customers", ObjectKind::Table),
+        ]
+        .into_iter()
+        .chain(tables)
+        .collect(),
+    )
+}
+
+fn catalog() -> Catalog {
+    Catalog::new(vec![
+        Table::new(
+            Name::new("shop", "orders"),
+            vec![
+                Column::new("id", "bigint"),
+                Column::new("customer_id", "bigint"),
+            ],
+        ),
+        Table::new(
+            Name::new("shop", "customers"),
+            vec![Column::new("id", "bigint"), Column::new("email", "text")],
+        ),
+    ])
+}
+
+/// The lines as words: captions and notes as they read, objects as
+/// `schema.name`, columns as `schema.table.column`.
+fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| match line {
+            Line::Caption(text) => format!("# {text}"),
+            Line::Note(text) => format!("({text})"),
+            Line::Object(at) => {
+                let object = &listing.objects()[*at];
+                let schema = &listing.schema_at(object.schema).unwrap().name;
+                format!("{schema}.{}", object.name)
+            }
+            Line::Column { table, column } => {
+                let table = &catalog.tables()[*table];
+                format!(
+                    "{}.{}.{}",
+                    table.name.schema, table.name.table, table.columns[*column].name
+                )
+            }
+        })
+        .collect()
+}
+
+fn recent(schema: &str, name: &str, kind: ObjectKind) -> Recent {
+    Recent {
+        schema: schema.into(),
+        name: name.into(),
+        kind,
+    }
+}
+
+#[test]
+fn with_nothing_typed_it_lists_the_pinned_then_the_recently_opened() {
+    let (listing, catalog) = (listing(), catalog());
+    let pins = [Pin {
+        schema: "shop".into(),
+        name: "orders".into(),
+        kind: ObjectKind::Table,
+    }];
+    let recents = [
+        recent("shop", "weekly", ObjectKind::View),
+        // Pinned already, and dropped since: neither is listed again.
+        recent("shop", "orders", ObjectKind::Table),
+        recent("shop", "gone", ObjectKind::Table),
+    ];
+    let lines = results(&listing, Some(&catalog), &pins, &recents, "", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["# Pinned", "shop.orders", "# Opened lately", "shop.weekly"]
+    );
+    let lines = results(&listing, Some(&catalog), &[], &[], "", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["(Type a name. Every schema is searched, with its columns and view definitions.)"]
+    );
+}
+
+#[test]
+fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
+    let (listing, catalog) = (listing(), catalog());
+    let weekly = listing
+        .position("shop", "weekly", ObjectKind::View)
+        .unwrap();
+    let summary = listing
+        .position("shop", "order_summary", ObjectKind::View)
+        .unwrap();
+    // Both views mention "order"; one is listed by its name already.
+    let lines = results(
+        &listing,
+        Some(&catalog),
+        &[],
+        &[],
+        "order",
+        &[weekly, summary],
+    );
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Tables",
+            "shop.orders",
+            "shop.order_part_0",
+            "shop.order_part_1",
+            "shop.order_part_2",
+            "shop.order_part_3",
+            "shop.order_part_4",
+            "(and 4 more: type more of the name)",
+            "# Views",
+            "shop.order_summary",
+            "# Views that mention “order”",
+            "shop.weekly",
+        ]
+    );
+    // Columns named it exactly come first, then those with a word that
+    // starts with it.
+    let lines = results(&listing, Some(&catalog), &[], &[], "id", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Columns",
+            "shop.customers.id",
+            "shop.orders.id",
+            "shop.orders.customer_id",
+        ]
+    );
+    // A group of objects that matches as well as the columns goes first.
+    let lines = results(&listing, Some(&catalog), &[], &[], "customer", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Tables",
+            "shop.customers",
+            "# Columns",
+            "shop.orders.customer_id"
+        ]
+    );
+}
+
+#[test]
+fn a_dot_narrows_objects_by_schema_and_columns_by_table() {
+    let (listing, catalog) = (listing(), catalog());
+    let lines = results(&listing, Some(&catalog), &[], &[], "customers.id", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["# Columns", "shop.customers.id"]
+    );
+    let lines = results(&listing, Some(&catalog), &[], &[], "bill.inv", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["# Tables", "billing.invoices"]
+    );
+}
+
+#[test]
+fn nothing_found_offers_the_closest_name() {
+    let (listing, catalog) = (listing(), catalog());
+    let lines = results(&listing, Some(&catalog), &[], &[], "invoxes", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Nothing matches “invoxes”",
+            "(The closest name:)",
+            "billing.invoices"
+        ]
+    );
+    let lines = results(&listing, None, &[], &[], "zzzzzz", &[]);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Nothing matches “zzzzzz”",
+            "(Every schema, column and view definition was searched.)"
+        ]
+    );
+}
+
+// ---- Driven in a window ----
+
+fn bench(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Finder>,
+    Entity<Vec<FinderEvent>>,
+    &mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        crate::field::bind_keys(cx);
+        super::bind_keys(cx);
+    });
+    let (finder, cx) = cx.add_window_view(|window, cx| {
+        let explorer = cx.new(|cx| {
+            let mut explorer = Explorer::new(Appearance::default(), window, cx);
+            explorer.show(listing(), Vec::new(), cx);
+            explorer.set_catalog(Arc::new(catalog()), cx);
+            explorer
+        });
+        Finder::new(explorer, Appearance::default(), window, cx)
+    });
+    let events = cx.new(|_| Vec::new());
+    cx.update(|window, cx| {
+        // The handle the subscription keeps, to note each event.
+        let noted = events.clone();
+        cx.subscribe(&finder, move |_, event: &FinderEvent, cx| {
+            noted.update(cx, |events, _| events.push(event.clone()));
+        })
+        .detach();
+        finder.update(cx, |finder, cx| finder.open("", window, cx));
+    });
+    cx.run_until_parked();
+    (finder, events, cx)
+}
+
+fn opened(name: &str, kind: ObjectKind, beside: bool) -> FinderEvent {
+    FinderEvent::Open {
+        schema: "shop".into(),
+        name: name.into(),
+        kind,
+        beside,
+    }
+}
+
+#[gpui::test]
+fn typing_then_return_opens_the_best_match_and_the_arrows_move(cx: &mut TestAppContext) {
+    let (_, events, cx) = bench(cx);
+    cx.simulate_input("orders");
+    cx.simulate_keystrokes("enter");
+    // Down moves to the next match; up comes back.
+    cx.simulate_keystrokes("down cmd-enter");
+    cx.simulate_keystrokes("up enter escape");
+    let events = events.read_with(cx, |events, _| events.clone());
+    let picked: Vec<&FinderEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, FinderEvent::Typed))
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            &opened("orders", ObjectKind::Table, false),
+            &opened("order_summary", ObjectKind::View, true),
+            &opened("orders", ObjectKind::Table, false),
+            &FinderEvent::Closed,
+        ]
+    );
+    // Each change of the text asks for a definition search.
+    assert!(events.contains(&FinderEvent::Typed));
+}
+
+#[gpui::test]
+fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) {
+    let (finder, events, cx) = bench(cx);
+    cx.simulate_input("email");
+    cx.simulate_keystrokes("enter");
+    // The pick is remembered: the empty box lists it next time.
+    finder.update(cx, |finder, _| {
+        finder.opened("shop", "customers", ObjectKind::Table);
+    });
+    cx.update(|window, cx| finder.update(cx, |finder, cx| finder.open("", window, cx)));
+    cx.run_until_parked();
+    let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
+    assert_eq!(lines.first(), Some(&Line::Caption("Opened lately".into())));
+    let bounds = cx
+        .debug_bounds("finder-1")
+        .expect("the recent line is drawn");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    let events = events.read_with(cx, |events, _| events.clone());
+    let picked: Vec<&FinderEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, FinderEvent::Typed))
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            &opened("customers", ObjectKind::Table, false),
+            &opened("customers", ObjectKind::Table, false),
+        ]
+    );
+}

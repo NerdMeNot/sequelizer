@@ -20,6 +20,10 @@ pub struct Pages {
     pending: BTreeSet<u64>,
     /// Rows in the result, once the end has been seen.
     len: Option<u64>,
+    /// A page starting here came back empty while the one before it was
+    /// not held: the rows end before it, somewhere. (A far jump past the
+    /// end of a table read by key, from an estimate that was too high.)
+    past: Option<u64>,
     /// No more pages will come: the cursor was released or closed.
     stopped: bool,
     budget: usize,
@@ -47,6 +51,7 @@ impl Pages {
             by_index: pages,
             pending: BTreeSet::new(),
             len,
+            past: None,
             stopped: false,
             budget,
         }
@@ -89,6 +94,11 @@ impl Pages {
         self.len
     }
 
+    /// Where the rows are known to have ended by, when not exactly.
+    pub const fn past(&self) -> Option<u64> {
+        self.past
+    }
+
     pub const fn set_len(&mut self, len: u64) {
         self.len = Some(len);
     }
@@ -105,6 +115,7 @@ impl Pages {
         on_screen
             .chain(range)
             .filter(|i| last_page.is_none_or(|last| *i <= last))
+            .filter(|i| self.past.is_none_or(|past| i * u64::from(PAGE_ROWS) < past))
             .find(|i| !self.by_index.contains_key(i) && !self.pending.contains(i))
     }
 
@@ -125,6 +136,14 @@ impl Pages {
     /// from `visible` go until the rest fits the budget.
     pub fn insert(&mut self, index: u64, page: Page, visible: &Range<u64>) {
         self.pending.remove(&index);
+        let before = index
+            .checked_sub(1)
+            .is_none_or(|i| self.by_index.contains_key(&i));
+        if page.rows() == 0 && !before {
+            // Rows end before this page, but where isn't known yet.
+            self.past = Some(self.past.map_or(page.start, |p| p.min(page.start)));
+            return;
+        }
         if page.rows() < PAGE_ROWS as usize {
             self.len = Some(page.start + u64::try_from(page.rows()).unwrap_or(0));
         }
@@ -229,5 +248,24 @@ mod tests {
         assert!(pages.row(5).is_none());
         // Scrolling back asks for it again.
         assert_eq!(pages.next(&(0..40)), Some(0));
+    }
+
+    /// A far page that comes back empty says only that the rows end
+    /// before it: the count isn't taken from it, and nothing past it is
+    /// asked for.
+    #[test]
+    fn an_empty_far_page_bounds_the_rows_without_counting_them() {
+        let mut pages = Pages::new(page(0, PAGE_ROWS as usize), None);
+        pages.begin(40);
+        pages.insert(40, page(40, 0), &(0..10));
+        assert_eq!(
+            (pages.len(), pages.past()),
+            (None, Some(40 * u64::from(PAGE_ROWS)))
+        );
+        let far = 41 * u64::from(PAGE_ROWS);
+        assert_eq!(pages.next(&(far..far + 10)), None);
+        // The page that holds the end counts the rows.
+        pages.insert(30, page(30, 7), &(0..10));
+        assert_eq!(pages.len(), Some(30 * u64::from(PAGE_ROWS) + 7));
     }
 }

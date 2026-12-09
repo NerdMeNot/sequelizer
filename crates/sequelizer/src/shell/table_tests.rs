@@ -1062,3 +1062,77 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
     wait(connection.run("DROP TABLE sqz_app_import", 1)).unwrap();
     std::fs::remove_file(&path).unwrap();
 }
+
+/// The rows have a scroll bar on the right whose thumb says how much of
+/// them is in view; dragging it to the end of its track shows the last
+/// rows, and a press on the track moves the view there.
+#[gpui::test]
+fn the_rows_scroll_bar_shows_where_the_view_is_and_drags(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
+    use sequelizer_pg::{Page, ResultColumn};
+
+    let (view, _, cx) = editing(cx, None);
+    let grid = view.read_with(cx, |v, _| v.grid.clone());
+    let values: Vec<String> = (1..=1000).map(|n| n.to_string()).collect();
+    let page = Page::from_cells(0, 1, values.iter().map(|v| Some(v.as_str()))).unwrap();
+    grid.update(cx, |grid, cx| {
+        let n = ResultColumn {
+            name: "n".into(),
+            type_name: "int4".into(),
+            numeric: true,
+        };
+        grid.hold(Box::new([n]), page, None, cx);
+    });
+    cx.run_until_parked();
+    let (track, thumb) = grid.read_with(cx, |g, _| g.down_bar()).unwrap();
+    // A thousand rows in a window of a few dozen: a short thumb, at the top.
+    assert!(
+        thumb.size.height < track.size.height / 10.,
+        "{thumb:?} in {track:?}"
+    );
+    assert_eq!(thumb.origin.y, track.origin.y);
+
+    let press = |at, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+    };
+    let release = |at, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+    };
+    let bottom = point(
+        thumb.center().x,
+        track.origin.y + track.size.height + px(40.),
+    );
+    press(thumb.center(), cx);
+    cx.simulate_event(MouseMoveEvent {
+        position: bottom,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::none(),
+    });
+    release(bottom, cx);
+    let (_, moved) = grid.read_with(cx, |g, _| g.down_bar()).unwrap();
+    let gap = (track.origin.y + track.size.height) - (moved.origin.y + moved.size.height);
+    assert!(gap.abs() < px(0.5), "{moved:?} in {track:?}");
+    let end = grid.read_with(cx, |g, _| g.scrolled()).unwrap();
+    assert!(end > px(0.));
+    // Nothing was selected by the drag.
+    assert_eq!(grid.read_with(cx, |g, _| g.selected_span()), None);
+
+    // A press near the track's top: the view goes back there.
+    let near_top = point(thumb.center().x, track.origin.y + px(2.));
+    press(near_top, cx);
+    release(near_top, cx);
+    let back = grid.read_with(cx, |g, _| g.scrolled()).unwrap();
+    assert!(back < end / 10., "{back:?} of {end:?}");
+}

@@ -14,6 +14,7 @@ use sequelizer_pg::Cell;
 use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, Source, State};
 use crate::theme::Palette;
+use crate::theme::size::{SCROLL_THUMB, SCROLL_THUMB_MIN, SCROLL_TRACK};
 
 use crate::theme::ty;
 
@@ -34,14 +35,135 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// `scroll` kept within the content.
-    pub fn clamp(&self, scroll: Point<Pixels>, rows: u64) -> Point<Pixels> {
+    /// How far the body scrolls at most, each way, for `rows` rows.
+    pub fn most(&self, rows: u64) -> Point<Pixels> {
         let height =
             self.row_height * crate::units::px_of(usize::try_from(rows).unwrap_or(usize::MAX));
         let max_y = (height - self.body.height + self.row_height).max(px(0.));
         let max_x = (self.content_width - self.body.width).max(px(0.));
-        point(scroll.x.clamp(px(0.), max_x), scroll.y.clamp(px(0.), max_y))
+        point(max_x, max_y)
     }
+
+    /// `scroll` kept within the content.
+    pub fn clamp(&self, scroll: Point<Pixels>, rows: u64) -> Point<Pixels> {
+        let most = self.most(rows);
+        point(
+            scroll.x.clamp(px(0.), most.x),
+            scroll.y.clamp(px(0.), most.y),
+        )
+    }
+}
+
+/// Which way a scroll bar runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Down,
+    Across,
+}
+
+/// A scroll bar: the band along the body's edge that takes the mouse,
+/// the thumb drawn in it, and the scroll its far end stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    pub axis: Axis,
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
+    pub most: Pixels,
+}
+
+impl Bar {
+    /// The scroll that puts the thumb's start at `at` along the track
+    /// (`at` is a window coordinate on the bar's axis).
+    pub fn scroll_at(&self, at: Pixels) -> Pixels {
+        let (start, room) = match self.axis {
+            Axis::Down => (
+                self.track.origin.y,
+                self.track.size.height - self.thumb.size.height,
+            ),
+            Axis::Across => (
+                self.track.origin.x,
+                self.track.size.width - self.thumb.size.width,
+            ),
+        };
+        if room <= px(0.) {
+            return px(0.);
+        }
+        (self.most * ((at - start) / room).clamp(0., 1.)).max(px(0.))
+    }
+
+    /// Where `position` is along the bar's axis.
+    pub const fn along(&self, position: Point<Pixels>) -> Pixels {
+        match self.axis {
+            Axis::Down => position.y,
+            Axis::Across => position.x,
+        }
+    }
+
+    /// Where the thumb starts along the bar's axis.
+    pub const fn thumb_start(&self) -> Pixels {
+        match self.axis {
+            Axis::Down => self.thumb.origin.y,
+            Axis::Across => self.thumb.origin.x,
+        }
+    }
+}
+
+/// The scroll bars over `body`, for content scrolling at most `most` and
+/// now at `scroll`: one each way the content is larger than the body.
+/// The thumb's length is the body's share of the content, and its place
+/// the scroll's share of the most, so it says how much there is and
+/// where the view is in it.
+pub fn bars(body: Bounds<Pixels>, most: Point<Pixels>, scroll: Point<Pixels>) -> [Option<Bar>; 2] {
+    let band = px(SCROLL_TRACK);
+    let thick = px(SCROLL_THUMB);
+    let inset = (band - thick) / 2.;
+    let down = most.y > px(0.);
+    let across = most.x > px(0.);
+    let place = |length: Pixels, seen: Pixels, most: Pixels, at: Pixels| {
+        let thumb =
+            (length * (seen / (seen + most))).clamp(px(SCROLL_THUMB_MIN).min(length), length);
+        let offset = if most > px(0.) {
+            (length - thumb) * (at / most).clamp(0., 1.)
+        } else {
+            px(0.)
+        };
+        (offset, thumb)
+    };
+    let vertical = down.then(|| {
+        let length = body.size.height - if across { band } else { px(0.) };
+        let track = Bounds::new(
+            point(body.origin.x + body.size.width - band, body.origin.y),
+            size(band, length),
+        );
+        let (offset, thumb) = place(length, body.size.height, most.y, scroll.y);
+        Bar {
+            axis: Axis::Down,
+            track,
+            thumb: Bounds::new(
+                point(track.origin.x + inset, track.origin.y + offset),
+                size(thick, thumb),
+            ),
+            most: most.y,
+        }
+    });
+    let horizontal = across.then(|| {
+        let length = body.size.width - if down { band } else { px(0.) };
+        let track = Bounds::new(
+            point(body.origin.x, body.origin.y + body.size.height - band),
+            size(length, band),
+        );
+        let (offset, thumb) = place(length, body.size.width, most.x, scroll.x);
+        Bar {
+            axis: Axis::Across,
+            track,
+            thumb: Bounds::new(
+                point(track.origin.x + offset, track.origin.y + inset),
+                size(thumb, thick),
+            ),
+            most: most.x,
+        }
+    });
+    [vertical, horizontal]
 }
 
 /// Where the body and its columns were drawn, for the mouse and for
@@ -52,9 +174,28 @@ pub struct Layout {
     body: Bounds<Pixels>,
     widths: Vec<Pixels>,
     row_height: Pixels,
+    bars: [Option<Bar>; 2],
 }
 
 impl Layout {
+    /// The scroll bar under `position`, if any.
+    pub fn bar_hit(&self, position: Point<Pixels>) -> Option<Bar> {
+        self.bars
+            .iter()
+            .flatten()
+            .find(|bar| bar.track.contains(&position))
+            .copied()
+    }
+
+    /// The scroll bar running `axis`, if the content needs one.
+    pub fn bar(&self, axis: Axis) -> Option<Bar> {
+        self.bars
+            .iter()
+            .flatten()
+            .find(|bar| bar.axis == axis)
+            .copied()
+    }
+
     /// The cell under `position`: past the last column is the last
     /// column; past the last row, or outside the body, is nothing.
     pub fn hit(&self, position: Point<Pixels>, scroll: Point<Pixels>, rows: u64) -> Option<At> {
@@ -180,6 +321,8 @@ pub struct Frame {
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     gutter_strip: Bounds<Pixels>,
     row_height: Pixels,
+    /// The scroll bars' thumbs, drawn over everything.
+    thumbs: Vec<PaintQuad>,
 }
 
 /// Digits the gutter is sized for: the largest row number it may show,
@@ -306,7 +449,7 @@ impl Element for GridElement {
         let State::Rows(rows) = &grid.state else {
             return None;
         };
-        let extent = rows.pages.extent();
+        let extent = rows.span();
         // Each column's room in characters, and its width from that, so
         // text is cut by the same count it was measured with.
         let rooms = widths(rows);
@@ -601,10 +744,27 @@ impl Element for GridElement {
             }
         }
 
+        let bars = bars(body, metrics.most(extent), scroll);
+        let thumb: Hsla = rgb(palette.strong).into();
+        let thumbs = bars
+            .iter()
+            .flatten()
+            .map(|bar| {
+                quad(
+                    bar.thumb,
+                    px(SCROLL_THUMB / 2.),
+                    thumb,
+                    px(0.),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                )
+            })
+            .collect();
         let layout = Layout {
             body,
             widths,
             row_height,
+            bars,
         };
         self.view.update(cx, |grid, cx| {
             if let State::Rows(rows) = &mut grid.state {
@@ -632,6 +792,7 @@ impl Element for GridElement {
                 size(gutter, body.size.height),
             ),
             row_height,
+            thumbs,
         })
     }
 
@@ -679,7 +840,33 @@ impl Element for GridElement {
                     }
                 },
             );
+            for thumb in frame.thumbs {
+                window.paint_quad(thumb);
+            }
         });
+        // A thumb being dragged follows the pointer anywhere in the
+        // window, not only over the grid, until the button comes up.
+        let dragging =
+            matches!(&self.view.read(cx).state, State::Rows(rows) if rows.thumb_drag.is_some());
+        if dragging {
+            let moved = self.view.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    moved.update(cx, |grid, cx| grid.thumb_moved(event, cx));
+                }
+            });
+            let released = self.view.clone();
+            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    released.update(cx, |grid, cx| {
+                        if let State::Rows(rows) = &mut grid.state {
+                            rows.thumb_drag = None;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        }
         let took = frame.started.elapsed();
         let bench = self.view.update(cx, |grid, cx| grid.bench_step(took, cx));
         if bench {
@@ -803,5 +990,41 @@ mod tests {
         );
         assert_eq!(fit("nothing", 6).as_ref(), "nothi…");
         assert_eq!(fit("two\nlines", 20).as_ref(), "two…");
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use gpui::{Bounds, point, px, size};
+
+    use super::{Axis, bars};
+
+    /// A body 400 high showing a tenth of the rows: the thumb is a tenth
+    /// of the track, at the scroll's share of the way down, and dragging
+    /// its start to the track's end scrolls to the last rows.
+    #[test]
+    fn the_thumb_says_how_much_there_is_and_where_the_view_is() {
+        let body = Bounds::new(point(px(100.), px(50.)), size(px(600.), px(400.)));
+        let [down, across] = bars(body, point(px(0.), px(3600.)), point(px(0.), px(1800.)));
+        assert!(across.is_none());
+        let bar = down.unwrap();
+        assert_eq!(bar.axis, Axis::Down);
+        assert_eq!(bar.thumb.size.height, px(40.));
+        assert_eq!(bar.thumb.origin.y, px(50. + 180.));
+        assert_eq!(bar.track.origin.x, px(700. - 12.));
+        assert_eq!(bar.scroll_at(px(50. + 360.)), px(3600.));
+        assert_eq!(bar.scroll_at(px(0.)), px(0.));
+        // Millions of rows: the thumb stays long enough to take.
+        let [down, _] = bars(body, point(px(0.), px(9e7)), point(px(0.), px(0.)));
+        assert_eq!(down.unwrap().thumb.size.height, px(28.));
+        // Wide and long: each bar leaves the corner to the other.
+        let [down, across] = bars(body, point(px(300.), px(3600.)), point(px(0.), px(0.)));
+        assert_eq!(down.unwrap().track.size.height, px(388.));
+        assert_eq!(across.unwrap().track.size.width, px(588.));
+        // Everything fits: no bars.
+        assert_eq!(
+            bars(body, point(px(0.), px(0.)), point(px(0.), px(0.))),
+            [None, None]
+        );
     }
 }

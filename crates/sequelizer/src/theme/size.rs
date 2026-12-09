@@ -38,3 +38,9 @@ pub const S2: f32 = 8.;
 pub const S3: f32 = 12.;
 pub const S4: f32 = 16.;
 pub const S6: f32 = 24.;
+
+/// A scroll bar's thumb: its thickness, the band along the edge that
+/// takes the mouse, and its shortest length.
+pub const SCROLL_THUMB: f32 = 6.;
+pub const SCROLL_TRACK: f32 = 12.;
+pub const SCROLL_THUMB_MIN: f32 = 28.;

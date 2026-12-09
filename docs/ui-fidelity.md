@@ -317,3 +317,9 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] Export asks for rows by size, not a fixed count: the first part is 50 rows, then about 4 MB worth (at most 10,000 rows, growing at most four times a part). Writing a part overlaps reading the next, so at most two parts are held. A 1 GB table of 400 KB documents exports with the app at 161 MB peak (the previous version: 1.8 GB), byte for byte the same as PostgreSQL's own CSV.
 - [x] The grid cuts each value on the server (`left(format('%s', value), 4097)`, so every type reads as its output writes it) except the key's, which the next page is read after. Opening that table costs 113 MB (previously 311 MB; rows of 5 MB would have cost several GB).
 
+
+## Scroll bars on the rows
+
+- The boards draw no scroll bar on the grid. In use, without one there is no telling how long a table is, so the app wins: a thin thumb on the right (and along the bottom when the columns are wider than the panel), in `strong`, over the cells, with no track and no animation.
+- The thumb's length is the share of the rows in view; its place is how far down the view is. Until the rows are counted, a table read by key uses the catalog's estimate (the same number as the gutter), so the thumb is right from the first page and can be dragged anywhere; a statement's result uses what has been read plus a page, as before.
+- Pressing the track moves the thumb's middle there; dragging follows the pointer anywhere in the window until the button comes up. If the estimate was high, the empty page past the end bounds the rows without guessing their count; the page that holds the end then counts them.

@@ -260,6 +260,9 @@ struct Rows {
     layout: Option<Layout>,
     /// A drag from a cell is extending the selection.
     dragging: bool,
+    /// A scroll bar's thumb is being dragged: which way, and where in the
+    /// thumb it was taken.
+    thumb_drag: Option<(element::Axis, Pixels)>,
     /// What the last copy did, shown in the header until the selection
     /// changes.
     note: Option<Box<str>>,
@@ -305,6 +308,7 @@ impl Rows {
             selection: None,
             layout: None,
             dragging: false,
+            thumb_drag: None,
             note: None,
             reloading: None,
         }
@@ -319,6 +323,22 @@ impl Rows {
         idle: Task<()>,
     ) -> Self {
         Self::new(source, Some(connection), columns, pages, took, idle)
+    }
+
+    /// The rows the scroll covers: every row, once the count is known.
+    /// Until then, for a table read by key, its catalog estimate, as any
+    /// page can be read from the nearest known key (so the scroll bar
+    /// says how long the table is, and its thumb can be dragged there);
+    /// for a statement's result, what is held and a page more.
+    fn span(&self) -> u64 {
+        let extent = self.pages.extent();
+        match (&self.source, self.pages.len()) {
+            (Source::Keyset(keyset), None) => extent
+                .max(keyset.estimate)
+                .min(self.pages.past().unwrap_or(u64::MAX))
+                .max(self.pages.furthest()),
+            _ => extent,
+        }
     }
 
     /// Rows are numbered down the left for a table read in key order, so
@@ -1057,7 +1077,7 @@ impl ResultGrid {
             return;
         };
         let bounds = selection::Bounds {
-            rows: rows.pages.extent(),
+            rows: rows.span(),
             columns: rows.columns.len(),
         };
         if bounds.rows == 0 || bounds.columns == 0 {
@@ -1074,7 +1094,7 @@ impl ResultGrid {
         {
             rows.scroll = metrics.clamp(
                 layout.reveal(selection.head(), rows.scroll, metrics.row_height),
-                rows.pages.extent(),
+                rows.span(),
             );
         }
         cx.notify();
@@ -1094,7 +1114,7 @@ impl ResultGrid {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
-        if self.header_down(event, cx) {
+        if self.thumb_down(event, cx) || self.header_down(event, cx) {
             return;
         }
         let State::Rows(rows) = &mut self.state else {
@@ -1103,7 +1123,7 @@ impl ResultGrid {
         let Some(cell) = rows
             .layout
             .as_ref()
-            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.pages.extent()))
+            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.span()))
         else {
             return;
         };
@@ -1129,6 +1149,9 @@ impl ResultGrid {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.thumb_moved(event, cx) {
+            return;
+        }
         let State::Rows(rows) = &mut self.state else {
             return;
         };
@@ -1139,13 +1162,68 @@ impl ResultGrid {
         let Some(cell) = rows
             .layout
             .as_ref()
-            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.pages.extent()))
+            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.span()))
         else {
             return;
         };
         if rows.selection.is_some_and(|s| s.head() != cell) {
             self.select(cx, |selection, _| selection.map(|s| s.extended_to(cell)));
         }
+    }
+
+    /// A press on a scroll bar: on the thumb, takes it to drag; beside
+    /// it, moves the thumb's middle there. Whether it was on a bar.
+    fn thumb_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let State::Rows(rows) = &mut self.state else {
+            return false;
+        };
+        let Some(bar) = rows.layout.as_ref().and_then(|l| l.bar_hit(event.position)) else {
+            return false;
+        };
+        let at = bar.along(event.position);
+        let grab = if bar.thumb.contains(&event.position) {
+            at - bar.thumb_start()
+        } else {
+            let half = match bar.axis {
+                element::Axis::Down => bar.thumb.size.height,
+                element::Axis::Across => bar.thumb.size.width,
+            } / 2.;
+            Self::scroll_bar_to(rows, bar, at - half);
+            half
+        };
+        rows.thumb_drag = Some((bar.axis, grab));
+        rows.active = Instant::now();
+        cx.notify();
+        true
+    }
+
+    /// The thumb dragged: the scroll follows it. Whether one was.
+    fn thumb_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let State::Rows(rows) = &mut self.state else {
+            return false;
+        };
+        let Some((axis, grab)) = rows.thumb_drag else {
+            return false;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            rows.thumb_drag = None;
+            return false;
+        }
+        if let Some(bar) = rows.layout.as_ref().and_then(|l| l.bar(axis)) {
+            Self::scroll_bar_to(rows, bar, bar.along(event.position) - grab);
+            rows.active = Instant::now();
+            cx.notify();
+        }
+        true
+    }
+
+    /// Scrolls so `bar`'s thumb starts at `at`.
+    fn scroll_bar_to(rows: &mut Rows, bar: element::Bar, at: Pixels) {
+        let to = bar.scroll_at(at);
+        rows.scroll = match bar.axis {
+            element::Axis::Down => point(rows.scroll.x, to),
+            element::Axis::Across => point(to, rows.scroll.y),
+        };
     }
 
     /// Copies the selected cells as tab-separated lines, which spreadsheets
@@ -1205,7 +1283,7 @@ impl ResultGrid {
         let delta = event.delta.pixel_delta(metrics.row_height);
         rows.scroll = metrics.clamp(
             point(rows.scroll.x - delta.x, rows.scroll.y - delta.y),
-            rows.pages.extent(),
+            rows.span(),
         );
         cx.notify();
     }
@@ -1382,6 +1460,7 @@ impl Render for ResultGrid {
                             cx.listener(|grid, _, _, _| {
                                 if let State::Rows(rows) = &mut grid.state {
                                     rows.dragging = false;
+                                    rows.thumb_drag = None;
                                 }
                             }),
                         )

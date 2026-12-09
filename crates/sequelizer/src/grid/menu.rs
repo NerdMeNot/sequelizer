@@ -191,7 +191,7 @@ impl ResultGrid {
         let Some(cell) = rows
             .layout
             .as_ref()
-            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.pages.extent()))
+            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.span()))
         else {
             return;
         };
@@ -336,5 +336,22 @@ impl ResultGrid {
 
     pub const fn menu_is_open(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// The scroll bar running down, if drawn: its track and thumb.
+    pub fn down_bar(&self) -> Option<(gpui::Bounds<Pixels>, gpui::Bounds<Pixels>)> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let bar = rows.layout.as_ref()?.bar(super::element::Axis::Down)?;
+        Some((bar.track, bar.thumb))
+    }
+
+    /// How far down the rows are scrolled.
+    pub fn scrolled(&self) -> Option<Pixels> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        Some(rows.scroll.y)
     }
 }

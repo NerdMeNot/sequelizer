@@ -120,6 +120,85 @@ const RESERVED: &[&str] = &[
     "with",
 ];
 
+/// `CREATE OR REPLACE VIEW` with the view's definition, to edit.
+#[must_use]
+pub fn replace_view(schema: &str, view: &str, definition: &str) -> String {
+    let body = definition.trim().trim_end_matches(';').trim_end();
+    format!(
+        "CREATE OR REPLACE VIEW {}.{} AS\n{body};\n",
+        name(schema),
+        name(view)
+    )
+}
+
+/// Makes the view run with its reader's rights (PostgreSQL 15+).
+#[must_use]
+pub fn view_runs_as_reader(schema: &str, view: &str) -> String {
+    format!(
+        "ALTER VIEW {}.{} SET (security_invoker = on);\n",
+        name(schema),
+        name(view)
+    )
+}
+
+/// Refreshes a materialized view; concurrently keeps it readable while it
+/// runs, and needs a unique index.
+#[must_use]
+pub fn refresh(schema: &str, view: &str, concurrently: bool) -> String {
+    format!(
+        "REFRESH MATERIALIZED VIEW {}{}.{};\n",
+        if concurrently { "CONCURRENTLY " } else { "" },
+        name(schema),
+        name(view)
+    )
+}
+
+/// A function's signature as SQL: its name quoted as needed, then its
+/// arguments as the catalog wrote them (`refund(order_id bigint)`).
+fn routine(schema: &str, signature: &str) -> String {
+    let (routine, arguments) = signature
+        .find('(')
+        .map_or((signature, ""), |at| signature.split_at(at));
+    format!("{}.{}{arguments}", name(schema), name(routine))
+}
+
+/// Fixes the search path a function runs with, and takes it from PUBLIC
+/// when `from_public`.
+#[must_use]
+pub fn secure_function(schema: &str, signature: &str, from_public: bool) -> String {
+    let routine = routine(schema, signature);
+    let path = format!(
+        "ALTER FUNCTION {routine} SET search_path = pg_catalog, {};\n",
+        name(schema)
+    );
+    if from_public {
+        format!("{path}REVOKE EXECUTE ON FUNCTION {routine} FROM PUBLIC;\n")
+    } else {
+        path
+    }
+}
+
+/// Widens a sequence's column to bigint, and the sequence with it.
+#[must_use]
+pub fn widen_to_bigint(schema: &str, table: &str, column: &str, sequence: &str) -> String {
+    format!(
+        "-- Rewrites {schema}.{table}, holding a lock that blocks reads and writes until it ends.\n\
+         ALTER TABLE {}.{} ALTER COLUMN {} TYPE bigint;\n\
+         ALTER SEQUENCE {}.{} AS bigint;\n",
+        name(schema),
+        name(table),
+        name(column),
+        name(schema),
+        name(sequence)
+    )
+}
+
+/// Drops a type.
+#[must_use]
+pub fn drop_type(schema: &str, type_name: &str) -> String {
+    format!("DROP TYPE {}.{};\n", name(schema), name(type_name))
+}
+
 /// The statement that drops index `schema.index` without blocking writes
 /// to its table while it goes.
 #[must_use]
@@ -436,6 +515,45 @@ mod tests {
 
     /// A server test can't grant to PUBLIC: every other test's logins
     /// would see the table.
+    #[test]
+    fn drafted_statements_name_their_objects_as_sql() {
+        assert_eq!(
+            super::replace_view("shop", "Paid", " SELECT 1;"),
+            "CREATE OR REPLACE VIEW shop.\"Paid\" AS\nSELECT 1;\n"
+        );
+        assert_eq!(
+            super::view_runs_as_reader("shop", "paid"),
+            "ALTER VIEW shop.paid SET (security_invoker = on);\n"
+        );
+        assert_eq!(
+            super::refresh("shop", "daily", true),
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY shop.daily;\n"
+        );
+        assert_eq!(
+            super::refresh("shop", "daily", false),
+            "REFRESH MATERIALIZED VIEW shop.daily;\n"
+        );
+        assert_eq!(
+            super::secure_function("shop", "Refund(order_id bigint)", true),
+            "ALTER FUNCTION shop.\"Refund\"(order_id bigint) SET search_path = pg_catalog, shop;\n\
+             REVOKE EXECUTE ON FUNCTION shop.\"Refund\"(order_id bigint) FROM PUBLIC;\n"
+        );
+        assert_eq!(
+            super::secure_function("shop", "twice(n integer)", false),
+            "ALTER FUNCTION shop.twice(n integer) SET search_path = pg_catalog, shop;\n"
+        );
+        assert_eq!(
+            super::widen_to_bigint("shop", "events", "id", "events_id_seq"),
+            "-- Rewrites shop.events, holding a lock that blocks reads and writes until it ends.\n\
+             ALTER TABLE shop.events ALTER COLUMN id TYPE bigint;\n\
+             ALTER SEQUENCE shop.events_id_seq AS bigint;\n"
+        );
+        assert_eq!(
+            super::drop_type("shop", "user"),
+            "DROP TYPE shop.\"user\";\n"
+        );
+    }
+
     #[test]
     fn an_index_is_dropped_concurrently_by_its_quoted_name() {
         assert_eq!(

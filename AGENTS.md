@@ -21,9 +21,10 @@ cargo test --workspace --locked
 ```
 
 If you touched `sequelizer-ai`, also run clippy and tests with `--features sequelizer-ai/bedrock`.
-If you touched `sequelizer-pg`, also run its server tests against PostgreSQL 14 and the
-newest release (`SEQUELIZER_PG_PORT=<port> cargo test -p sequelizer-pg --features server-tests`;
-see `crates/sequelizer-pg/tests/server.rs` for the server they expect).
+If you touched `sequelizer-pg`, also run its server tests against every supported
+PostgreSQL major, 14 to 18 (`SEQUELIZER_PG_PORT=<port> cargo test -p sequelizer-pg --features server-tests`
+for each of ports 5514 to 5518; see `crates/sequelizer-pg/tests/server.rs` for the servers they expect).
+CI has no database servers, so this runs only locally.
 CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency change.
 
 ## Toolchain and versions
@@ -63,7 +64,7 @@ Tests that use only the public API go in that crate's `tests/`.
 
 ## Trying the app
 
-- `scripts/test-servers.sh` starts PostgreSQL 14 (port 5514) and 17 (5517) in Docker, with TLS; `stop` removes them.
+- `scripts/test-servers.sh` starts every supported PostgreSQL major in Docker, with TLS: 14 to 18 on ports 5514 to 5518 (`SEQUELIZER_PG_VERSIONS="14 18"` starts only those); `stop` removes them.
 - `SEQUELIZER_DEV_PG=host:port:user:database[:off|require|verify]` connects at start. The password is the Keychain's (account `dev`); `SEQUELIZER_DEV_PASSWORD` gives it for one run.
 - `SEQUELIZER_DEV_RUN=<sql>` puts a statement in the editor and runs it; `SEQUELIZER_DEV_RUN2=<sql>` then runs another in a second tab once the first succeeds.
 - `SEQUELIZER_DEV_SAVED=<id>` opens that saved connection's work window, from the Connections window, once the list loads. It reads the password from the Keychain, so a freshly built binary can raise a Keychain prompt: use `SEQUELIZER_DEV_PG` with `SEQUELIZER_DEV_PASSWORD` when nobody is at the Mac.
@@ -73,7 +74,7 @@ Tests that use only the public API go in that crate's `tests/`.
 - `SEQUELIZER_DEV_OPEN=<url>` opens the connection screen with that URL typed in; `SEQUELIZER_DEV_PRESS=test|save|connect` then presses the button. `SEQUELIZER_DEV_SSH=user@host:port[:keyfile]` fills the SSH tunnel tab (the URL's host is then the database as the bastion sees it; `SEQUELIZER_DEV_SSH_PASSPHRASE` types the key file's passphrase; `scripts/test-servers.sh` starts a bastion on 127.0.0.1:2222 with its key in `target/test-ssh/`). Saved connections' passwords are in the Keychain under service `dev.sequelizer.connection`, account `connection-<id>`.
 - `SEQUELIZER_STORE=<path>` puts Sequelizer's own file elsewhere (default `~/Library/Application Support/Sequelizer/`).
 - `scripts/baseline.sh [--grid]` measures binary size, first frame, idle memory and CPU (and the 1M-row grid) against budgets. Run it before merging anything that could move them; it needs a logged-in Mac, not CI.
-- The app's own server tests: `SEQUELIZER_PG_PORT=5517 cargo test -p sequelizer --features server-tests`.
+- The app's own server tests: `SEQUELIZER_PG_PORT=<port> cargo test -p sequelizer --features server-tests`, on each of 5514 to 5518.
 
 ## Rules
 

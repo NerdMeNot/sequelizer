@@ -201,3 +201,22 @@ Differences, the app over the boards:
 - The tab keeps a (hidden) query editor and grid: a table tab is a query
   tab showing the table view, so Data, history and the one-cursor rule are
   shared with query tabs.
+
+## Other kinds (ObjectKinds, V_OkView, V_OkMatview, V_OkFunction, V_OkSequence, V_OkEnum)
+
+One screen for views, materialized views, functions (and aggregates), sequences and types: the definition, source or values on the left; facts, a callout when one applies, and actions on the right. One catalog round trip when the tab opens and on Refresh. Every action drafts SQL into a new tab; the screen never writes.
+
+- [x] View: definition (`pg_get_viewdef`), Reads, Used by, security_invoker, Columns; the exposure callout names the role and table (`aclexplode` + `has_table_privilege`); Open as data, Edit as CREATE OR REPLACE, Draft security_invoker.
+- [x] PostgreSQL 14 has no security_invoker: the fact says the view runs as its owner, the callout says to grant the view only to roles meant to see everything in it, and no draft is offered (`Capabilities::view_security_invoker`).
+- [x] Materialized view: rows, size, populated; whether CONCURRENTLY is possible (a unique index), refresh cost from the tables it reads and their sizes, Read by. Refresh concurrently only when populated and indexed.
+- [x] Function: signature as the headline; language, volatility, SECURITY DEFINER and return type underneath; source; Owner (superuser), Executable by, search_path, Calls (`pg_stat_user_functions`, or "not counted" when `track_functions` is off). A definer function with no search_path gets the callout and Draft the fix (SET search_path, REVOKE from PUBLIC when PUBLIC can run it).
+- [x] Sequences: every sequence in the schema, ranked by how much of its range is used (the column type's limit when it is narrower than the sequence's); the closest gets facts, a callout at 50 % or more, and Draft a bigint migration for integer and smallint.
+- [x] Type: enum values, a domain's base and rules, composite attributes, a range's subtype; Used by (also through the type's array); Similar data (text columns whose common values match an enum's, from `pg_stats`); "Made, then never used" for an unused enum; See <column> opens that table; Drop the type when nothing uses it.
+- [x] Reading, missing (dropped or renamed since the list was read) and failed (with Try again) states.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - The clicked sequence isn't marked in the table: the table is ranked by headroom, and the headline says how many there are.
+  - Last refreshed (materialized view) and growth per day (sequence) need Sequelizer's own stat snapshots (Overview, M6). Until then the callout says PostgreSQL doesn't record refresh times.
+  - The view board's "Who can read it" button waits for grants on views. The exposure callout names the readers instead.
+  - Profile, Compare with staging, Diff, Change history and Test in what-if come with their milestones.
+  - Extensions have no screen here: installing one is an Admin action, and the explorer leaves them out until the Admin surface exists.

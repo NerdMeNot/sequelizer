@@ -6,15 +6,16 @@
 mod chrome;
 mod explorer;
 mod history;
+mod object;
 mod sample;
 mod table;
 
 use std::time::Duration;
 
 use gpui::{
-    Action, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
-    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
-    actions, div, prelude::*,
+    Action, AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
+    MouseButton, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
+    Window, actions, div, prelude::*,
 };
 use sequelizer_engine::{Environment, ObjectKind};
 use sequelizer_pg::Tls;
@@ -32,7 +33,8 @@ use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
 use explorer::{Explorer, ExplorerEvent};
 use history::{History, HistoryEvent};
-use table::{Opened, TableEvent, TableView};
+use object::{ObjectEvent, ObjectView};
+use table::{TableEvent, TableView};
 
 pub use explorer::bind_keys as bind_explorer_keys;
 
@@ -145,8 +147,53 @@ pub(super) struct QueryTab {
 
 /// The view an object's tab shows, and the subscription to it.
 pub(super) struct ObjectTab {
-    view: Entity<TableView>,
+    view: Shown,
     _events: Subscription,
+}
+
+/// A table's screen, or another kind's.
+enum Shown {
+    Table(Entity<TableView>),
+    Other(Entity<ObjectView>),
+}
+
+impl ObjectTab {
+    fn focus(&self, window: &mut Window, cx: &App) {
+        match &self.view {
+            Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window),
+            Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window),
+        }
+    }
+
+    /// Reads it again, on `connection` (another database, perhaps).
+    fn reload(&self, label: &str, connection: &Connection, cx: &mut App) {
+        match &self.view {
+            Shown::Table(view) => view.update(cx, |view, cx| {
+                view.set_place(label, connection.database(), cx);
+                view.load(connection, cx);
+            }),
+            Shown::Other(view) => view.update(cx, |view, cx| {
+                view.set_place(label, connection.database(), cx);
+                view.load(connection, cx);
+            }),
+        }
+    }
+
+    fn set_appearance(&self, appearance: Appearance, cx: &mut App) {
+        match &self.view {
+            Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+        }
+    }
+
+    /// What the tab draws.
+    pub(super) fn element(&self) -> AnyView {
+        // Entity handles are cheap references.
+        match &self.view {
+            Shown::Table(view) => view.clone().into(),
+            Shown::Other(view) => view.clone().into(),
+        }
+    }
 }
 
 /// The results panel's tabs.
@@ -393,7 +440,7 @@ impl Shell {
             return;
         };
         match &tab.object {
-            Some(object) => object.view.read(cx).focus_handle(cx).focus(window),
+            Some(object) => object.focus(window, cx),
             None => tab.editor.read(cx).focus_handle(cx).focus(window),
         }
         self.active = index;
@@ -473,10 +520,7 @@ impl Shell {
                         // Open tables are read again from the new database.
                         for tab in &shell.tabs {
                             if let Some(object) = &tab.object {
-                                object.view.update(cx, |view, cx| {
-                                    view.set_place(&label, connection.database(), cx);
-                                    view.load(&connection, cx);
-                                });
+                                object.reload(&label, &connection, cx);
                             }
                         }
                         Link::Open {
@@ -614,10 +658,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(sql) = self
-            .link
-            .connection()
-            .and_then(|connection| connection.open_sql(schema, name, kind))
+        let Some(connection) = self.link.connection() else {
+            return;
+        };
+        let screen = has_screen(kind);
+        // A kind with a screen opens even with no statement (a type).
+        let Some(sql) = connection
+            .open_sql(schema, name, kind)
+            .or_else(|| screen.then(String::new))
         else {
             return;
         };
@@ -633,14 +681,19 @@ impl Shell {
             self.new_tab("", window, cx);
             self.tabs.len().saturating_sub(1)
         };
-        let object = (kind == ObjectKind::Table)
-            .then(|| self.table_view(schema, name, index, window, cx))
-            .flatten();
+        let object = if kind == ObjectKind::Table {
+            self.table_view(schema, name, index, window, cx)
+        } else if screen {
+            self.object_view(schema, name, kind, &sql, window, cx)
+        } else {
+            None
+        };
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         // A table's Data is read by its key once its details come; its
-        // statement waits in the editor in case it has no key.
+        // statement waits in the editor in case it has no key. Other
+        // screens run nothing until the person asks.
         let run = object.is_none();
         tab.object = object;
         tab.title = Some(title);
@@ -668,7 +721,7 @@ impl Shell {
         else {
             return None;
         };
-        let opened = Opened {
+        let opened = table::Opened {
             schema,
             name,
             place: format!("{label} · {} · {schema}", connection.database()),
@@ -696,9 +749,9 @@ impl Shell {
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 TableEvent::NoKey => {
                     let tab = shell.tabs.iter().find(|tab| {
-                        tab.object
-                            .as_ref()
-                            .is_some_and(|object| object.view == *view)
+                        tab.object.as_ref().is_some_and(
+                            |object| matches!(&object.view, Shown::Table(v) if v == view),
+                        )
                     });
                     if let Some(tab) = tab {
                         tab.editor.update(cx, |editor, cx| editor.run_statement(cx));
@@ -708,7 +761,60 @@ impl Shell {
         );
         view.read(cx).focus_handle(cx).focus(window);
         Some(ObjectTab {
-            view,
+            view: Shown::Table(view),
+            _events: events,
+        })
+    }
+
+    /// The screen of a view, materialized view, function, sequence or
+    /// type, reading its details now. `sql` opens its rows, if it has any.
+    fn object_view(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        sql: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ObjectTab> {
+        let Link::Open { label, connection } = &self.link else {
+            return None;
+        };
+        let opened = object::Opened {
+            schema,
+            name,
+            kind,
+            place: format!("{label} · {} · {schema}", connection.database()),
+            // Its own copy, handed back when the person asks for the rows.
+            data_sql: kind.has_rows().then(|| sql.to_owned()),
+            security_invoker: connection.capabilities().view_security_invoker,
+            // The editor holds the source; the catalog in it is shared.
+            source: self.source.clone(),
+            appearance: self.appearance,
+        };
+        let view = cx.new(|cx| {
+            let mut view = ObjectView::new(opened, cx);
+            view.load(connection, cx);
+            view
+        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |shell, view, event: &ObjectEvent, window, cx| match event {
+                ObjectEvent::Refresh => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.load(connection, cx));
+                    }
+                }
+                ObjectEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                ObjectEvent::Open { schema, name, kind } => {
+                    shell.open_object(schema, name, *kind, true, true, window, cx);
+                }
+            },
+        );
+        view.read(cx).focus_handle(cx).focus(window);
+        Some(ObjectTab {
+            view: Shown::Other(view),
             _events: events,
         })
     }
@@ -913,9 +1019,7 @@ impl Shell {
             tab.results
                 .update(cx, |r, cx| r.set_appearance(appearance, cx));
             if let Some(object) = &tab.object {
-                object
-                    .view
-                    .update(cx, |v, cx| v.set_appearance(appearance, cx));
+                object.set_appearance(appearance, cx);
             }
         }
         self.history
@@ -1066,6 +1170,19 @@ impl Render for Shell {
             )
             .child(self.status_bar(palette, cx))
     }
+}
+
+/// Kinds with a screen of their own, besides tables.
+const fn has_screen(kind: ObjectKind) -> bool {
+    matches!(
+        kind,
+        ObjectKind::View
+            | ObjectKind::MaterializedView
+            | ObjectKind::Function
+            | ObjectKind::Aggregate
+            | ObjectKind::Sequence
+            | ObjectKind::Type
+    )
 }
 
 #[cfg(test)]

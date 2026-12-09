@@ -268,13 +268,14 @@ const DEPENDS_ON: &str = concat!(
      ORDER BY o.type, o.identity COLLATE \"C\""
 );
 
-/// What uses the table, outside its own parts: views and materialized
-/// views (through their rules), functions with SQL bodies, other tables'
-/// policies and triggers; each with the table's columns it uses. Foreign keys are on
-/// the Relations tab, so they are left out.
-const USED_BY: &str = concat!(
-    table!(),
-    "SELECT o.type, o.identity,
+/// What uses the relation `t.oid`, outside its own parts: views and
+/// materialized views (through their rules), functions with SQL bodies,
+/// other relations' defaults, policies and triggers; each with the
+/// relation's columns it uses. Foreign keys are left out (a table's
+/// Relations tab has them).
+macro_rules! used_by {
+    () => {
+        "SELECT o.type, o.identity,
             coalesce(pg_catalog.string_agg(DISTINCT 'column ' || a.attname, ', '), '')
      FROM t JOIN pg_catalog.pg_depend d
        ON d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = t.oid
@@ -298,7 +299,15 @@ const USED_BY: &str = concat!(
        AND coalesce(o.schema, '') NOT IN ('pg_catalog', 'information_schema')
      GROUP BY o.type, o.identity
      ORDER BY o.type, o.identity COLLATE \"C\""
-);
+    };
+}
+pub(crate) use used_by;
+
+/// What uses the table, outside its own parts: views and materialized
+/// views (through their rules), functions with SQL bodies, other tables'
+/// policies and triggers; each with the table's columns it uses. Foreign keys are on
+/// the Relations tab, so they are left out.
+const USED_BY: &str = concat!(table!(), used_by!());
 
 /// The pieces of DDL only the script needs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -408,7 +417,7 @@ fn present<T>(rows: impl Iterator<Item = Result<Option<T>>>) -> Result<Vec<T>> {
 
 /// A count or size from the catalog: never negative, so a negative one is
 /// read as nothing.
-fn unsigned(value: Option<i64>) -> Option<u64> {
+pub(crate) fn unsigned(value: Option<i64>) -> Option<u64> {
     value.and_then(|n| u64::try_from(n).ok())
 }
 
@@ -431,7 +440,7 @@ fn latest(by_hand: Option<SystemTime>, automatic: Option<SystemTime>) -> Option<
     }
 }
 
-fn read_dependency(row: &Row) -> Result<Dependency> {
+pub(crate) fn read_dependency(row: &Row) -> Result<Dependency> {
     Ok(Dependency {
         kind: row.try_get::<_, &str>(0)?.into(),
         name: row.try_get::<_, &str>(1)?.into(),

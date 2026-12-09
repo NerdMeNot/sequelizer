@@ -160,15 +160,44 @@ const DATABASES: &str = "SELECT d.datname FROM pg_catalog.pg_database d
 const BLOAT_PERCENT: i32 = 20;
 const BLOAT_BYTES: i64 = 1 << 30;
 
+/// How many times a listing query is tried when the server loses track of
+/// an object that another session dropped while the query read it.
+const LISTING_TRIES: u32 = 5;
+
+/// The server printed an object (a function's argument types, say) that
+/// another session dropped while the statement ran. The next statement
+/// sees the catalog after the drop, so it is worth asking again.
+fn dropped_while_read(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&tokio_postgres::error::SqlState::INTERNAL_ERROR)
+        && error
+            .as_db_error()
+            .is_some_and(|db| db.message().starts_with("cache lookup failed"))
+}
+
 impl Server {
+    /// One of the listing's queries, asked again if a concurrent drop got
+    /// in its way.
+    async fn listing_query(
+        &self,
+        sql: &str,
+    ) -> std::result::Result<Vec<Row>, tokio_postgres::Error> {
+        let mut tried = 1;
+        loop {
+            match self.client.query_typed(sql, &[]).await {
+                Err(error) if tried < LISTING_TRIES && dropped_while_read(&error) => tried += 1,
+                answer => return answer,
+            }
+        }
+    }
+
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
         let (schemas, relations, routines, types, triggers) = tokio::try_join!(
-            self.client.query_typed(SCHEMAS, &[]),
-            self.client.query_typed(RELATIONS, &[]),
-            self.client.query_typed(ROUTINES, &[]),
-            self.client.query_typed(TYPES, &[]),
-            self.client.query_typed(EVENT_TRIGGERS, &[]),
+            self.listing_query(SCHEMAS),
+            self.listing_query(RELATIONS),
+            self.listing_query(ROUTINES),
+            self.listing_query(TYPES),
+            self.listing_query(EVENT_TRIGGERS),
         )?;
         let schemas = schemas
             .iter()
@@ -254,8 +283,10 @@ pub fn open_sql(schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
 FROM pg_catalog.pg_proc p
 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = {}
+  AND p.proname = {}
   AND p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = {}",
             literal(schema),
+            literal(name.split('(').next().unwrap_or(name)),
             literal(name)
         )
     })
@@ -384,6 +415,8 @@ mod tests {
         let function = open_sql("o'brien", "f(text)", ObjectKind::Function).unwrap();
         assert!(function.contains("n.nspname = 'o''brien'"), "{function}");
         assert!(function.contains("= 'f(text)'"), "{function}");
+        // The bare name narrows the search first.
+        assert!(function.contains("p.proname = 'f'"), "{function}");
         assert_eq!(open_sql("public", "status", ObjectKind::Type), None);
     }
 }

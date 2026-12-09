@@ -1,19 +1,19 @@
 #!/bin/sh
 # Starts the PostgreSQL servers the sequelizer-pg server tests expect:
-# PostgreSQL 14 on 127.0.0.1:5514 and 17 on 127.0.0.1:5517, user and
+# every supported major, 14 to 18, on 127.0.0.1:55<major> (5514 … 5518), user and
 # password as in crates/sequelizer-pg/tests/server.rs, TLS on with a
 # throwaway self-signed certificate. Also an SSH bastion on 127.0.0.1:2222
-# (user `tunnel`) that reaches both servers by container name, for the
+# (user `tunnel`) that reaches the servers by container name, for the
 # tunnel tests; its client key and host key fingerprint are written to
 # target/test-ssh/.
 #
-#   scripts/test-servers.sh          start (or restart) both
-#   scripts/test-servers.sh stop     remove both containers
+#   scripts/test-servers.sh          start (or restart) them all
+#   scripts/test-servers.sh stop     remove the containers
 #
-# Then: SEQUELIZER_PG_PORT=5514 cargo test -p sequelizer-pg --features server-tests
+# Then, for each port: SEQUELIZER_PG_PORT=5514 cargo test -p sequelizer-pg --features server-tests
 set -eu
 
-versions="14 17"
+versions="${SEQUELIZER_PG_VERSIONS:-14 15 16 17 18}"
 
 if [ "${1:-}" = "stop" ]; then
     for v in $versions; do docker rm -f "sequelizer-pg$v" >/dev/null 2>&1 || true; done
@@ -47,7 +47,8 @@ for v in $versions; do
     # The image restarts once after initdb; wait for the final server.
     sleep 2
     until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
-    data=/var/lib/postgresql/data
+    # Where the server keeps its files: the image moved it in 18.
+    data=$(docker exec "$name" psql -U postgres -qAt -c 'SHOW data_directory')
     docker cp "$certs/server.crt" "$name:$data/server.crt"
     docker cp "$certs/server.key" "$name:$data/server.key"
     docker exec -u 0 "$name" sh -c "chown postgres $data/server.crt $data/server.key && chmod 600 $data/server.key"

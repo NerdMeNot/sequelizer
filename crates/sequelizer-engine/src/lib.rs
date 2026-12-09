@@ -21,6 +21,11 @@ mod check;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
 mod objects;
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
+mod object;
+pub use object::{
+    Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
+    TypeDetails, TypeShape, ViewDetails, Volatility,
+};
 mod table;
 pub use table::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
@@ -139,6 +144,7 @@ impl Engine {
                 replication: true,
                 io_stats: version.major >= 16,
                 index_last_used: version.major >= 16,
+                view_security_invoker: version.major >= 15,
             },
         }
     }
@@ -224,6 +230,9 @@ pub struct Capabilities {
     pub io_stats: bool,
     /// When each index was last scanned (`last_idx_scan`, PG 16+).
     pub index_last_used: bool,
+    /// A view can run with its reader's rights rather than its owner's
+    /// (`security_invoker`, PG 15+).
+    pub view_security_invoker: bool,
 }
 
 impl Capabilities {
@@ -631,8 +640,8 @@ mod tests {
     }
 
     #[test]
-    fn postgres_14_through_17_are_supported() {
-        for major in 14..=17 {
+    fn postgres_14_through_18_are_supported() {
+        for major in 14..=18 {
             assert!(Engine::Postgres.check(Version::new(major, 0)).is_ok());
         }
     }
@@ -643,6 +652,12 @@ mod tests {
         let pg16 = Engine::Postgres.capabilities(Version::new(16, 4));
         assert!(!pg14.generic_plan && !pg14.io_stats && !pg14.index_last_used);
         assert!(pg16.generic_plan && pg16.io_stats && pg16.index_last_used);
+        assert!(!pg14.view_security_invoker);
+        assert!(
+            Engine::Postgres
+                .capabilities(Version::new(15, 0))
+                .view_security_invoker
+        );
     }
 
     #[test]

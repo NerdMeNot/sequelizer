@@ -21,6 +21,7 @@ pub mod ddl;
 mod dial;
 pub mod discover;
 pub mod keyset;
+pub mod object;
 mod objects;
 mod problem;
 pub mod results;

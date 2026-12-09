@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::{
-    Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectKind, Route, Script, SshKey,
-    TableDetails, Version,
+    Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
+    Script, SshKey, TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::keyset::{RowKey, TableRows};
@@ -132,6 +132,12 @@ enum Request {
         name: Box<str>,
         reply: oneshot::Sender<Result<Option<sequelizer_pg::table::Table>, Error>>,
     },
+    Object {
+        schema: Box<str>,
+        name: Box<str>,
+        kind: ObjectKind,
+        reply: oneshot::Sender<Result<Option<ObjectDetails>, Error>>,
+    },
     OpenTableRows {
         table: Arc<TableSource>,
         count: u32,
@@ -146,6 +152,67 @@ enum Request {
         table: Arc<TableSource>,
         reply: oneshot::Sender<Result<u64, Error>>,
     },
+}
+
+/// One object's details, and the statements its screen drafts for the
+/// person to run, in the connection's dialect.
+#[derive(Debug)]
+pub struct ObjectRead {
+    schema: Box<str>,
+    name: Box<str>,
+    details: ObjectDetails,
+}
+
+impl ObjectRead {
+    pub const fn details(&self) -> &ObjectDetails {
+        &self.details
+    }
+
+    /// The view's definition as `CREATE OR REPLACE`, to edit.
+    pub fn replace_view(&self, definition: &str) -> String {
+        sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
+    }
+
+    /// Makes the view run with its reader's rights.
+    pub fn runs_as_reader(&self) -> String {
+        sequelizer_pg::ddl::view_runs_as_reader(&self.schema, &self.name)
+    }
+
+    /// Refreshes the materialized view.
+    pub fn refresh(&self, concurrently: bool) -> String {
+        sequelizer_pg::ddl::refresh(&self.schema, &self.name, concurrently)
+    }
+
+    /// Fixes the function's search path, and takes it from PUBLIC.
+    pub fn secure_function(&self, signature: &str, from_public: bool) -> String {
+        sequelizer_pg::ddl::secure_function(&self.schema, signature, from_public)
+    }
+
+    /// Widens a sequence's column (`table.column`) to bigint.
+    pub fn widen(&self, column: &str, sequence: &str) -> Option<String> {
+        let (table, column) = column.split_once('.')?;
+        Some(sequelizer_pg::ddl::widen_to_bigint(
+            &self.schema,
+            table,
+            column,
+            sequence,
+        ))
+    }
+
+    /// Drops the type.
+    pub fn drop_type(&self) -> String {
+        sequelizer_pg::ddl::drop_type(&self.schema, &self.name)
+    }
+
+    /// A read made up by a test.
+    #[cfg(test)]
+    pub fn made(schema: &str, name: &str, details: ObjectDetails) -> Self {
+        Self {
+            schema: schema.into(),
+            name: name.into(),
+            details,
+        }
+    }
 }
 
 /// A table read by its key: which table, and the key.
@@ -528,6 +595,33 @@ impl Connection {
         }
     }
 
+    /// The details of a view, materialized view, function, sequence or
+    /// type, for its screen; `None` when it is gone.
+    pub fn object(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+    ) -> impl Future<Output = Result<Option<ObjectRead>, Error>> + 'static {
+        // The request's own copies: it outlives these borrows, and the
+        // read keeps them to draft statements with.
+        let (schema, name): (Box<str>, Box<str>) = (schema.into(), name.into());
+        let (kept_schema, kept_name) = (schema.clone(), name.clone());
+        let asking = self.request(move |reply| Request::Object {
+            schema,
+            name,
+            kind,
+            reply,
+        });
+        async move {
+            Ok(asking.await?.map(|details| ObjectRead {
+                schema: kept_schema,
+                name: kept_name,
+                details,
+            }))
+        }
+    }
+
     /// A table's first `count` rows in key order, with its columns.
     pub fn open_table_rows(
         &self,
@@ -643,6 +737,14 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
                 reply,
             } => {
                 reply.send(server.table(&schema, &name).await).ok();
+            }
+            Request::Object {
+                schema,
+                name,
+                kind,
+                reply,
+            } => {
+                reply.send(server.object(&schema, &name, kind).await).ok();
             }
             Request::OpenTableRows {
                 table,

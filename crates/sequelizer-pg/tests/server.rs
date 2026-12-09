@@ -872,9 +872,14 @@ mod bastion {
 
     /// The server under test, by its name on the bastion's network.
     pub fn database_host() -> &'static str {
+        // scripts/test-servers.sh names each server by its major version,
+        // which is also its port's last two digits.
         match super::setup::port() {
             5514 => "sequelizer-pg14",
+            5515 => "sequelizer-pg15",
+            5516 => "sequelizer-pg16",
             5517 => "sequelizer-pg17",
+            5518 => "sequelizer-pg18",
             other => panic!("no bastion route for port {other}"),
         }
     }
@@ -1865,8 +1870,14 @@ async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
     assert_eq!(indexes, ["t_pkey"]);
     assert_eq!(details.triggers, []);
     // A constraint's definition is read from the snapshot, so it still
-    // shows, as it was when the read began.
-    assert_eq!(details.constraints.len(), 2);
+    // shows, as it was when the read began. (PostgreSQL 18 also lists
+    // each NOT NULL as a constraint; the screens show those as columns.)
+    let shown = details
+        .constraints
+        .iter()
+        .filter(|c| c.kind != sequelizer_engine::ConstraintKind::NotNull)
+        .count();
+    assert_eq!(shown, 2);
 }
 
 /// Data reads a table by its key: every row once, in key order, whatever
@@ -2029,4 +2040,370 @@ async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
             .is_err()
     );
     assert!(!server.inside_transaction().await.unwrap());
+}
+
+/// The other kinds' screens: one schema with a view, materialized views,
+/// functions, sequences and types to read back.
+const OBJECTS_SETUP: &str = "DROP SCHEMA IF EXISTS sqz_kinds CASCADE;
+     DROP ROLE IF EXISTS sqz_kinds_agent;
+     CREATE ROLE sqz_kinds_agent NOLOGIN;
+     CREATE SCHEMA sqz_kinds;
+     GRANT USAGE ON SCHEMA sqz_kinds TO sqz_kinds_agent;
+     CREATE TABLE sqz_kinds.customers (id bigint PRIMARY KEY, email text);
+     CREATE TABLE sqz_kinds.orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                                  customer_id bigint, status text);
+     INSERT INTO sqz_kinds.orders (customer_id, status)
+         SELECT g % 7, (ARRAY['pending', 'paid', 'refunded', 'canceled'])[1 + g % 4]
+         FROM generate_series(1, 400) g;
+     ANALYZE sqz_kinds.orders;
+     GRANT SELECT ON sqz_kinds.orders TO sqz_kinds_agent;
+     CREATE VIEW sqz_kinds.order_summary AS
+         SELECT o.id, c.email FROM sqz_kinds.orders o JOIN sqz_kinds.customers c ON c.id = o.customer_id;
+     GRANT SELECT ON sqz_kinds.order_summary TO sqz_kinds_agent;
+     CREATE VIEW sqz_kinds.weekly AS SELECT email FROM sqz_kinds.order_summary;
+     CREATE MATERIALIZED VIEW sqz_kinds.daily AS
+         SELECT status, count(*) AS n FROM sqz_kinds.orders GROUP BY status;
+     CREATE UNIQUE INDEX daily_status_key ON sqz_kinds.daily (status);
+     CREATE MATERIALIZED VIEW sqz_kinds.later AS SELECT 1 AS one WITH NO DATA;
+     CREATE FUNCTION sqz_kinds.refund(order_id bigint) RETURNS void LANGUAGE plpgsql
+         SECURITY DEFINER AS 'BEGIN UPDATE sqz_kinds.orders SET status = ''refunded'' WHERE id = order_id; END';
+     CREATE FUNCTION sqz_kinds.twice(n int) RETURNS int LANGUAGE sql IMMUTABLE
+         SET search_path = pg_catalog AS 'SELECT n * 2';
+     REVOKE EXECUTE ON FUNCTION sqz_kinds.twice(int) FROM PUBLIC;
+     GRANT EXECUTE ON FUNCTION sqz_kinds.twice(int) TO sqz_kinds_agent;
+     CREATE TABLE sqz_kinds.events (id serial PRIMARY KEY);
+     SELECT setval('sqz_kinds.events_id_seq', 1500000000);
+     CREATE SEQUENCE sqz_kinds.loose;
+     CREATE TYPE sqz_kinds.order_status AS ENUM ('pending', 'paid', 'refunded');
+     CREATE TYPE sqz_kinds.unused AS ENUM ('a');
+     CREATE TABLE sqz_kinds.uses (s sqz_kinds.order_status[]);
+     CREATE DOMAIN sqz_kinds.positive AS int NOT NULL CHECK (VALUE > 0);
+     CREATE TYPE sqz_kinds.pair AS (a int, b text);
+     CREATE TYPE sqz_kinds.span AS RANGE (subtype = float8);";
+
+// A part of `other_kinds_details_come_back_in_one_go`, which runs it.
+#[cfg(test)]
+async fn a_views_details_say_what_it_reads_and_whom_it_shows_what(
+    db: &tokio_postgres::Client,
+    server: &Server,
+) {
+    use sequelizer_engine::{ObjectDetails, ObjectKind};
+
+    let Some(ObjectDetails::View(view)) = server
+        .object("sqz_kinds", "order_summary", ObjectKind::View)
+        .await
+        .unwrap()
+    else {
+        panic!("no view");
+    };
+    assert!(
+        view.definition.contains("JOIN sqz_kinds.customers c"),
+        "{}",
+        view.definition
+    );
+    assert_eq!(view.columns, 2);
+    assert_eq!(
+        &*view.reads,
+        ["sqz_kinds.customers".into(), "sqz_kinds.orders".into()]
+    );
+    let users: Vec<(&str, &str)> = view.used_by.iter().map(|d| (&*d.kind, &*d.name)).collect();
+    assert_eq!(users, [("view", "sqz_kinds.weekly")]);
+    let exposed: Vec<(&str, &str)> = view.exposes.iter().map(|e| (&*e.role, &*e.table)).collect();
+    assert_eq!(exposed, [("sqz_kinds_agent", "sqz_kinds.customers")]);
+    let pg15 = server.version().major >= 15;
+    assert_eq!(view.runs_as_owner, pg15.then_some(true));
+    if pg15 {
+        db.batch_execute("ALTER VIEW sqz_kinds.order_summary SET (security_invoker = on)")
+            .await
+            .unwrap();
+        let Some(ObjectDetails::View(view)) = server
+            .object("sqz_kinds", "order_summary", ObjectKind::View)
+            .await
+            .unwrap()
+        else {
+            panic!("no view");
+        };
+        assert_eq!(view.runs_as_owner, Some(false));
+        assert!(view.exposes.is_empty(), "the reader's own rights apply");
+    }
+    assert_eq!(
+        server
+            .object("sqz_kinds", "nothing", ObjectKind::View)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        server
+            .object("sqz_kinds", "daily", ObjectKind::View)
+            .await
+            .unwrap(),
+        None,
+        "a materialized view isn't a view"
+    );
+}
+
+// A part of `other_kinds_details_come_back_in_one_go`, which runs it.
+#[cfg(test)]
+async fn a_materialized_view_says_whether_it_can_refresh_concurrently(server: &Server) {
+    use sequelizer_engine::{ObjectDetails, ObjectKind};
+
+    let read = async |name: &str| {
+        let Some(ObjectDetails::Materialized(view)) = server
+            .object("sqz_kinds", name, ObjectKind::MaterializedView)
+            .await
+            .unwrap()
+        else {
+            panic!("no materialized view {name}");
+        };
+        view
+    };
+    let daily = read("daily").await;
+    assert!(daily.populated && daily.bytes > 0);
+    assert_eq!(daily.unique_index.as_deref(), Some("daily_status_key"));
+    assert_eq!(daily.reads.len(), 1);
+    assert_eq!(&*daily.reads[0].0, "sqz_kinds.orders");
+    assert!(daily.reads[0].1 > 0, "the table's size");
+    let later = read("later").await;
+    assert!(!later.populated);
+    assert_eq!(later.unique_index, None);
+    assert_eq!(later.reads, []);
+}
+
+// A part of `other_kinds_details_come_back_in_one_go`, which runs it.
+#[cfg(test)]
+async fn a_functions_details_say_who_may_run_it_and_how(server: &Server) {
+    use sequelizer_engine::{Calls, ObjectDetails, ObjectKind, Volatility};
+
+    let read = async |name: &str| {
+        let Some(ObjectDetails::Function(f)) = server
+            .object("sqz_kinds", name, ObjectKind::Function)
+            .await
+            .unwrap()
+        else {
+            panic!("no function {name}");
+        };
+        f
+    };
+    let refund = read("refund(order_id bigint)").await;
+    assert_eq!(&*refund.signature, "refund(order_id bigint)");
+    assert_eq!((&*refund.kind, &*refund.language), ("function", "plpgsql"));
+    assert_eq!(refund.volatility, Volatility::Volatile);
+    assert!(refund.security_definer && refund.owner_superuser && refund.public_execute);
+    assert_eq!(refund.returns.as_deref(), Some("void"));
+    assert_eq!(refund.search_path, None);
+    assert!(
+        refund
+            .source
+            .as_deref()
+            .unwrap()
+            .starts_with("CREATE OR REPLACE FUNCTION sqz_kinds.refund(order_id bigint)")
+    );
+    // The test servers count no function calls (track_functions = none).
+    assert_eq!(refund.calls, Calls::NotTracked);
+
+    let twice = read("twice(n integer)").await;
+    assert_eq!(twice.volatility, Volatility::Immutable);
+    assert!(!twice.security_definer && !twice.public_execute);
+    assert_eq!(&*twice.executable_by, ["sqz_kinds_agent".into()]);
+    assert_eq!(twice.search_path.as_deref(), Some("pg_catalog"));
+    assert_eq!(
+        server
+            .object("sqz_kinds", "twice(bigint)", ObjectKind::Function)
+            .await
+            .unwrap(),
+        None,
+        "found by its argument types"
+    );
+}
+
+// A part of `other_kinds_details_come_back_in_one_go`, which runs it.
+#[cfg(test)]
+async fn sequences_say_how_close_each_is_to_its_columns_limit(server: &Server) {
+    use sequelizer_engine::{ObjectDetails, ObjectKind};
+
+    let Some(ObjectDetails::Sequences(all)) = server
+        .object("sqz_kinds", "loose", ObjectKind::Sequence)
+        .await
+        .unwrap()
+    else {
+        panic!("no sequences");
+    };
+    let names: Vec<&str> = all.iter().map(|s| &*s.name).collect();
+    assert_eq!(names, ["events_id_seq", "loose", "orders_id_seq"]);
+    let events = &all[0];
+    assert_eq!(events.column.as_deref(), Some("events.id"));
+    assert!(!events.identity);
+    assert_eq!(&*events.type_name, "integer");
+    assert_eq!(events.last_value, Some(1_500_000_000));
+    assert_eq!(events.limit, 2_147_483_647, "the column's type limits it");
+    let loose = &all[1];
+    assert_eq!((loose.column.as_deref(), loose.last_value), (None, None));
+    assert_eq!(loose.limit, i64::MAX);
+    let orders = &all[2];
+    assert!(orders.identity);
+    assert_eq!(&*orders.type_name, "bigint");
+    assert_eq!(orders.last_value, Some(400));
+}
+
+// A part of `other_kinds_details_come_back_in_one_go`, which runs it.
+#[cfg(test)]
+async fn a_types_details_show_its_shape_its_users_and_lookalike_columns(server: &Server) {
+    use sequelizer_engine::{ObjectDetails, ObjectKind, TypeShape};
+
+    let read = async |name: &str| {
+        let Some(ObjectDetails::Type(t)) = server
+            .object("sqz_kinds", name, ObjectKind::Type)
+            .await
+            .unwrap()
+        else {
+            panic!("no type {name}");
+        };
+        t
+    };
+    let status = read("order_status").await;
+    assert_eq!(
+        status.shape,
+        TypeShape::Enum(vec!["pending".into(), "paid".into(), "refunded".into()])
+    );
+    let users: Vec<(&str, &str)> = status
+        .used_by
+        .iter()
+        .map(|d| (&*d.kind, &*d.name))
+        .collect();
+    assert_eq!(
+        users,
+        [("column", "sqz_kinds.uses.s")],
+        "through its array type"
+    );
+    assert_eq!(status.similar.len(), 1);
+    let similar = &status.similar[0];
+    assert_eq!(
+        (&*similar.column, &*similar.type_name),
+        ("orders.status", "text")
+    );
+    assert_eq!(similar.shared, 3);
+    assert_eq!(&*similar.extra, ["canceled".into()]);
+
+    let unused = read("unused").await;
+    assert!(unused.used_by.is_empty() && unused.similar.is_empty());
+    assert_eq!(
+        read("positive").await.shape,
+        TypeShape::Domain {
+            base: "integer".into(),
+            not_null: true,
+            default: None,
+            checks: vec!["CHECK ((VALUE > 0))".into()],
+        }
+    );
+    assert_eq!(
+        read("pair").await.shape,
+        TypeShape::Composite(vec![
+            ("a".into(), "integer".into()),
+            ("b".into(), "text".into())
+        ])
+    );
+    assert_eq!(
+        read("span").await.shape,
+        TypeShape::Range {
+            subtype: "double precision".into()
+        }
+    );
+    assert_eq!(
+        server
+            .object("sqz_kinds", "orders", ObjectKind::Type)
+            .await
+            .unwrap(),
+        None,
+        "a table's row type isn't listed as a type"
+    );
+}
+
+/// Each kind's screen, read from one schema set up once.
+#[tokio::test]
+async fn other_kinds_details_come_back_in_one_go() {
+    let db = admin().await;
+    db.batch_execute(OBJECTS_SETUP).await.unwrap();
+    let server = server().await;
+    a_materialized_view_says_whether_it_can_refresh_concurrently(&server).await;
+    a_functions_details_say_who_may_run_it_and_how(&server).await;
+    sequences_say_how_close_each_is_to_its_columns_limit(&server).await;
+    a_types_details_show_its_shape_its_users_and_lookalike_columns(&server).await;
+    // Last: it changes the view.
+    a_views_details_say_what_it_reads_and_whom_it_shows_what(&db, &server).await;
+    db.batch_execute("DROP SCHEMA sqz_kinds CASCADE; DROP ROLE sqz_kinds_agent;")
+        .await
+        .unwrap();
+}
+
+/// Finding a function by its arguments must not print the arguments of
+/// every function in the database: one whose type another session is
+/// dropping at that moment can't be printed, and the whole read failed
+/// ("cache lookup failed for type"). The window is brief, so drops run in
+/// a loop for a while beside the lookups. The explorer's listing, which
+/// must print every function, survives it too.
+#[tokio::test]
+async fn a_function_is_found_while_other_types_are_being_dropped() {
+    use sequelizer_engine::{ObjectDetails, ObjectKind};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_race_f CASCADE; CREATE SCHEMA sqz_race_f;
+         CREATE FUNCTION sqz_race_f.wanted(n int) RETURNS int LANGUAGE sql AS 'SELECT n';",
+    )
+    .await
+    .unwrap();
+    // Several sessions each make a batch of types with a function over
+    // each, commit, and drop them again, as fast as they can.
+    let churners: Vec<_> = (0..4)
+        .map(|n| {
+            tokio::spawn(async move {
+                let db = admin().await;
+                let make = (0..20)
+                    .map(|i| {
+                        format!(
+                            "CREATE TYPE sqz_race_f.d{n}_{i} AS (a int);
+                             CREATE FUNCTION sqz_race_f.f{n}_{i}(d sqz_race_f.d{n}_{i})
+                                 RETURNS int LANGUAGE sql AS 'SELECT 1';"
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let drop = (0..20)
+                    .map(|i| format!("DROP TYPE sqz_race_f.d{n}_{i} CASCADE;"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_secs(3) {
+                    db.batch_execute(&make).await.unwrap();
+                    db.batch_execute(&drop).await.unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut server = server().await;
+    let sql =
+        sequelizer_pg::open_sql("sqz_race_f", "wanted(n integer)", ObjectKind::Function).unwrap();
+    while churners.iter().any(|c| !c.is_finished()) {
+        let found = server
+            .object("sqz_race_f", "wanted(n integer)", ObjectKind::Function)
+            .await;
+        assert!(
+            matches!(found, Ok(Some(ObjectDetails::Function(_)))),
+            "{found:?}"
+        );
+        let opened = server.run(&sql, 10).await.map(|_| ());
+        assert!(opened.is_ok(), "{opened:?}");
+        server.close_rows().await.unwrap();
+        // The explorer's listing has to print every function, so it asks
+        // again when a drop gets in its way.
+        let listed = server.objects().await;
+        assert!(listed.is_ok(), "{listed:?}");
+    }
+    for churner in churners {
+        churner.await.unwrap();
+    }
+    db.batch_execute("DROP SCHEMA sqz_race_f CASCADE")
+        .await
+        .unwrap();
 }

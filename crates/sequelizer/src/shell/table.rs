@@ -1142,7 +1142,7 @@ fn info(details: &TableDetails, palette: &Palette) -> impl IntoElement {
 // ---- Cards ----
 
 /// A white card on the tab's ground.
-fn card(palette: &Palette) -> Div {
+pub(super) fn card(palette: &Palette) -> Div {
     div()
         .flex_none()
         .bg(rgb(palette.work))
@@ -1154,13 +1154,13 @@ fn card(palette: &Palette) -> Div {
 
 /// A column of a card's table: fixed width or a share of what's left.
 #[derive(Debug, Clone, Copy)]
-struct Col {
+pub(super) struct Col {
     label: &'static str,
     width: Option<f32>,
     right: bool,
 }
 
-const fn fixed(label: &'static str, width: f32) -> Col {
+pub(super) const fn fixed(label: &'static str, width: f32) -> Col {
     Col {
         label,
         width: Some(width),
@@ -1168,7 +1168,7 @@ const fn fixed(label: &'static str, width: f32) -> Col {
     }
 }
 
-const fn grow(label: &'static str) -> Col {
+pub(super) const fn grow(label: &'static str) -> Col {
     Col {
         label,
         width: None,
@@ -1176,7 +1176,7 @@ const fn grow(label: &'static str) -> Col {
     }
 }
 
-const fn right(label: &'static str, width: f32) -> Col {
+pub(super) const fn right(label: &'static str, width: f32) -> Col {
     Col {
         label,
         width: Some(width),
@@ -1195,7 +1195,7 @@ fn cell(col: Col) -> Div {
 
 /// A card holding a table: a head row, a row per item, and a footnote
 /// saying where the figures come from.
-fn table_card(
+pub(super) fn table_card(
     cols: &[Col],
     rows: Vec<Vec<AnyElement>>,
     note: Option<String>,
@@ -1243,7 +1243,7 @@ fn table_card(
 }
 
 /// Code in a cell: a name, a type, a definition.
-fn code(text: impl Into<SharedString>, ink: u32) -> AnyElement {
+pub(super) fn code(text: impl Into<SharedString>, ink: u32) -> AnyElement {
     div()
         .mono()
         .truncate()
@@ -1253,7 +1253,7 @@ fn code(text: impl Into<SharedString>, ink: u32) -> AnyElement {
 }
 
 /// Words in a cell.
-fn words(text: impl Into<SharedString>, ink: u32) -> AnyElement {
+pub(super) fn words(text: impl Into<SharedString>, ink: u32) -> AnyElement {
     div()
         .body()
         .truncate()
@@ -1263,7 +1263,7 @@ fn words(text: impl Into<SharedString>, ink: u32) -> AnyElement {
 }
 
 /// A figure in a cell, one width per digit.
-fn figure(text: impl Into<SharedString>, ink: u32) -> AnyElement {
+pub(super) fn figure(text: impl Into<SharedString>, ink: u32) -> AnyElement {
     div()
         .mono()
         .tabular()

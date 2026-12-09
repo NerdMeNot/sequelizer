@@ -189,8 +189,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(self.tab_strip(palette, cx))
-                // An entity handle is a cheap reference.
-                .child(div().flex_1().min_h_0().w_full().child(object.view.clone()));
+                .child(div().flex_1().min_h_0().w_full().child(object.element()));
         }
         let accent = palette.focus;
         div()

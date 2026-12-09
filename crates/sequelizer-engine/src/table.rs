@@ -22,6 +22,30 @@ pub struct TableDetails {
     pub row_security: bool,
     pub policies: Vec<Policy>,
     pub grants: Vec<Grant>,
+    /// What the table's columns, defaults, constraints, triggers and
+    /// policies use: types, functions, sequences, other tables.
+    pub depends_on: Vec<Dependency>,
+    /// What uses the table: views, functions, other tables' keys.
+    pub used_by: Vec<Dependency>,
+}
+
+/// One object at the other end of a dependency, and through what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// What it is, in the engine's words: `function`, `view`, `type`.
+    pub kind: Box<str>,
+    /// Its name as the engine writes it: `shop.touch_updated_at()`.
+    pub name: Box<str>,
+    /// Through which part: `trigger orders_touch`, `column meta`.
+    pub via: Box<str>,
+}
+
+/// When maintenance last ran on the table, and whether by the server's
+/// own daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Maintained {
+    pub at: SystemTime,
+    pub automatic: bool,
 }
 
 /// The table's header: what it is and how big.
@@ -40,6 +64,14 @@ pub struct About {
     pub toast_bytes: u64,
     /// When the index statistics were last reset, if the server knows.
     pub stats_since: Option<SystemTime>,
+    /// Rows deleted or updated away and not yet vacuumed, and live rows,
+    /// as the server's activity statistics count them.
+    pub dead_rows: Option<u64>,
+    pub live_rows: Option<u64>,
+    pub vacuumed: Option<Maintained>,
+    pub analyzed: Option<Maintained>,
+    /// Where its files are: `pg_default` unless placed elsewhere.
+    pub tablespace: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -20,6 +20,19 @@ use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow};
 use crate::{Error, Result, Server};
 
 const CURSOR: &str = "sequelizer_rows";
+
+/// Whether the session is inside a transaction block: the two times differ
+/// there. Sent with the simple protocol, as one message, so outside a block
+/// it runs in its own implicit transaction and they are equal.
+pub(crate) const INSIDE: &str = "SELECT statement_timestamp() <> transaction_timestamp()";
+
+/// The answer to [`INSIDE`].
+pub(crate) fn inside_of(messages: &[SimpleQueryMessage]) -> bool {
+    messages.iter().any(|m| match m {
+        SimpleQueryMessage::Row(row) => row.get(0) == Some("t"),
+        _ => false,
+    })
+}
 const SAVEPOINT: &str = "sequelizer_rows";
 
 /// Stored text per cell, at most. Longer values are cut at a character
@@ -235,7 +248,7 @@ fn skip_block_comment(text: &str) -> &str {
     ""
 }
 
-fn numeric(ty: &Type) -> bool {
+pub(crate) fn numeric(ty: &Type) -> bool {
     [
         Type::INT2,
         Type::INT4,
@@ -251,7 +264,7 @@ fn numeric(ty: &Type) -> bool {
 
 /// The rows of a simple-query reply, from `start`, and whether fewer came
 /// than were asked for (the end).
-fn page_of(messages: &[SimpleQueryMessage], start: u64, columns: usize) -> Result<Page> {
+pub(crate) fn page_of(messages: &[SimpleQueryMessage], start: u64, columns: usize) -> Result<Page> {
     let mut page = Page::new(start, columns);
     for message in messages {
         if let SimpleQueryMessage::Row(row) = message {
@@ -283,8 +296,7 @@ impl Server {
             // Simple protocol: one message, so outside a transaction block
             // the two timestamps are equal. (Under the extended protocol the
             // implicit transaction starts at Parse and they differ.)
-            self.client
-                .simple_query("SELECT statement_timestamp() <> transaction_timestamp()"),
+            self.client.simple_query(INSIDE),
             self.client.prepare(sql),
             self.client.batch_execute(&start_transaction),
             self.client.execute_typed(&declare, &[]),
@@ -299,6 +311,7 @@ impl Server {
                 "no row from the transaction check".into(),
             ));
         };
+        self.in_transaction = inside;
         let open = if inside {
             Open::TheirTransaction
         } else {
@@ -438,8 +451,16 @@ impl Server {
 
     /// A statement that is not a query: run as written. Rows it returns
     /// (EXPLAIN, SHOW, RETURNING) are read whole into one page.
-    async fn run_plain(&self, sql: &str) -> Result<Outcome> {
-        let messages = self.client.simple_query(sql).await?;
+    async fn run_plain(&mut self, sql: &str) -> Result<Outcome> {
+        // Sent after the statement, as its own message: whether the
+        // session is now inside a transaction block (BEGIN, COMMIT and
+        // their kind change it). It fails only in an aborted one.
+        let (messages, probe) = tokio::join!(
+            self.client.simple_query(sql),
+            self.client.simple_query(INSIDE)
+        );
+        self.in_transaction = probe.map_or(true, |messages| inside_of(&messages));
+        let messages = messages?;
         let described = messages.iter().find_map(|m| match m {
             SimpleQueryMessage::RowDescription(columns) => Some(columns),
             _ => None,

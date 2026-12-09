@@ -131,7 +131,22 @@ pub struct Frame {
     cells: Vec<(Point<Pixels>, ShapedLine)>,
     body: Bounds<Pixels>,
     header_strip: Bounds<Pixels>,
+    /// Row numbers down the left, when the rows are numbered.
+    numbers: Vec<(Point<Pixels>, ShapedLine)>,
+    gutter_strip: Bounds<Pixels>,
     row_height: Pixels,
+}
+
+/// Digits the gutter is sized for: the largest row number it may show,
+/// at least three, so it doesn't widen as the first rows scroll by.
+fn digits(rows: u64) -> usize {
+    let mut n = rows.max(1);
+    let mut count = 0;
+    while n > 0 {
+        n /= 10;
+        count += 1;
+    }
+    count.max(3)
 }
 
 /// A run of cell text in the code face.
@@ -255,9 +270,16 @@ impl Element for GridElement {
             .map(|chars| char_width * px_of(*chars) + px(PAD * 2.))
             .collect();
         let content_width = widths.iter().fold(px(0.), |sum, w| sum + *w);
+        // The gutter stays put while the columns scroll sideways.
+        let gutter = rows.numbered().map_or(px(0.), |estimate| {
+            char_width * px_of(digits(extent.max(estimate))) + px(PAD * 2.)
+        });
         let body = Bounds::new(
-            point(bounds.origin.x, bounds.origin.y + header_height),
-            size(bounds.size.width, bounds.size.height - header_height),
+            point(bounds.origin.x + gutter, bounds.origin.y + header_height),
+            size(
+                bounds.size.width - gutter,
+                bounds.size.height - header_height,
+            ),
         );
         let metrics = Metrics {
             row_height,
@@ -305,6 +327,7 @@ impl Element for GridElement {
         let mut quads = Vec::new();
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
+        let mut numbers = Vec::new();
 
         for &(index, left, width) in &columns {
             let Some(column) = rows.columns.get(index) else {
@@ -345,6 +368,15 @@ impl Element for GridElement {
             ),
             edge,
         ));
+        if gutter > px(0.) {
+            quads.push(fill(
+                Bounds::new(
+                    point(body.origin.x - px(1.), bounds.origin.y),
+                    size(px(1.), bounds.size.height),
+                ),
+                edge,
+            ));
+        }
 
         for row in visible.clone() {
             let top = body.origin.y
@@ -361,6 +393,17 @@ impl Element for GridElement {
                     ),
                     stripe,
                 ));
+            }
+            if gutter > px(0.) {
+                let number = SharedString::from((row + 1).to_string());
+                let shaped = text_system.shape_line(
+                    number.clone(),
+                    font_size,
+                    &[styled_run(number.len(), muted, font(FAMILY), ty::REGULAR)],
+                    None,
+                );
+                let at = bounds.origin.x + gutter - px(PAD) - shaped.width;
+                numbers.push((point(at, top), shaped));
             }
             if let Some(selection) = selection.filter(|s| s.rows().contains(&row)) {
                 for &(index, left, width) in &columns {
@@ -444,6 +487,11 @@ impl Element for GridElement {
                 point(body.origin.x, bounds.origin.y),
                 size(body.size.width, header_height),
             ),
+            numbers,
+            gutter_strip: Bounds::new(
+                point(bounds.origin.x, body.origin.y),
+                size(gutter, body.size.height),
+            ),
             row_height,
         })
     }
@@ -472,6 +520,16 @@ impl Element for GridElement {
                     line.paint(*origin, row_height, window, cx).ok();
                 }
             });
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: frame.gutter_strip,
+                }),
+                |window| {
+                    for (origin, line) in &frame.numbers {
+                        line.paint(*origin, row_height, window, cx).ok();
+                    }
+                },
+            );
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: frame.header_strip,
@@ -587,6 +645,14 @@ impl ResultGrid {
 #[cfg(test)]
 mod tests {
     use super::fit;
+
+    #[test]
+    fn the_gutter_is_sized_for_the_largest_row_number() {
+        assert_eq!(super::digits(0), 3);
+        assert_eq!(super::digits(999), 3);
+        assert_eq!(super::digits(1_000), 4);
+        assert_eq!(super::digits(48_210_000), 8);
+    }
 
     #[test]
     fn a_name_measured_at_its_own_length_is_shown_whole() {

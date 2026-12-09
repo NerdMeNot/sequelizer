@@ -24,8 +24,8 @@ pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
 mod table;
 pub use table::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
-    Distinct, Grant, Index, IndexKind, Policy, Privileges, Reference, Script, Shape, TabCounts,
-    TableDetails, Trigger, TriggerState,
+    Dependency, Distinct, Grant, Index, IndexKind, Maintained, Policy, Privileges, Reference,
+    Script, Shape, TabCounts, TableDetails, Trigger, TriggerState,
 };
 
 /// A database engine Sequelizer can connect to.

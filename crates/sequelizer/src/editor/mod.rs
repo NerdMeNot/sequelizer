@@ -187,6 +187,9 @@ pub struct SqlEditor {
     scroll: Point<Pixels>,
     /// Scroll so the newest cursor shows, at the next frame.
     autoscroll: bool,
+    /// With `autoscroll`: put the cursor's line at the top, not just in
+    /// view (a jump to a section).
+    pin_top: bool,
     layout: Option<Layout>,
     drag: Option<Drag>,
     menu: Option<Menu>,
@@ -239,6 +242,7 @@ impl SqlEditor {
             highlights,
             scroll: Point::default(),
             autoscroll: false,
+            pin_top: false,
             layout: None,
             drag: None,
             menu: None,
@@ -258,11 +262,12 @@ impl SqlEditor {
     }
 
     /// Puts the newest cursor at the start of `line` (from 0) and scrolls
-    /// so it shows.
+    /// so that line is at the top.
     pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let buffer = self.editor.buffer();
         let offset = buffer.line_start(line.min(buffer.line_count().saturating_sub(1)));
         self.act(cx, |editor| editor.click(offset));
+        self.pin_top = true;
     }
 
     /// Marks the word at `offset` as where the server found an error, and
@@ -554,6 +559,10 @@ impl SqlEditor {
         }
         let (line, column) = self.editor.buffer().point(self.editor.newest().head);
         let top = line_height * crate::units::px_of(line);
+        if std::mem::take(&mut self.pin_top) {
+            self.scroll = point(px(0.), top);
+            return;
+        }
         let margin = line_height * 2.;
         let height = viewport.size.height;
         self.scroll.y = if top < self.scroll.y + margin {

@@ -101,6 +101,9 @@ pub(super) enum TableEvent {
     Refresh,
     /// Open this text in a new query tab.
     OpenSql(String),
+    /// The table has no key to page by: show Data through the tab's own
+    /// statement and the server cursor instead.
+    NoKey,
 }
 
 /// The read of the table's details.
@@ -138,6 +141,17 @@ pub(super) struct TableView {
     /// Whether the server records when an index was last used.
     index_last_used: bool,
     ddl: Ddl,
+    /// Data is read through the cursor: the table has no key.
+    keyless: bool,
+    /// Which list shows under the DDL; `None` when closed.
+    uses: Option<Uses>,
+}
+
+/// The lists under the DDL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uses {
+    DependsOn,
+    UsedBy,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -199,13 +213,17 @@ impl TableView {
                 script: None,
                 editor,
             },
+            keyless: false,
+            uses: Some(Uses::DependsOn),
         }
     }
 
-    /// Reads the table's details on `connection`; what shows now stays
-    /// until they come.
+    /// Reads the table's details on `connection`, then Data from the top;
+    /// what shows now stays until they come.
     pub(super) fn load(&mut self, connection: &Connection, cx: &mut Context<Self>) {
         let reading = connection.table(&self.schema, &self.name);
+        // The task's own handle: Data's pages are read on it afterwards.
+        let connection = connection.clone();
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
@@ -214,6 +232,7 @@ impl TableView {
                     Ok(None) => Read::Missing,
                     Err(error) => Read::Failed(error.to_string().into()),
                 };
+                view.start_data(&connection, cx);
                 view.ddl.script = None;
                 if view.shown == Sub::Ddl {
                     view.build_ddl(cx);
@@ -224,6 +243,29 @@ impl TableView {
         });
         self.read = Read::Reading { _task: task };
         cx.notify();
+    }
+
+    /// Where it is, after the window moved to another database.
+    pub(super) fn set_place(&mut self, label: &str, database: &str, cx: &mut Context<Self>) {
+        self.place = format!("{label} · {database} · {}", self.schema).into();
+        cx.notify();
+    }
+
+    /// Data from the top: by the table's key, or through the cursor (the
+    /// shell runs the tab's statement) when it has none.
+    fn start_data(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        let Some(table) = self.table() else {
+            return;
+        };
+        let estimate = table.details().about.rows.unwrap_or(0);
+        if let Some(source) = table.source() {
+            self.keyless = false;
+            self.grid
+                .update(cx, |grid, cx| grid.browse(connection, source, estimate, cx));
+        } else {
+            self.keyless = true;
+            cx.emit(TableEvent::NoKey);
+        }
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -362,6 +404,7 @@ impl TableView {
             let count = details.and_then(|d| sub.count(d));
             div()
                 .id(sub.label())
+                .debug_selector(|| format!("sub-{}", sub.label()))
                 .relative()
                 .h_full()
                 .px(px(S2 + 2.))
@@ -463,7 +506,11 @@ impl TableView {
             return div()
                 .flex_1()
                 .min_h_0()
-                .child(self.grid.clone())
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().w_full().child(self.grid.clone()))
+                .when(self.keyless, |d| d.child(keyless_note(palette)))
                 .into_any_element();
         }
         if let Some(note) = self.not_ready(palette, cx) {
@@ -478,7 +525,11 @@ impl TableView {
         }
         let cards: Vec<AnyElement> = match self.shown {
             Sub::Structure => structure(details, palette),
-            Sub::Indexes => indexes(details, self.index_last_used, palette),
+            Sub::Indexes => {
+                let mut cards = indexes(details, self.index_last_used, palette);
+                cards.extend(Self::unused(details, palette, cx));
+                cards
+            }
             Sub::Relations => vec![relations(&self.name, details, palette)],
             Sub::Triggers => vec![triggers(&self.name, details, palette)],
             Sub::Policies => vec![policies(&self.name, details, palette)],
@@ -496,6 +547,60 @@ impl TableView {
             .gap(px(S4))
             .children(cards)
             .into_any_element()
+    }
+
+    /// A callout for each index never scanned since the counters began
+    /// that backs no constraint: what dropping it frees, and the statement
+    /// to drop it, drafted in a SQL tab for the person to run.
+    fn unused(details: &TableDetails, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let since = if details.about.stats_since.is_some() {
+            "since the reset"
+        } else {
+            "since statistics began"
+        };
+        unused_indexes(details)
+            .enumerate()
+            .map(|(i, index)| {
+                // The listener's own copy of the name, for the statement.
+                let name = index.name.clone();
+                card(palette)
+                    .px(px(S4))
+                    .py(px(S3))
+                    .flex()
+                    .items_center()
+                    .gap(px(S3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .body()
+                            .text_color(rgb(palette.work_text))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .child(div().mono().semibold().child(index.name.to_string()))
+                                    .child(format!(
+                                        "\u{a0}has never been used {since} and backs no \
+                                         constraint. Dropping it frees {}.",
+                                        units::bytes(index.bytes)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Button::new(("draft-drop", i), "Draft DROP")
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| format!("draft-drop-{i}"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(table) = view.table() {
+                                    cx.emit(TableEvent::OpenSql(table.drop_index(&name)));
+                                }
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn ddl_tab(&self, details: &TableDetails, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -547,9 +652,109 @@ impl TableView {
                                         )
                                     )),
                             )
-                            .child(div().flex_1().min_h_0().child(self.ddl.editor.clone())),
+                            .child(div().flex_1().min_h_0().child(self.ddl.editor.clone()))
+                            .children(self.uses_panel(details, palette, cx)),
                     ),
             )
+    }
+
+    /// What the table uses and what uses it, under the DDL.
+    fn uses_panel(
+        &self,
+        details: &TableDetails,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let shown = self.uses?;
+        let tab = |which: Uses, label: &'static str| {
+            let here = which == shown;
+            let strong = palette.work_text;
+            div()
+                .id(label)
+                .debug_selector(|| format!("uses-{label}"))
+                .h_full()
+                .px(px(S3))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .when(here, |d| {
+                    d.semibold().text_color(rgb(strong)).bg(rgb(palette.work))
+                })
+                .when(!here, |d| {
+                    d.text_color(rgb(palette.muted))
+                        .hover(move |s| s.text_color(rgb(strong)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.uses = Some(which);
+                    cx.notify();
+                }))
+        };
+        let (list, none) = match shown {
+            Uses::DependsOn => (
+                &details.depends_on,
+                "Nothing outside the table: its columns use built-in types only.",
+            ),
+            Uses::UsedBy => (
+                &details.used_by,
+                "Nothing uses this table: no view, function or other table refers to it.",
+            ),
+        };
+        let rows = list.iter().map(|dependency| uses_row(dependency, palette));
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.work))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(CARD_HEAD))
+                        .pl(px(S2))
+                        .pr(px(S3))
+                        .flex()
+                        .items_center()
+                        .bg(rgb(palette.chip))
+                        .border_b_1()
+                        .border_color(rgb(palette.border))
+                        .body()
+                        .child(tab(Uses::DependsOn, "Depends on"))
+                        .child(tab(Uses::UsedBy, "Used by"))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("close-uses")
+                                .debug_selector(|| "close-uses".to_owned())
+                                .cursor_pointer()
+                                .child(icon(Icon::Close, ICON_SMALL, palette.muted))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.uses = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("uses-list")
+                        .w_full()
+                        .max_h(px(26. * 5. + 8.))
+                        .overflow_y_scroll()
+                        .py(px(S1))
+                        .when(list.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .px(px(S4))
+                                    .py(px(S2))
+                                    .body()
+                                    .text_color(rgb(palette.muted))
+                                    .child(none),
+                            )
+                        })
+                        .children(rows),
+                ),
+        )
     }
 
     /// What the script includes, and what to do with it.
@@ -566,6 +771,7 @@ impl TableView {
         .into_iter()
         .map(|(section, label, on)| {
             check_box(("ddl-option", section as usize), label, on, palette)
+                .debug_selector(|| format!("ddl-{label}"))
                 .on_click(cx.listener(move |view, _, _, cx| view.toggle(section, cx)))
         });
         div()
@@ -586,6 +792,7 @@ impl TableView {
                     options.if_not_exists,
                     palette,
                 )
+                .debug_selector(|| "ddl-IF NOT EXISTS".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_if_not_exists(cx))),
             )
             .child(div().flex_1())
@@ -594,6 +801,7 @@ impl TableView {
                     .small()
                     .disabled(!ready)
                     .render(palette)
+                    .debug_selector(|| "ddl-copy".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(script) = &view.ddl.script {
                             // The clipboard keeps its own copy.
@@ -606,6 +814,7 @@ impl TableView {
                     .small()
                     .disabled(!ready)
                     .render(palette)
+                    .debug_selector(|| "ddl-open".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(script) = &view.ddl.script {
                             // The new tab's editor keeps its own copy.
@@ -628,6 +837,7 @@ impl TableView {
             |id: usize, label: &'static str, note: String, line: Option<usize>, strong: bool| {
                 div()
                     .id(("ddl-section", id))
+                    .debug_selector(|| format!("section-{label}"))
                     .h(px(30.))
                     .px(px(S3))
                     .flex()
@@ -757,28 +967,99 @@ fn now() -> u64 {
     seconds(SystemTime::now())
 }
 
-/// The table's facts over its DDL: kind, size, owner, row security and
-/// how fresh the statistics are, then its comment.
-fn info(details: &TableDetails, palette: &Palette) -> impl IntoElement {
+/// One thing the table uses, or that uses it: what, which, through what.
+fn uses_row(dependency: &sequelizer_engine::Dependency, palette: &Palette) -> Div {
+    div()
+        .w_full()
+        .h(px(26.))
+        .px(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .body()
+        .child(
+            div()
+                .w(px(150.))
+                .flex_none()
+                .text_color(rgb(palette.muted))
+                .child(capitalised(&dependency.kind)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .mono()
+                .truncate()
+                .text_color(rgb(palette.work_text))
+                .child(dependency.name.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(280.))
+                .truncate()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(dependency.via.to_string()),
+        )
+}
+
+/// "function" as "Function".
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Indexes nothing has read since the counters began, that no constraint
+/// needs: plain (not unique, not the key) and valid.
+fn unused_indexes(details: &TableDetails) -> impl Iterator<Item = &sequelizer_engine::Index> {
+    details.indexes.iter().filter(|index| {
+        index.scans == Some(0) && index.valid && !index.constraint && index.kind == IndexKind::Plain
+    })
+}
+
+/// The table's facts over its DDL, as label and value: what it is, how
+/// big, how much is dead, when it was last vacuumed and analyzed.
+fn facts(details: &TableDetails, now: u64) -> [(&'static str, String); 12] {
     let about = &details.about;
     let kind = match about.shape {
-        Shape::Plain => "table",
+        Shape::Plain => "table · heap",
         Shape::Partitioned => "partitioned table",
         Shape::Foreign => "foreign table",
     };
+    let rows = match (about.live_rows, about.rows) {
+        (Some(live), _) if live > 0 => format!("~{} live", units::compact(live)),
+        (_, Some(n)) => format!("~{}", units::compact(n)),
+        _ => "not counted".to_owned(),
+    };
+    let dead = match (about.dead_rows, about.live_rows) {
+        (Some(dead), Some(live)) if dead + live > 0 => share(dead, dead + live),
+        (Some(_), Some(_)) => "0 %".to_owned(),
+        _ => "not counted".to_owned(),
+    };
+    let when = |done: Option<sequelizer_engine::Maintained>| {
+        done.map_or_else(
+            || "never".to_owned(),
+            |done| {
+                let ago = units::ago(now, seconds(done.at));
+                if done.automatic {
+                    format!("auto · {ago}")
+                } else {
+                    ago
+                }
+            },
+        )
+    };
     let counted = about.stats_since.map_or_else(
         || "never reset".to_owned(),
-        |at| units::ago(now(), seconds(at)),
+        |at| units::ago(now, seconds(at)),
     );
-    let facts = [
+    [
         ("TYPE", kind.to_owned()),
-        (
-            "ROWS",
-            about.rows.map_or_else(
-                || "not counted".to_owned(),
-                |n| format!("~{}", units::compact(n)),
-            ),
-        ),
+        ("ROWS", rows),
+        ("DEAD ROWS", dead),
         ("TABLE SIZE", units::bytes(about.heap_bytes)),
         (
             "INDEX SIZE",
@@ -791,11 +1072,27 @@ fn info(details: &TableDetails, palette: &Palette) -> impl IntoElement {
         ("TOAST", units::bytes(about.toast_bytes)),
         ("OWNER", about.owner.to_string()),
         (
+            "TABLESPACE",
+            about
+                .tablespace
+                .as_deref()
+                .unwrap_or("pg_default")
+                .to_owned(),
+        ),
+        ("LAST VACUUM", when(about.vacuumed)),
+        ("LAST ANALYZE", when(about.analyzed)),
+        (
             "ROW SECURITY",
             if details.row_security { "on" } else { "off" }.to_owned(),
         ),
         ("COUNTERS RESET", counted),
-    ];
+    ]
+}
+
+/// The table's facts over its DDL, then its comment.
+fn info(details: &TableDetails, palette: &Palette) -> impl IntoElement {
+    let about = &details.about;
+    let facts = facts(details, now());
     div()
         .flex_none()
         .px(px(S6))
@@ -1043,6 +1340,17 @@ fn check_box(
 // ---- Structure ----
 
 /// A share of rows as people read it: "0 %", "0.3 %", "86 %".
+/// `part` of `whole` as a percentage, to a tenth below 1 %: in whole
+/// numbers, so a count never goes through a float.
+fn share(part: u64, whole: u64) -> String {
+    let tenths = part.saturating_mul(1_000) / whole.max(1);
+    if part > 0 && tenths < 10 {
+        format!("{}.{} %", tenths / 10, tenths.max(1) % 10)
+    } else {
+        format!("{} %", (tenths + 5) / 10)
+    }
+}
+
 fn percent(share: f32) -> String {
     let p = share * 100.;
     if p > 0. && p < 1. {
@@ -1515,6 +1823,29 @@ fn grants(details: &TableDetails, palette: &Palette) -> AnyElement {
         palette,
     )
 }
+
+/// Under Data when the table has no key.
+fn keyless_note(palette: &Palette) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w_full()
+        .px(px(S4))
+        .py(px(S2))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work))
+        .caption()
+        .text_color(rgb(palette.muted))
+        .child(
+            "No primary key or unique index on NOT NULL columns, so rows can’t be told \
+             apart to page by: read through a cursor, in the order the server returns them, \
+             and released after a minute idle.",
+        )
+}
+
+#[cfg(test)]
+#[path = "table_tests.rs"]
+mod ui_tests;
 
 #[cfg(test)]
 mod tests {

@@ -142,3 +142,29 @@ fn a_read_only_editor_selects_and_copies_but_never_changes(cx: &mut TestAppConte
     editor.update(cx, |editor, cx| editor.replace_all("-- none", cx));
     assert_eq!(text(&editor, cx), "-- none");
 }
+
+#[gpui::test]
+fn going_to_a_line_puts_it_at_the_top(cx: &mut TestAppContext) {
+    let script = "-- a line\n".repeat(300);
+    let (editor, _, cx) = bench_of(&script, true, cx);
+    // A first frame, so the editor knows its line height.
+    cx.simulate_mouse_move(point(px(1.), px(40.)), None, Modifiers::none());
+    editor.update(cx, |editor, cx| editor.go_to_line(120, cx));
+    cx.simulate_mouse_move(point(px(2.), px(40.)), None, Modifiers::none());
+    let (scroll, line_height) = editor.read_with(cx, |editor, _| {
+        (
+            editor.scroll.y,
+            editor.layout.as_ref().map(|layout| layout.line_height),
+        )
+    });
+    let line_height = line_height.unwrap();
+    assert_eq!(scroll, line_height * 120.);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.cursor()), (121, 1));
+    // A line already in view, from the top, is still put at the top.
+    editor.update(cx, |editor, cx| editor.go_to_line(2, cx));
+    cx.simulate_mouse_move(point(px(3.), px(40.)), None, Modifiers::none());
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.scroll.y),
+        line_height * 2.
+    );
+}

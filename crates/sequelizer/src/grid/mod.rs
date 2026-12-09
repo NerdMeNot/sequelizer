@@ -9,7 +9,9 @@ mod cache;
 mod element;
 mod selection;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -20,7 +22,7 @@ use gpui::{
 use sequelizer_pg::{Cell, Outcome, ResultColumn};
 
 use crate::assets::Icon;
-use crate::db::Connection;
+use crate::db::{Connection, PageAt, TableSource};
 use crate::io::Io;
 use crate::theme::size::{ICON, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -116,6 +118,15 @@ pub struct Placed {
     pub column: usize,
 }
 
+/// A reply from either source, as one type.
+type Reply<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, sequelizer_pg::Error>> + Send>>;
+
+fn futures_box<T>(
+    reply: impl Future<Output = Result<T, sequelizer_pg::Error>> + Send + 'static,
+) -> Reply<T> {
+    Box::pin(reply)
+}
+
 /// Places the server's error position, a count of characters into `sql`,
 /// in the editor whose statement starts at `start`.
 fn place(sql: &str, characters: usize, start: Start) -> Option<Placed> {
@@ -148,11 +159,66 @@ pub struct Summary {
     pub counting: bool,
 }
 
+/// Where a result's further pages come from.
+enum Source {
+    /// The connection's one server cursor: a statement's result.
+    Cursor,
+    /// A table read by its key: nothing is held on the server between
+    /// pages, so it is never released and never idles out.
+    Keyset(Keyset),
+}
+
+/// A table read by key, and where each page read so far ends.
+struct Keyset {
+    table: Arc<TableSource>,
+    /// Each key column's place among the result's columns.
+    key_at: Box<[usize]>,
+    /// The catalog's estimate of the table's rows, so the row numbers'
+    /// gutter is as wide as it will need to be from the start.
+    estimate: u64,
+    /// The last row's key of each page read, by page index. Kept when a
+    /// page is evicted (a few values a page), so going back costs one page.
+    ends: BTreeMap<u64, Box<[Box<str>]>>,
+}
+
+impl Keyset {
+    /// Where page `index` starts: after the nearest page before it whose
+    /// end is known, skipping the rows between; from the start otherwise.
+    fn at(&self, index: u64, columns: usize) -> PageAt {
+        let (start, count) = Pages::request(index);
+        let (after, skip) = match self.ends.range(..index).next_back() {
+            Some((known, key)) => (
+                // The request's own copy: it travels to the connection.
+                Some(key.clone()),
+                (index - known - 1) * u64::from(PAGE_ROWS),
+            ),
+            None => (None, start),
+        };
+        PageAt {
+            after,
+            skip,
+            start,
+            count,
+            columns,
+        }
+    }
+
+    /// Notes where page `index` ends, when its last key can be sent back.
+    fn ended(&mut self, index: u64, page: &sequelizer_pg::Page) {
+        if let Some(key) = sequelizer_pg::keyset::last_key(page, &self.key_at) {
+            self.ends.insert(index, key);
+        }
+    }
+}
+
 /// An open result being browsed.
 struct Rows {
     /// Every row came back with the first page.
     complete: bool,
-    connection: Connection,
+    source: Source,
+    /// Where further pages come from; gone once the window has moved to
+    /// another database, so the old connection can close.
+    connection: Option<Connection>,
     columns: Box<[ResultColumn]>,
     pages: Pages,
     took: Duration,
@@ -182,6 +248,49 @@ struct Rows {
     note: Option<Box<str>>,
 }
 
+impl Rows {
+    fn new(
+        source: Source,
+        connection: Connection,
+        columns: Box<[ResultColumn]>,
+        pages: Pages,
+        took: Duration,
+        idle: Task<()>,
+    ) -> Self {
+        Self {
+            complete: pages.len().is_some(),
+            source,
+            connection: Some(connection),
+            columns,
+            pages,
+            took,
+            fetching: None,
+            visible: 0..0,
+            scroll: Point::default(),
+            metrics: None,
+            fetches: 0,
+            bench: std::env::var_os("SEQUELIZER_BENCH_GRID").map(|_| Bench::default()),
+            active: Instant::now(),
+            idle,
+            released: None,
+            counting: None,
+            selection: None,
+            layout: None,
+            dragging: false,
+            note: None,
+        }
+    }
+
+    /// Rows are numbered down the left for a table read in key order, so
+    /// a number says where a row sits: the most rows it expects to number.
+    const fn numbered(&self) -> Option<u64> {
+        match &self.source {
+            Source::Keyset(keyset) => Some(keyset.estimate),
+            Source::Cursor => None,
+        }
+    }
+}
+
 /// Why a result can no longer read further rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Released {
@@ -190,6 +299,9 @@ pub enum Released {
     /// Another statement ran on the same connection, which holds one
     /// cursor at a time.
     AnotherRan,
+    /// The window moved to another database: the result's connection is
+    /// closed.
+    Switched,
 }
 
 /// How often the running time is redrawn: tenths of a second show.
@@ -314,27 +426,14 @@ impl ResultGrid {
                     },
                 };
                 grid.state = match outcome {
-                    Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows {
-                        complete: open.len.is_some(),
+                    Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows::new(
+                        Source::Cursor,
                         connection,
-                        columns: open.columns,
-                        pages: Pages::new(open.first, open.len),
+                        open.columns,
+                        Pages::new(open.first, open.len),
                         took,
-                        fetching: None,
-                        visible: 0..0,
-                        scroll: Point::default(),
-                        metrics: None,
-                        fetches: 0,
-                        bench: std::env::var_os("SEQUELIZER_BENCH_GRID").map(|_| Bench::default()),
-                        active: Instant::now(),
-                        idle: Self::watch_idle(IDLE, cx),
-                        released: None,
-                        counting: None,
-                        selection: None,
-                        layout: None,
-                        dragging: false,
-                        note: None,
-                    })),
+                        Self::watch_idle(IDLE, cx),
+                    ))),
                     Ok(Outcome::Done { rows }) => State::Done { rows, took },
                     Err(error) => State::Failed {
                         failure: Box::new(Failure {
@@ -369,6 +468,90 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// Shows `table`'s rows, read by its key a page at a time, replacing
+    /// what was shown. Nothing stays open on the server between pages.
+    pub fn browse(
+        &mut self,
+        connection: &Connection,
+        table: TableSource,
+        estimate: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let table = Arc::new(table);
+        let opening = connection.open_table_rows(&table, PAGE_ROWS);
+        // The handle travels into the task, then reads each page.
+        let connection = connection.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |grid, cx| {
+                let took = started.elapsed();
+                match opened {
+                    Ok(rows) => {
+                        let full = rows.first.rows() == PAGE_ROWS as usize;
+                        let len = (!full).then(|| u64::try_from(rows.first.rows()).unwrap_or(0));
+                        let mut keyset = Keyset {
+                            table,
+                            key_at: rows.key_at,
+                            estimate,
+                            ends: BTreeMap::new(),
+                        };
+                        keyset.ended(0, &rows.first);
+                        cx.emit(ResultEvent::Finished {
+                            took,
+                            rows: len,
+                            paged: true,
+                            error: None,
+                        });
+                        grid.state = State::Rows(Box::new(Rows::new(
+                            Source::Keyset(keyset),
+                            connection,
+                            rows.columns,
+                            Pages::new(rows.first, len),
+                            took,
+                            Task::ready(()),
+                        )));
+                    }
+                    Err(error) => {
+                        cx.emit(ResultEvent::Finished {
+                            took,
+                            rows: None,
+                            paged: false,
+                            error: Some((error.to_string().into(), None)),
+                        });
+                        grid.state = State::Failed {
+                            failure: Box::new(Failure {
+                                message: error.to_string().into(),
+                                code: error.sql_state().map(Into::into),
+                                hint: error.hint().map(Into::into),
+                                at: None,
+                            }),
+                            took,
+                        };
+                    }
+                }
+                cx.notify();
+            })
+            // The grid closed before the reply: nobody to show it to.
+            .ok();
+        });
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                // The grid closed: nothing left to redraw.
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        self.state = State::Running {
+            started,
+            _task: task,
+            _tick: tick,
+        };
+        cx.notify();
+    }
+
     /// Gives up the server's cursor because another statement is about to
     /// run on the same connection, which replaces it. The pages held stay
     /// on screen; nothing more is fetched. Nothing is sent: the
@@ -376,10 +559,28 @@ impl ResultGrid {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         if let State::Rows(rows) = &mut self.state
             && rows.released.is_none()
+            && matches!(rows.source, Source::Cursor)
         {
             // A count already queued still answers: it ran on this cursor.
             rows.released = Some(Released::AnotherRan);
             rows.pages.stop();
+            cx.emit(ResultEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// The window has moved to another database: whatever is shown stays,
+    /// reads no further, and lets go of the old connection (a cursor on it
+    /// closes with it).
+    pub fn switched(&mut self, cx: &mut Context<Self>) {
+        if let State::Rows(rows) = &mut self.state {
+            if rows.released.is_none() {
+                rows.released = Some(Released::Switched);
+            }
+            rows.pages.stop();
+            rows.connection = None;
+            rows.fetching = None;
+            rows.counting = None;
             cx.emit(ResultEvent::Changed);
             cx.notify();
         }
@@ -392,11 +593,15 @@ impl ResultGrid {
     pub fn close(&mut self, cx: &Context<Self>) {
         if let State::Rows(rows) = &mut self.state
             && rows.released.is_none()
+            && matches!(rows.source, Source::Cursor)
         {
             rows.released = Some(Released::Idle);
             rows.pages.stop();
+            let Some(connection) = rows.connection.as_ref() else {
+                return;
+            };
             // Failing to close is reported by the connection's next statement.
-            let closing = rows.connection.close_rows();
+            let closing = connection.close_rows();
             cx.background_spawn(async move {
                 closing.await.ok();
             })
@@ -420,13 +625,23 @@ impl ResultGrid {
         if rows.fetching.is_some() || rows.released.is_some() {
             return;
         }
+        let Some(connection) = rows.connection.as_ref() else {
+            return;
+        };
         let Some(index) = rows.pages.next(&rows.visible) else {
             return;
         };
         rows.pages.begin(index);
         rows.fetches += 1;
-        let (start, count) = Pages::request(index);
-        let fetch = rows.connection.fetch(start, count, rows.columns.len());
+        let fetch = match &rows.source {
+            Source::Cursor => {
+                let (start, count) = Pages::request(index);
+                futures_box(connection.fetch(start, count, rows.columns.len()))
+            }
+            Source::Keyset(keyset) => futures_box(
+                connection.table_page(&keyset.table, keyset.at(index, rows.columns.len())),
+            ),
+        };
         let asked = Instant::now();
         rows.fetching = Some(cx.spawn(async move |this, cx| {
             let page = fetch.await;
@@ -438,7 +653,12 @@ impl ResultGrid {
                         bench.fetch_times.push(asked.elapsed());
                     }
                     match page {
-                        Ok(page) => rows.pages.insert(index, page, &rows.visible),
+                        Ok(page) => {
+                            if let Source::Keyset(keyset) = &mut rows.source {
+                                keyset.ended(index, &page);
+                            }
+                            rows.pages.insert(index, page, &rows.visible);
+                        }
                         Err(error) => {
                             rows.pages.failed(index);
                             grid.state = State::Failed {
@@ -493,11 +713,14 @@ impl ResultGrid {
                     rows.idle = Self::watch_idle(IDLE.saturating_sub(quiet), cx);
                     return;
                 }
+                let Some(connection) = rows.connection.as_ref() else {
+                    return;
+                };
                 rows.released = Some(Released::Idle);
                 rows.pages.stop();
                 // The pages held stay on screen; failing to close is
                 // reported by the connection's next statement.
-                let closing = rows.connection.close_rows();
+                let closing = connection.close_rows();
                 cx.spawn(async move |_, _| {
                     closing.await.ok();
                 })
@@ -518,7 +741,13 @@ impl ResultGrid {
         if rows.counting.is_some() || rows.released.is_some() || rows.pages.len().is_some() {
             return;
         }
-        let counting = rows.connection.count();
+        let Some(connection) = rows.connection.as_ref() else {
+            return;
+        };
+        let counting = match &rows.source {
+            Source::Cursor => futures_box(connection.count()),
+            Source::Keyset(keyset) => futures_box(connection.count_table(&keyset.table)),
+        };
         rows.counting = Some(cx.spawn(async move |this, cx| {
             let counted = counting.await;
             this.update(cx, |grid, cx| {
@@ -731,6 +960,9 @@ impl ResultGrid {
                     Some(Released::AnotherRan) => {
                         format!("{text} · released when another tab ran: run again to read further")
                     }
+                    Some(Released::Switched) => {
+                        format!("{text} · released when the database changed")
+                    }
                 };
                 Some(Summary {
                     countable: rows.pages.len().is_none()
@@ -941,6 +1173,60 @@ fn seconds(took: Duration) -> String {
 mod tests {
     use super::{Placed, place, seconds};
 
+    /// A page ends where its last row's key is: the next page starts
+    /// after it, and a jump further on starts from the nearest page read
+    /// before it, skipping only the rows between.
+    #[test]
+    fn a_page_starts_after_the_nearest_page_read_before_it() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use crate::db::{RowKey, TableSource};
+        use sequelizer_pg::keyset::KeyColumn;
+
+        let mut keyset = super::Keyset {
+            table: Arc::new(TableSource {
+                schema: "shop".into(),
+                name: "orders".into(),
+                key: RowKey {
+                    columns: vec![KeyColumn {
+                        name: "id".into(),
+                        type_name: "bigint".into(),
+                    }],
+                },
+            }),
+            key_at: Box::new([0]),
+            estimate: 10_000,
+            ends: BTreeMap::new(),
+        };
+        let at = |keyset: &super::Keyset, index| {
+            let at = keyset.at(index, 2);
+            (
+                at.after.map(|key| key.join(",")),
+                at.skip,
+                at.start,
+                at.count,
+            )
+        };
+        // Nothing read yet: from the top, skipping the pages before.
+        assert_eq!(at(&keyset, 0), (None, 0, 0, 256));
+        assert_eq!(at(&keyset, 5), (None, 1_280, 1_280, 256));
+
+        let last = |id: &str| sequelizer_pg::Page::from_cells(0, 2, [Some(id), Some("x")]).unwrap();
+        keyset.ended(0, &last("256"));
+        assert_eq!(at(&keyset, 1), (Some("256".to_owned()), 0, 256, 256));
+        assert_eq!(at(&keyset, 4), (Some("256".to_owned()), 768, 1_024, 256));
+        keyset.ended(3, &last("1024"));
+        assert_eq!(at(&keyset, 4), (Some("1024".to_owned()), 0, 1_024, 256));
+        assert_eq!(at(&keyset, 2), (Some("256".to_owned()), 256, 512, 256));
+        // A page whose last key can't be sent back isn't a place to start.
+        keyset.ended(
+            1,
+            &sequelizer_pg::Page::from_cells(0, 2, [None, Some("x")]).unwrap(),
+        );
+        assert_eq!(at(&keyset, 2), (Some("256".to_owned()), 256, 512, 256));
+    }
+
     #[test]
     fn an_error_is_placed_by_characters_on_the_editors_lines() {
         // The statement starts on line 3, column 5 of the editor.
@@ -969,5 +1255,143 @@ mod tests {
     fn the_running_time_shows_tenths() {
         assert_eq!(seconds(std::time::Duration::from_millis(2_149)), "2.1 s");
         assert_eq!(seconds(std::time::Duration::from_millis(80)), "0.0 s");
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "server-tests")]
+mod server_tests {
+    //! The grid on a real server: `SEQUELIZER_PG_PORT=5517 cargo test -p
+    //! sequelizer --features server-tests`.
+
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, Entity, TestAppContext};
+    use sequelizer_pg::{Cell, Outcome};
+
+    use super::{ResultGrid, State};
+    use crate::db::server_tests::{target, wait};
+    use crate::db::{Connection, Credentials, Password};
+    use crate::io::Io;
+
+    fn open(io: &Io) -> Connection {
+        wait(Connection::open(
+            io,
+            target(),
+            Credentials::password(Password::Given("sqz".into())),
+        ))
+        .unwrap()
+    }
+
+    /// Lets the grid's tasks run until `done` says so, for up to ten seconds.
+    fn until(
+        grid: &Entity<ResultGrid>,
+        cx: &mut TestAppContext,
+        done: impl Fn(&ResultGrid) -> bool,
+    ) {
+        let started = Instant::now();
+        while !grid.read_with(cx, |grid, _| done(grid)) {
+            assert!(started.elapsed() < Duration::from_secs(10), "timed out");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn cell(grid: &ResultGrid, row: u64) -> Option<String> {
+        let State::Rows(rows) = &grid.state else {
+            return None;
+        };
+        let (page, at) = rows.pages.row(row)?;
+        match page.cell(at, 0)? {
+            Cell::Text { text, .. } => Some(text.to_owned()),
+            Cell::Null => None,
+        }
+    }
+
+    fn backends(watcher: &Connection) -> String {
+        let Outcome::Rows(open) = wait(watcher.run(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'sqz_grid_test'",
+            1,
+        ))
+        .unwrap() else {
+            panic!("no count");
+        };
+        let count = match open.first.cell(0, 0) {
+            Some(Cell::Text { text, .. }) => text.to_owned(),
+            other => panic!("{other:?}"),
+        };
+        wait(watcher.close_rows()).unwrap();
+        count
+    }
+
+    /// Data pages through a table by its key, far ahead and back, counts
+    /// it, and when the window moves to another database lets go of the
+    /// connection, which then closes.
+    #[gpui::test]
+    fn a_table_is_browsed_by_key_and_let_go_when_the_database_changes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let io = Io::start().unwrap();
+        let connection = open(&io);
+        let watcher = open(&io);
+        wait(connection.run(
+            "SET application_name = 'sqz_grid_test'; \
+             DROP TABLE IF EXISTS sqz_grid_keys; \
+             CREATE TABLE sqz_grid_keys (id int PRIMARY KEY, n int); \
+             INSERT INTO sqz_grid_keys SELECT g, g FROM generate_series(1, 3000) g",
+            1,
+        ))
+        .unwrap();
+        let read = wait(connection.table("public", "sqz_grid_keys"))
+            .unwrap()
+            .unwrap();
+        let grid = cx.new(|cx| ResultGrid::new(cx));
+        grid.update(cx, |grid, cx| {
+            grid.browse(&connection, read.source().unwrap(), 3_000, cx);
+        });
+        until(&grid, cx, |grid| matches!(grid.state, State::Rows(_)));
+        assert_eq!(
+            grid.read_with(cx, |grid, _| cell(grid, 0)),
+            Some("1".to_owned())
+        );
+
+        // Scrolled far ahead: the page there is read, skipping the rest.
+        for (from, id) in [(2_000, "2001"), (300, "301")] {
+            grid.update(cx, |grid, cx| {
+                if let State::Rows(rows) = &mut grid.state {
+                    rows.visible = from..from + 20;
+                }
+                grid.fetch_more(cx);
+            });
+            until(&grid, cx, |grid| cell(grid, from).is_some());
+            assert_eq!(
+                grid.read_with(cx, |grid, _| cell(grid, from)),
+                Some(id.to_owned())
+            );
+        }
+
+        grid.update(cx, ResultGrid::count);
+        until(&grid, cx, |grid| {
+            grid.summary()
+                .is_some_and(|s| s.text.starts_with("3,000 rows"))
+        });
+
+        assert_eq!(backends(&watcher), "1");
+        grid.update(cx, ResultGrid::switched);
+        let summary = grid.read_with(cx, |grid, _| grid.summary().unwrap().text);
+        assert!(
+            summary.ends_with("released when the database changed"),
+            "{summary}"
+        );
+        wait(watcher.run("DROP TABLE sqz_grid_keys", 1)).unwrap();
+        drop(connection);
+        // The grid held the last handle: the connection closes.
+        let started = Instant::now();
+        while backends(&watcher) != "0" {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "still connected"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

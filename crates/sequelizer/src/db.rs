@@ -8,6 +8,7 @@
 //! Dropping the last handle ends the task, which closes the connection.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::{
@@ -15,6 +16,7 @@ use sequelizer_engine::{
     TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
+pub use sequelizer_pg::keyset::{RowKey, TableRows};
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
 
@@ -130,6 +132,40 @@ enum Request {
         name: Box<str>,
         reply: oneshot::Sender<Result<Option<sequelizer_pg::table::Table>, Error>>,
     },
+    OpenTableRows {
+        table: Arc<TableSource>,
+        count: u32,
+        reply: oneshot::Sender<Result<TableRows, Error>>,
+    },
+    TablePage {
+        table: Arc<TableSource>,
+        at: PageAt,
+        reply: oneshot::Sender<Result<Page, Error>>,
+    },
+    CountTable {
+        table: Arc<TableSource>,
+        reply: oneshot::Sender<Result<u64, Error>>,
+    },
+}
+
+/// A table read by its key: which table, and the key.
+#[derive(Debug)]
+pub struct TableSource {
+    pub schema: Box<str>,
+    pub name: Box<str>,
+    pub key: RowKey,
+}
+
+/// Where a page of a table read by key starts: after `after` (the key of
+/// the last row before it, or the start), skipping `skip` rows; it is the
+/// grid's rows `start..start + count`.
+#[derive(Debug)]
+pub struct PageAt {
+    pub after: Option<Box<[Box<str>]>>,
+    pub skip: u64,
+    pub start: u64,
+    pub count: u32,
+    pub columns: usize,
 }
 
 /// A table as the driver read it: what its tabs show, and what its DDL is
@@ -149,6 +185,31 @@ impl TableRead {
     /// The DDL that makes the table again, with what `options` include.
     pub fn ddl(&self, options: DdlOptions) -> Script {
         sequelizer_pg::ddl::table_ddl(&self.schema, &self.name, &self.table, options)
+    }
+
+    /// A read made up by a test.
+    #[cfg(test)]
+    pub fn made(schema: &str, name: &str, table: sequelizer_pg::table::Table) -> Self {
+        Self {
+            schema: schema.into(),
+            name: name.into(),
+            table,
+        }
+    }
+
+    /// The statement that drops one of its indexes, for the person to run.
+    pub fn drop_index(&self, index: &str) -> String {
+        sequelizer_pg::ddl::drop_index(&self.schema, index)
+    }
+
+    /// How Data reads it: by its key, when it has one.
+    pub fn source(&self) -> Option<TableSource> {
+        // The source's own copies: it outlives this read, page after page.
+        self.table.key.as_ref().map(|key| TableSource {
+            schema: self.schema.clone(),
+            name: self.name.clone(),
+            key: key.clone(),
+        })
     }
 }
 
@@ -467,6 +528,39 @@ impl Connection {
         }
     }
 
+    /// A table's first `count` rows in key order, with its columns.
+    pub fn open_table_rows(
+        &self,
+        table: &Arc<TableSource>,
+        count: u32,
+    ) -> impl Future<Output = Result<TableRows, Error>> + 'static {
+        let table = Arc::clone(table);
+        self.request(move |reply| Request::OpenTableRows {
+            table,
+            count,
+            reply,
+        })
+    }
+
+    /// A further page of a table read by key.
+    pub fn table_page(
+        &self,
+        table: &Arc<TableSource>,
+        at: PageAt,
+    ) -> impl Future<Output = Result<Page, Error>> + 'static {
+        let table = Arc::clone(table);
+        self.request(move |reply| Request::TablePage { table, at, reply })
+    }
+
+    /// A table's rows, counted on the server.
+    pub fn count_table(
+        &self,
+        table: &Arc<TableSource>,
+    ) -> impl Future<Output = Result<u64, Error>> + 'static {
+        let table = Arc::clone(table);
+        self.request(move |reply| Request::CountTable { table, reply })
+    }
+
     /// The statement that opens an object from the explorer, in this
     /// engine's SQL; `None` for a kind that opens nothing yet.
     pub fn open_sql(&self, schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
@@ -550,13 +644,43 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
             } => {
                 reply.send(server.table(&schema, &name).await).ok();
             }
+            Request::OpenTableRows {
+                table,
+                count,
+                reply,
+            } => {
+                let rows = server
+                    .open_table_rows(&table.schema, &table.name, &table.key, count)
+                    .await;
+                reply.send(rows).ok();
+            }
+            Request::TablePage { table, at, reply } => {
+                let page = server
+                    .table_page(
+                        &table.schema,
+                        &table.name,
+                        &table.key,
+                        at.after.as_deref(),
+                        at.skip,
+                        at.start,
+                        at.count,
+                        at.columns,
+                    )
+                    .await;
+                reply.send(page).ok();
+            }
+            Request::CountTable { table, reply } => {
+                reply
+                    .send(server.count_table(&table.schema, &table.name).await)
+                    .ok();
+            }
         }
     }
 }
 
 #[cfg(test)]
 #[cfg(feature = "server-tests")]
-mod server_tests {
+pub(crate) mod server_tests {
     //! Against the servers from `scripts/test-servers.sh`:
     //! `SEQUELIZER_PG_PORT=5517 cargo test -p sequelizer --features server-tests`.
 
@@ -568,7 +692,7 @@ mod server_tests {
     use super::{Connection, Target};
     use crate::io::Io;
 
-    fn target() -> Target {
+    pub(crate) fn target() -> Target {
         let port = std::env::var("SEQUELIZER_PG_PORT")
             .expect("server-tests need SEQUELIZER_PG_PORT")
             .parse()
@@ -586,7 +710,7 @@ mod server_tests {
 
     /// Waits for a future on a throwaway thread, the way GPUI's executor
     /// would: outside tokio.
-    fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> T {
+    pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> T {
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let waker = std::task::Waker::noop();
@@ -652,10 +776,51 @@ mod server_tests {
         assert_eq!(error.sql_state(), Some("57014"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
+        table_by_key(&connection);
+
         drop(connection);
         let quitting = Instant::now();
         io.stop(super::super::io::QUIT_GRACE);
         assert!(quitting.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A table's Data, by key, through the connection's queue.
+    fn table_by_key(connection: &Connection) {
+        wait(connection.run(
+            "DROP TABLE IF EXISTS sqz_app_keys; \
+             CREATE TABLE sqz_app_keys AS SELECT g AS id, g * 2 AS n FROM generate_series(1, 600) g; \
+             ALTER TABLE sqz_app_keys ADD PRIMARY KEY (id)",
+            10,
+        ))
+        .unwrap();
+        let read = wait(connection.table("public", "sqz_app_keys"))
+            .unwrap()
+            .unwrap();
+        let source = std::sync::Arc::new(read.source().unwrap());
+        let rows = wait(connection.open_table_rows(&source, 256)).unwrap();
+        assert_eq!(&*rows.key_at, [0]);
+        let after = sequelizer_pg::keyset::last_key(&rows.first, &rows.key_at);
+        let page = wait(connection.table_page(
+            &source,
+            super::PageAt {
+                after,
+                skip: 256,
+                start: 512,
+                count: 256,
+                columns: 2,
+            },
+        ))
+        .unwrap();
+        assert_eq!(page.rows(), 88);
+        assert_eq!(
+            page.cell(0, 0),
+            Some(Cell::Text {
+                text: "513",
+                cut: false
+            })
+        );
+        assert_eq!(wait(connection.count_table(&source)).unwrap(), 600);
+        wait(connection.run("DROP TABLE sqz_app_keys", 10)).unwrap();
     }
 }
 

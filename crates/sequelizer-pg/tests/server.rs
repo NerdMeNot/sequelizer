@@ -1355,6 +1355,8 @@ async fn a_tables_details_come_back_in_one_go() {
     details_columns(&table);
     details_keys(details, server.version().major);
     details_rest(details);
+    details_uses(&table);
+    details_activity(&server).await;
     assert_eq!(server.table("sqz_tv", "nothing").await.unwrap(), None);
     db.batch_execute(
         "DROP SCHEMA sqz_tv CASCADE; DROP ROLE sqz_tv_login; DROP ROLE sqz_tv_reader;",
@@ -1401,7 +1403,9 @@ mod table_checks {
          ALTER TABLE sqz_tv.orders ENABLE ROW LEVEL SECURITY;
          CREATE POLICY own_rows ON sqz_tv.orders FOR SELECT TO sqz_tv_reader
              USING (customer_id = 1);
-         GRANT SELECT, INSERT ON sqz_tv.orders TO sqz_tv_reader;";
+         GRANT SELECT, INSERT ON sqz_tv.orders TO sqz_tv_reader;
+         CREATE VIEW sqz_tv.paid AS SELECT id, total_cents FROM sqz_tv.orders
+             WHERE status = 'paid';";
 
     pub fn details_columns(table: &sequelizer_pg::table::Table) {
         use sequelizer_engine::{ColumnDefault, Distinct};
@@ -1582,6 +1586,73 @@ mod table_checks {
         assert!(owner.owner && owner.privileges.has(Privileges::TRUNCATE));
     }
 
+    /// The key Data pages by, what the table uses and what uses it.
+    pub fn details_uses(table: &sequelizer_pg::table::Table) {
+        let key = table.key.as_ref().unwrap();
+        let key: Vec<(&str, &str)> = key
+            .columns
+            .iter()
+            .map(|c| (&*c.name, &*c.type_name))
+            .collect();
+        assert_eq!(key, [("id", "bigint")]);
+        let uses: Vec<(&str, &str, &str)> = table
+            .details
+            .depends_on
+            .iter()
+            .map(|d| (&*d.kind, &*d.name, &*d.via))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                (
+                    "function",
+                    "sqz_tv.touch()",
+                    "trigger orders_audit, trigger orders_touch"
+                ),
+                (
+                    "table",
+                    "sqz_tv.customers",
+                    "constraint orders_customer_id_fkey"
+                ),
+            ]
+        );
+        let dependants: Vec<(&str, &str, &str)> = table
+            .details
+            .used_by
+            .iter()
+            .map(|d| (&*d.kind, &*d.name, &*d.via))
+            .collect();
+        assert_eq!(
+            dependants,
+            [(
+                "view",
+                "sqz_tv.paid",
+                "column id, column status, column total_cents"
+            )]
+        );
+    }
+
+    /// Activity statistics arrive a moment after the work that makes them:
+    /// asked again for up to five seconds, until ANALYZE shows.
+    pub async fn details_activity(server: &sequelizer_pg::Server) {
+        let mut seen = None;
+        for _ in 0..50 {
+            let table = server.table("sqz_tv", "orders").await.unwrap().unwrap();
+            let about = table.details.about;
+            seen = Some(about.clone());
+            if let Some(analyzed) = about.analyzed {
+                assert!(!analyzed.automatic, "ANALYZE was run by hand");
+                // The inserts' counts are flushed when the setup's session
+                // has been idle a while: read, whatever they say yet.
+                assert!(about.live_rows.is_some() && about.dead_rows.is_some());
+                assert_eq!(about.tablespace, None, "the database's default");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the table's activity never showed its ANALYZE: {seen:?}");
+    }
+
     pub const DDL_SETUP: &str = "DROP SCHEMA IF EXISTS sqz_ddl CASCADE;
          DROP ROLE IF EXISTS sqz_ddl_reader;
          CREATE ROLE sqz_ddl_reader NOLOGIN;
@@ -1626,6 +1697,10 @@ mod table_checks {
         details.about.index_bytes = 0;
         details.about.toast_bytes = 0;
         details.about.stats_since = None;
+        details.about.dead_rows = None;
+        details.about.live_rows = None;
+        details.about.vacuumed = None;
+        details.about.analyzed = None;
         for index in &mut details.indexes {
             index.bytes = 0;
             index.scans = None;
@@ -1640,7 +1715,8 @@ mod table_checks {
 }
 
 use table_checks::{
-    DDL_SETUP, DETAILS_SETUP, details_columns, details_keys, details_rest, without_use,
+    DDL_SETUP, DETAILS_SETUP, details_activity, details_columns, details_keys, details_rest,
+    details_uses, without_use,
 };
 
 /// The DDL tab's script makes the same table again: read it, drop the
@@ -1791,4 +1867,166 @@ async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
     // A constraint's definition is read from the snapshot, so it still
     // shows, as it was when the read began.
     assert_eq!(details.constraints.len(), 2);
+}
+
+/// Data reads a table by its key: every row once, in key order, whatever
+/// its key holds; a jump far ahead lands on the same rows as reading up to
+/// it; the count is the table's.
+#[tokio::test]
+async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
+    use sequelizer_pg::keyset::last_key;
+
+    let db = admin().await;
+    db.batch_execute(
+        r"DROP SCHEMA IF EXISTS sqz_keys CASCADE; CREATE SCHEMA sqz_keys;
+         CREATE TABLE sqz_keys.k (region text, at timestamptz, n int,
+                                  PRIMARY KEY (region, at));
+         INSERT INTO sqz_keys.k
+         SELECT (ARRAY['eu', 'us', 'it''s', 'back\slash', '日本'])[1 + g % 5],
+                TIMESTAMPTZ '2026-01-01 00:00:00.123456+00' + g * INTERVAL '1 minute', g
+         FROM generate_series(1, 1000) g;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let table = server.table("sqz_keys", "k").await.unwrap().unwrap();
+    let key = table.key.unwrap();
+    let names: Vec<&str> = key.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["region", "at"]);
+
+    let open = server
+        .open_table_rows("sqz_keys", "k", &key, 100)
+        .await
+        .unwrap();
+    assert_eq!(&*open.key_at, [0, 1]);
+    let n_of = |page: &sequelizer_pg::Page| -> Vec<String> {
+        (0..page.rows())
+            .map(|row| match page.cell(row, 2) {
+                Some(Cell::Text { text, .. }) => text.to_owned(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let mut pages = vec![open.first];
+    loop {
+        let last = pages.last().unwrap();
+        if last.rows() < 100 {
+            break;
+        }
+        let after = last_key(last, &open.key_at).unwrap();
+        let start = last.start + 100;
+        let page = server
+            .table_page("sqz_keys", "k", &key, Some(&after), 0, start, 100, 3)
+            .await
+            .unwrap();
+        pages.push(page);
+    }
+    let read: Vec<String> = pages.iter().flat_map(n_of).collect();
+    let expected: Vec<String> = db
+        .query("SELECT n::text FROM sqz_keys.k ORDER BY region, at", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(read.len(), 1000);
+    assert_eq!(read, expected, "every row once, in key order");
+
+    // Rows 700 to 799, from the end of the third page (row 300): skip 400.
+    let after = last_key(&pages[2], &open.key_at).unwrap();
+    let far = server
+        .table_page("sqz_keys", "k", &key, Some(&after), 400, 700, 100, 3)
+        .await
+        .unwrap();
+    assert_eq!(far.start, 700);
+    assert_eq!(n_of(&far), expected[700..800]);
+    assert_eq!(server.count_table("sqz_keys", "k").await.unwrap(), 1000);
+    db.batch_execute("DROP SCHEMA sqz_keys CASCADE")
+        .await
+        .unwrap();
+}
+
+/// The key is the primary key, else the narrowest plain unique index on
+/// NOT NULL columns; a unique index on an expression, with a predicate, or
+/// on a column that may be null tells rows apart only some of the time,
+/// so none of those is a key.
+#[tokio::test]
+async fn the_key_is_the_primary_or_a_plain_unique_not_null_index() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_kc CASCADE; CREATE SCHEMA sqz_kc;
+         CREATE TABLE sqz_kc.pk (a int NOT NULL UNIQUE, id int PRIMARY KEY);
+         CREATE TABLE sqz_kc.uniq (x int NOT NULL, y int NOT NULL, z int,
+                                   UNIQUE (x, y), UNIQUE (y), UNIQUE (z));
+         CREATE TABLE sqz_kc.loose (x text NOT NULL, y int NOT NULL);
+         CREATE UNIQUE INDEX ON sqz_kc.loose (lower(x));
+         CREATE UNIQUE INDEX ON sqz_kc.loose (y) WHERE y > 0;
+         CREATE TABLE sqz_kc.heap (x int);",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let key_of = async |name: &str| {
+        server
+            .table("sqz_kc", name)
+            .await
+            .unwrap()
+            .unwrap()
+            .key
+            .map(|k| {
+                k.columns
+                    .iter()
+                    .map(|c| c.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(key_of("pk").await, Some(vec!["id".to_owned()]));
+    assert_eq!(key_of("uniq").await, Some(vec!["y".to_owned()]));
+    assert_eq!(key_of("loose").await, None);
+    assert_eq!(key_of("heap").await, None);
+    db.batch_execute("DROP SCHEMA sqz_kc CASCADE")
+        .await
+        .unwrap();
+}
+
+/// A page read that fails inside the person's own transaction undoes only
+/// itself: their transaction carries on, and the driver knows when it
+/// ends.
+#[tokio::test]
+async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
+    use sequelizer_pg::keyset::{KeyColumn, RowKey};
+
+    let mut server = server().await;
+    let key = RowKey {
+        columns: vec![KeyColumn {
+            name: "id".into(),
+            type_name: "int".into(),
+        }],
+    };
+    assert!(!server.inside_transaction().await.unwrap());
+    server.run("BEGIN", 10).await.unwrap();
+    assert!(server.inside_transaction().await.unwrap());
+    let failed = server
+        .table_page("sqz_nowhere", "gone", &key, None, 0, 0, 10, 1)
+        .await;
+    assert_eq!(
+        failed.unwrap_err().sql_state(),
+        Some("42P01"),
+        "the read's own error"
+    );
+    let Outcome::Rows(rows) = server.run("SELECT 1", 10).await.unwrap() else {
+        panic!("SELECT 1 returned no rows");
+    };
+    assert_eq!(rows.first.rows(), 1, "the transaction is still usable");
+    server.close_rows().await.unwrap();
+    server.run("COMMIT", 10).await.unwrap();
+    assert!(!server.inside_transaction().await.unwrap());
+    // Outside a transaction the read is sent as it is.
+    assert!(
+        server
+            .table_page("sqz_nowhere", "gone", &key, None, 0, 0, 10, 1)
+            .await
+            .is_err()
+    );
+    assert!(!server.inside_transaction().await.unwrap());
 }

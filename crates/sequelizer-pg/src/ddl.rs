@@ -120,6 +120,13 @@ const RESERVED: &[&str] = &[
     "with",
 ];
 
+/// The statement that drops index `schema.index` without blocking writes
+/// to its table while it goes.
+#[must_use]
+pub fn drop_index(schema: &str, index: &str) -> String {
+    format!("DROP INDEX CONCURRENTLY {}.{};", name(schema), name(index))
+}
+
 /// A name as SQL: bare when it reads the same bare (lower case, letters,
 /// digits and underscores, not a reserved word), quoted otherwise.
 #[must_use]
@@ -430,6 +437,18 @@ mod tests {
     /// A server test can't grant to PUBLIC: every other test's logins
     /// would see the table.
     #[test]
+    fn an_index_is_dropped_concurrently_by_its_quoted_name() {
+        assert_eq!(
+            super::drop_index("shop", "orders_status_idx"),
+            "DROP INDEX CONCURRENTLY shop.orders_status_idx;"
+        );
+        assert_eq!(
+            super::drop_index("Sales", "by \"day\""),
+            "DROP INDEX CONCURRENTLY \"Sales\".\"by \"\"day\"\"\";"
+        );
+    }
+
+    #[test]
     fn public_is_granted_to_by_its_keyword_and_the_owner_by_owning() {
         let grant = |role: &str, privileges, owner| Grant {
             role: role.into(),
@@ -447,6 +466,11 @@ mod tests {
                 index_bytes: 0,
                 toast_bytes: 0,
                 stats_since: None,
+                dead_rows: None,
+                live_rows: None,
+                vacuumed: None,
+                analyzed: None,
+                tablespace: None,
             },
             columns: Vec::new(),
             constraints: Vec::new(),
@@ -469,6 +493,8 @@ mod tests {
                     true,
                 ),
             ],
+            depends_on: Vec::new(),
+            used_by: Vec::new(),
         };
         assert_eq!(
             grants("s.t", &details).concat(),

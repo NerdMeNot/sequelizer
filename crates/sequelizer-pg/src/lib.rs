@@ -20,6 +20,7 @@ mod connect;
 pub mod ddl;
 mod dial;
 pub mod discover;
+pub mod keyset;
 mod objects;
 mod problem;
 pub mod results;
@@ -286,6 +287,10 @@ pub struct Server {
     dialer: dial::Dialer,
     /// The result being browsed, if any: see [`results`].
     open: Option<results::Open>,
+    /// The person's session is inside a transaction block they began, as
+    /// of their last statement: reads the app makes on its own then go in
+    /// a savepoint, so their failure never aborts the person's work.
+    in_transaction: bool,
     /// Drives the socket. Kept so the task is owned, not dropped by
     /// accident; it ends by itself when `client` is dropped.
     driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
@@ -311,6 +316,7 @@ impl Server {
             host: options.host.into(),
             dialer: opened.dialer,
             open: None,
+            in_transaction: false,
             driver: opened.driver,
             version: opened.version,
         })

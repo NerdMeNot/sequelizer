@@ -142,9 +142,17 @@ Differences, the app over the boards:
 - [x] Clicking a table opens its tab (preview, italic title, the table's
       mark): where it is ("connection · database · schema"), its name in
       mono, "rows (estimate) · heap · indexes · TOAST", then sub-tabs with
-      counts. Everything but Data is one catalog read (eight queries, one
-      round trip); switching sub-tabs reads nothing. Refresh reads again.
-- [x] Data: the table's rows in the results grid.
+      counts. Everything but Data is one catalog read (eleven queries, one
+      round trip); switching sub-tabs reads nothing. Refresh reads again,
+      Data from the top.
+- [x] Data: the table's rows read by its key (`WHERE key > last ORDER BY
+      key LIMIT 256`): nothing held open on the server between pages, never
+      released, a far jump skips only from the nearest page read. Rows are
+      numbered in a gutter sized for the table's estimate (no shift while
+      scrolling). A table with no usable key (no primary key, no plain
+      unique index on NOT NULL columns) is read through the cursor, with a
+      footnote saying why. Inside the person's own transaction a page read
+      goes in a savepoint, so a failed read never aborts their work.
 - [x] Structure: #, column, type, null, default (identity and generated
       said in words), null %, distinct ("unique", "unique-ish", a count),
       comment or "FK table.column"; constraints below (NOT NULL left to the
@@ -152,7 +160,10 @@ Differences, the app over the boards:
 - [x] Indexes: name, definition (· unique, · primary key, · invalid), size,
       scans (0 in warning), last used ("never" in warning) where the server
       records it (`Capabilities::index_last_used`, PG 16+); the column is
-      hidden otherwise and the footnote says so.
+      hidden otherwise and the footnote says so. Below, a callout for each
+      plain index never scanned that backs no constraint, with what dropping
+      it frees and Draft DROP (`DROP INDEX CONCURRENTLY …` in a new SQL tab,
+      for the person to run).
 - [x] Relations: what the table points to, left; what points to it, right;
       each with its columns and whether the referencing side is indexed.
 - [x] Triggers: name, when, function, state (disabled in warning).
@@ -160,25 +171,33 @@ Differences, the app over the boards:
       no policies says only the owner sees rows; policies otherwise.
 - [x] Grants: role (owner marked), a tick per privilege, the logins that
       get it through membership.
-- [x] Info & DDL: the facts strip and comment; Constraints / Indexes /
+- [x] Info & DDL: the facts strip (type, live rows, dead rows %, sizes,
+      owner, tablespace, last vacuum and analyze with "auto ·", row
+      security, counters reset) and comment; Constraints / Indexes /
       Triggers / Comments / Owner & grants / IF NOT EXISTS boxes; sections
       with counts ("off", "none") that jump to their line; the script in a
       read-only editor (select, copy; never edited), Copy, Open in SQL tab.
+      A section puts its first line at the top. Under the script, Depends
+      on / Used by (closable): types, functions, sequences and tables the
+      table's parts use, and the views, functions and other tables' parts
+      that use it, each with the part it goes through.
+- [x] Moving the window to another database re-reads open tables there;
+      results from the old one stay shown, say why they read no further,
+      and let go of the old connection so it closes.
 - [x] Light and dark; loading, missing (dropped since listed) and failed
       (with Try again) states.
 
 Differences, the app over the boards:
-- Profile waits for M6; "Edit structure" for M4; the index callout ("never
-  used… Test in what-if / Draft DROP") for Optimise; "Draft a policy" for
-  M7; Compare with staging, Depends on / Used by and Change history for a
-  later release; the inferred (dashed) relation needs AI Memory (Release 2).
+- Profile waits for M6; "Edit structure" for M4; the callout's "Test in
+  what-if" and its "~4 % of UPDATE cost" for Optimise; "Draft a policy" for
+  M7; Compare with staging (and its Diff tab) and Change history for a later
+  release; the inferred (dashed) relation needs AI Memory (Release 2).
 - Relations are cards in two columns, not a drawn diagram with arrows
   between boxes.
-- The info strip shows what the one catalog read has: kind, rows, sizes,
-  owner, row security, when the scan counters were reset. Dead rows, last
-  vacuum/analyze, tablespace and created come with Overview (M6).
-- Data is the tab's cursor-paged grid for now; keyset paging with a row
-  number gutter is M3c.
+- The info strip has no CREATED: PostgreSQL records no creation time. It
+  says when the scan counters were reset instead.
+- An index callout is one card per unused index, not one sentence for the
+  worst.
 - The tab keeps a (hidden) query editor and grid: a table tab is a query
   tab showing the table view, so Data, history and the one-cursor rule are
   shared with query tabs.

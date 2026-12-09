@@ -1,5 +1,5 @@
 //! One table's details for the table view, read into
-//! [`sequelizer_engine::TableDetails`]: eight catalog queries that go out
+//! [`sequelizer_engine::TableDetails`]: eleven catalog queries that go out
 //! together (one round trip), each finding the table by schema and name.
 //! Sizes come from the files' sizes, one call each for this one table;
 //! nothing is counted or scanned.
@@ -10,8 +10,9 @@
 use std::time::SystemTime;
 
 use sequelizer_engine::{
-    About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, Distinct, Grant, Index,
-    IndexKind, Policy, Privileges, Reference, Shape, TableDetails, Trigger, TriggerState,
+    About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, Dependency, Distinct, Grant,
+    Index, IndexKind, Maintained, Policy, Privileges, Reference, Shape, TableDetails, Trigger,
+    TriggerState,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
@@ -49,8 +50,25 @@ const ABOUT: &str = concat!(
              WHERE d.datname = pg_catalog.current_database()),
             CASE WHEN c.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(c.oid) END,
             c.relpersistence = 'u',
-            pg_catalog.array_to_string(c.reloptions, ', ')
+            pg_catalog.array_to_string(c.reloptions, ', '),
+            act.dead, act.live, act.vacuumed, act.autovacuumed, act.analyzed,
+            act.autoanalyzed,
+            (SELECT sp.spcname::text FROM pg_catalog.pg_tablespace sp
+             WHERE sp.oid = c.reltablespace)
      FROM t JOIN pg_catalog.pg_class c ON c.oid = t.oid
+     -- Activity: a partitioned table's is its partitions' (counts summed,
+     -- the latest time each).
+     CROSS JOIN LATERAL (
+        SELECT pg_catalog.sum(st.n_dead_tup)::int8 AS dead,
+               pg_catalog.sum(st.n_live_tup)::int8 AS live,
+               pg_catalog.max(st.last_vacuum) AS vacuumed,
+               pg_catalog.max(st.last_autovacuum) AS autovacuumed,
+               pg_catalog.max(st.last_analyze) AS analyzed,
+               pg_catalog.max(st.last_autoanalyze) AS autoanalyzed
+        FROM pg_catalog.pg_stat_all_tables st
+        WHERE st.relid = c.oid
+           OR st.relid IN (SELECT p.relid FROM pg_catalog.pg_partition_tree(c.oid) p)
+     ) act
      CROSS JOIN LATERAL (
         SELECT coalesce(pg_catalog.sum(pg_catalog.pg_relation_size(r.oid)), 0)::int8 AS heap,
                coalesce(pg_catalog.sum(pg_catalog.pg_indexes_size(r.oid)), 0)::int8 AS indexes,
@@ -189,6 +207,99 @@ const GRANTS: &str = concat!(
                    ELSE pg_catalog.pg_get_userbyid(g.grantee) END COLLATE \"C\""
 );
 
+/// The key Data pages by: the primary key, or else the narrowest valid
+/// unique index on plain NOT NULL columns, without a predicate. Each
+/// column's name and full type, in key order. No row when there is none.
+const KEY: &str = concat!(
+    table!(),
+    "SELECT ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(x.indkey) WITH ORDINALITY u(n, o)
+                  JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = u.n
+                  ORDER BY u.o),
+            ARRAY(SELECT pg_catalog.format_type(a.atttypid, a.atttypmod)
+                  FROM pg_catalog.unnest(x.indkey) WITH ORDINALITY u(n, o)
+                  JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = u.n
+                  ORDER BY u.o)
+     FROM t JOIN pg_catalog.pg_index x ON x.indrelid = t.oid
+     WHERE x.indisunique AND x.indisvalid AND x.indpred IS NULL AND x.indexprs IS NULL
+       AND x.indnkeyatts = x.indnatts
+       AND NOT EXISTS (
+           SELECT 1 FROM pg_catalog.unnest(x.indkey) u(n)
+           JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = u.n
+           WHERE NOT a.attnotnull)
+     ORDER BY x.indisprimary DESC, x.indnatts, x.indexrelid
+     LIMIT 1"
+);
+
+/// What the table's own parts use, outside the system's schemas: column
+/// types, the functions its triggers and defaults call, the sequences its
+/// defaults draw from, the tables its keys point to. Each with the parts
+/// that use it.
+const DEPENDS_ON: &str = concat!(
+    table!(),
+    ", parts AS (
+        SELECT 'pg_catalog.pg_class'::regclass AS classid, t.oid AS objid, ''::text AS via
+        FROM t
+        UNION ALL
+        SELECT 'pg_catalog.pg_attrdef'::regclass, ad.oid, 'default of ' || a.attname
+        FROM t JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = t.oid
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+        UNION ALL
+        SELECT 'pg_catalog.pg_constraint'::regclass, k.oid, 'constraint ' || k.conname
+        FROM t JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid
+        UNION ALL
+        SELECT 'pg_catalog.pg_trigger'::regclass, g.oid, 'trigger ' || g.tgname
+        FROM t JOIN pg_catalog.pg_trigger g ON g.tgrelid = t.oid AND NOT g.tgisinternal
+        UNION ALL
+        SELECT 'pg_catalog.pg_policy'::regclass, p.oid, 'policy ' || p.polname
+        FROM t JOIN pg_catalog.pg_policy p ON p.polrelid = t.oid)
+     SELECT o.type, o.identity,
+            pg_catalog.string_agg(DISTINCT CASE WHEN parts.via = '' THEN 'column ' || a.attname
+                                                ELSE parts.via END, ', ')
+     FROM t CROSS JOIN parts
+     JOIN pg_catalog.pg_depend d
+       ON d.classid = parts.classid AND d.objid = parts.objid AND d.deptype = 'n'
+     LEFT JOIN pg_catalog.pg_attribute a
+       ON parts.via = '' AND a.attrelid = t.oid AND a.attnum = d.objsubid
+     CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.refclassid, d.refobjid, 0) o
+     WHERE NOT (d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = t.oid)
+       AND o.type NOT IN ('schema', 'index', 'collation')
+       AND coalesce(o.schema, '') NOT IN ('pg_catalog', 'information_schema')
+     GROUP BY o.type, o.identity
+     ORDER BY o.type, o.identity COLLATE \"C\""
+);
+
+/// What uses the table, outside its own parts: views and materialized
+/// views (through their rules), functions with SQL bodies, other tables'
+/// policies and triggers; each with the table's columns it uses. Foreign keys are on
+/// the Relations tab, so they are left out.
+const USED_BY: &str = concat!(
+    table!(),
+    "SELECT o.type, o.identity,
+            coalesce(pg_catalog.string_agg(DISTINCT 'column ' || a.attname, ', '), '')
+     FROM t JOIN pg_catalog.pg_depend d
+       ON d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = t.oid
+      AND d.deptype = 'n' AND d.classid <> 'pg_catalog.pg_constraint'::regclass
+     LEFT JOIN pg_catalog.pg_rewrite rw
+       ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND rw.oid = d.objid
+     LEFT JOIN pg_catalog.pg_attrdef ad
+       ON d.classid = 'pg_catalog.pg_attrdef'::regclass AND ad.oid = d.objid
+     LEFT JOIN pg_catalog.pg_policy po
+       ON d.classid = 'pg_catalog.pg_policy'::regclass AND po.oid = d.objid
+     LEFT JOIN pg_catalog.pg_trigger tg
+       ON d.classid = 'pg_catalog.pg_trigger'::regclass AND tg.oid = d.objid
+     LEFT JOIN pg_catalog.pg_attribute a
+       ON a.attrelid = t.oid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
+     CROSS JOIN LATERAL pg_catalog.pg_identify_object(
+        CASE WHEN rw.oid IS NULL THEN d.classid ELSE 'pg_catalog.pg_class'::regclass END,
+        coalesce(rw.ev_class, d.objid), 0) o
+     -- The table's own parts (its rules, defaults, policies, triggers)
+     -- use its columns too: they are the table, not its users.
+     WHERE coalesce(rw.ev_class, ad.adrelid, po.polrelid, tg.tgrelid, 0) <> t.oid
+       AND coalesce(o.schema, '') NOT IN ('pg_catalog', 'information_schema')
+     GROUP BY o.type, o.identity
+     ORDER BY o.type, o.identity COLLATE \"C\""
+);
+
 /// The pieces of DDL only the script needs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Shapes {
@@ -201,11 +312,13 @@ pub struct Shapes {
     pub collations: Vec<Option<Box<str>>>,
 }
 
-/// One table's details, and what its DDL needs besides.
+/// One table's details, what its DDL needs besides, and the key its rows
+/// are paged by, if it has one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     pub details: TableDetails,
     pub shapes: Shapes,
+    pub key: Option<crate::keyset::RowKey>,
 }
 
 impl Server {
@@ -222,15 +335,29 @@ impl Server {
         );
         let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
             [(&schema, Type::TEXT), (&name, Type::TEXT)];
-        let (about, columns, constraints, indexes, references, triggers, policies, grants) = tokio::try_join!(
-            self.client.query_typed(ABOUT, &params),
-            self.client.query_typed(COLUMNS, &params),
-            self.client.query_typed(CONSTRAINTS, &params),
-            self.client.query_typed(&indexes, &params),
-            self.client.query_typed(REFERENCES, &params),
-            self.client.query_typed(TRIGGERS, &params),
-            self.client.query_typed(POLICIES, &params),
-            self.client.query_typed(GRANTS, &params),
+        let (
+            (about, columns, constraints, indexes, references, triggers),
+            (policies, grants, key, depends_on, used_by),
+        ) = tokio::try_join!(
+            async {
+                tokio::try_join!(
+                    self.client.query_typed(ABOUT, &params),
+                    self.client.query_typed(COLUMNS, &params),
+                    self.client.query_typed(CONSTRAINTS, &params),
+                    self.client.query_typed(&indexes, &params),
+                    self.client.query_typed(REFERENCES, &params),
+                    self.client.query_typed(TRIGGERS, &params),
+                )
+            },
+            async {
+                tokio::try_join!(
+                    self.client.query_typed(POLICIES, &params),
+                    self.client.query_typed(GRANTS, &params),
+                    self.client.query_typed(KEY, &params),
+                    self.client.query_typed(DEPENDS_ON, &params),
+                    self.client.query_typed(USED_BY, &params),
+                )
+            },
         )?;
         let Some(about) = about.first() else {
             return Ok(None);
@@ -261,8 +388,14 @@ impl Server {
                 row_security,
                 policies: policies.iter().map(read_policy).collect::<Result<_>>()?,
                 grants: grants.iter().map(read_grant).collect::<Result<_>>()?,
+                depends_on: depends_on
+                    .iter()
+                    .map(read_dependency)
+                    .collect::<Result<_>>()?,
+                used_by: used_by.iter().map(read_dependency).collect::<Result<_>>()?,
             },
             shapes,
+            key: key.first().map(read_key).transpose()?,
         }))
     }
 }
@@ -277,6 +410,51 @@ fn present<T>(rows: impl Iterator<Item = Result<Option<T>>>) -> Result<Vec<T>> {
 /// read as nothing.
 fn unsigned(value: Option<i64>) -> Option<u64> {
     value.and_then(|n| u64::try_from(n).ok())
+}
+
+/// The later of a person's run and the daemon's.
+fn latest(by_hand: Option<SystemTime>, automatic: Option<SystemTime>) -> Option<Maintained> {
+    match (by_hand, automatic) {
+        (Some(hand), Some(auto)) if auto > hand => Some(Maintained {
+            at: auto,
+            automatic: true,
+        }),
+        (Some(at), _) => Some(Maintained {
+            at,
+            automatic: false,
+        }),
+        (None, Some(at)) => Some(Maintained {
+            at,
+            automatic: true,
+        }),
+        (None, None) => None,
+    }
+}
+
+fn read_dependency(row: &Row) -> Result<Dependency> {
+    Ok(Dependency {
+        kind: row.try_get::<_, &str>(0)?.into(),
+        name: row.try_get::<_, &str>(1)?.into(),
+        via: row
+            .try_get::<_, Option<&str>>(2)?
+            .unwrap_or_default()
+            .into(),
+    })
+}
+
+fn read_key(row: &Row) -> Result<crate::keyset::RowKey> {
+    let names: Vec<&str> = row.try_get(0)?;
+    let types: Vec<&str> = row.try_get(1)?;
+    Ok(crate::keyset::RowKey {
+        columns: names
+            .into_iter()
+            .zip(types)
+            .map(|(name, type_name)| crate::keyset::KeyColumn {
+                name: name.into(),
+                type_name: type_name.into(),
+            })
+            .collect(),
+    })
 }
 
 fn read_about(row: &Row) -> Result<(About, bool, Shapes)> {
@@ -294,6 +472,11 @@ fn read_about(row: &Row) -> Result<(About, bool, Shapes)> {
         index_bytes: unsigned(row.try_get(5)?).unwrap_or(0),
         toast_bytes: unsigned(row.try_get(6)?).unwrap_or(0),
         stats_since: row.try_get::<_, Option<SystemTime>>(8)?,
+        dead_rows: unsigned(row.try_get(12)?),
+        live_rows: unsigned(row.try_get(13)?),
+        vacuumed: latest(row.try_get(14)?, row.try_get(15)?),
+        analyzed: latest(row.try_get(16)?, row.try_get(17)?),
+        tablespace: row.try_get::<_, Option<&str>>(18)?.map(Into::into),
     };
     let shapes = Shapes {
         partition_key: row.try_get::<_, Option<&str>>(9)?.map(Into::into),

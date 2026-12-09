@@ -470,6 +470,15 @@ impl Shell {
                 shell.link = match opened {
                     Ok(connection) => {
                         Self::opened(&connection, &label, saved, &shell.explorer, cx);
+                        // Open tables are read again from the new database.
+                        for tab in &shell.tabs {
+                            if let Some(object) = &tab.object {
+                                object.view.update(cx, |view, cx| {
+                                    view.set_place(&label, connection.database(), cx);
+                                    view.load(&connection, cx);
+                                });
+                            }
+                        }
                         Link::Open {
                             label,
                             connection: Box::new(connection),
@@ -630,12 +639,17 @@ impl Shell {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        // A table's Data is read by its key once its details come; its
+        // statement waits in the editor in case it has no key.
+        let run = object.is_none();
         tab.object = object;
         tab.title = Some(title);
         tab.preview = !keep && !beside;
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
-            editor.run_statement(cx);
+            if run {
+                editor.run_statement(cx);
+            }
         });
         cx.notify();
     }
@@ -680,6 +694,16 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::NoKey => {
+                    let tab = shell.tabs.iter().find(|tab| {
+                        tab.object
+                            .as_ref()
+                            .is_some_and(|object| object.view == *view)
+                    });
+                    if let Some(tab) = tab {
+                        tab.editor.update(cx, |editor, cx| editor.run_statement(cx));
+                    }
+                }
             },
         );
         view.read(cx).focus_handle(cx).focus(window);
@@ -754,7 +778,7 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| {
                     for tab in &shell.tabs {
-                        tab.results.update(cx, ResultGrid::release);
+                        tab.results.update(cx, ResultGrid::switched);
                     }
                     shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);

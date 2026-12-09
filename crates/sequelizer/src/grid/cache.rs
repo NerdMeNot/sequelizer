@@ -20,6 +20,8 @@ pub struct Pages {
     pending: BTreeSet<u64>,
     /// Rows in the result, once the end has been seen.
     len: Option<u64>,
+    /// No more pages will come: the cursor was released or closed.
+    stopped: bool,
     budget: usize,
 }
 
@@ -45,6 +47,7 @@ impl Pages {
             by_index: pages,
             pending: BTreeSet::new(),
             len,
+            stopped: false,
             budget,
         }
     }
@@ -57,18 +60,29 @@ impl Pages {
     }
 
     /// Rows in the result if known, otherwise how far it is known to go:
-    /// the furthest page held, plus one page, so the scrollbar keeps room
-    /// to go on.
+    /// the furthest page held, plus one page while more can be fetched, so
+    /// the scrollbar keeps room to go on.
     pub fn extent(&self) -> u64 {
-        self.len.unwrap_or_else(|| {
-            let furthest = self
-                .by_index
-                .values()
-                .map(|p| p.start + u64::try_from(p.rows()).unwrap_or(0))
-                .max()
-                .unwrap_or(0);
-            furthest + u64::from(PAGE_ROWS)
-        })
+        let room = if self.stopped {
+            0
+        } else {
+            u64::from(PAGE_ROWS)
+        };
+        self.len.unwrap_or_else(|| self.furthest() + room)
+    }
+
+    /// One past the last row held.
+    pub fn furthest(&self) -> u64 {
+        self.by_index
+            .values()
+            .map(|p| p.start + u64::try_from(p.rows()).unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Nothing more will be fetched: the result ends at what is held.
+    pub const fn stop(&mut self) {
+        self.stopped = true;
     }
 
     pub const fn len(&self) -> Option<u64> {
@@ -82,6 +96,9 @@ impl Pages {
     /// The next page to fetch for `visible` rows: on screen first, then the
     /// neighbours. `None` when everything wanted is held or on its way.
     pub fn next(&self, visible: &Range<u64>) -> Option<u64> {
+        if self.stopped {
+            return None;
+        }
         let last_page = self.len.map(|len| page_of(len.saturating_sub(1)));
         let range = wanted(visible);
         let on_screen = page_of(visible.start)..=page_of(visible.end.saturating_sub(1));
@@ -184,6 +201,18 @@ mod tests {
         assert_eq!(pages.extent(), 266);
         assert_eq!(pages.next(&(250..266)), None);
         assert!(pages.row(265).is_some() && pages.row(266).is_none());
+    }
+
+    #[test]
+    fn a_stopped_result_ends_at_its_last_row_held() {
+        // A result longer than its first page, released before its end was
+        // seen: it showed a page of empty rows past its last.
+        let mut pages = Pages::new(page(0, 256), None);
+        pages.insert(1, page(1, 256), &(256..300));
+        pages.stop();
+        assert_eq!(pages.extent(), 512);
+        assert_eq!(pages.furthest(), 512);
+        assert_eq!(pages.next(&(480..512)), None, "nothing more is fetched");
     }
 
     #[test]

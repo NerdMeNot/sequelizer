@@ -1,15 +1,17 @@
-//! Drawing a result: a sticky header and row numbers, and only the cells
-//! on screen, each shaped from at most what fits its column.
+//! Drawing a result: a sticky header, rows striped every other one, the
+//! selection, and only the cells on screen, each shaped from at most what
+//! fits its column.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
-    Style, TextRun, Window, fill, font, point, px, relative, rgb, size,
+    Style, TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
 };
 use sequelizer_pg::Cell;
 
+use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, State};
 use crate::theme::Palette;
 
@@ -39,6 +41,68 @@ impl Metrics {
         let max_y = (height - self.body.height + self.row_height).max(px(0.));
         let max_x = (self.content_width - self.body.width).max(px(0.));
         point(scroll.x.clamp(px(0.), max_x), scroll.y.clamp(px(0.), max_y))
+    }
+}
+
+/// Where the body and its columns were drawn, for the mouse and for
+/// keeping the selection in view. Rebuilt each frame from the widths the
+/// frame measured.
+#[derive(Debug)]
+pub struct Layout {
+    body: Bounds<Pixels>,
+    widths: Vec<Pixels>,
+    row_height: Pixels,
+}
+
+impl Layout {
+    /// The cell under `position`: past the last column is the last
+    /// column; past the last row, or outside the body, is nothing.
+    pub fn hit(&self, position: Point<Pixels>, scroll: Point<Pixels>, rows: u64) -> Option<At> {
+        if !self.body.contains(&position) {
+            return None;
+        }
+        let y = position.y - self.body.origin.y + scroll.y;
+        let row = u64::try_from(crate::units::index_of(y / self.row_height, usize::MAX)).ok()?;
+        if row >= rows {
+            return None;
+        }
+        let x = position.x - self.body.origin.x + scroll.x;
+        let mut right = px(0.);
+        let column = self
+            .widths
+            .iter()
+            .position(|width| {
+                right += *width;
+                x < right
+            })
+            .or_else(|| self.widths.len().checked_sub(1))?;
+        Some(At { row, column })
+    }
+
+    /// `scroll` moved as little as needed to show `cell` whole.
+    pub fn reveal(&self, cell: At, scroll: Point<Pixels>, row_height: Pixels) -> Point<Pixels> {
+        let top = row_height * px_of(usize::try_from(cell.row).unwrap_or(usize::MAX));
+        let y = if top < scroll.y {
+            top
+        } else if top + row_height > scroll.y + self.body.size.height {
+            top + row_height - self.body.size.height
+        } else {
+            scroll.y
+        };
+        let left = self
+            .widths
+            .iter()
+            .take(cell.column)
+            .fold(px(0.), |sum, w| sum + *w);
+        let width = self.widths.get(cell.column).copied().unwrap_or(px(0.));
+        let x = if left < scroll.x || width > self.body.size.width {
+            left
+        } else if left + width > scroll.x + self.body.size.width {
+            left + width - self.body.size.width
+        } else {
+            scroll.x
+        };
+        point(x, y)
     }
 }
 
@@ -226,6 +290,18 @@ impl Element for GridElement {
         let muted: Hsla = rgb(palette.muted).into();
         let line: Hsla = rgb(palette.line).into();
         let edge: Hsla = rgb(palette.border).into();
+        let stripe: Hsla = rgb(palette.stripe).into();
+        // Selected cells: the editor's selection tint while the grid has
+        // the keys, a quiet grey when it doesn't, as macOS lists do.
+        let focused = grid.focus.is_focused(window);
+        let chosen: Hsla = if focused {
+            rgba(palette.code.selection).into()
+        } else {
+            rgb(palette.line).into()
+        };
+        let ring: Hsla = rgb(palette.accent).into();
+        let selection = rows.selection;
+        let column_count = rows.columns.len();
         let mut quads = Vec::new();
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
@@ -275,6 +351,40 @@ impl Element for GridElement {
                 + row_height * px_of(usize::try_from(row).unwrap_or(usize::MAX))
                 - scroll.y;
             let held = rows.pages.row(row);
+            // Every other row striped, from the second, as the boards draw
+            // a result: the eye keeps its row across a wide table.
+            if row % 2 == 1 {
+                quads.push(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, top),
+                        size(bounds.size.width, row_height),
+                    ),
+                    stripe,
+                ));
+            }
+            if let Some(selection) = selection.filter(|s| s.rows().contains(&row)) {
+                for &(index, left, width) in &columns {
+                    let cell = At { row, column: index };
+                    if !selection.contains(cell, column_count) {
+                        continue;
+                    }
+                    let cell_bounds = Bounds::new(
+                        point(body.origin.x + left - scroll.x, top),
+                        size(width, row_height),
+                    );
+                    quads.push(fill(cell_bounds, chosen));
+                    if focused && selection.head() == cell {
+                        quads.push(quad(
+                            cell_bounds,
+                            px(2.),
+                            gpui::transparent_black(),
+                            px(1.5),
+                            ring,
+                            gpui::BorderStyle::Solid,
+                        ));
+                    }
+                }
+            }
             for &(index, left, width) in &columns {
                 let Some((page, within)) = held else {
                     continue;
@@ -309,18 +419,17 @@ impl Element for GridElement {
                 };
                 cells.push((point(at, top), shaped));
             }
-            quads.push(fill(
-                Bounds::new(
-                    point(bounds.origin.x, top + row_height - px(1.)),
-                    size(bounds.size.width, px(1.)),
-                ),
-                Hsla { a: 0.35, ..line },
-            ));
         }
 
+        let layout = Layout {
+            body,
+            widths,
+            row_height,
+        };
         self.view.update(cx, |grid, cx| {
             if let State::Rows(rows) = &mut grid.state {
                 rows.scroll = scroll;
+                rows.layout = Some(layout);
             }
             grid.seen(visible, metrics, cx);
         });

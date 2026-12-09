@@ -46,6 +46,9 @@ pub struct Palette {
     pub selection: u32,
     pub tabs: u32,
     pub work: u32,
+    /// Every other row of a result, on the work surface: a step firmer
+    /// than the boards' `stripe`, which vanished on a real display.
+    pub stripe: u32,
     pub work_text: u32,
     pub border: u32,
     pub input: u32,
@@ -133,6 +136,7 @@ pub const SLATE_LIGHT: Palette = Palette {
     selection: 0x002F_6FDB,
     tabs: 0x00E8_ECF1,
     work: 0x00FF_FFFF,
+    stripe: 0x00F2_F4F7,
     work_text: 0x001D_232B,
     border: 0x00D3_D9E1,
     input: 0x00F4_F6F9,
@@ -190,6 +194,7 @@ pub const SLATE_DARK: Palette = Palette {
     selection: 0x003D_5A8F,
     tabs: 0x0021_2838,
     work: 0x002C_3446,
+    stripe: 0x0032_3B4E,
     work_text: 0x00E6_E9F0,
     border: 0x003A_4459,
     input: 0x0025_2C3B,

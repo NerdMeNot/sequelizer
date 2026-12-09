@@ -61,6 +61,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     editor::bind_keys(cx);
     field::bind_keys(cx);
     shell::bind_keys(cx);
+    grid::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-.", Cancel, None),

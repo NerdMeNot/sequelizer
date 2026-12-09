@@ -7,15 +7,17 @@
 
 mod cache;
 mod element;
+mod selection;
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
+    App, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
+    SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
 };
-use sequelizer_pg::{Outcome, ResultColumn};
+use sequelizer_pg::{Cell, Outcome, ResultColumn};
 
 use crate::assets::Icon;
 use crate::db::Connection;
@@ -26,7 +28,53 @@ use crate::theme::{Appearance, Palette};
 use crate::ui::{icon, keys_chip};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
-use element::GridElement;
+use element::{GridElement, Layout};
+use selection::{At, Selection};
+
+gpui::actions!(
+    results,
+    [
+        Copy,
+        CopyWithNames,
+        SelectAll,
+        SelectRows,
+        Unselect,
+        Up,
+        Down,
+        Left,
+        Right,
+        SelectUp,
+        SelectDown,
+        SelectLeft,
+        SelectRight,
+        First,
+        Last,
+    ]
+);
+
+const CONTEXT: &str = "ResultGrid";
+
+/// The result's keys: spreadsheet conventions on macOS.
+pub fn bind_keys(cx: &mut App) {
+    let c = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-shift-c", CopyWithNames, c),
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("shift-space", SelectRows, c),
+        KeyBinding::new("escape", Unselect, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("left", Left, c),
+        KeyBinding::new("right", Right, c),
+        KeyBinding::new("shift-up", SelectUp, c),
+        KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("shift-left", SelectLeft, c),
+        KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("cmd-up", First, c),
+        KeyBinding::new("cmd-down", Last, c),
+    ]);
+}
 
 /// What the result area shows.
 enum State {
@@ -124,6 +172,14 @@ struct Rows {
     /// Why the server's cursor is gone, once it is: the pages held stay.
     released: Option<Released>,
     counting: Option<Task<()>>,
+    selection: Option<Selection>,
+    /// Where the body and its columns were drawn last frame, for the mouse.
+    layout: Option<Layout>,
+    /// A drag from a cell is extending the selection.
+    dragging: bool,
+    /// What the last copy did, shown in the header until the selection
+    /// changes.
+    note: Option<Box<str>>,
 }
 
 /// Why a result can no longer read further rows.
@@ -274,6 +330,10 @@ impl ResultGrid {
                         idle: Self::watch_idle(IDLE, cx),
                         released: None,
                         counting: None,
+                        selection: None,
+                        layout: None,
+                        dragging: false,
+                        note: None,
                     })),
                     Ok(Outcome::Done { rows }) => State::Done { rows, took },
                     Err(error) => State::Failed {
@@ -319,6 +379,7 @@ impl ResultGrid {
         {
             // A count already queued still answers: it ran on this cursor.
             rows.released = Some(Released::AnotherRan);
+            rows.pages.stop();
             cx.emit(ResultEvent::Changed);
             cx.notify();
         }
@@ -333,6 +394,7 @@ impl ResultGrid {
             && rows.released.is_none()
         {
             rows.released = Some(Released::Idle);
+            rows.pages.stop();
             // Failing to close is reported by the connection's next statement.
             let closing = rows.connection.close_rows();
             cx.background_spawn(async move {
@@ -432,6 +494,7 @@ impl ResultGrid {
                     return;
                 }
                 rows.released = Some(Released::Idle);
+                rows.pages.stop();
                 // The pages held stay on screen; failing to close is
                 // reported by the connection's next statement.
                 let closing = rows.connection.close_rows();
@@ -478,6 +541,131 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// Replaces the selection with what `change` makes of it, keeps its
+    /// head in view, and clears the last copy's note.
+    fn select(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(Option<Selection>, selection::Bounds) -> Option<Selection>,
+    ) {
+        let State::Rows(rows) = &mut self.state else {
+            return;
+        };
+        let bounds = selection::Bounds {
+            rows: rows.pages.extent(),
+            columns: rows.columns.len(),
+        };
+        if bounds.rows == 0 || bounds.columns == 0 {
+            return;
+        }
+        rows.selection = change(rows.selection, bounds);
+        rows.active = Instant::now();
+        if rows.note.take().is_some() {
+            cx.emit(ResultEvent::Changed);
+        }
+        if let (Some(selection), Some(metrics), Some(layout)) =
+            (rows.selection, rows.metrics, rows.layout.as_ref())
+        {
+            rows.scroll = metrics.clamp(
+                layout.reveal(selection.head(), rows.scroll, metrics.row_height),
+                rows.pages.extent(),
+            );
+        }
+        cx.notify();
+    }
+
+    /// An arrow: moves the selection, or with shift grows it. With nothing
+    /// selected, the first cell is.
+    fn step(&mut self, rows: i64, columns: i64, grow: bool, cx: &mut Context<Self>) {
+        self.select(cx, |selection, bounds| {
+            Some(match selection {
+                None => Selection::at(At { row: 0, column: 0 }),
+                Some(s) if grow => s.grown(rows, columns, bounds),
+                Some(s) => s.moved(rows, columns, bounds),
+            })
+        });
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        let State::Rows(rows) = &mut self.state else {
+            return;
+        };
+        let Some(cell) = rows
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.pages.extent()))
+        else {
+            return;
+        };
+        rows.dragging = true;
+        let extend = event.modifiers.shift;
+        self.select(cx, |selection, _| match selection {
+            Some(s) if extend => Some(s.extended_to(cell)),
+            _ => Some(Selection::at(cell)),
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let State::Rows(rows) = &mut self.state else {
+            return;
+        };
+        if !rows.dragging || event.pressed_button != Some(MouseButton::Left) {
+            rows.dragging = false;
+            return;
+        }
+        let Some(cell) = rows
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.hit(event.position, rows.scroll, rows.pages.extent()))
+        else {
+            return;
+        };
+        if rows.selection.is_some_and(|s| s.head() != cell) {
+            self.select(cx, |selection, _| selection.map(|s| s.extended_to(cell)));
+        }
+    }
+
+    /// Copies the selected cells as tab-separated lines, which spreadsheets
+    /// and editors paste as rows and columns. Every selected row must be
+    /// held: a row not read yet is not guessed at.
+    fn copy(&mut self, names: bool, cx: &mut Context<Self>) {
+        let State::Rows(rows) = &mut self.state else {
+            return;
+        };
+        let Some(selection) = rows.selection else {
+            return;
+        };
+        let note = match copied(rows, selection, names) {
+            Ok((text, cut)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                let what = if selection.is_one_cell() {
+                    "Copied the value".to_owned()
+                } else {
+                    format!(
+                        "Copied {}",
+                        units::count(selection.row_count(), "row", "rows")
+                    )
+                };
+                match cut {
+                    0 => what,
+                    n => format!(
+                        "{what}; {} over {} KB cut",
+                        units::count(n, "value", "values"),
+                        sequelizer_pg::results::CELL_LIMIT / 1024
+                    ),
+                }
+            }
+            Err(missing) => format!(
+                "Not copied: {} not read yet. Select fewer, or scroll through them first",
+                units::count(missing, "selected row is", "selected rows are")
+            ),
+        };
+        rows.note = Some(note.into());
+        cx.emit(ResultEvent::Changed);
+        cx.notify();
+    }
+
     fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let State::Rows(rows) = &mut self.state else {
             return;
@@ -517,6 +705,9 @@ impl ResultGrid {
                 failed: true,
                 ..quiet(format!("failed after {}", units::duration(*took)))
             }),
+            State::Rows(rows) if rows.note.is_some() => {
+                Some(quiet(rows.note.as_deref().unwrap_or_default().to_owned()))
+            }
             State::Rows(rows) => {
                 let took = units::duration(rows.took);
                 let text = match (rows.pages.len(), &rows.counting) {
@@ -529,7 +720,7 @@ impl ResultGrid {
                     (None, Some(_)) => format!("counting… · first page in {took}"),
                     (None, None) => format!(
                         "{}+ rows · first page in {took}",
-                        units::grouped(rows.pages.extent() - u64::from(PAGE_ROWS))
+                        units::grouped(rows.pages.furthest())
                     ),
                 };
                 let text = match rows.released {
@@ -602,15 +793,94 @@ impl Render for ResultGrid {
                 ))
             }
             State::Failed { failure, .. } => base.child(failed(failure, palette)),
-            State::Rows(_) => base.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .on_scroll_wheel(cx.listener(Self::scroll_wheel))
-                    .child(GridElement::new(cx.entity())),
-            ),
+            State::Rows(_) => base
+                .key_context(CONTEXT)
+                .on_action(cx.listener(|grid, _: &Copy, _, cx| grid.copy(false, cx)))
+                .on_action(cx.listener(|grid, _: &CopyWithNames, _, cx| grid.copy(true, cx)))
+                .on_action(cx.listener(|grid, _: &SelectAll, _, cx| {
+                    grid.select(cx, |_, bounds| Some(Selection::all(bounds)));
+                }))
+                .on_action(cx.listener(|grid, _: &SelectRows, _, cx| {
+                    grid.select(cx, |s, _| s.map(Selection::whole_rows));
+                }))
+                .on_action(cx.listener(|grid, _: &Unselect, _, cx| grid.select(cx, |_, _| None)))
+                .on_action(cx.listener(|grid, _: &Up, _, cx| grid.step(-1, 0, false, cx)))
+                .on_action(cx.listener(|grid, _: &Down, _, cx| grid.step(1, 0, false, cx)))
+                .on_action(cx.listener(|grid, _: &Left, _, cx| grid.step(0, -1, false, cx)))
+                .on_action(cx.listener(|grid, _: &Right, _, cx| grid.step(0, 1, false, cx)))
+                .on_action(cx.listener(|grid, _: &SelectUp, _, cx| grid.step(-1, 0, true, cx)))
+                .on_action(cx.listener(|grid, _: &SelectDown, _, cx| grid.step(1, 0, true, cx)))
+                .on_action(cx.listener(|grid, _: &SelectLeft, _, cx| grid.step(0, -1, true, cx)))
+                .on_action(cx.listener(|grid, _: &SelectRight, _, cx| grid.step(0, 1, true, cx)))
+                .on_action(cx.listener(|grid, _: &First, _, cx| grid.step(i64::MIN, 0, false, cx)))
+                .on_action(cx.listener(|grid, _: &Last, _, cx| grid.step(i64::MAX, 0, false, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                        .on_mouse_move(cx.listener(Self::mouse_move))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|grid, _, _, _| {
+                                if let State::Rows(rows) = &mut grid.state {
+                                    rows.dragging = false;
+                                }
+                            }),
+                        )
+                        .child(GridElement::new(cx.entity())),
+                ),
         }
     }
+}
+
+/// The selection as tab-separated lines, NULL as an empty field, and how
+/// many values were cut; or how many selected rows are not held.
+fn copied(rows: &Rows, selection: Selection, names: bool) -> Result<(String, u64), u64> {
+    let columns = selection.columns(rows.columns.len());
+    let missing = selection
+        .rows()
+        .filter(|row| rows.pages.row(*row).is_none())
+        .count();
+    if missing > 0 {
+        return Err(u64::try_from(missing).unwrap_or(u64::MAX));
+    }
+    let mut text = String::new();
+    let mut cut = 0;
+    if names {
+        let line: Vec<_> = columns
+            .clone()
+            .filter_map(|c| rows.columns.get(c))
+            .map(|c| selection::field(&c.name))
+            .collect();
+        text.push_str(&line.join("\t"));
+        text.push('\n');
+    }
+    for row in selection.rows() {
+        let Some((page, within)) = rows.pages.row(row) else {
+            continue;
+        };
+        for (i, column) in columns.clone().enumerate() {
+            if i > 0 {
+                text.push('\t');
+            }
+            if let Some(Cell::Text {
+                text: value,
+                cut: was_cut,
+            }) = page.cell(within, column)
+            {
+                cut += u64::from(was_cut);
+                text.push_str(&selection::field(value));
+            }
+        }
+        text.push('\n');
+    }
+    if selection.is_one_cell() && !names {
+        // One value pastes as itself, not as a line.
+        text.pop();
+    }
+    Ok((text, cut))
 }
 
 /// The server's error as the boards set it: what and where in red, the

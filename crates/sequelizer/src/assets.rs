@@ -104,13 +104,13 @@ impl Icon {
     }
 }
 
-/// `JetBrains Mono NL` 2.304 (OFL-1.1, `assets/fonts/JetBrainsMono-OFL.txt`),
-/// the release's static files: the weights and the italic the type table
-/// uses, whole, so data in any script the face covers draws in it.
+/// `IBM Plex Mono` (OFL-1.1, `assets/fonts/IBMPlexMono-OFL.txt`), the
+/// static files: the weights and the italic the type table uses, whole,
+/// so data in any script the face covers draws in it.
 const FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMonoNL-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
 ];
 
 /// Registers the code font with the text system. Done once, at start.

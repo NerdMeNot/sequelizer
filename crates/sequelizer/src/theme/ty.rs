@@ -4,9 +4,9 @@
 //!
 //! The interface is the system's own face (SF Pro on current macOS): it is
 //! drawn for these sizes, costs nothing to ship, and matches every other
-//! Mac app. Code and data are `JetBrains Mono NL`, bundled (`assets.rs`):
-//! the NL cut has no ligatures, so `!=`, `>=` and `->` show exactly what
-//! was typed. A variable font loaded from memory answers every weight with
+//! Mac app. Code and data are `IBM Plex Mono`, bundled (`assets.rs`):
+//! it has no ligatures, so `!=`, `>=` and `->` show exactly what was
+//! typed. A variable font loaded from memory answers every weight with
 //! its default, so each weight used is its own static file.
 
 use gpui::{FontFeatures, FontWeight, Styled, px};
@@ -14,7 +14,7 @@ use gpui::{FontFeatures, FontWeight, Styled, px};
 /// The interface's face: the system's.
 pub const UI: &str = ".SystemUIFont";
 /// Code and data.
-pub const MONO: &str = "JetBrains Mono NL";
+pub const MONO: &str = "IBM Plex Mono";
 
 // ── Sizes, px ──
 
@@ -49,7 +49,7 @@ pub const LH_CODE: f32 = 21.;
 /// density (compact, 22, comes with the density setting).
 pub const ROW_DATA: f32 = 28.;
 
-// ── Weights ── JetBrains Mono ships as Regular, Italic and SemiBold only.
+// ── Weights ── IBM Plex Mono is bundled as Regular, Italic and SemiBold only.
 
 pub const REGULAR: FontWeight = FontWeight(400.);
 /// Buttons, tabs, column heads in the interface.
@@ -82,7 +82,7 @@ pub trait Type: Styled + Sized {
             .line_height(px(LH_TITLE))
             .font_weight(SEMIBOLD)
     }
-    /// Code and values in `JetBrains Mono NL`, a size under the text around it
+    /// Code and values in `IBM Plex Mono`, a size under the text around it
     /// so the two read as one line.
     fn mono(self) -> Self {
         self.font_family(MONO).text_size(px(DATA))

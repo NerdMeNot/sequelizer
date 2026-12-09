@@ -9,6 +9,8 @@
 //! the shell asks it to read, so a window that switches database never
 //! keeps the old one open (the filter bar's, for its plans, is let go).
 
+mod add_row;
+mod export;
 mod review;
 
 use std::sync::Arc;
@@ -16,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
-    prelude::*, px, rgb,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, anchored,
+    deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::{
     ColumnDefault, ConstraintKind, DdlOptions, DdlSection, Distinct, IndexKind, Privileges,
@@ -115,6 +117,10 @@ pub(super) enum TableEvent {
     /// The reviewed edits are to be committed: run them on the
     /// connection.
     Commit,
+    /// A file to export to was chosen: read the rows into it.
+    Export,
+    /// Something the audit log keeps: what was done, and how it went.
+    Audit { what: String, outcome: String },
 }
 
 /// The read of the table's details.
@@ -170,6 +176,20 @@ pub(super) struct TableView {
     review: Option<review::Review>,
     /// On production, the connection's name: typed to commit edits.
     confirm: Option<SharedString>,
+    /// The Export dialog, while open.
+    export: Option<export::ExportDialog>,
+    /// The "+ Row" form, while open.
+    add_row: Option<add_row::AddRow>,
+    /// A menu of Data's bar, while open.
+    menu: Option<DataMenu>,
+    /// `SEQUELIZER_DEV_DATA_OPEN`: what to open once Data's rows come.
+    dev_open: Option<String>,
+}
+
+/// The menus of Data's bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DataMenu {
+    CopyAs,
 }
 
 /// Data came back empty.
@@ -307,6 +327,12 @@ impl TableView {
             _grid_events: grid_events,
             review: None,
             confirm,
+            export: None,
+            add_row: None,
+            menu: None,
+            // SEQUELIZER_DEV_DATA_OPEN=export|row|copy-as opens that for
+            // screenshots. For development, never in normal use.
+            dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
         }
     }
 
@@ -942,6 +968,117 @@ impl TableView {
             .into_any_element()
     }
 
+    /// Copy as's menu, under its button.
+    fn copy_as_menu(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        use crate::grid::CopyAs;
+        use sequelizer_engine::export::Format;
+
+        let item = |id: &'static str, label: &'static str, how: CopyAs| {
+            crate::ui::menu_row(id, label, None, true, palette)
+                .debug_selector(move || id.to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.menu = None;
+                    view.grid.update(cx, |grid, cx| grid.copy_as(how, cx));
+                    cx.notify();
+                }))
+        };
+        div().absolute().top_full().right_0().child(deferred(
+            anchored().anchor(gpui::Corner::TopRight).child(
+                crate::ui::menu_panel(palette)
+                    .id("copy-as-menu")
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                        view.menu = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .px(px(S2))
+                            .py(px(S1))
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child("The selection, or every row read"),
+                    )
+                    .child(item("copy-as-csv", "CSV", CopyAs::Text(Format::Csv)))
+                    .child(item("copy-as-tsv", "TSV", CopyAs::Text(Format::Tsv)))
+                    .child(item(
+                        "copy-as-json",
+                        "JSON lines",
+                        CopyAs::Text(Format::JsonLines),
+                    ))
+                    .child(item(
+                        "copy-as-markdown",
+                        "Markdown",
+                        CopyAs::Text(Format::Markdown),
+                    ))
+                    .child(item("copy-as-insert", "SQL INSERT", CopyAs::Insert)),
+            ),
+        ))
+    }
+
+    /// Data's bar: the filters, then what can be done with the rows.
+    fn data_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let insert = self.table().is_some_and(|t| t.details().writes.insert);
+        let copy_menu =
+            (self.menu == Some(DataMenu::CopyAs)).then(|| Self::copy_as_menu(palette, cx));
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            // Entity handles are cheap references.
+            .child(div().flex_1().min_w_0().child(self.filters.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .pr(px(S3))
+                    .child(
+                        Button::new("copy-as", "Copy as")
+                            .kind(Kind::Secondary)
+                            .menu()
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| "copy-as".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.menu = match view.menu {
+                                    Some(DataMenu::CopyAs) => None,
+                                    None => Some(DataMenu::CopyAs),
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("export-open", "Export")
+                            .kind(Kind::Secondary)
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| "export-open".to_owned())
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_export(window, cx);
+                            })),
+                    )
+                    .when(insert, |d| {
+                        d.child(
+                            Button::new("add-row-open", "Row")
+                                .kind(Kind::Secondary)
+                                .icon(Icon::Plus)
+                                .small()
+                                .render(palette)
+                                .debug_selector(|| "add-row-open".to_owned())
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_add_row(window, cx);
+                                })),
+                        )
+                    })
+                    .children(copy_menu),
+            )
+    }
+
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         if self.shown == Sub::Data
             && let Some(denied) = self.denied(palette, cx)
@@ -957,7 +1094,7 @@ impl TableView {
                 .flex()
                 .flex_col()
                 .when(!self.keyless && self.table().is_some(), |d| {
-                    d.child(self.filters.clone())
+                    d.child(self.data_bar(palette, cx))
                 })
                 .child(match &self.nothing {
                     Some(nothing) => self.nothing_view(nothing, palette, cx),
@@ -1384,7 +1521,19 @@ impl TableView {
 }
 
 impl Render for TableView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.dev_open.is_some() && self.grid.read(cx).export_source().is_some() {
+            let asked = self.dev_open.take();
+            cx.defer_in(window, move |view, window, cx| match asked.as_deref() {
+                Some("export") => view.open_export(window, cx),
+                Some("row") => view.open_add_row(window, cx),
+                Some("copy-as") => {
+                    view.menu = Some(DataMenu::CopyAs);
+                    cx.notify();
+                }
+                _ => {}
+            });
+        }
         let palette = self.appearance.palette();
         div()
             .track_focus(&self.focus)
@@ -1400,6 +1549,16 @@ impl Render for TableView {
                 self.review
                     .as_ref()
                     .map(|review| self.review_view(review, palette, cx)),
+            )
+            .children(
+                self.export
+                    .as_ref()
+                    .map(|dialog| self.export_view(dialog, palette, cx)),
+            )
+            .children(
+                self.add_row
+                    .as_ref()
+                    .map(|form| self.add_row_view(form, palette, cx)),
             )
     }
 }

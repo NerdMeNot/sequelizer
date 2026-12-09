@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::edit::Edits;
+use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
@@ -20,7 +21,7 @@ use sequelizer_engine::{
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::keyset::{
-    CommonValues, Fields, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
+    CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
@@ -160,6 +161,14 @@ enum Request {
         table: Arc<TableSource>,
         at: PageAt,
         reply: oneshot::Sender<Result<Page, Error>>,
+    },
+    ExportPart {
+        table: Arc<TableSource>,
+        after: Option<Box<[Box<str>]>>,
+        count: u32,
+        columns: Arc<[(Box<str>, Kind)]>,
+        how: Export,
+        reply: oneshot::Sender<Result<Part, Error>>,
     },
     CountTable {
         table: Arc<TableSource>,
@@ -790,6 +799,28 @@ impl Connection {
         self.request(move |reply| Request::TablePage { table, at, reply })
     }
 
+    /// Up to `count` rows of a table read by key after `after`, written
+    /// whole as `how`: one part of an export.
+    pub fn export_part(
+        &self,
+        table: &Arc<TableSource>,
+        after: Option<Box<[Box<str>]>>,
+        count: u32,
+        columns: &Arc<[(Box<str>, Kind)]>,
+        how: Export,
+    ) -> impl Future<Output = Result<Part, Error>> + 'static {
+        let table = Arc::clone(table);
+        let columns = Arc::clone(columns);
+        self.request(move |reply| Request::ExportPart {
+            table,
+            after,
+            count,
+            columns,
+            how,
+            reply,
+        })
+    }
+
     /// What the server expects a filtered read of a table to cost.
     pub fn plan_rows(
         &self,
@@ -999,6 +1030,19 @@ async fn answer_table(server: &mut Server, request: Request) {
         } => {
             let rows = server.open_table_rows(&table.query(), count).await;
             reply.send(rows).ok();
+        }
+        Request::ExportPart {
+            table,
+            after,
+            count,
+            columns,
+            how,
+            reply,
+        } => {
+            let part = server
+                .export_part(&table.query(), after.as_deref(), count, &columns, how)
+                .await;
+            reply.send(part).ok();
         }
         Request::TablePage { table, at, reply } => {
             let page = server

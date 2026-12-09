@@ -232,6 +232,41 @@ pub fn statements(target: &Target<'_>, edits: &Edits) -> Result<Vec<Statement>> 
         .collect()
 }
 
+/// Rows as one statement that adds them to `schema.table`: values as
+/// the server wrote them, bare where the column is numeric and the value
+/// an exact number. For "Copy as SQL INSERT".
+#[must_use]
+pub fn insert_rows(
+    schema: &str,
+    table: &str,
+    columns: &[(&str, bool)],
+    rows: &[Vec<Option<&str>>],
+) -> String {
+    let names: Vec<String> = columns.iter().map(|(c, _)| name(c)).collect();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let values: Vec<String> = row
+                .iter()
+                .zip(columns)
+                .map(|(value, (_, numeric))| match value {
+                    Some(text) if *numeric && is_number(text) => (*text).to_owned(),
+                    Some(text) => quoted(text),
+                    None => "NULL".to_owned(),
+                })
+                .collect();
+            format!("  ({})", values.join(", "))
+        })
+        .collect();
+    format!(
+        "INSERT INTO {}.{} ({}) VALUES\n{};\n",
+        name(schema),
+        name(table),
+        names.join(", "),
+        rows.join(",\n")
+    )
+}
+
 /// The whole commit as the person reads it.
 #[must_use]
 pub fn script(statements: &[Statement]) -> String {
@@ -451,6 +486,19 @@ mod tests {
         let mut edits = Edits::default();
         edits.toggle_delete(&["1", "2"]);
         assert!(statements(&target, &edits).is_err());
+    }
+
+    #[test]
+    fn rows_copy_as_one_insert() {
+        assert_eq!(
+            super::insert_rows(
+                "shop",
+                "Orders",
+                &[("id", true), ("note", false)],
+                &[vec![Some("1"), Some("it's")], vec![Some("x"), None]],
+            ),
+            "INSERT INTO shop.\"Orders\" (id, note) VALUES\n  (1, 'it''s'),\n  ('x', NULL);\n"
+        );
     }
 
     #[test]

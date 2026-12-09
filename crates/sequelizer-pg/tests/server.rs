@@ -3210,3 +3210,87 @@ async fn a_limited_login_is_refused_and_told_why() {
         .await
         .unwrap();
 }
+
+/// An export reads a table's rows by key, a part at a time, through its
+/// filters, and writes every value whole: a long one isn't cut as a
+/// page for the grid cuts it.
+#[tokio::test]
+async fn exports_read_parts_by_key_and_keep_long_values_whole() {
+    use sequelizer_engine::export::{Format, Kind};
+    use sequelizer_engine::filter::{Filter, Test};
+    use sequelizer_pg::keyset::{Export, KeyColumn, RowKey, TableQuery};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_export CASCADE; CREATE SCHEMA sqz_export;
+         CREATE TABLE sqz_export.notes (id int PRIMARY KEY, body text, n numeric);
+         INSERT INTO sqz_export.notes
+             SELECT g, CASE WHEN g = 3 THEN repeat('x', 10000) ELSE 'n' || g END, g * 1.5
+             FROM generate_series(1, 5) g;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let key = RowKey {
+        columns: vec![KeyColumn {
+            name: "id".into(),
+            type_name: "integer".into(),
+        }],
+    };
+    let filters = [Filter {
+        column: "id".into(),
+        type_name: "integer".into(),
+        test: Test::Above("1".into()),
+    }];
+    let query = TableQuery {
+        schema: "sqz_export",
+        table: "notes",
+        key: &key,
+        filters: &filters,
+        columns: None,
+    };
+    let columns: Vec<(Box<str>, Kind)> = vec![
+        ("id".into(), Kind::Number),
+        ("body".into(), Kind::Text),
+        ("n".into(), Kind::Number),
+    ];
+    let (mut text, mut after, mut parts) = (String::new(), None, 0);
+    loop {
+        let part = server
+            .export_part(
+                &query,
+                after.as_deref(),
+                2,
+                &columns,
+                Export::Text(Format::Csv),
+            )
+            .await
+            .unwrap();
+        text.push_str(&part.text);
+        parts += 1;
+        match part.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let long = "x".repeat(10_000);
+    assert_eq!(
+        text,
+        format!("id,body,n\n2,n2,3.0\n3,{long},4.5\n4,n4,6.0\n5,n5,7.5\n")
+    );
+    // Two full parts, then one that finds nothing more.
+    assert_eq!(parts, 3);
+
+    let part = server
+        .export_part(&query, None, 1, &columns, Export::Insert)
+        .await
+        .unwrap();
+    assert_eq!(
+        part.text,
+        "INSERT INTO sqz_export.notes (id, body, n) VALUES\n  (2, 'n2', 3.0);\n"
+    );
+    assert_eq!(part.next.as_deref(), Some(&[Box::from("2")][..]));
+    db.batch_execute("DROP SCHEMA sqz_export CASCADE")
+        .await
+        .unwrap();
+}

@@ -45,6 +45,18 @@ const SAVEPOINT: &str = "sequelizer_rows";
 /// value is read on demand.
 pub const CELL_LIMIT: usize = 4096;
 
+/// What a result column's values are, for formats that tell them apart.
+#[must_use]
+pub fn kind(column: &ResultColumn) -> sequelizer_engine::export::Kind {
+    use sequelizer_engine::export::Kind;
+    match &*column.type_name {
+        "bool" => Kind::Bool,
+        "json" | "jsonb" => Kind::Json,
+        _ if column.numeric => Kind::Number,
+        _ => Kind::Text,
+    }
+}
+
 /// A column of a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultColumn {

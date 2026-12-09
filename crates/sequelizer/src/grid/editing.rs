@@ -110,6 +110,20 @@ impl ResultGrid {
     /// `5:-` to delete; `;` between them. With `SEQUELIZER_DEV_REVIEW`
     /// set, then opens the review.
     pub(super) fn dev_edit(&mut self, cx: &mut Context<Self>) {
+        // SEQUELIZER_DEV_DATA_OPEN=menu right-clicks the third row's
+        // third cell, for screenshots. For development, never in normal use.
+        if self.menu.is_none()
+            && std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v == "menu")
+            && let State::Rows(rows) = &mut self.state
+            && let Some(layout) = rows.layout.as_ref()
+            && rows.selection.is_none()
+        {
+            let at = At { row: 2, column: 2 };
+            let bounds = layout.cell_bounds(at, rows.scroll);
+            rows.selection = Some(super::selection::Selection::at(at));
+            self.menu = Some(bounds.center());
+            cx.notify();
+        }
         let Some(asked) = self.dev_edits.as_deref() else {
             return;
         };
@@ -340,6 +354,14 @@ impl ResultGrid {
             let key: Vec<&str> = key.iter().map(|k| &**k).collect();
             self.edits.toggle_delete(&key);
         }
+        cx.emit(ResultEvent::Edited);
+        cx.notify();
+    }
+
+    /// A new row to add with these values: pending, like any edit, and
+    /// shown in the table once committed.
+    pub fn add_row(&mut self, values: Vec<(Box<str>, Option<Box<str>>)>, cx: &mut Context<Self>) {
+        self.edits.insert(values);
         cx.emit(ResultEvent::Edited);
         cx.notify();
     }

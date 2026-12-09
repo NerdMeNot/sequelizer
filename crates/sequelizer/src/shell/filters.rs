@@ -1118,8 +1118,6 @@ impl Render for FilterBar {
             .items_center()
             .gap(px(S2))
             .px(px(S3))
-            .border_b_1()
-            .border_color(rgb(palette.border))
             .children(chips)
             .child(
                 Button::new("filter-add", "Filter")

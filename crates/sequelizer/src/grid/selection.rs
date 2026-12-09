@@ -50,6 +50,18 @@ impl Selection {
         }
     }
 
+    /// Every known row of one column (a click on its header).
+    pub const fn column(column: usize, bounds: Bounds) -> Self {
+        Self {
+            anchor: At { row: 0, column },
+            head: At {
+                row: bounds.rows.saturating_sub(1),
+                column,
+            },
+            whole_rows: false,
+        }
+    }
+
     /// From the same anchor to `cell` (shift-click, a drag).
     pub const fn extended_to(self, cell: At) -> Self {
         Self { head: cell, ..self }

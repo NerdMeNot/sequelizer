@@ -79,6 +79,26 @@ impl Layout {
         Some(At { row, column })
     }
 
+    /// The column whose header is under `position`, if it is over the
+    /// header strip above the body.
+    pub fn header_hit(&self, position: Point<Pixels>, scroll: Point<Pixels>) -> Option<usize> {
+        let top = self.body.origin.y - px(HEADER_HEIGHT);
+        let left = self.body.origin.x;
+        if position.y < top
+            || position.y >= self.body.origin.y
+            || position.x < left
+            || position.x >= left + self.body.size.width
+        {
+            return None;
+        }
+        let x = position.x - left + scroll.x;
+        let mut right = px(0.);
+        self.widths.iter().position(|width| {
+            right += *width;
+            x < right
+        })
+    }
+
     /// The point just under `cell`'s bottom-left corner, in the window:
     /// where a peek at it opens.
     pub fn below(&self, cell: At, scroll: Point<Pixels>) -> Point<Pixels> {

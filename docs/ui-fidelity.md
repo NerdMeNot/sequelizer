@@ -279,3 +279,20 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - The board's "Its payment is captured… Ask the assistant" is the assistant's (M7); not here yet.
   - A refused statement isn't highlighted in the script; the refusal names it ("Statement 2 of 3").
 
+## Copy as, export, new rows, the grid's menu (V_Export, V_GridEdit's bar)
+
+- [x] Data's bar ends with Copy as ▾, Export and + Row (+ Row only when the login may insert).
+- [x] Copy as: CSV (RFC 4180, NULL empty, an empty string `""`), TSV, JSON lines (numbers, booleans and JSON as themselves), a Markdown table, or one SQL INSERT. It copies the selection, or every row read when nothing is selected.
+- [x] Right-click on a cell: Copy, Copy with column names, Copy as …, Set to NULL, Delete rows. A right-click outside the selection selects that cell first.
+- [x] A click on a column's header selects that column's rows; shift-click spans columns.
+- [x] Export: every row the filters let through, with the estimate; CSV, TSV, JSON lines, Markdown, SQL INSERTs; the save panel; progress; Stop; Show in Finder.
+- [x] Personal data: a column whose comment holds `[pii]` asks for a reason before export, and the export and the reason go to the audit log.
+- [x] + Row: one field a column, each saying what empty means (default, NULL, required). The row waits with the other edits and is added on commit.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - Export reads by key, 2,000 rows at a time, through the same keyset read as Data, not `COPY … TO STDOUT`. Values are written whole. COPY would need a direct `futures` dependency to read its stream, and this is fast enough for a person's export.
+  - The board offers "only the 20 rows on screen" and "the whole table" as well. Copy as covers the rows on screen. Without filters, Export is the whole table.
+  - Excel and Parquet aren't offered: each needs a new dependency for a binary format.
+  - Columns marked personal in Memory (★ facts) come with Memory (Release 2); for now only the `[pii]` comment marks them.
+  - A new row isn't drawn in the grid before commit; the status bar counts it, and the review shows its INSERT.
+

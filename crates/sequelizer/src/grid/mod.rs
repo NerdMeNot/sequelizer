@@ -8,9 +8,11 @@
 mod cache;
 mod editing;
 mod element;
+mod menu;
 mod selection;
 
 pub use editing::{Editable, Unchangeable};
+pub use menu::CopyAs;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -427,6 +429,8 @@ pub struct ResultGrid {
     explained: Option<(Point<Pixels>, SharedString)>,
     /// `SEQUELIZER_DEV_EDIT`'s edits, made once their rows are drawn.
     dev_edits: Option<String>,
+    /// The right-click menu is open, there in the window.
+    menu: Option<Point<Pixels>>,
 }
 
 impl Focusable for ResultGrid {
@@ -458,6 +462,7 @@ impl ResultGrid {
             // once drawn, for screenshots. For development, never in normal
             // use.
             dev_edits: std::env::var("SEQUELIZER_DEV_EDIT").ok(),
+            menu: None,
         }
     }
 
@@ -615,6 +620,7 @@ impl ResultGrid {
         // A statement's rows are not a table's: nothing to edit.
         self.edits.clear();
         self.editing = None;
+        self.menu = None;
         // Kept to place the server's error in the editor.
         let text: Box<str> = sql.into();
         let running = connection.run(sql, PAGE_ROWS);
@@ -1088,6 +1094,9 @@ impl ResultGrid {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        if self.header_down(event, cx) {
+            return;
+        }
         let State::Rows(rows) = &mut self.state else {
             return;
         };
@@ -1287,7 +1296,9 @@ impl ResultGrid {
             .on_action(cx.listener(|grid, _: &Unselect, window, cx| {
                 // Esc drops what is being typed, else stops a read of
                 // the table again, else unselects.
-                if grid.editing.is_some() {
+                if grid.menu.take().is_some() {
+                    cx.notify();
+                } else if grid.editing.is_some() {
                     grid.finish_edit(false, window, cx);
                 } else if grid.reloading_since().is_some() {
                     window.dispatch_action(Box::new(crate::Cancel), cx);
@@ -1364,6 +1375,7 @@ impl Render for ResultGrid {
                         .min_h_0()
                         .on_scroll_wheel(cx.listener(Self::scroll_wheel))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                        .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
                         .on_mouse_move(cx.listener(Self::mouse_move))
                         .on_mouse_up(
                             MouseButton::Left,
@@ -1380,7 +1392,8 @@ impl Render for ResultGrid {
                     self.reloading_since()
                         .map(|started| reload_note(started, palette)),
                 )
-                .children(self.edit_overlays(palette)),
+                .children(self.edit_overlays(palette))
+                .children(self.menu_overlay(palette, cx)),
         }
     }
 }

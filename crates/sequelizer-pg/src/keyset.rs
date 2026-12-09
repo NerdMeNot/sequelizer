@@ -282,7 +282,113 @@ pub fn last_key(page: &Page, key_at: &[usize]) -> Option<Box<[Box<str>]>> {
     key_of(page, page.rows().checked_sub(1)?, key_at)
 }
 
+/// How an export writes rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Export {
+    Text(sequelizer_engine::export::Format),
+    /// One INSERT into the table per part.
+    Insert,
+}
+
+/// A part of an export: its rows written whole (no value is cut, unlike a
+/// page for the grid), how many, and the key to read the next part after;
+/// `None` once the rows have run out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub text: String,
+    pub rows: u32,
+    pub next: Option<Box<[Box<str>]>>,
+}
+
+/// `messages`' rows written as `how`, with `columns`' names and kinds
+/// first when `header`.
+fn written_part(
+    query: &TableQuery<'_>,
+    messages: &[SimpleQueryMessage],
+    columns: &[(Box<str>, sequelizer_engine::export::Kind)],
+    how: Export,
+    header: bool,
+    count: u32,
+) -> Result<Part> {
+    use sequelizer_engine::export::{Kind, Writer};
+
+    let rows: Vec<Vec<Option<&str>>> = messages
+        .iter()
+        .filter_map(|m| match m {
+            SimpleQueryMessage::Row(row) => Some((0..row.len()).map(|i| row.get(i)).collect()),
+            _ => None,
+        })
+        .collect();
+    let text = match how {
+        Export::Text(format) => {
+            let named: Vec<(&str, Kind)> = columns.iter().map(|(n, k)| (&**n, *k)).collect();
+            let writer = Writer {
+                format,
+                columns: &named,
+            };
+            let mut out = String::new();
+            if header {
+                writer.header(&mut out);
+            }
+            for row in &rows {
+                writer.row(row, &mut out);
+            }
+            out
+        }
+        Export::Insert if rows.is_empty() => String::new(),
+        Export::Insert => {
+            let named: Vec<(&str, bool)> = columns
+                .iter()
+                .map(|(n, k)| (&**n, *k == Kind::Number))
+                .collect();
+            crate::edit::insert_rows(query.schema, query.table, &named, &rows)
+        }
+    };
+    let read = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+    let next = if read < count {
+        None
+    } else {
+        let last = rows
+            .last()
+            .ok_or_else(|| Error::Unexpected("an empty part".into()))?;
+        let key = query
+            .key
+            .columns
+            .iter()
+            .map(|k| {
+                columns
+                    .iter()
+                    .position(|(name, _)| **name == *k.name)
+                    .and_then(|at| last.get(at).copied().flatten())
+                    .map(Box::from)
+                    .ok_or_else(|| Error::Unexpected("a row without its key".into()))
+            })
+            .collect::<Result<Box<[Box<str>]>>>()?;
+        Some(key)
+    };
+    Ok(Part {
+        text,
+        rows: read,
+        next,
+    })
+}
+
 impl Server {
+    /// Up to `count` rows of the query after `after`, written whole as
+    /// `how`: one part of an export. One round trip.
+    pub async fn export_part(
+        &mut self,
+        query: &TableQuery<'_>,
+        after: Option<&[Box<str>]>,
+        count: u32,
+        columns: &[(Box<str>, sequelizer_engine::export::Kind)],
+        how: Export,
+    ) -> Result<Part> {
+        let sql = page_sql(query, after, 0, count)?;
+        let messages = self.read(&sql).await?;
+        written_part(query, &messages, columns, how, after.is_none(), count)
+    }
+
     /// The first `count` rows of `schema.table` in key order, with its
     /// columns described: one round trip.
     pub async fn open_table_rows(

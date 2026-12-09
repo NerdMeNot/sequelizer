@@ -852,6 +852,12 @@ impl Shell {
                     }
                 }
                 TableEvent::Commit => shell.commit_edits(view, window, cx),
+                TableEvent::Export => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.start_export(connection, window, cx));
+                    }
+                }
+                TableEvent::Audit { what, outcome } => shell.audit(what, outcome, cx),
                 TableEvent::NoKey => {
                     let tab = shell.tabs.iter().find(|tab| {
                         tab.object.as_ref().is_some_and(
@@ -873,6 +879,34 @@ impl Shell {
 
     /// Commits a table's reviewed edits. The connection holds one cursor,
     /// which committing ends: the tab reading from it stops reading.
+    /// Keeps what a table view did in the audit log: the person, on a
+    /// Work screen.
+    fn audit(&self, what: &str, outcome: &str, cx: &Context<Self>) {
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        // Copied into the job: the store's thread outlives this call.
+        let (label, database): (Box<str>, Box<str>) = (label.clone(), connection.database().into());
+        let (what, outcome): (Box<str>, Box<str>) = (what.into(), outcome.into());
+        cx.global::<Local>().send(move |store| {
+            let entry = sequelizer_store::Audit {
+                scope: sequelizer_store::Scope {
+                    connection: &label,
+                    database: &database,
+                },
+                actor: sequelizer_store::Actor::Person,
+                surface: sequelizer_engine::Surface::Work,
+                sql: &what,
+                question: None,
+                approved_by: None,
+                outcome: &outcome,
+            };
+            // What it records is already done (the file is written):
+            // a failed write here can't undo or stop it.
+            store.audit(&entry).ok();
+        });
+    }
+
     fn commit_edits(&mut self, view: &Entity<TableView>, window: &Window, cx: &mut Context<Self>) {
         let Some(connection) = self.link.connection() else {
             return;

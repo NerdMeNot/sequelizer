@@ -47,6 +47,8 @@ pub struct Button {
     keys: Option<&'static str>,
     small: bool,
     disabled: bool,
+    /// The icon goes after the label: a ▾ that opens a menu.
+    trailing: bool,
 }
 
 impl Button {
@@ -59,6 +61,7 @@ impl Button {
             keys: None,
             small: false,
             disabled: false,
+            trailing: false,
         }
     }
 
@@ -78,6 +81,14 @@ impl Button {
     #[must_use]
     pub const fn keys(mut self, keys: &'static str) -> Self {
         self.keys = Some(keys);
+        self
+    }
+
+    /// A chevron after the label: the button opens a menu.
+    #[must_use]
+    pub const fn menu(mut self) -> Self {
+        self.icon = Some(Icon::ChevronDown);
+        self.trailing = true;
         self
     }
 
@@ -150,10 +161,13 @@ impl Button {
                     .when_some(pressed, |d, pressed| d.active(move |s| s.bg(rgb(pressed))))
             })
             .when(self.disabled, |d| d.opacity(0.45))
-            .when_some(self.icon, |d, which| {
+            .when_some(self.icon.filter(|_| !self.trailing), |d, which| {
                 d.child(icon(which, if self.small { ICON_SMALL } else { 14. }, ink))
             })
             .child(self.label)
+            .when_some(self.icon.filter(|_| self.trailing), |d, which| {
+                d.child(icon(which, if self.small { ICON_SMALL } else { 14. }, ink))
+            })
             .when_some(self.keys, |d, keys| d.child(keys_chip(keys, palette, loud)))
     }
 }
@@ -307,4 +321,51 @@ pub fn tip(
         })
         .into()
     }
+}
+
+/// A menu's panel: what a right-click or a ▾ opens. Its items are
+/// [`menu_row`]s and [`menu_rule`]s.
+pub fn menu_panel(palette: &Palette) -> Div {
+    div()
+        .min_w(px(220.))
+        .p(px(S1))
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work))
+        .shadow(popover_shadow(palette))
+        .body()
+        .text_color(rgb(palette.work_text))
+}
+
+/// One thing a menu does, with its shortcut at the right when it has
+/// one. A disabled row is muted and does nothing.
+pub fn menu_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    keys: Option<&'static str>,
+    enabled: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(24.))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .rounded(px(RADIUS_SMALL))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(rgb(palette.hover)))
+        })
+        .when(!enabled, |d| d.text_color(rgb(palette.muted)))
+        .child(div().flex_1().whitespace_nowrap().child(label.into()))
+        .children(keys.map(|keys| div().small().text_color(rgb(palette.muted)).child(keys)))
+}
+
+/// A line between groups of a menu's rows.
+pub fn menu_rule(palette: &Palette) -> Div {
+    div().h(px(1.)).my(px(S1)).bg(rgb(palette.line))
 }

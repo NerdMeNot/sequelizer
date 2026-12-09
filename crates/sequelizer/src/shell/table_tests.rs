@@ -499,6 +499,19 @@ fn editing<'a>(
     Entity<Vec<TableEvent>>,
     &'a mut VisualTestContext,
 ) {
+    editing_with(cx, confirm, None)
+}
+
+/// [`editing`], with a comment on the note column.
+fn editing_with<'a>(
+    cx: &'a mut TestAppContext,
+    confirm: Option<&'static str>,
+    note_comment: Option<&str>,
+) -> (
+    Entity<TableView>,
+    Entity<Vec<TableEvent>>,
+    &'a mut VisualTestContext,
+) {
     use std::sync::Arc;
 
     use gpui::Focusable as _;
@@ -516,6 +529,7 @@ fn editing<'a>(
     };
     let note = ColumnDetail {
         nullable: true,
+        comment: note_comment.map(Into::into),
         ..column("note", "text")
     };
     let total = ColumnDetail {
@@ -685,4 +699,233 @@ fn edits_are_reviewed_and_committed_on_production_only_when_named(cx: &mut TestA
         view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts().edits()),
         1
     );
+}
+
+/// A click on a header selects its column; a right-click opens the menu
+/// on the cell, which copies the selection as CSV or as one INSERT, and
+/// makes cells NULL; Esc closes it.
+#[gpui::test]
+fn the_grid_menu_copies_as_and_edits(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+
+    let (view, _, cx) = editing(cx, None);
+    let grid = view.read_with(cx, |v, _| v.grid.clone());
+    let centres = |row, column, cx: &mut VisualTestContext| {
+        grid.read_with(cx, |g, _| g.centres(row, column)).unwrap()
+    };
+    let right_click = |at, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+    };
+
+    // The status header: both rows of that column.
+    let (_, header) = centres(0, 1, cx);
+    cx.simulate_click(header, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        grid.read_with(cx, |g, _| g.selected_span()),
+        Some(((0, 1), (1, 1)))
+    );
+
+    // Right-click inside the selection keeps it.
+    let (cell, _) = centres(1, 1, cx);
+    right_click(cell, cx);
+    assert!(grid.read_with(cx, |g, _| g.menu_is_open()));
+    click("menu-csv", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("status\npending\npaid\n")
+    );
+    assert!(!grid.read_with(cx, |g, _| g.menu_is_open()));
+
+    // Outside it, the cell under the pointer is taken.
+    let (cell, _) = centres(0, 0, cx);
+    right_click(cell, cx);
+    assert_eq!(
+        grid.read_with(cx, |g, _| g.selected_span()),
+        Some(((0, 0), (0, 0)))
+    );
+    cx.simulate_keystrokes("shift-space");
+    right_click(cell, cx);
+    click("menu-insert", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(
+            "INSERT INTO shop.orders (id, status, note, total) VALUES\n  ('1', 'pending', NULL, '10.00');\n"
+        )
+    );
+
+    // The note may be NULL.
+    let (cell, _) = centres(1, 2, cx);
+    right_click(cell, cx);
+    click("menu-null", cx);
+    assert_eq!(
+        view.read_with(cx, |v, cx| v
+            .grid
+            .read(cx)
+            .edits()
+            .value(&["2"], "note")
+            .map(|v| v.is_none())),
+        Some(true)
+    );
+
+    right_click(cell, cx);
+    cx.simulate_keystrokes("escape");
+    assert!(!grid.read_with(cx, |g, _| g.menu_is_open()));
+}
+
+/// Copy as, with nothing selected, copies every row read; "+ Row" asks
+/// for what has no default and adds the row to the pending edits.
+#[gpui::test]
+fn copy_as_and_new_rows_from_the_data_bar(cx: &mut TestAppContext) {
+    let (view, _, cx) = editing(cx, None);
+    click("copy-as", cx);
+    click("copy-as-markdown", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(
+            "| id | status | note | total |\n| --- | --- | --- | --- |\n\
+             | 1 | pending | NULL | 10.00 |\n| 2 | paid | hi | 20.00 |\n"
+        )
+    );
+
+    click("add-row-open", cx);
+    cx.simulate_input("3");
+    click("add-row-add", cx);
+    assert!(
+        view.read_with(cx, |v, _| v.add_row.is_some()),
+        "status is needed"
+    );
+    click("add-row-1", cx);
+    cx.simulate_input("new");
+    click("add-row-add", cx);
+    assert!(view.read_with(cx, |v, _| v.add_row.is_none()));
+    let counts = view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts());
+    assert_eq!((counts.inserted, counts.edits()), (1, 1));
+    let pending: Vec<_> = view.read_with(cx, |v, cx| {
+        v.grid.read(cx).edits().iter().cloned().collect()
+    });
+    assert_eq!(
+        pending,
+        [sequelizer_engine::edit::Pending::Insert {
+            values: vec![
+                ("id".into(), Some("3".into())),
+                ("status".into(), Some("new".into())),
+                ("note".into(), None),
+            ]
+        }]
+    );
+}
+
+/// Export asks for a reason when a column is marked personal, then for a
+/// file, and asks the shell to write it; the format picked names it.
+#[gpui::test]
+fn export_asks_why_for_personal_columns_then_for_a_file(cx: &mut TestAppContext) {
+    let (view, events, cx) = editing_with(cx, None, Some("What the customer wrote [pii]"));
+    click("export-open", cx);
+    click("export-jsonl", cx);
+    click("export-go", cx);
+    assert!(!cx.did_prompt_for_new_path(), "no reason given yet");
+    click("export-reason", cx);
+    cx.simulate_input("ticket 4411");
+    click("export-go", cx);
+    assert!(cx.did_prompt_for_new_path());
+    let chosen = std::path::PathBuf::from("/nowhere/orders.jsonl");
+    cx.simulate_new_path_selection(|folder| {
+        assert!(folder.is_absolute());
+        Some(chosen.clone())
+    });
+    cx.run_until_parked();
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), [TableEvent::Export]);
+    assert!(view.read_with(cx, |v, _| v.export.is_some()));
+    click("export-close", cx);
+    assert!(view.read_with(cx, |v, _| v.export.is_none()));
+}
+
+/// On a real server: Export reads the table by key, a part at a time,
+/// through its filters, and writes every row whole to the file chosen.
+#[cfg(feature = "server-tests")]
+#[gpui::test]
+fn an_export_writes_every_row_whole_to_the_file(cx: &mut TestAppContext) {
+    use crate::db::server_tests::{target, wait};
+    use crate::db::{Connection, Credentials, Password};
+    use crate::io::Io;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let connection = wait(Connection::open(
+        &io,
+        target(),
+        Credentials::password(Password::Given("sqz".into())),
+    ))
+    .unwrap();
+    wait(connection.run(
+        "DROP TABLE IF EXISTS sqz_app_export; \
+         CREATE TABLE sqz_app_export (id int PRIMARY KEY, body text); \
+         INSERT INTO sqz_app_export \
+           SELECT g, CASE WHEN g = 7 THEN repeat('é', 6000) ELSE 'row ' || g END \
+           FROM generate_series(1, 4500) g",
+        1,
+    ))
+    .unwrap();
+    let read = wait(connection.table("public", "sqz_app_export"))
+        .unwrap()
+        .unwrap();
+    let source = read.source().unwrap();
+    let (view, events, cx) = bench_with(cx, read, None);
+    view.update(cx, |view, cx| {
+        view.grid
+            .update(cx, |grid, cx| grid.browse(&connection, source, 4_500, cx));
+    });
+    let started = std::time::Instant::now();
+    while view.read_with(cx, |v, cx| v.grid.read(cx).export_source().is_none()) {
+        assert!(started.elapsed().as_secs() < 10, "rows never came");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let path = std::env::temp_dir().join(format!("sqz-export-{}.csv", std::process::id()));
+    view.update_in(cx, |view, window, cx| {
+        view.open_export(window, cx);
+        view.file_chosen(Some(path.clone()), cx);
+    });
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), [TableEvent::Export]);
+    view.update_in(cx, |view, window, cx| {
+        view.start_export(&connection, window, cx);
+    });
+    let started = std::time::Instant::now();
+    while view.read_with(cx, |v, _| {
+        v.export
+            .as_ref()
+            .is_some_and(|d| !matches!(d.step, super::export::Step::Done { .. }))
+    }) {
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "the export never finished"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 4_501);
+    assert_eq!(lines.first(), Some(&"id,body"));
+    assert_eq!(lines.get(7).map(|l| l.len()), Some(2 + 12_000));
+    assert_eq!(lines.last(), Some(&"4500,row 4500"));
+    // Nothing personal here: nothing for the audit log.
+    assert_eq!(events.read_with(cx, |e, _| e.len()), 1);
+    wait(connection.run("DROP TABLE sqz_app_export", 1)).unwrap();
 }

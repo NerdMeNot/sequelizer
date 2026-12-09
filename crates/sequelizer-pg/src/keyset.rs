@@ -179,12 +179,42 @@ fn by_key(key: &RowKey, values: &[Box<str>]) -> Result<String> {
 
 /// `SELECT … FROM schema.table WHERE <filters>`, with nothing after.
 fn select_from(query: &TableQuery<'_>) -> String {
+    select_from_as(query, Cells::Whole)
+}
+
+/// How a page's values are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cells {
+    /// As they are: for an export.
+    Whole,
+    /// Each named column but the key's as at most `CELL_LIMIT + 1`
+    /// characters of its text, cut on the server: for the grid, which
+    /// keeps no more, so a page of large documents never crosses the
+    /// network whole. `format('%s', …)` writes a value as its type's
+    /// output does (`t`, not the `true` a cast to text gives); NULL stays
+    /// NULL.
+    Cut,
+}
+
+fn select_from_as(query: &TableQuery<'_>, cells: Cells) -> String {
+    let limit = crate::results::CELL_LIMIT + 1;
     let columns = query.columns.map_or_else(
         || "*".to_owned(),
         |columns| {
             columns
                 .iter()
-                .map(|c| name(c))
+                .map(|c| {
+                    let column = name(c);
+                    let key = query.key.columns.iter().any(|k| *k.name == **c);
+                    if cells == Cells::Cut && !key {
+                        format!(
+                            "CASE WHEN {column} IS NULL THEN NULL \
+                             ELSE left(format('%s', {column}), {limit}) END AS {column}"
+                        )
+                    } else {
+                        column
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         },
@@ -226,9 +256,20 @@ pub fn page_sql(
     skip: u64,
     count: u32,
 ) -> Result<String> {
+    page_sql_as(query, after, skip, count, Cells::Whole)
+}
+
+/// [`page_sql`] with its values read as `cells` says.
+fn page_sql_as(
+    query: &TableQuery<'_>,
+    after: Option<&[Box<str>]>,
+    skip: u64,
+    count: u32,
+    cells: Cells,
+) -> Result<String> {
     let key = query.key;
     let columns: Vec<String> = key.columns.iter().map(|c| name(&c.name)).collect();
-    let mut sql = select_from(query);
+    let mut sql = select_from_as(query, cells);
     let unwritten = || Error::Unexpected("writing a page's statement".into());
     if let Some(after) = after {
         if after.len() != key.columns.len() {
@@ -397,8 +438,11 @@ impl Server {
         count: u32,
     ) -> Result<TableRows> {
         let key = query.key;
-        let sql = page_sql(query, None, 0, count)?;
-        let (described, first) = tokio::join!(self.client.prepare(&sql), self.read(&sql));
+        // The columns' own types come from the statement as written; the
+        // rows, cut to what the grid keeps.
+        let whole = page_sql(query, None, 0, count)?;
+        let cut = page_sql_as(query, None, 0, count, Cells::Cut)?;
+        let (described, first) = tokio::join!(self.client.prepare(&whole), self.read(&cut));
         let described = described?;
         let columns: Box<[ResultColumn]> = described
             .columns()
@@ -438,7 +482,7 @@ impl Server {
         count: u32,
         columns: usize,
     ) -> Result<Page> {
-        let sql = page_sql(query, after, skip, count)?;
+        let sql = page_sql_as(query, after, skip, count, Cells::Cut)?;
         let messages = self.read(&sql).await?;
         page_of(&messages, start, columns)
     }
@@ -746,6 +790,13 @@ mod tests {
         assert_eq!(
             page_sql(&some, None, 0, 10).unwrap(),
             "SELECT id, \"Brand\" FROM billing.cards ORDER BY id LIMIT 10"
+        );
+        // For the grid, each value but the key's is cut on the server.
+        assert_eq!(
+            super::page_sql_as(&some, None, 0, 10, super::Cells::Cut).unwrap(),
+            "SELECT id, CASE WHEN \"Brand\" IS NULL THEN NULL \
+             ELSE left(format('%s', \"Brand\"), 4097) END AS \"Brand\" \
+             FROM billing.cards ORDER BY id LIMIT 10"
         );
     }
 

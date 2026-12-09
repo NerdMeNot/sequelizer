@@ -3657,3 +3657,97 @@ async fn large_imports_go_in_chunks_and_can_be_stopped() {
         .await
         .unwrap();
 }
+
+/// The grid reads each value cut on the server to what it keeps: a large
+/// value never crosses whole, yet is marked cut; every other value reads
+/// as its type writes it (a cast to text would change some), and NULL
+/// stays NULL.
+#[tokio::test]
+async fn grid_pages_cut_large_values_on_the_server_and_keep_the_rest() {
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_cut CASCADE; CREATE SCHEMA sqz_cut;
+         CREATE TABLE sqz_cut.docs (id int PRIMARY KEY, body text, flag boolean, addr inet,
+             code char(5), tags int[], doc jsonb, at timestamptz);
+         INSERT INTO sqz_cut.docs VALUES
+           (1, repeat('é', 300000), true, '10.0.0.1', 'ab', '{1,2}', '{\"a\": 1}',
+            '2027-03-01 10:00+00'),
+           (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    server.run("SET TimeZone = 'UTC'", 1).await.unwrap();
+    let table = server.table("sqz_cut", "docs").await.unwrap().unwrap();
+    let key = table.key.unwrap();
+    let names: Vec<Box<str>> = ["id", "body", "flag", "addr", "code", "tags", "doc", "at"]
+        .into_iter()
+        .map(Box::from)
+        .collect();
+    let query = TableQuery {
+        schema: "sqz_cut",
+        table: "docs",
+        key: &key,
+        filters: &[],
+        columns: Some(&names),
+    };
+    let open = server.open_table_rows(&query, 10).await.unwrap();
+    // The columns keep their own types.
+    let types: Vec<&str> = open.columns.iter().map(|c| &*c.type_name).collect();
+    assert_eq!(
+        types,
+        [
+            "int4",
+            "text",
+            "bool",
+            "inet",
+            "bpchar",
+            "_int4",
+            "jsonb",
+            "timestamptz"
+        ]
+    );
+    let row = |r: usize| -> Vec<Option<(String, bool)>> {
+        (0..8)
+            .map(|c| match open.first.cell(r, c) {
+                Some(Cell::Text { text, cut }) => Some((text.to_owned(), cut)),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = row(0);
+    let (body, cut) = first.get(1).cloned().flatten().unwrap();
+    assert!(
+        cut && body.len() <= 4096 && body.starts_with("éé"),
+        "{}",
+        body.len()
+    );
+    let rest: Vec<_> = first.iter().skip(2).cloned().collect();
+    assert_eq!(
+        rest,
+        [
+            Some(("t".to_owned(), false)),
+            Some(("10.0.0.1".to_owned(), false)),
+            Some(("ab   ".to_owned(), false)),
+            Some(("{1,2}".to_owned(), false)),
+            Some(("{\"a\": 1}".to_owned(), false)),
+            Some(("2027-03-01 10:00:00+00".to_owned(), false)),
+        ]
+    );
+    assert!(row(1).iter().skip(1).all(Option::is_none));
+    // Later pages are cut the same way.
+    let page = server
+        .table_page(&query, Some(&["0".into()]), 0, 0, 1, 8)
+        .await
+        .unwrap();
+    assert!(matches!(
+        page.cell(0, 1),
+        Some(Cell::Text { cut: true, .. })
+    ));
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_cut CASCADE")
+        .await
+        .unwrap();
+}

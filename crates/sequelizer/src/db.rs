@@ -487,7 +487,9 @@ impl TableRead {
             name: self.name.clone(),
             key: key.clone(),
             filters: Box::new([]),
-            columns: (self.hidden() > 0).then(|| self.readable().map(Box::from).collect()),
+            // Named, even when every one may be read: a page is read with
+            // each value cut on the server, which needs their names.
+            columns: Some(self.readable().map(Box::from).collect()),
         })
     }
 

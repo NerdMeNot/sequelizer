@@ -1544,6 +1544,13 @@ impl Render for TableView {
             let asked = self.dev_open.take();
             cx.defer_in(window, move |view, window, cx| match asked.as_deref() {
                 Some("export") => view.open_export(window, cx),
+                // `export:<path>` writes to that file without the save
+                // panel: for measuring, never in normal use.
+                Some(path) if path.starts_with("export:") => {
+                    view.open_export(window, cx);
+                    let path = path.trim_start_matches("export:");
+                    view.file_chosen(Some(std::path::PathBuf::from(path)), cx);
+                }
                 Some("row") => view.open_add_row(window, cx),
                 Some(path) if path.starts_with("import") => {
                     let path = path.split_once(':').map_or("", |(_, path)| path);

@@ -22,8 +22,31 @@ use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, popover_shadow};
 use crate::units;
 
-/// Rows read and written at a time: a few hundred KB of text.
-const PART_ROWS: u32 = 2_000;
+/// Rows asked for in the first part: few, until their size is known.
+const FIRST_PART_ROWS: u32 = 50;
+
+/// The most rows in a part.
+const MOST_PART_ROWS: u32 = 10_000;
+
+/// What a part should come to: after the first, rows are asked for to
+/// make about this much text, whatever a row's size.
+const PART_BYTES: usize = 4 * 1024 * 1024;
+
+/// Rows to ask for after a part of `rows` rows that came to `bytes`,
+/// having asked for `asked`: about [`PART_BYTES`] worth, growing at most
+/// four times a part (so a run of small rows before large ones costs
+/// little), never more than [`MOST_PART_ROWS`] nor fewer than one.
+fn next_count(asked: u32, rows: u32, bytes: usize) -> u32 {
+    let Some(per_row) = usize::try_from(rows)
+        .ok()
+        .filter(|r| *r > 0)
+        .map(|r| (bytes / r).max(1))
+    else {
+        return asked;
+    };
+    let fits = u32::try_from(PART_BYTES / per_row).unwrap_or(u32::MAX);
+    fits.clamp(1, asked.saturating_mul(4).clamp(1, MOST_PART_ROWS))
+}
 
 /// The formats offered, in the order shown.
 const CHOICES: [(Export, &str, &str); 5] = [
@@ -244,63 +267,66 @@ impl TableView {
         let path = path.clone();
         let target = path.clone();
         let task = cx.spawn_in(window, async move |view, cx| {
+            let failed = |message: String, cx: &mut gpui::AsyncWindowContext| {
+                view.update(cx, |view, cx| view.export_failed(message.into(), cx))
+                    .ok();
+            };
             let created = cx
                 .background_spawn(async move { std::fs::File::create(&target) })
                 .await;
             let mut file = match created {
-                Ok(file) => file,
-                Err(error) => {
-                    view.update(cx, |view, cx| {
-                        view.export_failed(
-                            format!("The file couldn't be made: {error}").into(),
-                            cx,
-                        );
-                    })
-                    .ok();
-                    return;
-                }
+                Ok(file) => Some(file),
+                Err(error) => return failed(format!("The file couldn't be made: {error}"), cx),
             };
-            let mut after = None;
-            let mut rows = 0_u64;
+            // The part being written while the next is read: at most two
+            // parts are held, whatever the table's size.
+            let mut writing: Option<(Task<std::io::Result<std::fs::File>>, u32)> = None;
+            let (mut after, mut count, mut rows) = (None, FIRST_PART_ROWS, 0_u64);
             loop {
-                let part = connection
-                    .export_part(&table, after.take(), PART_ROWS, &columns, how)
+                let read = connection
+                    .export_part(&table, after.take(), count, &columns, how)
                     .await;
-                let part = match part {
-                    Ok(part) => part,
-                    Err(error) => {
-                        view.update(cx, |view, cx| {
-                            view.export_failed(error.to_string().into(), cx);
-                        })
-                        .ok();
-                        return;
-                    }
-                };
-                let text = part.text;
-                let written = cx
-                    .background_spawn(async move { file.write_all(text.as_bytes()).map(|()| file) })
-                    .await;
-                file = match written {
-                    Ok(file) => file,
-                    Err(error) => {
-                        view.update(cx, |view, cx| {
-                            view.export_failed(
-                                format!("Writing the file failed after {rows} rows: {error}")
-                                    .into(),
+                if let Some((written, part_rows)) = writing.take() {
+                    match written.await {
+                        Ok(done) => file = Some(done),
+                        Err(error) => {
+                            return failed(
+                                format!("Writing the file failed after {rows} rows: {error}"),
                                 cx,
                             );
-                        })
-                        .ok();
-                        return;
+                        }
                     }
+                    rows += u64::from(part_rows);
+                    view.update(cx, |view, cx| view.export_progress(rows, cx))
+                        .ok();
+                }
+                let part = match read {
+                    Ok(part) => part,
+                    Err(error) => return failed(error.to_string(), cx),
                 };
-                rows += u64::from(part.rows);
-                view.update(cx, |view, cx| view.export_progress(rows, cx))
-                    .ok();
+                count = next_count(count, part.rows, part.text.len());
+                let (text, part_rows) = (part.text, part.rows);
+                if let Some(mut open) = file.take() {
+                    writing = Some((
+                        cx.background_spawn(async move {
+                            open.write_all(text.as_bytes()).map(|()| open)
+                        }),
+                        part_rows,
+                    ));
+                }
                 match part.next {
                     Some(next) => after = Some(next),
                     None => break,
                 }
+            }
+            if let Some((written, part_rows)) = writing.take() {
+                if let Err(error) = written.await {
+                    return failed(
+                        format!("Writing the file failed after {rows} rows: {error}"),
+                        cx,
+                    );
+                }
+                rows += u64::from(part_rows);
             }
             view.update(cx, |view, cx| view.exported(rows, cx)).ok();
         });
@@ -446,8 +472,8 @@ impl TableView {
                             .caption()
                             .text_color(rgb(palette.muted))
                             .child(format!(
-                                "{under}; read by key, {} rows at a time, every value whole",
-                                units::grouped(u64::from(PART_ROWS))
+                                "{under}; read by key about {} at a time and written as it comes, every value whole",
+                                units::bytes(u64::try_from(PART_BYTES).unwrap_or(u64::MAX))
                             )),
                     ),
             )
@@ -625,5 +651,23 @@ mod tests {
         assert!(super::marked_personal(Some("[pii] phone")));
         assert!(!super::marked_personal(Some("pii")));
         assert!(!super::marked_personal(None));
+    }
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::{FIRST_PART_ROWS, MOST_PART_ROWS, PART_BYTES, next_count};
+
+    #[test]
+    fn parts_come_to_about_the_same_size_whatever_a_rows_size() {
+        // Small rows: the count grows four times a part, up to the most.
+        assert_eq!(next_count(FIRST_PART_ROWS, 50, 50 * 40), 200);
+        assert_eq!(next_count(8000, 8000, 8000 * 40), MOST_PART_ROWS);
+        // Rows of a megabyte: four to a part.
+        assert_eq!(next_count(FIRST_PART_ROWS, 50, 50 * 1024 * 1024), 4);
+        // A row larger than a part: one at a time.
+        assert_eq!(next_count(4, 4, 4 * 2 * PART_BYTES), 1);
+        // Nothing came back: ask as before.
+        assert_eq!(next_count(200, 0, 0), 200);
     }
 }

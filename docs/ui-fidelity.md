@@ -312,3 +312,8 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - For a value too long or out of range, and for foreign keys and checks, the server doesn't name a column, so the Column cell is blank there (the message says which).
   - Empty fields are NULL; there is no setting for an empty string.
 
+## Memory with large values (export and the grid)
+
+- [x] Export asks for rows by size, not a fixed count: the first part is 50 rows, then about 4 MB worth (at most 10,000 rows, growing at most four times a part). Writing a part overlaps reading the next, so at most two parts are held. A 1 GB table of 400 KB documents exports with the app at 161 MB peak (the previous version: 1.8 GB), byte for byte the same as PostgreSQL's own CSV.
+- [x] The grid cuts each value on the server (`left(format('%s', value), 4097)`, so every type reads as its output writes it) except the key's, which the next page is read after. Opening that table costs 113 MB (previously 311 MB; rows of 5 MB would have cost several GB).
+

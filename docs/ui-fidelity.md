@@ -250,8 +250,12 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] Space on a cell (or a click on a foreign key) peeks at it. JSON is laid out a member a line; clicking a line copies its path as SQL (`meta->'device'->>'os'`) or filters by its value (`meta #>> '{device,os}' = 'iOS'`). Other values show whole; one the page cut is read again by its row's key.
 - [x] Foreign-key columns are drawn as links. The peek shows the row the key points to (or says that no row has the value), "Open in <table>" opens that table on the row, and "All rows with this <column>" filters here.
 - [x] A login that may read only some columns (column-level SELECT, read with the table's details through `has_column_privilege`) is told which before anything is read: "You can see 4 of 10 columns of shop.orders". "Show the 4 columns" reads just those by key, says under the grid how many are hidden, and filters offer only those. When the key itself is hidden, the button opens the readable columns as a statement instead. "Who can see the rest?" opens Grants.
+- [x] No rows: "No rows match these filters". When a filter asks for a value that isn't among the values `pg_stats` lists for the column, it says so, and offers the listed value most like it ("Use status = cancelled"); "Clear filters" removes them all. With no filters: "No rows in <table>". Once a read comes back whole, the bar says how many rows exactly instead of the estimate.
+- [x] Loading: a table read again (its filters changed) keeps its rows on screen, dimmed, with "Loading… 1.4 s · Cancel esc" over them. Esc or ⌘. cancels on the server; the rows from before stay, and the status bar says so.
 - [x] Light and dark checked by screenshot.
 - Differences from the boards:
+  - The empty state never says a value is one the table "has never had": `pg_stats` is a sample, so it says the value isn't among those listed, and only claims every row was covered when the listed shares add up to all of them. "Did you mean" is offered only for a close spelling, not a guess at meaning (the board's on_hold → pending).
+  - The loading note sits over the grid's top-right corner, not in the filter bar.
   - The board's denied state shows its filter chip and Copy as / Export / + Row above the callout; here the bar appears once the columns are shown.
   - One filter is edited at a time, in its own popover, rather than all of them in one.
   - The near-duplicate hint ("canceled: 2 rows") isn't built.

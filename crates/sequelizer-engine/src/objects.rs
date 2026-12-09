@@ -340,7 +340,7 @@ fn contains_ignore_case(name: &str, query: &str) -> bool {
 }
 
 /// Edits (insert, delete, replace) from `a` to `b`, ignoring ASCII case.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     // One row of the table at a time: the row above is all it needs.
     let first: Vec<usize> = (0..=b.len()).collect();

@@ -96,11 +96,14 @@ pub struct FilterBar {
     table: Option<Arc<TableSource>>,
     /// The estimate for the filters applied, shown at the bar's end.
     applied: Option<Planned>,
+    /// How many rows the filters let through, once a read has come back
+    /// with all of them: said in place of the estimate.
+    exact: Option<u64>,
     /// The catalog's estimate of the table's rows, unfiltered.
     table_rows: u64,
     /// `SEQUELIZER_DEV_DATA_FILTER=<column>[:<value>[!]]`: the editor opened
-    /// on that column (with that value typed, applied with `!`) once the
-    /// columns are known,
+    /// on that column (with that value typed, applied with `!`; `~` in
+    /// place of `:` asks for "contains") once the columns are known,
     /// for screenshots. For development, never in normal use.
     dev_open: Option<String>,
     planning: Option<Task<()>>,
@@ -125,6 +128,7 @@ impl FilterBar {
             connection: None,
             table: None,
             applied: None,
+            exact: None,
             table_rows: 0,
             dev_open: std::env::var("SEQUELIZER_DEV_DATA_FILTER").ok(),
             planning: None,
@@ -500,6 +504,35 @@ impl FilterBar {
         self.changed(cx);
     }
 
+    /// Puts `filter` in place of the one at `at`; the rows are read again.
+    pub(super) fn replace(&mut self, at: usize, filter: Filter, cx: &mut Context<Self>) {
+        if let Some(slot) = self.filters.get_mut(at) {
+            *slot = filter;
+            self.draft = None;
+            self.changed(cx);
+        }
+    }
+
+    /// Removes every filter; the rows are read again.
+    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.filters.is_empty() {
+            self.filters.clear();
+            self.draft = None;
+            self.changed(cx);
+        }
+    }
+
+    /// A column's commonest values, asked on the bar's connection, when
+    /// it has one.
+    pub(super) fn ask_common(
+        &self,
+        column: &str,
+    ) -> Option<impl Future<Output = Result<crate::db::CommonValues, sequelizer_pg::Error>> + 'static>
+    {
+        let (connection, table) = (self.connection.as_ref()?, self.table.as_ref()?);
+        Some(connection.common_values(&table.schema, &table.name, column))
+    }
+
     pub(super) fn remove(&mut self, at: usize, cx: &mut Context<Self>) {
         if at < self.filters.len() {
             self.filters.remove(at);
@@ -508,7 +541,14 @@ impl FilterBar {
         }
     }
 
+    /// The read through the filters came back whole, with `rows` rows.
+    pub(super) fn counted(&mut self, rows: u64, cx: &mut Context<Self>) {
+        self.exact = Some(rows);
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.exact = None;
         self.plan_applied(cx);
         cx.emit(FilterEvent::Changed);
         cx.notify();
@@ -565,14 +605,15 @@ impl FilterBar {
         if self.filters.is_empty() {
             return None;
         }
-        let text = match &self.applied {
-            Some(Planned::Ready { plan, took }) => format!(
+        let text = match (&self.applied, self.exact) {
+            (_, Some(rows)) => units::count(rows, "row", "rows"),
+            (Some(Planned::Ready { plan, took }), None) => format!(
                 "{} (est.) · {}",
                 units::count(plan.rows, "row", "rows"),
                 units::duration(*took)
             ),
-            Some(Planned::Asking) | None => "estimating…".to_owned(),
-            Some(Planned::Refused(_)) => "no estimate".to_owned(),
+            (Some(Planned::Asking) | None, None) => "estimating…".to_owned(),
+            (Some(Planned::Refused(_)), None) => "no estimate".to_owned(),
         };
         Some(
             div()
@@ -1019,7 +1060,12 @@ impl Render for FilterBar {
             && self.connection.is_some()
             && let Some(asked) = self.dev_open.take()
         {
-            let (column, value) = asked.split_once(':').unwrap_or((&asked, ""));
+            // `column~value` asks for "contains" instead of the column's
+            // first test.
+            let contains = !asked.contains(':') && asked.contains('~');
+            let (column, value) = asked
+                .split_once(if contains { '~' } else { ':' })
+                .unwrap_or((&asked, ""));
             // A trailing `!` applies it too.
             let (value, apply) = value
                 .strip_suffix('!')
@@ -1029,6 +1075,9 @@ impl Render for FilterBar {
             let value = value.to_owned();
             cx.defer_in(window, move |bar, window, cx| {
                 bar.open(None, at, window, cx);
+                if contains {
+                    bar.pick_kind(TestKind::Contains, cx);
+                }
                 if let Some(draft) = &bar.draft
                     && !value.is_empty()
                 {
@@ -1037,7 +1086,15 @@ impl Render for FilterBar {
                         .update(cx, |field, cx| field.set_text(&value, cx));
                 }
                 if apply {
-                    bar.apply(cx);
+                    // After the first rows have come, so a read through
+                    // the filter shows over them.
+                    cx.spawn(async move |bar, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1500))
+                            .await;
+                        bar.update(cx, Self::apply).ok();
+                    })
+                    .detach();
                 }
             });
         }

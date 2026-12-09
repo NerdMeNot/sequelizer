@@ -323,7 +323,13 @@ impl Element for GridElement {
             x += *width;
         }
 
-        let text = rgb(palette.work_text).into();
+        // Rows from before a read of the table again are dimmed until
+        // the new ones come.
+        let text = if rows.reloading.is_some() {
+            rgb(palette.muted).into()
+        } else {
+            rgb(palette.work_text).into()
+        };
         let muted: Hsla = rgb(palette.muted).into();
         let line: Hsla = rgb(palette.line).into();
         let edge: Hsla = rgb(palette.border).into();

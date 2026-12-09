@@ -247,6 +247,22 @@ impl Filter {
     }
 }
 
+/// Of `candidates`, the one closest to `value` by edit distance (letters
+/// added, removed or changed, case ignored), when close enough to be a
+/// likely slip: at most half of the longer word's letters differ.
+#[must_use]
+pub fn closest<'a>(value: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let distance = crate::objects::distance(value, candidate);
+            let allowed = value.len().max(candidate.len()) / 2;
+            (distance > 0 && distance <= allowed).then_some((distance, candidate))
+        })
+        .min_by_key(|&(distance, _)| distance)
+        .map(|(_, candidate)| candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Family, Filter, Test, TestKind, Unit};
@@ -322,5 +338,20 @@ mod tests {
         assert_eq!(TestKind::Above.words(Family::Time), "is after");
         assert_eq!(TestKind::Above.words(Family::Number), "is more than");
         assert_eq!(Unit::Day.word(3), "days");
+    }
+
+    #[test]
+    fn the_closest_value_is_offered_only_when_it_is_a_likely_slip() {
+        use super::closest;
+
+        let values = ["pending", "paid", "cancelled", "held", "shipped"];
+        assert_eq!(closest("canceled", values), Some("cancelled"));
+        assert_eq!(closest("Shiped", values), Some("shipped"));
+        assert_eq!(closest("on_hold", values), None);
+        // An exact match isn't a suggestion.
+        assert_eq!(closest("paid", values), None);
+        assert_eq!(closest("", values), None);
+        assert_eq!(closest("x", []), None);
+        assert_eq!(closest("hel", ["held", "help"]), Some("held"));
     }
 }

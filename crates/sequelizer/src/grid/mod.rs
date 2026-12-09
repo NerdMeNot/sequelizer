@@ -24,10 +24,10 @@ use sequelizer_pg::{Cell, Outcome, ResultColumn};
 use crate::assets::Icon;
 use crate::db::{Connection, PageAt, TableSource};
 use crate::io::Io;
-use crate::theme::size::{ICON, S2, S3, S4};
+use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{icon, keys_chip};
+use crate::ui::{icon, keys_chip, popover_shadow};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
 use element::{GridElement, Layout};
@@ -248,6 +248,17 @@ struct Rows {
     /// What the last copy did, shown in the header until the selection
     /// changes.
     note: Option<Box<str>>,
+    /// The table is being read again (its filters changed): these rows
+    /// stay, dimmed, until the new ones come.
+    reloading: Option<Reload>,
+}
+
+/// A read of the same table in flight, over the rows read before.
+struct Reload {
+    started: Instant,
+    _task: Task<()>,
+    /// Redraws the elapsed time.
+    _tick: Task<()>,
 }
 
 impl Rows {
@@ -280,6 +291,7 @@ impl Rows {
             layout: None,
             dragging: false,
             note: None,
+            reloading: None,
         }
     }
 
@@ -339,6 +351,9 @@ pub struct Bench {
     counted: Option<Instant>,
     count_took: Option<Duration>,
 }
+
+/// The server's code for a statement stopped by a cancel request.
+const QUERY_CANCELED: &str = "57014";
 
 /// How many frames the bench draws.
 const BENCH_FRAMES: u32 = 900;
@@ -538,8 +553,13 @@ impl ResultGrid {
         cx.notify();
     }
 
-    pub const fn is_running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+    /// A statement runs, or the table is being read again.
+    pub fn is_running(&self) -> bool {
+        match &self.state {
+            State::Running { .. } => true,
+            State::Rows(rows) => rows.reloading.is_some(),
+            _ => false,
+        }
     }
 
     /// Runs `sql` on `connection`, replacing what was shown.
@@ -639,6 +659,8 @@ impl ResultGrid {
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
+        // Which table, to know a read of the same one again.
+        let (table_schema, table_name) = (table.schema.clone(), table.name.clone());
         let table = Arc::new(table);
         let opening = connection.open_table_rows(&table, PAGE_ROWS);
         // The handle travels into the task, then reads each page.
@@ -673,6 +695,14 @@ impl ResultGrid {
                             Task::ready(()),
                         )));
                     }
+                    // Cancelled while the rows from before are still shown:
+                    // they stay, and say so.
+                    Err(error)
+                        if error.sql_state() == Some(QUERY_CANCELED)
+                            && grid.stop_reloading("Cancelled: the rows from before are shown") =>
+                    {
+                        cx.emit(ResultEvent::Changed);
+                    }
                     Err(error) => {
                         cx.emit(ResultEvent::Finished {
                             took,
@@ -705,11 +735,25 @@ impl ResultGrid {
                 }
             }
         });
-        self.state = State::Running {
-            started,
-            _task: task,
-            _tick: tick,
-        };
+        // The same table read again keeps its rows on screen meanwhile.
+        if let State::Rows(rows) = &mut self.state
+            && let Source::Keyset(keyset) = &rows.source
+            && keyset.table.schema == table_schema
+            && keyset.table.name == table_name
+        {
+            rows.reloading = Some(Reload {
+                started,
+                _task: task,
+                _tick: tick,
+            });
+            rows.note = None;
+        } else {
+            self.state = State::Running {
+                started,
+                _task: task,
+                _tick: tick,
+            };
+        }
         cx.notify();
     }
 
@@ -767,6 +811,27 @@ impl ResultGrid {
                 closing.await.ok();
             })
             .detach();
+        }
+    }
+
+    /// Ends a read of the table again, keeping the rows from before with
+    /// `note`. False when there was none.
+    fn stop_reloading(&mut self, note: &str) -> bool {
+        let State::Rows(rows) = &mut self.state else {
+            return false;
+        };
+        if rows.reloading.take().is_none() {
+            return false;
+        }
+        rows.note = Some(note.into());
+        true
+    }
+
+    /// When the table being read again started, if it is.
+    fn reloading_since(&self) -> Option<Instant> {
+        match &self.state {
+            State::Rows(rows) => rows.reloading.as_ref().map(|r| r.started),
+            _ => None,
         }
     }
 
@@ -1206,7 +1271,14 @@ impl Render for ResultGrid {
                 .on_action(cx.listener(|grid, _: &SelectRows, _, cx| {
                     grid.select(cx, |s, _| s.map(Selection::whole_rows));
                 }))
-                .on_action(cx.listener(|grid, _: &Unselect, _, cx| grid.select(cx, |_, _| None)))
+                .on_action(cx.listener(|grid, _: &Unselect, window, cx| {
+                    // Esc stops a read of the table again before it unselects.
+                    if grid.reloading_since().is_some() {
+                        window.dispatch_action(Box::new(crate::Cancel), cx);
+                    } else {
+                        grid.select(cx, |_, _| None);
+                    }
+                }))
                 .on_action(cx.listener(|grid, _: &Up, _, cx| grid.step(-1, 0, false, cx)))
                 .on_action(cx.listener(|grid, _: &Down, _, cx| grid.step(1, 0, false, cx)))
                 .on_action(cx.listener(|grid, _: &Left, _, cx| grid.step(0, -1, false, cx)))
@@ -1233,6 +1305,11 @@ impl Render for ResultGrid {
                             }),
                         )
                         .child(GridElement::new(cx.entity())),
+                )
+                .relative()
+                .children(
+                    self.reloading_since()
+                        .map(|started| reload_note(started, palette)),
                 ),
         }
     }
@@ -1331,6 +1408,46 @@ fn failed(failure: &Failure, palette: &Palette) -> impl IntoElement {
 /// A line of state over the empty result area.
 fn notice() -> gpui::Div {
     div().p(px(S4)).flex().items_center().gap(px(S3))
+}
+
+/// Over the rows from before while the table is read again: how long
+/// it has taken, and how to stop it.
+fn reload_note(started: Instant, palette: &Palette) -> gpui::Div {
+    div()
+        .absolute()
+        .top(px(S2))
+        .right(px(S3))
+        .px(px(S3))
+        .py(px(S1))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work))
+        .shadow(popover_shadow(palette))
+        .tabular()
+        .child(
+            div()
+                .text_color(rgb(palette.muted))
+                .child(format!("Loading… {}", seconds(started.elapsed()))),
+        )
+        .child(
+            div()
+                .id("reload-cancel")
+                .debug_selector(|| "reload-cancel".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_color(rgb(palette.accent))
+                .child("Cancel")
+                .child(keys_chip("esc", palette, false))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::Cancel), cx);
+                }),
+        )
 }
 
 /// A running time in seconds with one decimal: it changes ten times a
@@ -1566,5 +1683,75 @@ mod server_tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Read again through a filter, the rows from before stay (dimmed)
+    /// while the new read runs; cancelled, they stay for good and say so,
+    /// and the connection reads on as before.
+    #[gpui::test]
+    fn a_table_read_again_keeps_its_rows_until_the_new_ones_come(cx: &mut TestAppContext) {
+        use crate::db::TableSource;
+        use sequelizer_engine::filter::{Filter, Test};
+
+        cx.executor().allow_parking();
+        // The app's one runtime, where a cancel is sent from.
+        cx.update(|cx| cx.set_global(Io::start().unwrap()));
+        let connection = cx.read(|cx| open(cx.global::<Io>()));
+        wait(connection.run(
+            "DROP TABLE IF EXISTS sqz_grid_reload; \
+             CREATE TABLE sqz_grid_reload (id int PRIMARY KEY, note text); \
+             INSERT INTO sqz_grid_reload \
+               SELECT g, md5(g::text) FROM generate_series(1, 400000) g",
+            1,
+        ))
+        .unwrap();
+        let read = wait(connection.table("public", "sqz_grid_reload"))
+            .unwrap()
+            .unwrap();
+        let grid = cx.new(|cx| ResultGrid::new(cx));
+        grid.update(cx, |grid, cx| {
+            grid.browse(&connection, read.source().unwrap(), 400_000, cx);
+        });
+        until(&grid, cx, |grid| matches!(grid.state, State::Rows(_)));
+
+        // A filter no row passes, on an unindexed column: a slow read.
+        let slow = TableSource {
+            filters: Box::new([Filter {
+                column: "note".into(),
+                type_name: "text".into(),
+                test: Test::Contains("no such text anywhere".into()),
+            }]),
+            ..read.source().unwrap()
+        };
+        grid.update(cx, |grid, cx| grid.browse(&connection, slow, 400_000, cx));
+        grid.read_with(cx, |grid, _| {
+            assert!(grid.is_running(), "reading again");
+            assert_eq!(cell(grid, 0), Some("1".to_owned()), "the old rows stay");
+        });
+        grid.read_with(cx, |grid, cx| grid.cancel(&connection, cx));
+        until(&grid, cx, |grid| !grid.is_running());
+        let summary = grid.read_with(cx, |grid, _| grid.summary().unwrap().text);
+        assert_eq!(summary, "Cancelled: the rows from before are shown");
+        assert_eq!(
+            grid.read_with(cx, |grid, _| cell(grid, 0)),
+            Some("1".to_owned())
+        );
+
+        // Read again to the end: the new rows replace the old.
+        let narrow = TableSource {
+            filters: Box::new([Filter {
+                column: "id".into(),
+                type_name: "integer".into(),
+                test: Test::Above("399998".into()),
+            }]),
+            ..read.source().unwrap()
+        };
+        grid.update(cx, |grid, cx| grid.browse(&connection, narrow, 2, cx));
+        until(&grid, cx, |grid| !grid.is_running());
+        assert_eq!(
+            grid.read_with(cx, |grid, _| cell(grid, 0)),
+            Some("399999".to_owned())
+        );
+        wait(connection.run("DROP TABLE sqz_grid_reload", 1)).unwrap();
     }
 }

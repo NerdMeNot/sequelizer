@@ -400,3 +400,69 @@ fn a_login_that_may_read_some_columns_is_told_and_shown_those(cx: &mut TestAppCo
     click("denied-who", cx);
     assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Grants);
 }
+
+/// A filter's value the statistics don't list is called out, with the
+/// listed value most like it; one they list, or no statistics, isn't.
+#[test]
+fn a_value_the_statistics_dont_list_is_explained() {
+    use sequelizer_engine::filter::{Filter, Test};
+
+    let filter = Filter {
+        column: "status".into(),
+        type_name: "text".into(),
+        test: Test::Equals("canceled".into()),
+    };
+    let common: Vec<(Box<str>, f32)> = vec![
+        ("paid".into(), 0.5),
+        ("cancelled".into(), 0.3),
+        ("held".into(), 0.2),
+    ];
+    let found = super::unlisted(1, filter.clone(), "canceled", &common).unwrap();
+    assert_eq!((found.at, found.listed), (1, 3));
+    assert!((found.covered - 1.0).abs() < 1e-6);
+    assert_eq!(found.closest.as_deref(), Some("cancelled"));
+    assert!(super::unlisted(0, filter.clone(), "paid", &common).is_none());
+    assert!(super::unlisted(0, filter.clone(), "canceled", &[]).is_none());
+    let far = super::unlisted(0, filter, "on_hold", &common).unwrap();
+    assert_eq!(far.closest, None);
+}
+
+/// With no rows, "Use status = cancelled" puts that value in the
+/// filter's place and "Clear filters" removes them all; each reads again.
+#[gpui::test]
+fn no_rows_offers_the_likely_value_and_clearing(cx: &mut TestAppContext) {
+    use sequelizer_engine::filter::{Filter, Test};
+
+    let (view, events, cx) = bench(cx);
+    let status = |value: &str| Filter {
+        column: "status".into(),
+        type_name: "text".into(),
+        test: Test::Equals(value.into()),
+    };
+    view.update(cx, |view, cx| {
+        view.filters
+            .update(cx, |bar, cx| bar.preset(vec![status("canceled")], cx));
+        let common: Vec<(Box<str>, f32)> = vec![("cancelled".into(), 1.0)];
+        view.nothing = Some(super::Nothing {
+            unlisted: super::unlisted(0, status("canceled"), "canceled", &common),
+            _reading: None,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("nothing-use", cx);
+    let filters = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| v.filters.read(cx).filters().to_vec())
+    };
+    assert_eq!(filters(cx), [status("cancelled")]);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Filtered]
+    );
+    click("nothing-clear", cx);
+    assert_eq!(filters(cx), []);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Filtered, TableEvent::Filtered]
+    );
+}

@@ -25,7 +25,7 @@ use sequelizer_engine::{
 use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
-use crate::grid::ResultGrid;
+use crate::grid::{ResultEvent, ResultGrid};
 use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::theme::size::{
     CARD_HEAD, CARD_ROW, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TABS,
@@ -34,7 +34,7 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, badge, icon};
 use crate::units;
-use sequelizer_engine::filter::Filter;
+use sequelizer_engine::filter::{Filter, Test};
 
 /// The table tab's sub-tabs, in the order they show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +158,31 @@ pub(super) struct TableView {
     login: SharedString,
     /// The person chose to see only the columns the login may read.
     see_readable: bool,
+    /// Data came back with no rows, and what may explain it.
+    nothing: Option<Nothing>,
+    _grid_events: Subscription,
+}
+
+/// Data came back empty.
+struct Nothing {
+    /// A filter whose value the column's statistics don't list.
+    unlisted: Option<Unlisted>,
+    _reading: Option<Task<()>>,
+}
+
+/// `column = value` where the statistics list the column's values and
+/// `value` isn't among them.
+#[derive(Debug, Clone, PartialEq)]
+struct Unlisted {
+    /// Which filter, among the bar's.
+    at: usize,
+    filter: Filter,
+    value: Box<str>,
+    /// How many values the statistics list, and their rows' share.
+    listed: usize,
+    covered: f32,
+    /// The listed value most like it.
+    closest: Option<Box<str>>,
 }
 
 /// The lists under the DDL.
@@ -208,6 +233,23 @@ impl TableView {
         let filter_events = cx.subscribe(&filters, |_, _, event: &FilterEvent, cx| match event {
             FilterEvent::Changed => cx.emit(TableEvent::Filtered),
         });
+        let grid_events = cx.subscribe(&grid, |view, _, event: &ResultEvent, cx| {
+            // A read by key that came back whole says exactly how many rows
+            // the filters let through; none at all may need explaining.
+            if let ResultEvent::Finished {
+                rows: Some(rows),
+                paged: true,
+                error: None,
+                ..
+            } = event
+            {
+                let rows = *rows;
+                view.filters.update(cx, |bar, cx| bar.counted(rows, cx));
+                if rows == 0 {
+                    view.found_nothing(cx);
+                }
+            }
+        });
         // SEQUELIZER_DEV_SUBTAB: the sub-tab a table opens on, for
         // screenshots. For development, never in normal use.
         let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
@@ -238,6 +280,8 @@ impl TableView {
             // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
             // screenshots. For development, never in normal use.
             see_readable: std::env::var_os("SEQUELIZER_DEV_SEE_READABLE").is_some(),
+            nothing: None,
+            _grid_events: grid_events,
         }
     }
 
@@ -334,8 +378,46 @@ impl TableView {
         }
     }
 
+    /// Data came back empty: when a filter asks for a value, look in the
+    /// column's statistics for whether it is one the column holds.
+    fn found_nothing(&mut self, cx: &mut Context<Self>) {
+        let bar = self.filters.read(cx);
+        let equals = bar
+            .filters()
+            .iter()
+            .enumerate()
+            .find_map(|(at, f)| match &f.test {
+                Test::Equals(value) => Some((at, f, value)),
+                _ => None,
+            });
+        let reading = equals.and_then(|(at, filter, value)| {
+            let asked = bar.ask_common(&filter.column)?;
+            // The task's own copies of the filter and its value.
+            let (filter, value) = (filter.clone(), value.clone());
+            Some(cx.spawn(async move |view, cx| {
+                // Statistics that can't be read leave the message without them.
+                let Ok(common) = asked.await else {
+                    return;
+                };
+                view.update(cx, |view, cx| {
+                    if let Some(nothing) = view.nothing.as_mut() {
+                        nothing.unlisted = unlisted(at, filter, &value, &common);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }))
+        });
+        self.nothing = Some(Nothing {
+            unlisted: None,
+            _reading: reading,
+        });
+        cx.notify();
+    }
+
     /// Data from the top, through the filters as they are now.
-    pub(super) fn read_data(&self, connection: &Connection, cx: &mut Context<Self>) {
+    pub(super) fn read_data(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        self.nothing = None;
         let Some(table) = self.table() else {
             return;
         };
@@ -719,6 +801,119 @@ impl TableView {
         }
     }
 
+    /// What the no-rows state says: its title and its explanation.
+    fn nothing_words(&self, nothing: &Nothing, filters: &[Filter]) -> (String, String) {
+        match (&nothing.unlisted, filters.is_empty()) {
+            (_, true) => (
+                format!("No rows in {}", self.name),
+                "The table is empty.".to_owned(),
+            ),
+            (None, false) => (
+                "No rows match these filters".to_owned(),
+                format!(
+                    "None of the rows pass {}.",
+                    filters
+                        .iter()
+                        .map(Filter::describe)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+            ),
+            (Some(u), false) => {
+                let column = &u.filter.column;
+                let covers = if u.covered >= 0.999 {
+                    ", which cover every row it sampled"
+                } else {
+                    ""
+                };
+                let guess = u
+                    .closest
+                    .as_ref()
+                    .map(|c| format!(" Did you mean {c}?"))
+                    .unwrap_or_default();
+                (
+                    "No rows match these filters".to_owned(),
+                    format!(
+                        "{column} = '{}' isn't among the {} values pg_stats lists for \
+                         {column}{covers}.{guess}",
+                        u.value, u.listed
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Data has no rows: why, when the statistics can say, and a way on.
+    fn nothing_view(&self, nothing: &Nothing, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let filters = self.filters.read(cx).filters();
+        let (title, words) = self.nothing_words(nothing, filters);
+        let use_closest = nothing.unlisted.as_ref().and_then(|u| {
+            let closest = u.closest.as_ref()?;
+            let label = format!("Use {} = {closest}", u.filter.column);
+            let (at, filter) = (
+                u.at,
+                Filter {
+                    // The bar's own copy.
+                    test: Test::Equals(closest.clone()),
+                    ..u.filter.clone()
+                },
+            );
+            Some(
+                Button::new("nothing-use", label)
+                    .kind(Kind::Primary)
+                    .render(palette)
+                    .debug_selector(|| "nothing-use".to_owned())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        // The bar's own copy, given on each click.
+                        let filter = filter.clone();
+                        view.filters
+                            .update(cx, |bar, cx| bar.replace(at, filter, cx));
+                    })),
+            )
+        });
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(S6))
+            .bg(rgb(palette.work))
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(div().title().child(title))
+                    .child(
+                        div()
+                            .body()
+                            .text_center()
+                            .text_color(rgb(palette.muted))
+                            .child(words),
+                    )
+                    .when(!filters.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pt(px(S2))
+                                .flex()
+                                .gap(px(S2))
+                                .children(use_closest)
+                                .child(
+                                    Button::new("nothing-clear", "Clear filters")
+                                        .render(palette)
+                                        .debug_selector(|| "nothing-clear".to_owned())
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.filters.update(cx, FilterBar::clear);
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         if self.shown == Sub::Data
             && let Some(denied) = self.denied(palette, cx)
@@ -736,7 +931,15 @@ impl TableView {
                 .when(!self.keyless && self.table().is_some(), |d| {
                     d.child(self.filters.clone())
                 })
-                .child(div().flex_1().min_h_0().w_full().child(self.grid.clone()))
+                .child(match &self.nothing {
+                    Some(nothing) => self.nothing_view(nothing, palette, cx),
+                    None => div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.grid.clone())
+                        .into_any_element(),
+                })
                 .when(self.keyless, |d| d.child(keyless_note(palette)))
                 .children(self.hidden_note(palette))
                 .into_any_element();
@@ -2067,6 +2270,28 @@ impl TableView {
             ))
         })
     }
+}
+
+/// What the statistics say of `value`, when they list the column's
+/// values and it isn't one of them.
+fn unlisted(
+    at: usize,
+    filter: Filter,
+    value: &str,
+    common: &[(Box<str>, f32)],
+) -> Option<Unlisted> {
+    if common.is_empty() || common.iter().any(|(v, _)| &**v == value) {
+        return None;
+    }
+    Some(Unlisted {
+        at,
+        filter,
+        value: value.into(),
+        listed: common.len(),
+        covered: common.iter().map(|(_, share)| share).sum(),
+        closest: sequelizer_engine::filter::closest(value, common.iter().map(|(v, _)| &**v))
+            .map(Box::from),
+    })
 }
 
 fn note_bar(palette: &Palette) -> Div {

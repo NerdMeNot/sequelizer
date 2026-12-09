@@ -18,7 +18,11 @@ use crate::theme::ty;
 const FAMILY: &str = ty::MONO;
 const FONT_SIZE: f32 = ty::CODE;
 const LINE_HEIGHT: f32 = ty::LH_CODE;
-const GUTTER_PAD: f32 = 16.0;
+/// Space before the line numbers, and between them and the text.
+const GUTTER_LEFT: f32 = 16.0;
+const GUTTER_RIGHT: f32 = 4.0;
+/// Room left of the text for the cursor's width.
+const CURSOR_ROOM: f32 = 2.0;
 const TEXT_PAD: f32 = 8.0;
 
 pub struct EditorElement {
@@ -47,8 +51,6 @@ pub struct Frame {
     gutter: Vec<(gpui::Point<Pixels>, ShapedLine)>,
     quads: Vec<PaintQuad>,
     cursors: Vec<PaintQuad>,
-    gutter_bounds: Bounds<Pixels>,
-    gutter_color: Hsla,
 }
 
 fn style_font(weight: FontWeight, italic: bool) -> Font {
@@ -171,7 +173,7 @@ fn metrics(
         .checked_ilog10()
         .map_or(1, |d| d as usize + 1)
         .max(2);
-    let gutter_width = char_width * px_of(digits) + px(GUTTER_PAD * 2.);
+    let gutter_width = char_width * px_of(digits) + px(GUTTER_LEFT + GUTTER_RIGHT);
     let text_bounds = Bounds::new(
         point(
             bounds.origin.x + gutter_width + px(TEXT_PAD),
@@ -352,7 +354,7 @@ impl Element for EditorElement {
                 code.gutter
             };
             let number = shape_number(text_system, line + 1, color, font_size);
-            let x = bounds.origin.x + gutter_width - px(GUTTER_PAD) - number.width;
+            let x = bounds.origin.x + gutter_width - px(GUTTER_RIGHT) - number.width;
             gutter.push((point(x, top), number));
             text.push(point(left, top));
             shaped_lines.push(shaped);
@@ -371,8 +373,6 @@ impl Element for EditorElement {
             gutter,
             quads,
             cursors,
-            gutter_bounds: Bounds::new(bounds.origin, size(gutter_width, bounds.size.height)),
-            gutter_color: rgb(code.current_line).into(),
         })
     }
 
@@ -397,15 +397,16 @@ impl Element for EditorElement {
         );
         let line_height = frame.layout.line_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_quad(fill(frame.gutter_bounds, frame.gutter_color));
             window.with_content_mask(
                 Some(ContentMask {
-                    bounds: Bounds::new(
-                        point(frame.gutter_bounds.right(), bounds.origin.y),
-                        size(
-                            bounds.size.width - frame.gutter_bounds.size.width,
-                            bounds.size.height,
+                    // Text scrolled sideways stops short of the line
+                    // numbers, leaving room for a cursor at the start.
+                    bounds: Bounds::from_corners(
+                        point(
+                            frame.layout.bounds.origin.x - px(CURSOR_ROOM),
+                            bounds.origin.y,
                         ),
+                        bounds.bottom_right(),
                     ),
                 }),
                 |window| {

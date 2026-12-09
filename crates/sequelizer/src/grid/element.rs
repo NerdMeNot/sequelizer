@@ -64,11 +64,9 @@ pub struct Frame {
     started: Instant,
     quads: Vec<PaintQuad>,
     header: Vec<(Point<Pixels>, ShapedLine)>,
-    gutter: Vec<(Point<Pixels>, ShapedLine)>,
     cells: Vec<(Point<Pixels>, ShapedLine)>,
     body: Bounds<Pixels>,
     header_strip: Bounds<Pixels>,
-    gutter_strip: Bounds<Pixels>,
     row_height: Pixels,
 }
 
@@ -185,8 +183,6 @@ impl Element for GridElement {
             return None;
         };
         let extent = rows.pages.extent();
-        let digits = extent.max(10).ilog10() as usize + 1;
-        let gutter_width = char_width * px_of(digits) + px(PAD * 2.);
         // Each column's room in characters, and its width from that, so
         // text is cut by the same count it was measured with.
         let rooms = widths(rows);
@@ -196,14 +192,8 @@ impl Element for GridElement {
             .collect();
         let content_width = widths.iter().fold(px(0.), |sum, w| sum + *w);
         let body = Bounds::new(
-            point(
-                bounds.origin.x + gutter_width,
-                bounds.origin.y + header_height,
-            ),
-            size(
-                bounds.size.width - gutter_width,
-                bounds.size.height - header_height,
-            ),
+            point(bounds.origin.x, bounds.origin.y + header_height),
+            size(bounds.size.width, bounds.size.height - header_height),
         );
         let metrics = Metrics {
             row_height,
@@ -236,19 +226,9 @@ impl Element for GridElement {
         let muted: Hsla = rgb(palette.muted).into();
         let line: Hsla = rgb(palette.line).into();
         let edge: Hsla = rgb(palette.border).into();
-        let mut quads = vec![
-            fill(
-                Bounds::new(bounds.origin, size(bounds.size.width, header_height)),
-                rgb(palette.hover),
-            ),
-            fill(
-                Bounds::new(bounds.origin, size(gutter_width, bounds.size.height)),
-                rgb(palette.hover),
-            ),
-        ];
+        let mut quads = Vec::new();
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
-        let mut gutter = Vec::with_capacity(usize::try_from(on_screen).unwrap_or(0));
 
         for &(index, left, width) in &columns {
             let Some(column) = rows.columns.get(index) else {
@@ -264,11 +244,14 @@ impl Element for GridElement {
                 None,
             );
             let x = body.origin.x + left - scroll.x;
+            // A numeric column's name sits over its right-aligned numbers.
+            let name_x = if column.numeric {
+                x + width - px(PAD) - shaped.width
+            } else {
+                x + px(PAD)
+            };
             header.push((
-                point(
-                    x + px(PAD),
-                    bounds.origin.y + (header_height - row_height) / 2.,
-                ),
+                point(name_x, bounds.origin.y + (header_height - row_height) / 2.),
                 shaped,
             ));
             quads.push(fill(
@@ -291,17 +274,6 @@ impl Element for GridElement {
             let top = body.origin.y
                 + row_height * px_of(usize::try_from(row).unwrap_or(usize::MAX))
                 - scroll.y;
-            let number = SharedString::from((row + 1).to_string());
-            let shaped = text_system.shape_line(
-                number.clone(),
-                font_size,
-                &[run(number.len(), muted, ty::REGULAR)],
-                None,
-            );
-            gutter.push((
-                point(bounds.origin.x + gutter_width - px(PAD) - shaped.width, top),
-                shaped,
-            ));
             let held = rows.pages.row(row);
             for &(index, left, width) in &columns {
                 let Some((page, within)) = held else {
@@ -357,16 +329,11 @@ impl Element for GridElement {
             started,
             quads,
             header,
-            gutter,
             cells,
             body,
             header_strip: Bounds::new(
                 point(body.origin.x, bounds.origin.y),
                 size(body.size.width, header_height),
-            ),
-            gutter_strip: Bounds::new(
-                point(bounds.origin.x, body.origin.y),
-                size(gutter_width, body.size.height),
             ),
             row_height,
         })
@@ -402,16 +369,6 @@ impl Element for GridElement {
                 }),
                 |window| {
                     for (origin, line) in &frame.header {
-                        line.paint(*origin, row_height, window, cx).ok();
-                    }
-                },
-            );
-            window.with_content_mask(
-                Some(ContentMask {
-                    bounds: frame.gutter_strip,
-                }),
-                |window| {
-                    for (origin, line) in &frame.gutter {
                         line.paint(*origin, row_height, window, cx).ok();
                     }
                 },

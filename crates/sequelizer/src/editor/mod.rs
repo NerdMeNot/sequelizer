@@ -276,11 +276,22 @@ impl SqlEditor {
         }
     }
 
+    /// Nothing typed but space: the tab says how to begin.
+    pub fn is_blank(&self) -> bool {
+        self.editor.buffer().text().trim().is_empty()
+    }
+
     /// Where the newest cursor is, the way people count: line and column
     /// from 1, the column in characters.
     pub fn cursor(&self) -> (usize, usize) {
+        self.place(self.editor.newest().head)
+    }
+
+    /// Where `offset` is, the way people count: line and column from 1,
+    /// the column in characters.
+    pub fn place(&self, offset: usize) -> (usize, usize) {
         let buffer = self.editor.buffer();
-        let (line, column) = buffer.point(self.editor.newest().head);
+        let (line, column) = buffer.point(buffer.clamp(offset));
         let before = buffer.line(line).get(..column).unwrap_or("");
         (line + 1, before.chars().count() + 1)
     }

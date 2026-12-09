@@ -9,9 +9,9 @@ use gpui::{
 use sequelizer_context::Catalog;
 use sequelizer_sql::{Completion, CompletionKind, Dialect};
 
-use crate::theme::size::{RADIUS, RADIUS_SMALL, S1, S2, S4};
+use crate::theme::Palette;
+use crate::theme::size::{RADIUS, S1, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Code, Palette};
 use crate::ui::popover_shadow;
 
 /// Items shown at most; the list is ranked, so the rest are rarely wanted.
@@ -77,26 +77,18 @@ impl Menu {
             .map(|(i, item)| {
                 let chosen = i == self.selected;
                 div()
-                    .mx(px(S1))
-                    .h(px(24.))
+                    .h(px(28.))
                     .flex()
                     .items_center()
-                    .gap(px(S2))
-                    .px(px(6.))
-                    .rounded(px(RADIUS_SMALL))
+                    .gap(px(S3))
+                    .px(px(S3))
                     .when(chosen, |d| d.bg(rgb(code.menu_selected)))
                     .child(
                         div()
-                            .size(px(16.))
+                            .w(px(12.))
                             .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.))
-                            .bg(rgb(kind_color(item.kind, code)))
-                            .micro()
-                            .semibold()
-                            .text_color(rgb(palette.on_accent))
+                            .mono()
+                            .text_color(rgb(code.menu_detail))
                             .child(badge(item.kind)),
                     )
                     .child(
@@ -108,49 +100,37 @@ impl Menu {
                     .child(div().flex_1().min_w(px(S4)))
                     .children(item.detail.as_ref().map(|d| {
                         div()
-                            .caption()
+                            .small()
                             .truncate()
                             .text_color(rgb(code.menu_detail))
                             .child(d.to_string())
                     }))
             });
         let list = div()
-            .min_w(px(300.))
+            .min_w(px(320.))
             .max_w(px(520.))
             .pt(px(S1))
             .rounded(px(RADIUS))
+            .overflow_hidden()
             .border_1()
-            .border_color(rgb(palette.strong))
+            .border_color(rgb(palette.border))
             .bg(rgb(code.menu))
             .shadow(popover_shadow(palette))
             .children(rows)
             .child(
                 div()
                     .mt(px(S1))
-                    .px(px(10.))
-                    .h(px(24.))
+                    .px(px(S3))
+                    .h(px(28.))
                     .flex()
                     .items_center()
                     .border_t_1()
                     .border_color(rgb(palette.line))
-                    .caption()
+                    .small()
                     .text_color(rgb(code.menu_detail))
-                    .child("↵ or ⇥ inserts · esc closes"),
+                    .child("from the catalog · ⇥ or ↵ to accept, esc to close"),
             );
         deferred(anchored().position(at).snap_to_window().child(list)).into_any_element()
-    }
-}
-
-/// Each kind's colour, from the code palette, so a table reads as a table
-/// at a glance and the menu matches the editor.
-const fn kind_color(kind: CompletionKind, code: &Code) -> u32 {
-    match kind {
-        CompletionKind::Table | CompletionKind::Join => code.string,
-        CompletionKind::View => code.type_name,
-        CompletionKind::Column | CompletionKind::Alias => code.comment,
-        CompletionKind::Schema | CompletionKind::Keyword => code.keyword,
-        CompletionKind::Function => code.function,
-        CompletionKind::Snippet => code.number,
     }
 }
 

@@ -218,6 +218,18 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// How many statements history holds for `scope`. Read from the index
+    /// that orders history, so it stays quick however long history grows.
+    pub fn history_count(&self, scope: Scope<'_>) -> Result<u64> {
+        let count: i64 = self.db.query_row(
+            "SELECT count(*) FROM history WHERE connection = ?1 AND database = ?2",
+            params![scope.connection, scope.database],
+            |r| r.get(0),
+        )?;
+        // A count is never negative.
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
     /// The newest history entries for `scope`, optionally only those whose
     /// SQL contains every word of `search` (prefix match, any case).
     pub fn history(

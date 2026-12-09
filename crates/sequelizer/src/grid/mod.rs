@@ -20,10 +20,10 @@ use sequelizer_pg::{Outcome, ResultColumn};
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::io::Io;
-use crate::theme::size::{ICON, ICON_SMALL, S1, S2, S3, S4, STATUS};
+use crate::theme::size::{ICON, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, icon, keys_chip};
+use crate::ui::{icon, keys_chip};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
 use element::GridElement;
@@ -32,7 +32,10 @@ use element::GridElement;
 enum State {
     Empty,
     Running {
+        started: Instant,
         _task: Task<()>,
+        /// Redraws the elapsed time while the statement runs.
+        _tick: Task<()>,
     },
     Rows(Box<Rows>),
     Done {
@@ -40,14 +43,67 @@ enum State {
         took: Duration,
     },
     Failed {
-        message: Box<str>,
-        position: Option<usize>,
+        failure: Box<Failure>,
         took: Duration,
     },
 }
 
+/// The server's error, with what it knows and where it is in the editor.
+struct Failure {
+    message: Box<str>,
+    code: Option<Box<str>>,
+    hint: Option<Box<str>>,
+    at: Option<Placed>,
+}
+
+/// Where the editor's statement starts: line and column, counted from 1.
+pub type Start = (usize, usize);
+
+/// A point in a statement: its byte offset within it, and its line and
+/// column in the editor, counted from 1 with the column in characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub offset: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Places the server's error position, a count of characters into `sql`,
+/// in the editor whose statement starts at `start`.
+fn place(sql: &str, characters: usize, start: Start) -> Option<Placed> {
+    let offset = sql
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(sql.len()))
+        .nth(characters)?;
+    let before = sql.get(..offset)?;
+    let (line, column) = match before.rfind('\n') {
+        Some(newline) => (
+            start.0 + before.matches('\n').count(),
+            before.get(newline + 1..)?.chars().count() + 1,
+        ),
+        None => (start.0, start.1 + before.chars().count()),
+    };
+    Some(Placed {
+        offset,
+        line,
+        column,
+    })
+}
+
+/// What the results panel's header says about the result.
+pub struct Summary {
+    pub text: String,
+    pub failed: bool,
+    /// Rows are still being read and nobody has counted them: offer to.
+    pub countable: bool,
+    pub counting: bool,
+}
+
 /// An open result being browsed.
 struct Rows {
+    /// Every row came back with the first page.
+    complete: bool,
     connection: Connection,
     columns: Box<[ResultColumn]>,
     pages: Pages,
@@ -79,6 +135,9 @@ pub enum Released {
     /// cursor at a time.
     AnotherRan,
 }
+
+/// How often the running time is redrawn: tenths of a second show.
+const TICK: Duration = Duration::from_millis(100);
 
 /// How long an open result may sit unbrowsed before its transaction ends.
 /// An open cursor holds a snapshot and `ACCESS SHARE` locks, which would
@@ -116,6 +175,9 @@ pub enum ResultEvent {
         paged: bool,
         error: Option<(Box<str>, Option<usize>)>,
     },
+    /// What [`ResultGrid::summary`] says changed: a page arrived, the rows
+    /// were counted, or the cursor was released.
+    Changed,
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -152,8 +214,16 @@ impl ResultGrid {
     }
 
     /// Runs `sql` on `connection`, replacing what was shown.
-    pub fn run(&mut self, connection: &Connection, sql: &str, cx: &mut Context<Self>) {
+    pub fn run(
+        &mut self,
+        connection: &Connection,
+        sql: &str,
+        start: Start,
+        cx: &mut Context<Self>,
+    ) {
         let started = Instant::now();
+        // Kept to place the server's error in the editor.
+        let text: Box<str> = sql.into();
         let running = connection.run(sql, PAGE_ROWS);
         // The handle travels into the task; a clone is a queue reference.
         let connection = connection.clone();
@@ -178,11 +248,18 @@ impl ResultGrid {
                         took,
                         rows: None,
                         paged: false,
-                        error: Some((error.to_string().into(), error.position())),
+                        error: Some((
+                            error.to_string().into(),
+                            error
+                                .position()
+                                .and_then(|at| place(&text, at, start))
+                                .map(|placed| placed.offset),
+                        )),
                     },
                 };
                 grid.state = match outcome {
                     Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows {
+                        complete: open.len.is_some(),
                         connection,
                         columns: open.columns,
                         pages: Pages::new(open.first, open.len),
@@ -200,8 +277,12 @@ impl ResultGrid {
                     })),
                     Ok(Outcome::Done { rows }) => State::Done { rows, took },
                     Err(error) => State::Failed {
-                        message: error.to_string().into(),
-                        position: error.position(),
+                        failure: Box::new(Failure {
+                            message: error.to_string().into(),
+                            code: error.sql_state().map(Into::into),
+                            hint: error.hint().map(Into::into),
+                            at: error.position().and_then(|at| place(&text, at, start)),
+                        }),
                         took,
                     },
                 };
@@ -211,7 +292,20 @@ impl ResultGrid {
             // The grid closed before the reply: nobody to show it to.
             .ok();
         });
-        self.state = State::Running { _task: task };
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                // The grid closed: nothing left to redraw.
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        self.state = State::Running {
+            started,
+            _task: task,
+            _tick: tick,
+        };
         cx.notify();
     }
 
@@ -225,6 +319,7 @@ impl ResultGrid {
         {
             // A count already queued still answers: it ran on this cursor.
             rows.released = Some(Released::AnotherRan);
+            cx.emit(ResultEvent::Changed);
             cx.notify();
         }
     }
@@ -285,16 +380,22 @@ impl ResultGrid {
                         Err(error) => {
                             rows.pages.failed(index);
                             grid.state = State::Failed {
-                                message: error.to_string().into(),
-                                position: None,
+                                failure: Box::new(Failure {
+                                    message: error.to_string().into(),
+                                    code: error.sql_state().map(Into::into),
+                                    hint: error.hint().map(Into::into),
+                                    at: None,
+                                }),
                                 took: Duration::ZERO,
                             };
+                            cx.emit(ResultEvent::Changed);
                             cx.notify();
                             return;
                         }
                     }
                 }
                 grid.fetch_more(cx);
+                cx.emit(ResultEvent::Changed);
                 cx.notify();
             })
             .ok();
@@ -338,6 +439,7 @@ impl ResultGrid {
                     closing.await.ok();
                 })
                 .detach();
+                cx.emit(ResultEvent::Changed);
                 cx.notify();
             })
             .ok();
@@ -345,7 +447,8 @@ impl ResultGrid {
     }
 
     /// Counts the result's rows: the server runs the query to its end.
-    fn count(&mut self, cx: &mut Context<Self>) {
+    /// Counts the rows of a result still being read, on the server.
+    pub fn count(&mut self, cx: &mut Context<Self>) {
         let State::Rows(rows) = &mut self.state else {
             return;
         };
@@ -366,10 +469,12 @@ impl ResultGrid {
                         bench.count_took = bench.counted.map(|at| at.elapsed());
                     }
                 }
+                cx.emit(ResultEvent::Changed);
                 cx.notify();
             })
             .ok();
         }));
+        cx.emit(ResultEvent::Changed);
         cx.notify();
     }
 
@@ -389,6 +494,65 @@ impl ResultGrid {
     }
 }
 
+impl ResultGrid {
+    /// What the panel's header says about the result, once there is one.
+    pub fn summary(&self) -> Option<Summary> {
+        let quiet = |text: String| Summary {
+            text,
+            failed: false,
+            countable: false,
+            counting: false,
+        };
+        match &self.state {
+            State::Empty | State::Running { .. } => None,
+            State::Done { rows, took } => Some(quiet(match rows {
+                Some(n) => format!(
+                    "{} · {}",
+                    units::count(*n, "row affected", "rows affected"),
+                    units::duration(*took)
+                ),
+                None => format!("done in {}", units::duration(*took)),
+            })),
+            State::Failed { took, .. } => Some(Summary {
+                failed: true,
+                ..quiet(format!("failed after {}", units::duration(*took)))
+            }),
+            State::Rows(rows) => {
+                let took = units::duration(rows.took);
+                let text = match (rows.pages.len(), &rows.counting) {
+                    (Some(n), _) if rows.complete => {
+                        format!("{} · {took}", units::count(n, "row", "rows"))
+                    }
+                    (Some(n), _) => {
+                        format!("{} · first page in {took}", units::count(n, "row", "rows"))
+                    }
+                    (None, Some(_)) => format!("counting… · first page in {took}"),
+                    (None, None) => format!(
+                        "{}+ rows · first page in {took}",
+                        units::grouped(rows.pages.extent() - u64::from(PAGE_ROWS))
+                    ),
+                };
+                let text = match rows.released {
+                    None => text,
+                    Some(Released::Idle) => {
+                        format!("{text} · released after a minute idle: run again to read further")
+                    }
+                    Some(Released::AnotherRan) => {
+                        format!("{text} · released when another tab ran: run again to read further")
+                    }
+                };
+                Some(Summary {
+                    countable: rows.pages.len().is_none()
+                        && rows.counting.is_none()
+                        && rows.released.is_none(),
+                    counting: rows.counting.is_some(),
+                    ..quiet(text)
+                })
+            }
+        }
+    }
+}
+
 impl Render for ResultGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
@@ -401,216 +565,139 @@ impl Render for ResultGrid {
             .text_color(rgb(palette.work_text))
             .body();
         match &self.state {
-            State::Empty => base.child(empty(palette)),
-            State::Running { .. } => base.child(
-                notice(palette)
-                    .child(icon(Icon::Play, ICON, palette.accent))
-                    .child(div().semibold().child("Running…"))
+            // Nothing has run: the surface waits, as the boards draw it.
+            State::Empty => base,
+            State::Running { started, .. } => base.child(
+                notice()
                     .child(
                         div()
                             .flex()
-                            .items_center()
                             .gap(px(6.))
-                            .text_color(rgb(palette.muted))
-                            .small()
-                            .child(keys_chip("⌘.", palette, false))
-                            .child("cancels"),
-                    ),
-            ),
-            State::Done { rows, took } => base.child(
-                notice(palette)
-                    .child(icon(Icon::Check, ICON, palette.ok))
-                    .child(div().semibold().child(match rows {
-                        Some(n) => format!("{} affected", units::count(*n, "row", "rows")),
-                        None => "Done".to_owned(),
-                    }))
-                    .child(
-                        div()
-                            .text_color(rgb(palette.muted))
                             .tabular()
-                            .child(format!("in {}", units::duration(*took))),
-                    ),
-            ),
-            State::Failed {
-                message: text,
-                position,
-                took,
-            } => base.child(
-                div()
-                    .p(px(S4))
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .pt(px(1.))
-                            .child(icon(Icon::Alert, ICON, palette.danger)),
+                            .child(div().semibold().child("Running"))
+                            .child(div().text_color(rgb(palette.muted)).child("·"))
+                            .child(div().semibold().child(seconds(started.elapsed()))),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .id("cancel")
                             .flex()
-                            .flex_col()
-                            .gap(px(S1))
-                            .child(
-                                div()
-                                    .semibold()
-                                    .text_color(rgb(palette.danger))
-                                    .child(SharedString::from(text.to_string())),
-                            )
-                            .child(
-                                div()
-                                    .small()
-                                    .tabular()
-                                    .text_color(rgb(palette.muted))
-                                    .child(match position {
-                                        Some(_) => format!(
-                                            "Marked in the editor. Failed after {}.",
-                                            units::duration(*took)
-                                        ),
-                                        None => format!("Failed after {}.", units::duration(*took)),
-                                    }),
-                            ),
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .text_color(rgb(palette.accent))
+                            .child("Cancel")
+                            .child(keys_chip("⌘.", palette, false))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::Cancel), cx);
+                            }),
                     ),
             ),
-            State::Rows(rows) => base
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .on_scroll_wheel(cx.listener(Self::scroll_wheel))
-                        .child(GridElement::new(cx.entity())),
-                )
-                .child(footer(rows, palette, cx)),
+            State::Done { rows, .. } => {
+                base.child(notice().child(icon(Icon::Check, ICON, palette.ok)).child(
+                    div().semibold().child(match rows {
+                        Some(n) => units::count(*n, "row affected", "rows affected"),
+                        None => "Done".to_owned(),
+                    }),
+                ))
+            }
+            State::Failed { failure, .. } => base.child(failed(failure, palette)),
+            State::Rows(_) => base.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+                    .child(GridElement::new(cx.entity())),
+            ),
         }
     }
 }
 
-/// Under the rows: how many, what they cost, and what can be done next.
-fn footer(rows: &Rows, palette: &Palette, cx: &Context<ResultGrid>) -> gpui::Div {
-    let countable =
-        rows.pages.len().is_none() && rows.counting.is_none() && rows.released.is_none();
-    let count = match (rows.pages.len(), &rows.counting) {
-        (Some(n), _) => units::count(n, "row", "rows"),
-        (None, Some(_)) => "Counting…".to_owned(),
-        (None, None) => format!(
-            "{}+ rows",
-            units::grouped(rows.pages.extent() - u64::from(PAGE_ROWS))
-        ),
-    };
-    let released = rows.released.map(|why| match why {
-        Released::Idle => "Released after a minute idle: run again to read further",
-        Released::AnotherRan => "Released when another tab ran: run again to read further",
-    });
-    let facts = format!(
-        "{} · first page in {} · {} KiB held",
-        units::count(
-            u64::try_from(rows.columns.len()).unwrap_or(u64::MAX),
-            "column",
-            "columns"
-        ),
-        units::duration(rows.took),
-        units::grouped(u64::try_from(rows.pages.weight() / 1024).unwrap_or(u64::MAX)),
-    );
-    let counting = rows.counting.is_some();
-    div()
-        .h(px(STATUS))
-        .flex_none()
-        .px(px(S3))
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .border_t_1()
-        .border_color(rgb(palette.border))
-        .caption()
-        .tabular()
-        .text_color(rgb(palette.muted))
-        .child(
-            div()
-                .semibold()
-                .text_color(rgb(palette.work_text))
-                .child(count),
-        )
-        .child(facts)
-        .children(released.map(|why| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S1))
-                .text_color(rgb(palette.staging))
-                .child(icon(Icon::Alert, ICON_SMALL, palette.staging))
-                .child(why)
-        }))
-        .child(div().flex_1())
-        .when(countable, |d| {
-            d.child(
-                Button::new("count-rows", "Count rows")
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(|grid, _, _, cx| grid.count(cx))),
-            )
-        })
-        .when(counting, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(keys_chip("⌘.", palette, false))
-                    .child("stops counting"),
-            )
-        })
-}
-
-/// A one-line state over the empty result area.
-fn notice(palette: &Palette) -> gpui::Div {
+/// The server's error as the boards set it: what and where in red, the
+/// server's hint in its own words, then where it is marked.
+fn failed(failure: &Failure, palette: &Palette) -> impl IntoElement {
+    let code = failure
+        .code
+        .as_ref()
+        .map(|code| format!(" ({code})"))
+        .unwrap_or_default();
+    let place = failure
+        .at
+        .map(|at| format!(" · line {}, column {}", at.line, at.column))
+        .unwrap_or_default();
+    let headline = format!("ERROR: {}{code}{place}", failure.message);
     div()
         .p(px(S4))
         .flex()
-        .items_center()
+        .flex_col()
         .gap(px(S2))
-        .text_color(rgb(palette.work_text))
+        .child(
+            div()
+                .semibold()
+                .text_color(rgb(palette.danger))
+                .child(headline),
+        )
+        .children(failure.hint.as_ref().map(|hint| {
+            div()
+                .mono()
+                // Shown text is owned by the element.
+                .child(SharedString::from(format!("HINT: {hint}")))
+        }))
+        .child(
+            div()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(if failure.at.is_some() {
+                    "The statement changed nothing. Its error is underlined in the editor."
+                } else {
+                    "The statement changed nothing."
+                }),
+        )
 }
 
-/// Before the first run: what the area is for, and the keys that fill it.
-fn empty(palette: &Palette) -> impl IntoElement {
-    let key = |keys: &'static str, what: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .child(
-                div()
-                    .w(px(64.))
-                    .flex()
-                    .justify_end()
-                    .child(keys_chip(keys, palette, false)),
-            )
-            .child(div().text_color(rgb(palette.muted)).child(what))
-    };
-    div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(S3))
-        .small()
-        .child(
-            div()
-                .body()
-                .semibold()
-                .text_color(rgb(palette.muted))
-                .child("Results show here"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(key("⌘↵", "runs the statement under the cursor"))
-                .child(key("⌘.", "cancels a running statement"))
-                .child(key("⌃Space", "suggests tables and columns")),
-        )
+/// A line of state over the empty result area.
+fn notice() -> gpui::Div {
+    div().p(px(S4)).flex().items_center().gap(px(S3))
+}
+
+/// A running time in seconds with one decimal: it changes ten times a
+/// second, so whole milliseconds would only blur.
+fn seconds(took: Duration) -> String {
+    let tenths = took.as_millis() / 100;
+    format!("{}.{} s", tenths / 10, tenths % 10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Placed, place, seconds};
+
+    #[test]
+    fn an_error_is_placed_by_characters_on_the_editors_lines() {
+        // The statement starts on line 3, column 5 of the editor.
+        let sql = "SELECT 'café',\n  nope";
+        let at = sql.chars().position(|c| c == 'n').unwrap();
+        assert_eq!(
+            place(sql, at, (3, 5)),
+            Some(Placed {
+                offset: sql.find("nope").unwrap(),
+                line: 4,
+                column: 3,
+            })
+        );
+        // On the statement's first line the column counts from its start.
+        let first = "SELECT é, nope";
+        let at = first.chars().position(|c| c == 'n').unwrap();
+        assert_eq!(
+            place(first, at, (3, 5)).map(|p| (p.offset, p.line, p.column)),
+            Some((first.find("nope").unwrap(), 3, 15))
+        );
+        // A position past the text is nowhere.
+        assert_eq!(place("SELECT", 99, (1, 1)), None);
+    }
+
+    #[test]
+    fn the_running_time_shows_tenths() {
+        assert_eq!(seconds(std::time::Duration::from_millis(2_149)), "2.1 s");
+        assert_eq!(seconds(std::time::Duration::from_millis(80)), "0.0 s");
+    }
 }

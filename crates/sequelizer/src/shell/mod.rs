@@ -4,6 +4,7 @@
 //! with their screens.
 
 mod chrome;
+mod history;
 mod sample;
 
 use std::time::Duration;
@@ -26,6 +27,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
+use history::{History, HistoryEvent};
 
 actions!(
     shell,
@@ -93,10 +95,14 @@ pub struct Shell {
     list_open: bool,
     /// While the divider between editor and results is held.
     dragging: bool,
+    /// The History tab's list, shared by every query tab: history is the
+    /// connection's, not a tab's.
+    history: Entity<History>,
+    _history_events: Subscription,
 }
 
 /// One query tab: its editor, its results, and its last run.
-struct QueryTab {
+pub(super) struct QueryTab {
     /// Titles the tab ("Query 2") and finds it from its views' events.
     number: u32,
     editor: Entity<SqlEditor>,
@@ -107,7 +113,16 @@ struct QueryTab {
     last: Option<LastRun>,
     /// The editor's share of the height, the results below.
     split: f32,
+    /// What the results panel shows.
+    panel: Panel,
     _events: [Subscription; 3],
+}
+
+/// The results panel's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Panel {
+    Result,
+    History,
 }
 
 /// What the status bar says about a tab's last statement.
@@ -250,7 +265,17 @@ impl Shell {
         } else {
             Appearance::default()
         };
+        let history = cx.new(|_| History::new(appearance));
+        let history_events = cx.subscribe_in(
+            &history,
+            window,
+            |shell, _, event: &HistoryEvent, window, cx| match event {
+                HistoryEvent::Open(sql) => shell.new_tab(sql, window, cx),
+            },
+        );
         let mut shell = Self {
+            history,
+            _history_events: history_events,
             appearance,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
@@ -328,6 +353,8 @@ impl Shell {
                     shell.finished(number, last, error.as_ref(), cx);
                     shell.dev_second_tab(number, window, cx);
                 }
+                // The header's summary of the result changed.
+                ResultEvent::Changed => cx.notify(),
             },
         );
         // The status bar shows the cursor's line and column.
@@ -339,6 +366,7 @@ impl Shell {
             running: None,
             last: None,
             split: SPLIT,
+            panel: Panel::Result,
             _events: [run, finished, moved],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -590,12 +618,15 @@ impl Shell {
         // Copied: the editor's text is borrowed from `cx`, which running
         // needs, and the history entry keeps the statement as it ran.
         let sql: Box<str> = editor.read(cx).slice(range.clone()).into();
+        let start = editor.read(cx).place(range.start);
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         tab.results
-            .update(cx, |results, cx| results.run(connection, &sql, cx));
+            .update(cx, |results, cx| results.run(connection, &sql, start, cx));
         tab.running = Some((sql, range.start));
+        // A run shows its result, whatever the panel showed before.
+        tab.panel = Panel::Result;
         cx.notify();
     }
 
@@ -650,6 +681,13 @@ impl Shell {
                 // History is a convenience: a failed write must not stop work.
                 store.record(&ran).ok();
             });
+            // The store's jobs run in order, so this reads the new entry.
+            if self
+                .active_tab()
+                .is_some_and(|tab| tab.panel == Panel::History)
+            {
+                self.load_history(cx);
+            }
         }
     }
 
@@ -684,7 +722,31 @@ impl Shell {
             form.view
                 .update(cx, |f, cx| f.set_appearance(appearance, cx));
         }
+        self.history
+            .update(cx, |h, cx| h.set_appearance(appearance, cx));
         cx.notify();
+    }
+
+    /// Shows the active tab's results or the connection's history.
+    fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.panel = panel;
+        }
+        if panel == Panel::History {
+            self.load_history(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the open connection's history again.
+    fn load_history(&self, cx: &mut Context<Self>) {
+        if let Link::Open {
+            label, connection, ..
+        } = &self.link
+        {
+            let database = connection.database();
+            self.history.update(cx, |h, cx| h.load(label, database, cx));
+        }
     }
 
     /// Moves the divider to the mouse, while it is held.

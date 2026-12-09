@@ -61,8 +61,19 @@ impl Error {
         }
     }
 
-    /// Where in the statement the server found the problem, as a byte
-    /// offset into the text that was sent, when it says.
+    /// The server's hint for fixing the problem, when it gave one
+    /// ("Perhaps you meant to reference the column …").
+    #[must_use]
+    pub fn hint(&self) -> Option<&str> {
+        let Self::Postgres(error) = self else {
+            return None;
+        };
+        error.as_db_error()?.hint()
+    }
+
+    /// Where in the statement the server found the problem, when it says:
+    /// a count of characters (not bytes) from the start of the text that
+    /// was sent, from 0.
     #[must_use]
     pub fn position(&self) -> Option<usize> {
         let Self::Postgres(error) = self else {

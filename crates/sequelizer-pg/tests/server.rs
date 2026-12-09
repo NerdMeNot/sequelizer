@@ -753,6 +753,28 @@ async fn errors_say_where_in_the_statement() {
     assert_eq!(error.position(), sql.find("no_such"), "{error}");
 }
 
+#[tokio::test]
+async fn an_error_position_counts_characters_not_bytes() {
+    let mut server = server().await;
+    // "café" is five bytes but four characters.
+    let sql = "SELECT 'café', no_such_column_here";
+    let error = server.run(sql, 10).await.unwrap_err();
+    let characters = sql[..sql.find("no_such").unwrap()].chars().count();
+    assert_eq!(error.position(), Some(characters), "{error}");
+}
+
+#[tokio::test]
+async fn the_servers_hint_is_kept() {
+    let mut server = server().await;
+    let error = server
+        .run("SELECT relnme FROM pg_class", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(error.sql_state(), Some("42703"), "{error}");
+    let hint = error.hint().unwrap_or_default();
+    assert!(hint.contains("relname"), "hint: {hint:?}");
+}
+
 /// What connecting reports, for each way it commonly fails.
 #[tokio::test]
 async fn a_failed_connect_says_why_in_engine_neutral_terms() {

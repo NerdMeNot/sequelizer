@@ -77,6 +77,8 @@ pub struct Connection {
     requests: mpsc::Sender<Request>,
     /// Which database it is connected to, for history and the status bar.
     database: Box<str>,
+    /// The login it signed in as, for the toolbar.
+    user: Box<str>,
     canceller: Canceller,
     capabilities: Capabilities,
     /// The server's version, read once at connect, for the status bar.
@@ -197,6 +199,7 @@ impl Connection {
             let connection = Self {
                 requests,
                 database: target.database,
+                user: target.user,
                 canceller: server.canceller(),
                 capabilities: server.capabilities(),
                 version: server.version(),
@@ -210,6 +213,10 @@ impl Connection {
 
     pub fn database(&self) -> &str {
         &self.database
+    }
+
+    pub fn user(&self) -> &str {
+        &self.user
     }
 
     /// What the server can do: screens read this, never the engine.

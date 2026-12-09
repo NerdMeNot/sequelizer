@@ -10,21 +10,28 @@ use gpui::{
 };
 use sequelizer_store::SavedConnection;
 
-use super::{LastRun, Link, NewTab, Shell, ToggleList};
+use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, ToggleList};
 use crate::assets::Icon;
+use crate::grid::ResultGrid;
 use crate::theme::size::{
-    ICON, ICON_RAIL, ICON_SMALL, LIST, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4, STATUS, TABS,
-    TITLE_BAR, TOOLBAR,
+    ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
+    STATUS, TABS, TITLE_BAR, TOOLBAR,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, badge, caption, dot, icon, icon_button, tip};
+use crate::ui::{
+    Button, Kind, badge, button_shadow, caption, dot, icon, icon_button, keys_chip, tip,
+};
 use crate::units;
 
 /// A tab is no wider than this; its title is cut to fit.
 const TAB_MAX: f32 = 200.;
 /// The divider's grip: wider than the line drawn, so it is easy to catch.
 const GRIP: f32 = 7.;
+/// Where the blank query's words sit over the editor: under its first line,
+/// in line with the code.
+const BLANK_TOP: f32 = 40.;
+const BLANK_LEFT: f32 = 44.;
 
 impl Shell {
     /// The connection the window works on, across the top, with its
@@ -125,9 +132,9 @@ impl Shell {
     /// What you do, never objects. One section so far, SQL; the switches
     /// for the appearance and the list sit at the foot.
     pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let (look, look_tip) = match self.appearance {
-            Appearance::Light => (Icon::Moon, "Switch to Slate dark"),
-            Appearance::Dark => (Icon::Sun, "Switch to Slate light"),
+        let (look, look_label, look_tip) = match self.appearance {
+            Appearance::Light => (Icon::Moon, "Dark", "Switch to Slate dark"),
+            Appearance::Dark => (Icon::Sun, "Light", "Switch to Slate light"),
         };
         let list_tip = if self.list_open {
             "Hide the list"
@@ -149,25 +156,16 @@ impl Shell {
             .child(section("rail-sql", Icon::Code, "SQL", true, palette))
             .child(div().flex_1())
             .child(
-                icon_button("rail-look", look, palette.muted, palette)
+                section("rail-look", look, look_label, false, palette)
                     .tooltip(tip(look_tip, None, self.appearance))
                     .on_click(cx.listener(|shell, _, _, cx| shell.toggle_appearance(cx))),
             )
             .child(
-                icon_button(
-                    "rail-list",
-                    Icon::Sidebar,
-                    if self.list_open {
-                        palette.chip_text
-                    } else {
-                        palette.muted
-                    },
-                    palette,
-                )
-                .tooltip(tip(list_tip, Some("⌘B"), self.appearance))
-                .on_click(cx.listener(|_, _, window, cx| {
-                    window.dispatch_action(Box::new(ToggleList), cx);
-                })),
+                section("rail-list", Icon::Sidebar, "⌘B", false, palette)
+                    .tooltip(tip(list_tip, Some("⌘B"), self.appearance))
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(ToggleList), cx);
+                    })),
             )
     }
 
@@ -362,11 +360,15 @@ impl Shell {
                     .flex_col()
                     .child(
                         div()
+                            .relative()
                             .flex_basis(relative(tab.split))
                             .flex_grow()
                             .min_h_0()
                             .bg(rgb(palette.work))
-                            .child(tab.editor.clone()),
+                            .child(tab.editor.clone())
+                            .when(tab.editor.read(cx).is_blank(), |d| {
+                                d.child(self.blank_query(palette))
+                            }),
                     )
                     // The divider: a line, with a wider grip over it.
                     .child(
@@ -401,7 +403,13 @@ impl Shell {
                             .flex_basis(relative(1.0 - tab.split))
                             .flex_grow()
                             .min_h_0()
-                            .child(tab.results.clone()),
+                            .flex()
+                            .flex_col()
+                            .child(self.panel_head(tab, palette, cx))
+                            .child(div().flex_1().min_h_0().map(|d| match tab.panel {
+                                Panel::Result => d.child(tab.results.clone()),
+                                Panel::History => d.child(self.history.clone()),
+                            })),
                     ),
             )
     }
@@ -430,13 +438,11 @@ impl Shell {
                 .gap(px(6.))
                 .pl(px(S3))
                 .pr(px(6.))
-                .small()
+                .body()
                 .cursor_pointer()
-                .border_r_1()
-                .border_color(rgb(palette.border))
                 .when(here, |d| {
                     d.bg(rgb(palette.work))
-                        .medium()
+                        .semibold()
                         .text_color(rgb(palette.work_text))
                         .child(
                             div()
@@ -476,7 +482,9 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .rounded(px(RADIUS_SMALL))
-                        .when(!here, |d| d.invisible().group_hover(group, Styled::visible))
+                        // Close shows on hover, so a row of tabs reads as names.
+                        .invisible()
+                        .group_hover(group, Styled::visible)
                         .hover(|s| s.bg(rgb(palette.line)))
                         .tooltip(tip("Close tab", Some("⌘W"), appearance))
                         .child(icon(Icon::Close, ICON_SMALL, palette.muted))
@@ -523,10 +531,16 @@ impl Shell {
                 .keys("⌘↵")
                 .disabled(!connected)
         };
+        // While open: which connection and login the statement runs as,
+        // kept to the right, as the boards set it.
+        let context = match &self.link {
+            Link::Open {
+                label, connection, ..
+            } => Some(format!("{label} · {}", connection.user())),
+            _ => None,
+        };
         let note: Div = match &self.link {
-            Link::Open { .. } => div()
-                .text_color(rgb(palette.muted))
-                .child("Runs the statement under the cursor, or the selection"),
+            Link::Open { .. } => div(),
             Link::Connecting { .. } => div().text_color(rgb(palette.muted)).child("Connecting…"),
             Link::None | Link::Failed { .. } => div()
                 .flex()
@@ -558,6 +572,153 @@ impl Shell {
                     })),
             )
             .child(note.small().truncate())
+            .child(div().flex_1())
+            .children(context.map(|context| {
+                div()
+                    .small()
+                    .truncate()
+                    .text_color(rgb(palette.muted))
+                    .child(context)
+            }))
+    }
+
+    /// Over an empty editor: what the tab is for and how to begin. It
+    /// takes no clicks; typing replaces it.
+    fn blank_query(&self, palette: &Palette) -> impl IntoElement {
+        let title = match &self.link {
+            Link::Open { label, .. } => format!("A blank query on {label}"),
+            _ => "A blank query".to_owned(),
+        };
+        let way = |which: Icon, text: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S3))
+                .child(icon(which, ICON, palette.muted))
+                .child(text)
+        };
+        div()
+            .absolute()
+            .top(px(BLANK_TOP))
+            .left(px(BLANK_LEFT))
+            .right(px(S4))
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .text_color(rgb(palette.work_text))
+            .child(div().title().child(title))
+            .child(div().text_color(rgb(palette.muted)).child(
+                "Start typing; table and column names complete from the catalog. Or begin from:",
+            ))
+            .child(way(
+                Icon::Database,
+                "SELECT * FROM a table: type its name, then ⇥",
+            ))
+            .child(way(
+                Icon::Play,
+                "⌘↵ runs the statement under the cursor; ⌘. cancels it",
+            ))
+            .child(way(
+                Icon::Code,
+                "⌃Space lists what fits where the cursor is",
+            ))
+    }
+
+    /// The results panel's header: Result and History on the left, what
+    /// the result or the history holds on the right.
+    fn panel_head(
+        &self,
+        tab: &QueryTab,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let connected = match &self.link {
+            Link::Open { label, .. } => Some(&**label),
+            _ => None,
+        };
+        let (summary, failed, countable, counting) = match tab.panel {
+            Panel::Result => tab
+                .results
+                .read(cx)
+                .summary()
+                .map_or((None, false, false, false), |s| {
+                    (Some(s.text), s.failed, s.countable, s.counting)
+                }),
+            Panel::History => (
+                connected.and_then(|label| self.history.read(cx).summary(label)),
+                false,
+                false,
+                false,
+            ),
+        };
+        let results = tab.results.downgrade();
+        div()
+            .h(px(PANEL_HEAD))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .pl(px(S2))
+            .pr(px(S3))
+            .bg(rgb(palette.work))
+            .border_b_1()
+            .border_color(rgb(palette.line))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .child(panel_tab(Panel::Result, "Result", tab.panel, palette, cx))
+                    .when(connected.is_some(), |d| {
+                        d.child(panel_tab(
+                            Panel::History,
+                            if tab.panel == Panel::History {
+                                "History · this connection"
+                            } else {
+                                "History"
+                            },
+                            tab.panel,
+                            palette,
+                            cx,
+                        ))
+                    }),
+            )
+            .child(div().flex_1())
+            .children(summary.map(|text| {
+                div()
+                    .small()
+                    .tabular()
+                    .truncate()
+                    .text_color(rgb(if failed {
+                        palette.danger
+                    } else {
+                        palette.muted
+                    }))
+                    .child(text)
+            }))
+            .when(countable, |d| {
+                d.child(
+                    Button::new("count-rows", "Count rows")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(move |_, _, cx| {
+                            // The tab closed meanwhile: nothing to count.
+                            results.update(cx, ResultGrid::count).ok();
+                        }),
+                )
+            })
+            .when(counting, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .small()
+                        .text_color(rgb(palette.muted))
+                        .child(keys_chip("⌘.", palette, false))
+                        .child("stops counting"),
+                )
+            })
     }
 
     /// Connection health, then the active tab's last run and the cursor.
@@ -682,10 +843,52 @@ fn section(
         .micro()
         .medium()
         .text_color(rgb(ink))
-        .when(active, |d| d.bg(rgb(palette.chip)))
+        // The active section is a raised card on the rail, as the boards draw it.
+        .when(active, |d| {
+            d.bg(rgb(palette.work)).shadow(button_shadow(palette))
+        })
         .when(!active, |d| d.hover(move |s| s.bg(rgb(hover))))
         .child(icon(which, ICON_RAIL, ink))
         .child(label)
+}
+
+/// One of the results panel's tabs: the shown one semibold over an
+/// accent line, the other quiet.
+fn panel_tab(
+    panel: Panel,
+    label: &'static str,
+    shown: Panel,
+    palette: &Palette,
+    cx: &Context<Shell>,
+) -> impl IntoElement {
+    let here = panel == shown;
+    let strong = palette.work_text;
+    div()
+        .id(label)
+        .relative()
+        .h_full()
+        .px(px(S3))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .when(here, |d| {
+            d.semibold().text_color(rgb(strong)).child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(S2))
+                    .right(px(S2))
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .bg(rgb(palette.accent)),
+            )
+        })
+        .when(!here, |d| {
+            d.text_color(rgb(palette.muted))
+                .hover(move |s| s.text_color(rgb(strong)))
+        })
+        .child(label)
+        .on_click(cx.listener(move |shell, _, _, cx| shell.show_panel(panel, cx)))
 }
 
 /// The status bar's words for a finished statement.

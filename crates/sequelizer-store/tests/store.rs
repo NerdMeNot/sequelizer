@@ -57,6 +57,8 @@ fn history_is_newest_first_and_kept_per_database() {
     let sql: Vec<&str> = prod.iter().map(|h| &*h.sql).collect();
     assert_eq!(sql, ["SELECT 2", "SELECT 1"]);
     assert_eq!(prod.first().unwrap().rows, Some(4_812));
+    assert_eq!(store.history_count(PROD).unwrap(), 2);
+    assert_eq!(store.history_count(DEV).unwrap(), 1);
 }
 
 #[test]

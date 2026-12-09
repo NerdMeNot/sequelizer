@@ -9,10 +9,11 @@
 
 use std::future::Future;
 
-use sequelizer_context::Catalog;
+use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::{
     Capabilities, Checked, Dialect, Engine, Listing, ObjectKind, Route, Version,
 };
+pub use sequelizer_pg::discover::LocalServer;
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
 
@@ -79,6 +80,11 @@ enum Request {
     Databases {
         reply: oneshot::Sender<Result<Vec<Box<str>>, Error>>,
     },
+    Columns {
+        schema: Box<str>,
+        name: Box<str>,
+        reply: oneshot::Sender<Result<Vec<Column>, Error>>,
+    },
 }
 
 /// A handle on an open connection. Cheap to clone; the connection closes
@@ -94,6 +100,13 @@ pub struct Connection {
     capabilities: Capabilities,
     /// The server's version, read once at connect, for the status bar.
     version: Version,
+}
+
+/// PostgreSQL servers answering on this Mac, for "Found on this Mac":
+/// asked once, locally, without signing in. A failed task finds nothing.
+pub fn local_servers(io: &Io) -> impl Future<Output = Vec<LocalServer>> + use<> {
+    let task = io.spawn(sequelizer_pg::discover::local_servers());
+    async move { task.await.unwrap_or_default() }
 }
 
 /// Connects step by step, checks what the login can see, and disconnects:
@@ -309,6 +322,22 @@ impl Connection {
         self.request(|reply| Request::Databases { reply })
     }
 
+    /// One relation's columns, for peeking at a view or another kind the
+    /// completion catalog leaves out.
+    pub fn columns(
+        &self,
+        schema: &str,
+        name: &str,
+    ) -> impl Future<Output = Result<Vec<Column>, Error>> + 'static {
+        // Copied: the request travels to the connection's task.
+        let (schema, name) = (Box::from(schema), Box::from(name));
+        self.request(|reply| Request::Columns {
+            schema,
+            name,
+            reply,
+        })
+    }
+
     /// The statement that opens an object from the explorer, in this
     /// engine's SQL; `None` for a kind that opens nothing yet.
     pub fn open_sql(&self, schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
@@ -377,6 +406,13 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
             }
             Request::Databases { reply } => {
                 reply.send(server.databases().await).ok();
+            }
+            Request::Columns {
+                schema,
+                name,
+                reply,
+            } => {
+                reply.send(server.columns(&schema, &name).await).ok();
             }
         }
     }

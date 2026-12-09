@@ -45,11 +45,23 @@ pub struct Object {
     pub care: Option<Care>,
 }
 
-/// Every object of one database, grouped by schema, then kind, then name.
+/// An object that belongs to the database rather than to a schema (an
+/// event trigger), of a kind on the Work surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseObject {
+    pub name: Box<str>,
+    pub kind: ObjectKind,
+    /// A short fact shown on the right: an event trigger's event.
+    pub detail: Option<Box<str>>,
+}
+
+/// Every object of one database, grouped by schema, then kind, then name;
+/// and the database's own objects, by kind, then name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     schemas: Vec<Schema>,
     objects: Vec<Object>,
+    in_database: Vec<DatabaseObject>,
 }
 
 /// What a filter found, as indices into [`Listing::objects`]: matches of
@@ -70,7 +82,33 @@ impl Listing {
         objects.sort_by(|a, b| {
             (a.schema, a.kind.rank(), &a.name).cmp(&(b.schema, b.kind.rank(), &b.name))
         });
-        Self { schemas, objects }
+        Self {
+            schemas,
+            objects,
+            in_database: Vec::new(),
+        }
+    }
+
+    /// With the database's own objects, sorted by kind, then name.
+    #[must_use]
+    pub fn with_database_objects(self, mut objects: Vec<DatabaseObject>) -> Self {
+        objects.sort_by(|a, b| (a.kind.rank(), &a.name).cmp(&(b.kind.rank(), &b.name)));
+        Self {
+            in_database: objects,
+            ..self
+        }
+    }
+
+    /// The database's own objects of one kind, by name.
+    #[must_use]
+    pub fn in_database(&self, kind: ObjectKind) -> &[DatabaseObject] {
+        let start = self
+            .in_database
+            .partition_point(|o| o.kind.rank() < kind.rank());
+        let end = self
+            .in_database
+            .partition_point(|o| o.kind.rank() <= kind.rank());
+        self.in_database.get(start..end).unwrap_or_default()
     }
 
     #[must_use]

@@ -34,6 +34,11 @@ use history::{History, HistoryEvent};
 
 pub use explorer::bind_keys as bind_explorer_keys;
 
+/// The explorer's actions, for the shortcuts window.
+pub mod explorer_actions {
+    pub use super::explorer::{Dismiss, OpenSelected, PeekSelected, SelectNext, SelectPrevious};
+}
+
 actions!(
     shell,
     [
@@ -166,6 +171,8 @@ enum Link {
     Failed {
         label: Box<str>,
         message: Box<str>,
+        /// Where it tried, so Reconnect tries the same place again.
+        target: Target,
     },
 }
 
@@ -297,7 +304,7 @@ impl Shell {
     // ---- Tabs ----
 
     /// Opens a query tab holding `text` after the others, and shows it.
-    fn new_tab(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_tab(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let number = self.next_tab;
         self.next_tab += 1;
         let appearance = self.appearance;
@@ -318,6 +325,7 @@ impl Shell {
             &editor,
             move |shell, editor, event: &EditorEvent, cx| match event {
                 EditorEvent::Run(range) => shell.run(number, &editor, range.clone(), cx),
+                EditorEvent::Edited => shell.keep_if_preview(number, cx),
             },
         );
         let finished = cx.subscribe_in(
@@ -426,6 +434,8 @@ impl Shell {
         saved: Option<i64>,
         cx: &Context<Self>,
     ) -> Link {
+        // Kept to reconnect with, if this attempt fails.
+        let kept = target.clone();
         let opening = Connection::open(cx.global::<Io>(), target, password);
         let task = cx.spawn(async move |this, cx| {
             let opened = opening.await;
@@ -449,6 +459,7 @@ impl Shell {
                         Link::Failed {
                             label,
                             message: error.to_string().into(),
+                            target: kept,
                         }
                     }
                 };
@@ -598,10 +609,45 @@ impl Shell {
         cx.notify();
     }
 
+    /// A preview tab the person edits is theirs: the next object opened
+    /// takes a tab of its own instead of replacing their work.
+    fn keep_if_preview(&mut self, number: u32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.number == number)
+            && tab.preview
+        {
+            tab.preview = false;
+            cx.notify();
+        }
+    }
+
     /// Connects the window to another database on the same server, with
     /// the saved connection's settings and Keychain password. A connection
     /// that isn't saved has no password to reconnect with, except the
     /// development one from the environment.
+    /// Where this window's password comes from when it connects again:
+    /// the Keychain for a saved connection, the environment for the
+    /// development one. Every window a person opens is a saved
+    /// connection's, so there is always one.
+    fn password(&self) -> Option<Password> {
+        match &self.saved {
+            Some(saved) => Some(Password::Keychain(crate::db::account_for(saved.id))),
+            None => dev_target().map(|(_, password)| password),
+        }
+    }
+
+    /// Tries the failed connection again, where it tried before.
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        let (Link::Failed { label, target, .. }, Some(password)) = (&self.link, self.password())
+        else {
+            return;
+        };
+        // The new attempt's own copies: the failed link is replaced.
+        let (target, label) = (target.clone(), label.clone());
+        let saved = self.saved.as_ref().map(|s| s.id);
+        self.link = Self::connect(target, password, label, saved, cx);
+        cx.notify();
+    }
+
     fn switch_database(&self, database: &str, cx: &Context<Self>) {
         let (target, password, label, id) = if let Some(saved) = &self.saved {
             (

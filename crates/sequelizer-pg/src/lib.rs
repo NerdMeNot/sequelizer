@@ -18,6 +18,7 @@ pub mod ai_login;
 mod catalog;
 mod connect;
 mod dial;
+pub mod discover;
 mod objects;
 mod problem;
 pub mod results;
@@ -31,7 +32,7 @@ use std::time::Duration;
 
 use sequelizer_engine::{Capabilities, Engine, Route, Version};
 use tokio::task::JoinHandle;
-use tokio_postgres::config::SslMode;
+use tokio_postgres::config::{ChannelBinding, SslMode};
 use tokio_postgres::{Client, NoTls};
 
 pub use ai::{AiSession, Limits, Refused, Rows};
@@ -188,6 +189,9 @@ pub struct ConnectOptions<'a> {
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints, beside `~/.ssh/known_hosts`.
     pub trusted_hosts: &'a [Box<str>],
+    /// Refuse to sign in without SCRAM channel binding. Otherwise it is
+    /// used whenever TLS is on and the server offers it.
+    pub channel_binding_required: bool,
 }
 
 impl<'a> ConnectOptions<'a> {
@@ -204,6 +208,16 @@ impl<'a> ConnectOptions<'a> {
             connect_timeout: Duration::from_secs(10),
             route: None,
             trusted_hosts: &[],
+            channel_binding_required: false,
+        }
+    }
+
+    /// Signing in must use SCRAM channel binding, which needs TLS.
+    #[must_use]
+    pub const fn with_channel_binding_required(self) -> Self {
+        Self {
+            channel_binding_required: true,
+            ..self
         }
     }
 
@@ -384,6 +398,9 @@ fn pg_config(options: &ConnectOptions<'_>) -> tokio_postgres::Config {
         });
     if let Some(password) = options.password {
         config.password(password);
+    }
+    if options.channel_binding_required {
+        config.channel_binding(ChannelBinding::Require);
     }
     config
 }

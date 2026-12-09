@@ -57,7 +57,9 @@ for v in $versions; do
 done
 
 # The bastion: sshd with forwarding on and one ed25519 host key, so the
-# fingerprint the tests trust is the one it presents.
+# fingerprint the tests trust is the one it presents. Per-source penalties
+# are off: a test presents an unknown key on purpose, and the penalty that
+# earns would drop the next run's connections for about 20 s.
 ssh_dir="$(cd "$(dirname "$0")/.." && pwd)/target/test-ssh"
 mkdir -p "$ssh_dir"
 rm -f "$ssh_dir/id_ed25519" "$ssh_dir/id_ed25519.pub"
@@ -72,7 +74,7 @@ docker run -d --name sequelizer-ssh --network sequelizer-net -p 127.0.0.1:2222:2
     mkdir -p /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh &&
     touch /ready-for-key && while [ ! -s /home/tunnel/.ssh/authorized_keys ]; do sleep 0.2; done;
     exec /usr/sbin/sshd -D -e -o HostKey=/etc/ssh/ssh_host_ed25519_key \
-        -o AllowTcpForwarding=yes -o PasswordAuthentication=no' >/dev/null
+        -o AllowTcpForwarding=yes -o PasswordAuthentication=no -o PerSourcePenalties=no' >/dev/null
 tries=0
 until docker exec sequelizer-ssh test -f /ready-for-key 2>/dev/null; do
     tries=$((tries + 1))

@@ -183,7 +183,7 @@ pub fn icon_button(
 
 /// A shortcut in a chip: "⌘↵". On a loud button the chip is a lighter
 /// shade of it; elsewhere a ground under the keys.
-pub fn keys_chip(keys: &'static str, palette: &Palette, on_loud: bool) -> Div {
+pub fn keys_chip(keys: impl Into<SharedString>, palette: &Palette, on_loud: bool) -> Div {
     let (ground, ink) = if on_loud {
         (rgba(0xFFFF_FF2E), rgb(palette.on_accent))
     } else {
@@ -196,7 +196,7 @@ pub fn keys_chip(keys: &'static str, palette: &Palette, on_loud: bool) -> Div {
         .micro()
         .medium()
         .text_color(ink)
-        .child(keys)
+        .child(keys.into())
 }
 
 /// A word in its own colour with an outline: the environment's name.

@@ -1080,7 +1080,11 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
          CREATE TYPE sqz_obj.order_status AS ENUM ('new', 'paid');
          CREATE DOMAIN sqz_obj.cents AS bigint CHECK (VALUE >= 0);
          CREATE TYPE sqz_obj.money_pair AS (amount bigint, currency text);
-         CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sqz_obj;",
+         CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sqz_obj;
+         CREATE FUNCTION sqz_obj.stamp() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
+         CREATE EVENT TRIGGER sqz_stamp ON ddl_command_end EXECUTE FUNCTION sqz_obj.stamp();
+         CREATE EVENT TRIGGER sqz_off ON sql_drop EXECUTE FUNCTION sqz_obj.stamp();
+         ALTER EVENT TRIGGER sqz_off DISABLE;",
     )
     .await
     .unwrap();
@@ -1099,13 +1103,26 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
     // The partitions are inside their table, not beside it; the sequence
     // behind the primary key is not there (bigint, not serial).
     assert_eq!(names(ObjectKind::Table), ["events", "orders"]);
+    let triggers: Vec<(&str, Option<&str>)> = listing
+        .in_database(ObjectKind::EventTrigger)
+        .iter()
+        .filter(|t| t.name.starts_with("sqz_"))
+        .map(|t| (&*t.name, t.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        triggers,
+        [
+            ("sqz_off", Some("sql_drop, off")),
+            ("sqz_stamp", Some("ddl_command_end"))
+        ]
+    );
     assert_eq!(names(ObjectKind::View), ["order_summary"]);
     assert_eq!(names(ObjectKind::MaterializedView), ["daily"]);
     assert_eq!(names(ObjectKind::Sequence), ["ticket_seq"]);
     // pg_trgm's functions and types are the extension's, not listed.
     assert_eq!(
         names(ObjectKind::Function),
-        ["order_total(bigint)", "tidy(IN days integer)"]
+        ["order_total(bigint)", "stamp()", "tidy(IN days integer)"]
     );
     assert_eq!(names(ObjectKind::Aggregate), ["total_of(integer)"]);
     assert_eq!(
@@ -1184,4 +1201,80 @@ async fn what_opening_runs_reads_odd_names_and_function_definitions() {
         [(ObjectKind::Table, 2), (ObjectKind::Function, 1)],
         "the table's two rows, the procedure's one definition"
     );
+}
+
+#[tokio::test]
+async fn peeking_reads_a_views_columns_in_order_and_skips_dropped_ones() {
+    let db = admin().await;
+    db.batch_execute(
+        r#"DROP SCHEMA IF EXISTS sqz_peek CASCADE;
+         CREATE SCHEMA sqz_peek;
+         CREATE TABLE sqz_peek.t (id int, gone text, total numeric(10,2));
+         ALTER TABLE sqz_peek.t DROP COLUMN gone;
+         COMMENT ON COLUMN sqz_peek.t.total IS 'In cents';
+         CREATE VIEW sqz_peek."Totals" AS SELECT id, total, now() AS at FROM sqz_peek.t;
+         CREATE MATERIALIZED VIEW sqz_peek.m AS SELECT id FROM sqz_peek.t;"#,
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let names = |columns: &[sequelizer_context::Column]| {
+        columns
+            .iter()
+            .map(|c| (c.name.to_string(), c.type_name.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let table = server.columns("sqz_peek", "t").await.unwrap();
+    let view = server.columns("sqz_peek", "Totals").await.unwrap();
+    let matview = server.columns("sqz_peek", "m").await.unwrap();
+    let missing = server.columns("sqz_peek", "nothing").await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_peek CASCADE;")
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&table),
+        [
+            ("id".into(), "integer".into()),
+            ("total".into(), "numeric(10,2)".into())
+        ]
+    );
+    assert_eq!(
+        table.get(1).and_then(|c| c.comment.as_deref()),
+        Some("In cents")
+    );
+    assert_eq!(
+        names(&view),
+        [
+            ("id".into(), "integer".into()),
+            ("total".into(), "numeric(10,2)".into()),
+            ("at".into(), "timestamp with time zone".into())
+        ]
+    );
+    assert_eq!(names(&matview), [("id".into(), "integer".into())]);
+    assert!(missing.is_empty());
+}
+
+#[tokio::test]
+async fn a_real_server_answers_the_local_probe() {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], setup::port()));
+    assert!(sequelizer_pg::discover::answers_on_tcp(address).await);
+}
+
+#[tokio::test]
+async fn signing_in_over_tls_binds_the_channel() {
+    // Required, so this fails unless the server took SCRAM-SHA-256-PLUS
+    // with the certificate hash Sequelizer sent.
+    let server = Server::connect(
+        &options()
+            .with_tls(Tls::Require)
+            .with_channel_binding_required(),
+    )
+    .await
+    .unwrap();
+    assert!(server.version().major >= 14);
+    // Without TLS there is no channel to bind: refused, not signed in
+    // without it.
+    let refused =
+        Server::connect(&options().with_tls(Tls::Off).with_channel_binding_required()).await;
+    assert!(refused.is_err());
 }

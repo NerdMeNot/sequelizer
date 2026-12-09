@@ -18,12 +18,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div, prelude::*, px,
     rgb, uniform_list,
 };
-use sequelizer_context::{Catalog, Name};
-use sequelizer_engine::{Capabilities, Care, Container, Listing, Object, ObjectKind};
+use sequelizer_context::{Catalog, Column, Name};
+use sequelizer_engine::{Capabilities, Care, Container, Listing, Object, ObjectKind, Surface};
 use sequelizer_store::{Pin, Scope};
 
 use crate::assets::Icon;
 use crate::db::Connection;
+use crate::editor::DraggedText;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{ICON_SMALL, LIST, RADIUS, RADIUS_SMALL, S1, S2, S3, TABS};
@@ -114,6 +115,9 @@ enum Line {
     Closest(usize),
     /// A sentence: an empty schema's owner, a failed read.
     Note(SharedString),
+    /// One of the database's own objects (an event trigger), by its index
+    /// among those of the kind being looked at.
+    InDatabase(usize),
 }
 
 /// Where an object line sits, which decides how its name reads.
@@ -143,6 +147,11 @@ pub struct Explorer {
     catalog: Option<Arc<Catalog>>,
     /// The kinds the engine has inside a schema, in its order.
     kinds: Vec<ObjectKind>,
+    /// The Work kinds that belong to the database itself (event triggers).
+    database_kinds: Vec<ObjectKind>,
+    /// The Admin kinds the engine has, named under More so people know
+    /// where they went.
+    admin_kinds: Vec<ObjectKind>,
     kind: ObjectKind,
     schema: Option<u32>,
     database: Box<str>,
@@ -154,7 +163,30 @@ pub struct Explorer {
     /// Index into `lines`; always an object line.
     selected: Option<usize>,
     peek: bool,
+    /// The columns of the object last peeked at, when the catalog has
+    /// none for it (a view, a materialized view, a foreign table).
+    peeked: Peeked,
+    /// The connection the listing came from, for reading those columns.
+    source: Option<Connection>,
     menu: Option<Menu>,
+}
+
+/// A peeked object's columns, read on demand; `at` is its index in the
+/// listing.
+enum Peeked {
+    Nothing,
+    Reading { at: usize, _task: Task<()> },
+    Read { at: usize, columns: Box<[Column]> },
+    Failed { at: usize },
+}
+
+impl Peeked {
+    const fn at(&self) -> Option<usize> {
+        match self {
+            Self::Nothing => None,
+            Self::Reading { at, .. } | Self::Read { at, .. } | Self::Failed { at } => Some(*at),
+        }
+    }
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
@@ -187,6 +219,8 @@ impl Explorer {
             listing: Listing::default(),
             catalog: None,
             kinds: vec![ObjectKind::Table],
+            database_kinds: Vec::new(),
+            admin_kinds: Vec::new(),
             kind: ObjectKind::Table,
             schema: None,
             database: Box::default(),
@@ -196,6 +230,8 @@ impl Explorer {
             lines: Vec::new(),
             selected: None,
             peek: false,
+            peeked: Peeked::Nothing,
+            source: None,
             menu: None,
         }
     }
@@ -211,7 +247,17 @@ impl Explorer {
     pub fn load(&mut self, connection: &Connection, label: &str, cx: &mut Context<Self>) {
         let capabilities = connection.capabilities();
         self.kinds = schema_kinds(capabilities);
-        if !self.kinds.contains(&self.kind) {
+        self.database_kinds = capabilities
+            .work_kinds()
+            .filter(|kind| kind.container() == Container::Database)
+            .collect();
+        self.admin_kinds = capabilities
+            .object_kinds
+            .iter()
+            .copied()
+            .filter(|kind| kind.surface() == Surface::Admin)
+            .collect();
+        if !self.kinds.contains(&self.kind) && !self.database_kinds.contains(&self.kind) {
             self.kind = self.kinds.first().copied().unwrap_or(ObjectKind::Table);
         }
         self.database = connection.database().into();
@@ -219,6 +265,9 @@ impl Explorer {
         self.catalog = None;
         self.menu = None;
         self.peek = false;
+        self.peeked = Peeked::Nothing;
+        // A handle on the connection's task, for peeking later.
+        self.source = Some(connection.clone());
         let objects = connection.objects();
         let databases = connection.databases();
         // Copied into the job: the store's thread outlives this call.
@@ -245,11 +294,13 @@ impl Explorer {
                         explorer.listing = listing;
                         explorer.schema = default_schema(&explorer.listing);
                         explorer.state = State::Ready;
-                        explorer.dev_switches(cx);
                     }
                     Err(error) => explorer.state = State::Failed(error.to_string().into()),
                 }
                 explorer.rebuild(cx);
+                if matches!(explorer.state, State::Ready) {
+                    explorer.dev_switches(cx);
+                }
             })
             .ok();
         });
@@ -261,6 +312,8 @@ impl Explorer {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
         self.listing = Listing::default();
+        self.peeked = Peeked::Nothing;
+        self.source = None;
         self.rebuild(cx);
     }
 
@@ -289,7 +342,13 @@ impl Explorer {
             self.filter
                 .update(cx, |field, cx| field.set_text(&text, cx));
         }
+        self.rebuild(cx);
         self.peek = std::env::var_os("SEQUELIZER_DEV_PEEK").is_some();
+        if self.peek && self.selected.is_none() {
+            // Peeking needs something selected: the first object.
+            self.step(true, cx);
+        }
+        self.read_peek(cx);
         // SEQUELIZER_DEV_CLICK=<name>: that object of the kind, in the
         // schema, clicked once.
         if let Ok(name) = std::env::var("SEQUELIZER_DEV_CLICK") {
@@ -322,6 +381,9 @@ impl Explorer {
             .map_or("", |s| &*s.name);
         let placeholder = format!("Filter {schema_name}");
         self.lines = match (&self.state, self.schema) {
+            (State::Ready, _) if self.kind.container() == Container::Database => {
+                database_lines(&self.listing, &self.database, self.kind, query)
+            }
             (State::Ready, Some(schema)) => {
                 lines(&self.listing, &self.pins, schema, self.kind, query)
             }
@@ -343,6 +405,16 @@ impl Explorer {
         cx.notify();
     }
 
+    /// How many of a kind there are where the explorer is looking: in the
+    /// schema, or in the database for the database's own kinds.
+    fn count(&self, kind: ObjectKind) -> usize {
+        if kind.container() == Container::Database {
+            return self.listing.in_database(kind).len();
+        }
+        self.schema
+            .map_or(0, |schema| self.listing.span(schema, kind).len())
+    }
+
     fn object_at(&self, line: usize) -> Option<(usize, &Object)> {
         match self.lines.get(line)? {
             Line::Object { at, .. } | Line::Closest(at) => {
@@ -355,8 +427,49 @@ impl Explorer {
     fn select(&mut self, line: usize, cx: &mut Context<Self>) {
         if self.object_at(line).is_some() {
             self.selected = Some(line);
+            self.read_peek(cx);
             cx.notify();
         }
+    }
+
+    /// While peeking at a view or another kind the completion catalog has
+    /// no columns for: reads its columns, once per object peeked.
+    fn read_peek(&mut self, cx: &Context<Self>) {
+        if !self.peek {
+            return;
+        }
+        let Some((at, object)) = self.selected.and_then(|line| self.object_at(line)) else {
+            return;
+        };
+        if object.kind == ObjectKind::Table
+            || !object.kind.has_rows()
+            || self.peeked.at() == Some(at)
+        {
+            return;
+        }
+        let (Some(source), Some(schema)) = (&self.source, self.listing.schema_at(object.schema))
+        else {
+            return;
+        };
+        let reading = source.columns(&schema.name, &object.name);
+        let task = cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            this.update(cx, |explorer, cx| {
+                // Another object peeked meanwhile has its own reading.
+                if explorer.peeked.at() == Some(at) {
+                    explorer.peeked = match read {
+                        Ok(columns) => Peeked::Read {
+                            at,
+                            columns: columns.into_boxed_slice(),
+                        },
+                        Err(_) => Peeked::Failed { at },
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.peeked = Peeked::Reading { at, _task: task };
     }
 
     /// Moves the selection to the next object line up or down.
@@ -507,6 +620,7 @@ impl Explorer {
 
     fn peek_action(&mut self, _: &PeekSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.peek = !self.peek && self.selected.is_some();
+        self.read_peek(cx);
         cx.notify();
     }
 
@@ -659,6 +773,8 @@ fn mark(kind: ObjectKind, palette: &Palette) -> (&'static str, u32) {
         ObjectKind::MaterializedView => ("M", kinds.view),
         ObjectKind::Function => ("ƒ", kinds.function),
         ObjectKind::Aggregate => ("Σ", kinds.function),
+        // An event trigger runs a function when DDL happens.
+        ObjectKind::EventTrigger => ("E", kinds.function),
         ObjectKind::Sequence => ("#", kinds.sequence),
         ObjectKind::Type => ("t", kinds.type_),
         _ => ("F", kinds.foreign),
@@ -731,11 +847,47 @@ impl Explorer {
                     .child(text.clone())
                     .into_any_element(),
                 Line::Closest(at) => self.closest_line(*at, index, palette, cx),
+                Line::InDatabase(at) => self.database_object_line(*at, palette),
                 Line::Object { at, place } => {
                     self.object_line(*at, *place, index, most, palette, cx)
                 }
             })
             .collect()
+    }
+
+    /// A row for one of the database's own objects: its mark, name and
+    /// what it fires on. It opens nothing yet.
+    fn database_object_line(&self, at: usize, palette: &Palette) -> AnyElement {
+        let Some(object) = self.listing.in_database(self.kind).get(at) else {
+            return div().into_any_element();
+        };
+        let (letter_text, color) = mark(object.kind, palette);
+        div()
+            .h(px(ROW))
+            .pl(px(S2))
+            .pr(px(S1))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(letter(letter_text, color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .mono()
+                    .text_color(rgb(palette.tree_text))
+                    .child(SharedString::from(object.name.to_string())),
+            )
+            .children(object.detail.as_deref().map(|detail| {
+                div()
+                    .flex_none()
+                    .mono()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(SharedString::from(detail.to_owned()))
+            }))
+            .into_any_element()
     }
 
     fn closest_line(
@@ -809,8 +961,15 @@ impl Explorer {
         let right = self.size_column(object, place, index, most, selected, palette);
         let group = SharedString::new_static("explorer-row");
         let hover = palette.hover_side;
+        // What dragging the row into the editor types: what Insert would.
+        let dragged = DraggedText {
+            text: qualified(schema, &object.name).into(),
+            appearance: self.appearance,
+        };
         div()
             .id(("object", index))
+            // The chip that follows the pointer is the drag's own copy.
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .group(group.clone())
             .relative()
             .w_full()
@@ -906,6 +1065,7 @@ impl Explorer {
                         cx.stop_propagation();
                         explorer.selected = Some(index);
                         explorer.peek = true;
+                        explorer.read_peek(cx);
                         cx.notify();
                     },
                 )),
@@ -990,22 +1150,25 @@ impl Explorer {
 }
 
 /// The peek's middle: the columns and their types, or why there are none.
+/// `note`, when given, says why there are no columns (still reading, or
+/// none); otherwise the kind does.
 fn peek_body(
     kind: ObjectKind,
-    columns: &[sequelizer_context::Column],
+    columns: &[Column],
+    note: Option<&'static str>,
     palette: &Palette,
 ) -> AnyElement {
     if columns.is_empty() {
         return div()
             .small()
             .text_color(rgb(palette.muted))
-            .child(match kind {
+            .child(note.unwrap_or_else(|| match kind {
                 ObjectKind::Table => "Columns are still being read.",
                 ObjectKind::Function => "Opening it shows its definition.",
                 ObjectKind::Sequence => "Opening it reads its current value.",
                 k if k.has_rows() => "Its columns show when you open it.",
                 _ => "Nothing to open yet: its definition comes with the object view.",
-            })
+            }))
             .into_any_element();
     }
     let more = columns.len().saturating_sub(PEEK_COLUMNS);
@@ -1041,6 +1204,86 @@ fn peek_body(
             )
         })
         .into_any_element()
+}
+
+/// A heading inside a menu.
+fn menu_caption(text: &str, palette: &Palette) -> AnyElement {
+    div()
+        .px(px(S2))
+        .pt(px(S2))
+        .pb(px(2.))
+        .caption()
+        .semibold()
+        .text_color(rgb(palette.muted))
+        .child(text.to_uppercase())
+        .into_any_element()
+}
+
+/// A sentence at the foot of a menu.
+fn menu_note(text: String, palette: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .px(px(S2))
+        .pt(px(S2))
+        .pb(px(S1))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(text)
+        .into_any_element()
+}
+
+/// "Extensions, publications and foreign servers": kinds' plurals as a
+/// sentence begins them.
+fn sentence_list(kinds: &[ObjectKind]) -> String {
+    let words: Vec<String> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let plural = kind.plural();
+            if i == 0 {
+                plural.to_owned()
+            } else {
+                plural.to_lowercase()
+            }
+        })
+        .collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
+/// The lines for one of the database's own kinds: a heading, then each
+/// whose name holds the filter's text.
+fn database_lines(listing: &Listing, database: &str, kind: ObjectKind, query: &str) -> Vec<Line> {
+    let all = listing.in_database(kind);
+    let plural = kind.plural().to_lowercase();
+    // Lowered once; a database has a handful of these, so lowering each
+    // name to compare costs nothing worth saving.
+    let query = query.to_lowercase();
+    let shown: Vec<Line> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| query.is_empty() || o.name.to_lowercase().contains(&query))
+        .map(|(i, _)| Line::InDatabase(i))
+        .collect();
+    let caption = if all.is_empty() {
+        return vec![Line::Note(format!("No {plural} in {database}.").into())];
+    } else if query.is_empty() && all.len() == 1 {
+        format!("1 {} in {database}", kind.singular())
+    } else if query.is_empty() {
+        format!("{} {plural} in {database}", grouped(all.len()))
+    } else {
+        format!(
+            "{} of {} {plural} in {database}",
+            grouped(shown.len()),
+            grouped(all.len())
+        )
+    };
+    std::iter::once(Line::Caption(caption.into()))
+        .chain(shown)
+        .collect()
 }
 
 /// One choice in a menu: a tick for the current one, its name, a count.
@@ -1148,15 +1391,13 @@ impl Explorer {
 
     /// A tab per kind with its count in this schema, the rest under More.
     fn kind_tabs(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let count = |kind| {
-            self.schema
-                .map_or(0, |schema| self.listing.span(schema, kind).len())
-        };
-        let tab = |kind: ObjectKind, more: bool| {
+        let count = |kind| self.count(kind);
+        let tab = |kind: ObjectKind| {
             let active = kind == self.kind;
             div()
                 .id(kind.key())
                 .h(px(22.))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -1177,17 +1418,21 @@ impl Explorer {
                         .text_color(rgb(palette.muted))
                         .child(grouped(count(kind))),
                 )
-                .when(more, |d| {
-                    d.child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-                })
         };
         let tabbed: Vec<ObjectKind> = TABBED
             .iter()
             .copied()
             .filter(|kind| self.kinds.contains(kind))
             .collect();
-        let others = self.kinds.iter().any(|kind| !tabbed.contains(kind));
-        let chosen_other = (!tabbed.contains(&self.kind)).then_some(self.kind);
+        let others = self
+            .kinds
+            .iter()
+            .chain(&self.database_kinds)
+            .any(|kind| !tabbed.contains(kind));
+        // A kind chosen under More lights More itself; the caption over
+        // the list names it. Its own name in the row ("Materialized views
+        // 1") would not fit beside the others.
+        let chosen_other = !tabbed.contains(&self.kind);
         div()
             .flex_none()
             .flex()
@@ -1197,26 +1442,28 @@ impl Explorer {
             .pb(px(S1))
             .children(tabbed.iter().map(|kind| {
                 let kind = *kind;
-                tab(kind, false)
+                tab(kind)
                     .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
             }))
-            .children(chosen_other.map(|kind| {
-                tab(kind, true).on_click(
-                    cx.listener(|explorer, _, _, cx| explorer.toggle_menu(Menu::Kinds, cx)),
-                )
-            }))
-            .when(others && chosen_other.is_none(), |d| {
+            .when(others, |d| {
                 d.child(
                     div()
                         .id("more-kinds")
+                        .flex_none()
                         .h(px(22.))
                         .flex()
                         .items_center()
                         .gap(px(3.))
                         .px(px(5.))
+                        .rounded(px(RADIUS_SMALL))
                         .cursor_pointer()
                         .small()
-                        .text_color(rgb(palette.muted))
+                        .when(chosen_other, |d| {
+                            d.bg(rgb(palette.work))
+                                .semibold()
+                                .text_color(rgb(palette.work_text))
+                        })
+                        .when(!chosen_other, |d| d.text_color(rgb(palette.muted)))
                         .child("More")
                         .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
                         .on_click(
@@ -1224,6 +1471,56 @@ impl Explorer {
                         ),
                 )
             })
+    }
+
+    /// More's menu: the schema's other kinds, the database's own, and
+    /// the Admin kinds named so people know where they went.
+    fn kinds_menu(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let item = |id, text, detail, current| menu_item(id, text, detail, current, palette);
+        let kind_item = |id: (&'static str, usize), kind: ObjectKind| {
+            item(
+                id,
+                kind.plural().to_owned(),
+                grouped(self.count(kind)),
+                kind == self.kind,
+            )
+            .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
+            .into_any_element()
+        };
+        let schema_name = self
+            .schema
+            .and_then(|s| self.listing.schema_at(s))
+            .map_or("", |s| &*s.name);
+        let in_schema = self
+            .kinds
+            .iter()
+            .copied()
+            .filter(|kind| !TABBED.contains(kind))
+            .enumerate()
+            .map(|(i, kind)| kind_item(("kind", i), kind));
+        let in_database = self
+            .database_kinds
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| kind_item(("database-kind", i), *kind));
+        let admin = (!self.admin_kinds.is_empty()).then(|| {
+            menu_note(
+                format!(
+                    "{} change the server, so they belong to Admin, not here.",
+                    sentence_list(&self.admin_kinds)
+                ),
+                palette,
+            )
+        });
+        std::iter::once(menu_caption(&format!("In {schema_name}"), palette))
+            .chain(in_schema)
+            .chain(
+                (!self.database_kinds.is_empty())
+                    .then(|| menu_caption(&format!("In database {}", self.database), palette)),
+            )
+            .chain(in_database)
+            .chain(admin)
+            .collect()
     }
 
     /// The open menu, over the list.
@@ -1281,26 +1578,7 @@ impl Explorer {
                     )
                 })
                 .collect(),
-            Menu::Kinds => self
-                .kinds
-                .iter()
-                .copied()
-                .filter(|kind| !TABBED.contains(kind))
-                .enumerate()
-                .map(|(i, kind)| {
-                    let count = self
-                        .schema
-                        .map_or(0, |schema| self.listing.span(schema, kind).len());
-                    item(
-                        ("kind", i),
-                        kind.plural().to_owned(),
-                        count.to_string(),
-                        kind == self.kind,
-                    )
-                    .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
-                    .into_any_element()
-                })
-                .collect(),
+            Menu::Kinds => self.kinds_menu(palette, cx),
         };
         let top = match menu {
             Menu::Database | Menu::Schema => TABS,
@@ -1328,12 +1606,21 @@ impl Explorer {
     /// The selected object's catalog facts over the list's foot: columns
     /// and types, size, comment. No rows are read.
     fn peek_card(&self, palette: &Palette) -> Option<impl IntoElement> {
-        let (_, object) = self.object_at(self.selected?)?;
+        let (at, object) = self.object_at(self.selected?)?;
         let schema = self.listing.schema_at(object.schema)?;
         let table = self
             .catalog
             .as_deref()
             .and_then(|catalog| catalog.get(&Name::new(&schema.name, &object.name)));
+        // A view's (and the like's) columns, read when the peek opened.
+        let (read, note): (&[Column], Option<&'static str>) = match &self.peeked {
+            Peeked::Read { at: here, columns } if *here == at => (columns, Some("No columns.")),
+            Peeked::Reading { at: here, .. } if *here == at => (&[], Some("Reading its columns…")),
+            Peeked::Failed { at: here } if *here == at => {
+                (&[], Some("Its columns couldn’t be read."))
+            }
+            _ => (&[], None),
+        };
         let (letter_text, color) = mark(object.kind, palette);
         let size = match (object.rows, object.bytes) {
             (Some(rows), Some(bytes)) => format!(
@@ -1344,8 +1631,8 @@ impl Explorer {
             (Some(rows), None) => format!("{} rows", units::approx_rows(rows)),
             _ => object.detail.as_deref().unwrap_or("").to_owned(),
         };
-        let columns: &[sequelizer_context::Column] = table.map_or(&[], |t| &t.columns);
-        let body = peek_body(object.kind, columns, palette);
+        let columns: &[Column] = table.map_or(read, |t| &t.columns);
+        let body = peek_body(object.kind, columns, note, palette);
         Some(
             div()
                 .id("peek")
@@ -1501,10 +1788,10 @@ impl Render for Explorer {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
+    use sequelizer_engine::{DatabaseObject, Listing, Object, ObjectKind, Schema};
     use sequelizer_store::Pin;
 
-    use super::{Line, Place, lines, qualified};
+    use super::{Line, Place, database_lines, lines, qualified, sentence_list};
 
     fn listing() -> Listing {
         let schema = |name: &str, can_create| Schema {
@@ -1615,5 +1902,45 @@ mod tests {
             qualified("public", "order_total(bigint)"),
             "public.order_total"
         );
+    }
+
+    #[test]
+    fn the_databases_own_kinds_list_apart_from_any_schema() {
+        let trigger = |name: &str| DatabaseObject {
+            name: name.into(),
+            kind: ObjectKind::EventTrigger,
+            detail: Some("ddl_command_end".into()),
+        };
+        let listing = listing().with_database_objects(vec![trigger("audit_ddl"), trigger("stamp")]);
+        let all = database_lines(&listing, "shop", ObjectKind::EventTrigger, "");
+        assert_eq!(captions(&all), ["2 event triggers in shop"]);
+        assert!(matches!(
+            all.as_slice(),
+            [_, Line::InDatabase(0), Line::InDatabase(1)]
+        ));
+        let found = database_lines(&listing, "shop", ObjectKind::EventTrigger, "STAMP");
+        assert_eq!(captions(&found), ["1 of 2 event triggers in shop"]);
+        assert!(matches!(found.as_slice(), [_, Line::InDatabase(1)]));
+        let one = self::listing().with_database_objects(vec![trigger("stamp")]);
+        assert_eq!(
+            captions(&database_lines(&one, "shop", ObjectKind::EventTrigger, "")),
+            ["1 event trigger in shop"]
+        );
+        let none = database_lines(&self::listing(), "shop", ObjectKind::EventTrigger, "");
+        assert_eq!(captions(&none), ["No event triggers in shop."]);
+    }
+
+    #[test]
+    fn admin_kinds_are_named_as_a_sentence() {
+        assert_eq!(
+            sentence_list(&[
+                ObjectKind::Extension,
+                ObjectKind::Publication,
+                ObjectKind::ForeignServer
+            ]),
+            "Extensions, publications and foreign servers"
+        );
+        assert_eq!(sentence_list(&[ObjectKind::Extension]), "Extensions");
+        assert_eq!(sentence_list(&[]), "");
     }
 }

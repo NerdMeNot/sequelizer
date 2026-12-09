@@ -12,6 +12,7 @@ mod launcher;
 mod local;
 mod secrets;
 mod shell;
+mod shortcuts;
 mod theme;
 mod ui;
 mod units;
@@ -39,7 +40,8 @@ actions!(
         ShowConnections,
         CloseWindow,
         Minimize,
-        Zoom
+        Zoom,
+        ShowShortcuts
     ]
 );
 
@@ -100,6 +102,11 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     } else {
         windows::show_launcher(dev_ask(), cx)?;
     }
+    // SEQUELIZER_DEV_SHORTCUTS: Help › Keyboard Shortcuts at start, for
+    // screenshots.
+    if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
+        windows::show_shortcuts(cx)?;
+    }
     if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
         // SEQUELIZER_BENCH_START: report the time to the first frame, then
         // quit. For the start-up baseline, never in normal use.
@@ -146,6 +153,11 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
+    cx.on_action(|_: &ShowShortcuts, cx| {
+        if let Err(error) = windows::show_shortcuts(cx) {
+            windows::report(&error);
+        }
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -239,6 +251,11 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Connections", ShowConnections),
             ],
+        },
+        // Named Help, so macOS adds its menu search to it.
+        Menu {
+            name: "Help".into(),
+            items: vec![MenuItem::action("Keyboard Shortcuts", ShowShortcuts)],
         },
     ]
 }

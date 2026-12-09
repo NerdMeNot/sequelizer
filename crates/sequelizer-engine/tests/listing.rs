@@ -1,6 +1,6 @@
 //! The explorer's listing: grouped, counted and filtered locally.
 
-use sequelizer_engine::{Care, Listing, Object, ObjectKind, Schema};
+use sequelizer_engine::{Care, DatabaseObject, Listing, Object, ObjectKind, Schema};
 
 fn schema(name: &str, can_create: bool) -> Schema {
     Schema {
@@ -204,4 +204,23 @@ fn kinds_are_stored_by_a_word_and_read_back() {
         assert_eq!(ObjectKind::from_key(kind.key()), Some(kind));
     }
     assert_eq!(ObjectKind::from_key("index"), None);
+}
+
+#[test]
+fn the_databases_own_objects_are_kept_apart_by_kind_and_name() {
+    let trigger = |name: &str| DatabaseObject {
+        name: name.into(),
+        kind: ObjectKind::EventTrigger,
+        detail: Some("ddl_command_end".into()),
+    };
+    let listing = listing().with_database_objects(vec![trigger("stamp"), trigger("audit_ddl")]);
+    let names: Vec<&str> = listing
+        .in_database(ObjectKind::EventTrigger)
+        .iter()
+        .map(|o| &*o.name)
+        .collect();
+    assert_eq!(names, ["audit_ddl", "stamp"]);
+    assert_eq!(listing.in_database(ObjectKind::Table), []);
+    // The schemas' objects are untouched.
+    assert_eq!(listing.objects().len(), self::listing().objects().len());
 }

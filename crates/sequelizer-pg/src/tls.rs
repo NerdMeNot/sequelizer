@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme, SupportedCipherSuite};
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
@@ -146,11 +146,110 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Future for Handshaking<S> {
 pub struct Stream<S>(tokio_rustls::client::TlsStream<S>);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for Stream<S> {
+    /// SCRAM channel binding (`tls-server-end-point`, RFC 5929): the hash
+    /// of the server's certificate, so a man in the middle holding another
+    /// certificate can't relay the sign-in. With it the server is offered
+    /// SCRAM-SHA-256-PLUS; without (a certificate this can't hash), plain
+    /// SCRAM, as before.
     fn channel_binding(&self) -> ChannelBinding {
-        // SCRAM channel binding needs the certificate's hash, which needs an
-        // X.509 parser; without it the server falls back to plain SCRAM.
-        ChannelBinding::none()
+        self.0
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .and_then(|leaf| end_point_hash(leaf.as_ref()))
+            .map_or_else(ChannelBinding::none, ChannelBinding::tls_server_end_point)
     }
+}
+
+/// RFC 5929's `tls-server-end-point`: the certificate hashed with its
+/// signature's hash, SHA-256 when that is MD5 or SHA-1. `None` for a
+/// signature this can't name a hash for here (SHA-512, RSA-PSS, Ed25519).
+fn end_point_hash(certificate: &[u8]) -> Option<Vec<u8>> {
+    let hash = match signature_hash(signature_algorithm(certificate)?)? {
+        Digest::Sha256 => &aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        Digest::Sha384 => &aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+    };
+    let SupportedCipherSuite::Tls13(suite) = hash else {
+        return None;
+    };
+    Some(
+        suite
+            .common
+            .hash_provider
+            .hash(certificate)
+            .as_ref()
+            .to_vec(),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Digest {
+    Sha256,
+    Sha384,
+}
+
+/// The hash a signature algorithm (its OID's bytes) uses, as RFC 5929
+/// picks it.
+fn signature_hash(oid: &[u8]) -> Option<Digest> {
+    // 1.2.840.113549.1.1.n: PKCS #1 RSA signatures.
+    const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01];
+    // 1.2.840.10045.4: ECDSA signatures.
+    const ECDSA: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04];
+    match oid {
+        // md5, sha1, sha256 with RSA.
+        [rsa @ .., 0x04 | 0x05 | 0x0b] if rsa == RSA => Some(Digest::Sha256),
+        [rsa @ .., 0x0c] if rsa == RSA => Some(Digest::Sha384),
+        // ecdsa-with-SHA1, then ecdsa-with-SHA256.
+        [ecdsa @ .., 0x01] if ecdsa == ECDSA => Some(Digest::Sha256),
+        [ecdsa @ .., 0x03, 0x02] if ecdsa == ECDSA => Some(Digest::Sha256),
+        [ecdsa @ .., 0x03, 0x03] if ecdsa == ECDSA => Some(Digest::Sha384),
+        _ => None,
+    }
+}
+
+/// The OID of a DER certificate's signatureAlgorithm: Certificate is a
+/// SEQUENCE of tbsCertificate, signatureAlgorithm (a SEQUENCE starting
+/// with the OID), signatureValue. A malformed certificate is `None`.
+fn signature_algorithm(certificate: &[u8]) -> Option<&[u8]> {
+    const SEQUENCE: u8 = 0x30;
+    const OID: u8 = 0x06;
+    let (SEQUENCE, body, _) = der(certificate)? else {
+        return None;
+    };
+    let (SEQUENCE, _tbs, rest) = der(body)? else {
+        return None;
+    };
+    let (SEQUENCE, algorithm, _) = der(rest)? else {
+        return None;
+    };
+    let (OID, oid, _) = der(algorithm)? else {
+        return None;
+    };
+    Some(oid)
+}
+
+/// One DER element: its tag, its contents, and what follows it.
+fn der(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = bytes.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (length, rest) = if first < 0x80 {
+        (usize::from(first), rest)
+    } else {
+        // Long form: the low bits say how many length bytes follow; a
+        // certificate needs no more than four.
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > 4 {
+            return None;
+        }
+        let (digits, rest) = rest.split_at_checked(count)?;
+        let length = digits
+            .iter()
+            .fold(0usize, |length, &digit| (length << 8) | usize::from(digit));
+        (length, rest)
+    };
+    let (contents, after) = rest.split_at_checked(length)?;
+    Some((tag, contents, after))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Stream<S> {
@@ -228,5 +327,63 @@ impl ServerCertVerifier for AnyCertificate {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::{Digest, end_point_hash, signature_algorithm, signature_hash};
+
+    // Self-signed certificates made with openssl; the hashes are its
+    // `x509 -fingerprint` of each.
+    const RSA_SHA256: &[u8] = include_bytes!("../tests/certs/rsa-sha256.der");
+    const ECDSA_SHA384: &[u8] = include_bytes!("../tests/certs/ecdsa-sha384.der");
+    const RSA_SHA512: &[u8] = include_bytes!("../tests/certs/rsa-sha512.der");
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold(String::new(), |mut text, b| {
+            write!(text, "{b:02X}").unwrap();
+            text
+        })
+    }
+
+    #[test]
+    fn the_certificate_is_hashed_with_its_signatures_hash() {
+        assert_eq!(
+            hex(&end_point_hash(RSA_SHA256).unwrap()),
+            "D7DD5593F495BC555A268DDFDD5DD4392495486E818DE38CDBF6A254A8C1170D"
+        );
+        assert_eq!(
+            hex(&end_point_hash(ECDSA_SHA384).unwrap()),
+            "10608403C27BF74DCD61713F0D15422A7C3175298CB811BEFE2D6A59CC2BE9409D91F12E7A171FEA2FAE39E37E10EDF6"
+        );
+    }
+
+    #[test]
+    fn a_hash_this_cannot_make_means_no_binding() {
+        assert_eq!(end_point_hash(RSA_SHA512), None);
+        // Ed25519: 1.3.101.112.
+        assert_eq!(signature_hash(&[0x2b, 0x65, 0x70]), None);
+        // SHA-1 with RSA is hashed with SHA-256.
+        assert_eq!(
+            signature_hash(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05]),
+            Some(Digest::Sha256)
+        );
+    }
+
+    #[test]
+    fn a_malformed_certificate_is_none_not_a_panic() {
+        for cut in 0..RSA_SHA256.len() {
+            assert_eq!(
+                end_point_hash(RSA_SHA256.get(..cut).unwrap()),
+                None,
+                "{cut}"
+            );
+        }
+        assert_eq!(signature_algorithm(&[0x30, 0x85, 1, 2, 3, 4, 5]), None);
+        assert_eq!(signature_algorithm(&[0x30, 0x80]), None);
+        assert_eq!(signature_algorithm(&[]), None);
     }
 }

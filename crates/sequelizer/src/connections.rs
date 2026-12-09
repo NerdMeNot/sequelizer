@@ -1023,7 +1023,9 @@ impl ConnectionForm {
                 (1., labeled(palette, "Password", &self.password)),
                 (1., self.tls_picker(palette, cx)),
             ]))
-            // In a row of one, so it wraps at the column's width.
+            // In a row of one, whose cell's width is set rather than
+            // stretched: straight in this column, the note was measured
+            // wider than the column and ran past the card.
             .child(row([(
                 1.,
                 note_text(
@@ -1221,8 +1223,12 @@ fn label(palette: &Palette, text: &'static str) -> Div {
 /// A sentence under a group: what a choice means.
 pub fn note_text(palette: &Palette, text: impl Into<SharedString>) -> Div {
     div()
-        // Wrapped at the width it is given, never wider.
-        .w_full()
+        // A flex column, so the text is stretched to the note's width. In a
+        // plain block box taffy gave the text the width of a measure made
+        // against too wide a space, and the SSH tunnel's note ran past its
+        // card (see `ssh_fields`).
+        .flex()
+        .flex_col()
         .small()
         .text_color(rgb(palette.muted))
         .child(text.into())

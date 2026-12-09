@@ -17,6 +17,8 @@ use crate::db::{self, Connection, Password, Target};
 use crate::launcher::{Ask, Launcher};
 use crate::local::Local;
 use crate::shell::Shell;
+use crate::shortcuts::Shortcuts;
+use crate::theme::Appearance;
 
 /// How a work window gets its connection.
 pub enum Opening {
@@ -56,6 +58,7 @@ struct Work {
 #[derive(Default)]
 pub struct Windows {
     launcher: Option<WindowHandle<Launcher>>,
+    shortcuts: Option<WindowHandle<Shortcuts>>,
     work: Vec<Work>,
 }
 
@@ -68,6 +71,8 @@ const WORK_MIN: (f32, f32) = (900., 560.);
 /// The Connections window: a list and one connection's details.
 const LAUNCHER: (f32, f32) = (1180., 760.);
 const LAUNCHER_MIN: (f32, f32) = (820., 520.);
+/// The shortcuts window: two columns of sections, all in view.
+const SHORTCUTS: (f32, f32) = (900., 640.);
 
 fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
     WindowOptions {
@@ -126,6 +131,30 @@ pub fn open_ids(cx: &App) -> impl Iterator<Item = i64> + '_ {
 
 /// Shows the Connections window, opening it if need be, and asks it to
 /// show `ask`.
+/// Help › Keyboard Shortcuts: brings its window forward, or opens it.
+pub fn show_shortcuts(cx: &mut App) -> anyhow::Result<()> {
+    let open = cx.windows();
+    let alive = cx
+        .global::<Windows>()
+        .shortcuts
+        .filter(|s| open.iter().any(|w| w.window_id() == s.window_id()));
+    if let Some(handle) = alive {
+        return handle.update(cx, |_, window, _| window.activate_window());
+    }
+    // SEQUELIZER_DEV_DARK, as the other windows read it.
+    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+        Appearance::Dark
+    } else {
+        Appearance::default()
+    };
+    let handle = cx.open_window(
+        options("Keyboard Shortcuts", SHORTCUTS, SHORTCUTS, cx),
+        |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
+    )?;
+    cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle));
+    Ok(())
+}
+
 pub fn show_launcher(ask: Ask, cx: &mut App) -> anyhow::Result<()> {
     let open = cx.windows();
     let alive = cx
@@ -185,7 +214,10 @@ pub fn open_work(opening: Opening, cx: &mut App) -> anyhow::Result<()> {
 
 /// Opens a saved connection in its own window, with its password from the
 /// Keychain and its bastion's trusted keys from the store.
-pub fn open_saved(saved: SavedConnection, cx: &App) {
+///
+/// With `statement`, the window then opens it in a new tab, unrun: a
+/// statement picked from "Pick up where you left off".
+pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App) {
     let id = saved.id;
     let target = target_of(&saved);
     let label = saved.name.clone();
@@ -201,6 +233,20 @@ pub fn open_saved(saved: SavedConnection, cx: &App) {
             };
             if let Err(error) = open_work(opening, cx) {
                 report(&error);
+                return;
+            }
+            let Some(sql) = statement else { return };
+            let handle = cx
+                .global::<Windows>()
+                .work
+                .iter()
+                .find(|w| w.saved == Some(id))
+                .map(|w| w.handle);
+            if let Some(handle) = handle {
+                // A window closed meanwhile has no tab to open.
+                handle
+                    .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
+                    .ok();
             }
         })
         .ok();

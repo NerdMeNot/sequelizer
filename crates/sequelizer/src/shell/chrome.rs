@@ -393,7 +393,7 @@ impl Shell {
                 .gap(px(6.))
                 .text_color(rgb(palette.muted))
                 .child(icon(Icon::Alert, ICON, palette.staging))
-                .child("Not connected. Completion uses a sample catalog until you open one."),
+                .child("Not connected. Completion uses a sample catalog until you connect."),
         };
         div()
             .h(px(TOOLBAR))
@@ -417,6 +417,14 @@ impl Shell {
                     })),
             )
             .child(note.small().truncate())
+            .when(matches!(self.link, Link::Failed { .. }), |bar| {
+                bar.child(
+                    Button::new("reconnect", "Reconnect")
+                        .kind(Kind::Secondary)
+                        .render(palette)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.reconnect(cx))),
+                )
+            })
             .child(div().flex_1())
             .children(context.map(|context| {
                 div()

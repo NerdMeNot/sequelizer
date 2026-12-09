@@ -48,7 +48,15 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       editor.
 - [x] Insert and Peek on the row while hovered; Space peeks (columns, types,
       size, comment; catalog only). ↑ ↓ ↵ and Esc work in the list and its
-      filter.
+      filter. A view's, materialized view's or foreign table's columns are
+      read when it is peeked (one query), since the completion catalog has
+      tables only.
+- [x] Drag a name into the editor: it goes in where it is dropped, quoted
+      only when it must be.
+- [x] More lists the schema's other kinds, then "In database …" (event
+      triggers, with the event each fires on), then names the Admin kinds
+      and says they belong there. A kind chosen under More lights More; the
+      caption over the list names it.
 
 Differences, the app over the boards:
 - The list is in the SQL section; there is no separate Explore section on
@@ -56,17 +64,17 @@ Differences, the app over the boards:
 - ⌘P "everything" search is not built; the filter's caption says
   "Elsewhere in this database" instead.
 - Right-click pins or unpins (the boards' full menu: copy name, generate
-  SQL, export, ask about it, comes later). Dragging a name into the editor is
-  not built.
+  SQL, export, ask about it, comes later).
 - A click opens the data (or definition) as a statement in a query tab, not
   the table tab with sub-tabs: that is M3. Types and aggregates open nothing
   yet; their peek says so.
-- Peek shows columns for tables only (the completion catalog's); views say
-  their columns show when opened.
 - Switching database reconnects a saved connection with its Keychain
-  password; an unsaved one can't switch (it keeps no password).
-- Editing in the preview tab does not yet keep it.
-- Event triggers (database-level) are not listed.
+  password. Every work window is a saved connection's (only the
+  `SEQUELIZER_DEV_PG` switch opens an unsaved one), so asking for the
+  password again when an unsaved one switches has no way to be reached
+  yet; it is to be built with the first path that opens one.
+- Editing in the preview tab keeps it, as a double-click would.
+- Event triggers open nothing yet (their definition is M3).
 
 ## Connections (Connections, V_ConnEmpty, V_ConnDark, V_ConnLost, Welcome, V_First*)
 
@@ -80,17 +88,30 @@ Differences, the app over the boards:
 - [x] No connections yet: "Connect to your first database" with New
       connection and Paste a URL.
 - [x] First run shows Welcome once (remembered in the store's settings).
-- [x] The macOS menu bar: Sequelizer, File, Edit, View, Query, Window.
+- [x] The macOS menu bar: Sequelizer, File, Edit, View, Query, Window, Help
+      (Keyboard Shortcuts, a window listing every binding as the keymap has
+      it, and macOS's menu search).
+- [x] Pick up where you left off: a recent statement opens the window with
+      it in a new tab.
+- [x] A work window whose connection failed offers Reconnect.
+- [x] No connections yet also offers "Start a local one" (the Docker
+      command, to copy) and "Found on this Mac": PostgreSQL answering on
+      127.0.0.1:5432–5439 or the sockets in /tmp, asked when the screen
+      shows and on Look again, never on a timer. Use it opens the new
+      connection screen with that address typed in.
 
 Differences, the app over the boards:
-- "Start a local one" (Docker) and "Found on this Mac" are not built: both
-  need discovery work that no other screen uses yet.
-- Welcome has no page dots: it is one page.
+- "Start a local one" gives the Docker command to copy; Sequelizer runs
+  nothing (decided 2026-12-09).
+- "Found on this Mac" finds running servers, not the board's ~/.pgpass,
+  pg_service.conf and DATABASE_URL entries (decided 2026-12-09: local
+  servers only).
+- Welcome is its first page only. The board's pager goes on to theme,
+  assistant and "what it may send": those pages come with the assistant
+  settings (M7) and following macOS's appearance (M8), and the dots with
+  them.
 - Safety shows the environment and what the assistant may do; the boards'
   Writes and Timeout rows wait for per-connection safety settings (M7).
-- Pick up where you left off lists recent runs but they don't open yet.
-- The Edit menu carries the editor's actions only; there is no Help menu yet.
-- A work window whose connection fails has no Reconnect button yet.
 
 ## New connection and Test (NewConn, ConnTest, V_Test*)
 
@@ -106,7 +127,9 @@ Differences, the app over the boards:
 Differences, the app over the boards:
 - NewConn's Safety and Assistant cards wait for M7; the form keeps "Test
   before saving" on the right.
-- The SSH tab's long note wraps one word past the card's edge (a text
-  measuring quirk; the other notes wrap correctly).
-- Not built: passphrase-protected key files (ssh-agent holds those), SSH
-  host certificates, and TLS channel binding.
+- Over TLS, signing in binds the channel (SCRAM-SHA-256-PLUS with the
+  certificate's hash) whenever the server offers it; a certificate signed
+  with SHA-512, RSA-PSS or Ed25519 signs in with plain SCRAM.
+- Passphrase-protected key files still go through ssh-agent: reading them
+  needs russh's `key-encryption`, which brings crates not yet in the build
+  (asked 2026-12-09). SSH host certificates are out (decided 2026-12-09).

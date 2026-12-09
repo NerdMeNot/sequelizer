@@ -1,15 +1,18 @@
 //! What the explorer lists, read into [`sequelizer_engine::Listing`]: every
 //! schema the login may use, and the tables, views, functions, sequences
-//! and types in them, with catalog estimates of rows and size. Four
-//! queries go out together (one round trip); nothing is counted or
+//! and types in them, with catalog estimates of rows and size, and the
+//! database's event triggers. Five queries go out together (one round
+//! trip); nothing is counted or
 //! scanned, so a schema of 2,000 tables costs what one of 20 does.
 //!
 //! Objects that belong to an extension are left out: they are the
 //! extension's, and would bury the database's own under hundreds of
 //! `pg_trgm` functions.
 
-use sequelizer_engine::{Care, Listing, Object, ObjectKind, Schema};
+use sequelizer_context::Column;
+use sequelizer_engine::{Care, DatabaseObject, Listing, Object, ObjectKind, Schema};
 use tokio_postgres::Row;
+use tokio_postgres::types::Type;
 
 use crate::{Result, Server};
 
@@ -123,6 +126,28 @@ const TYPES: &str = concat!(
     own!("t.oid", "pg_catalog.pg_type")
 );
 
+/// The database's event triggers, with the event each fires on and
+/// whether it is switched off; extensions' own left out. Any login may
+/// read `pg_event_trigger`.
+const EVENT_TRIGGERS: &str = concat!(
+    "SELECT e.evtname, e.evtevent, e.evtenabled = 'D'
+     FROM pg_catalog.pg_event_trigger e
+     WHERE ",
+    own!("e.oid", "pg_catalog.pg_event_trigger")
+);
+
+/// One relation's columns, by name, in their order; the kinds whose
+/// columns peeking shows. Parameters: schema, name.
+const COLUMNS: &str = "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
+            pg_catalog.col_description(c.oid, a.attnum)
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+     WHERE n.nspname = $1 AND c.relname = $2
+       AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+       AND a.attnum > 0 AND NOT a.attisdropped
+     ORDER BY a.attnum";
+
 /// The databases this login may connect to, for the scope bar.
 const DATABASES: &str = "SELECT d.datname FROM pg_catalog.pg_database d
      WHERE d.datallowconn AND NOT d.datistemplate
@@ -137,11 +162,12 @@ const BLOAT_BYTES: i64 = 1 << 30;
 impl Server {
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
-        let (schemas, relations, routines, types) = tokio::try_join!(
+        let (schemas, relations, routines, types, triggers) = tokio::try_join!(
             self.client.query_typed(SCHEMAS, &[]),
             self.client.query_typed(RELATIONS, &[]),
             self.client.query_typed(ROUTINES, &[]),
             self.client.query_typed(TYPES, &[]),
+            self.client.query_typed(EVENT_TRIGGERS, &[]),
         )?;
         let schemas = schemas
             .iter()
@@ -160,7 +186,42 @@ impl Server {
             .chain(types.iter().map(|row| type_(&schemas, row)))
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
-        Ok(Listing::new(schemas, objects))
+        let triggers = triggers
+            .iter()
+            .map(|row| {
+                let event: &str = row.try_get(1)?;
+                let off: bool = row.try_get(2)?;
+                Ok(DatabaseObject {
+                    name: row.try_get::<_, &str>(0)?.into(),
+                    kind: ObjectKind::EventTrigger,
+                    detail: Some(if off {
+                        format!("{event}, off").into()
+                    } else {
+                        event.into()
+                    }),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Listing::new(schemas, objects).with_database_objects(triggers))
+    }
+
+    /// One relation's columns and their types, in order: for peeking at a
+    /// view, materialized view or foreign table, which the catalog for
+    /// completion leaves out. Empty when there is no such relation.
+    pub async fn columns(&self, schema: &str, name: &str) -> Result<Vec<Column>> {
+        let rows = self
+            .client
+            .query_typed(COLUMNS, &[(&schema, Type::TEXT), (&name, Type::TEXT)])
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Column {
+                    name: row.try_get::<_, &str>(0)?.into(),
+                    type_name: row.try_get::<_, &str>(1)?.into(),
+                    comment: row.try_get::<_, Option<&str>>(2)?.map(Into::into),
+                })
+            })
+            .collect()
     }
 
     /// The databases this login may connect to.

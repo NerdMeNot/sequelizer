@@ -4,6 +4,7 @@
 //! connection's cached catalog, so it costs no round trip.
 
 mod completion;
+mod dragged;
 mod element;
 mod highlight;
 
@@ -22,6 +23,7 @@ use sequelizer_sql::Dialect;
 
 use crate::theme::Appearance;
 use completion::Menu;
+pub use dragged::DraggedText;
 use element::EditorElement;
 use highlight::Highlights;
 
@@ -150,6 +152,9 @@ pub enum EditorEvent {
     /// Cmd-enter: run this statement (byte range in the text), or the
     /// selection when there is one.
     Run(Range<usize>),
+    /// The person changed the text (typing, pasting, undo); not a
+    /// replacement the app made with `replace_all`.
+    Edited,
 }
 
 /// Where things were drawn last frame, for the mouse and the input method.
@@ -257,10 +262,11 @@ impl SqlEditor {
 
     /// Replaces the whole text, as one undoable edit.
     pub fn replace_all(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.act(cx, |editor| {
-            editor.select_all();
-            editor.type_text(text);
-        });
+        self.menu = None;
+        self.editor.select_all();
+        self.editor.type_text(text);
+        // The app's own change: no `Edited`.
+        self.apply_changes(cx);
     }
 
     /// Types `text` at each cursor, replacing any selection, as one
@@ -326,15 +332,27 @@ impl SqlEditor {
 
     /// After any command: bring highlighting up to date, keep the cursor
     /// in view, redraw.
+    /// After the person's action: the text's new state, and `Edited` if
+    /// the text itself changed.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.apply_changes(cx) {
+            cx.emit(EditorEvent::Edited);
+        }
+    }
+
+    /// Brings highlighting up to date with the edits made; whether there
+    /// were any.
+    fn apply_changes(&mut self, cx: &mut Context<Self>) -> bool {
         let changes = self.editor.take_changes();
-        if !changes.is_empty() {
+        let edited = !changes.is_empty();
+        if edited {
             self.highlights.apply(&changes, self.editor.buffer());
             // The text changed, so the error's place may no longer be right.
             self.error = None;
         }
         self.autoscroll = true;
         cx.notify();
+        edited
     }
 
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
@@ -407,6 +425,17 @@ impl SqlEditor {
                 |shaped| shaped.closest_index_for_x(x),
             );
         buffer.clamp(buffer.line_start(line) + column.min(buffer.line(line).len()))
+    }
+
+    /// A name dropped on the editor: typed where it was let go, as one
+    /// undoable edit.
+    fn drop_text(&mut self, dropped: &DraggedText, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        let offset = self.offset_at(window.mouse_position());
+        self.act(cx, |editor| {
+            editor.click(offset);
+            editor.type_text(&dropped.text);
+        });
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,7 +728,8 @@ impl Render for SqlEditor {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel));
+            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_drop(cx.listener(Self::drop_text));
         Self::register_clipboard(Self::register_edits(Self::register_moves(root, cx), cx), cx)
             .child(EditorElement::new(cx.entity()))
             .children(menu)

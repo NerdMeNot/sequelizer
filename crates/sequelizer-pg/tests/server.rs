@@ -1885,7 +1885,7 @@ async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
 /// it; the count is the table's.
 #[tokio::test]
 async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
-    use sequelizer_pg::keyset::last_key;
+    use sequelizer_pg::keyset::{TableQuery, last_key};
 
     let db = admin().await;
     db.batch_execute(
@@ -1905,10 +1905,14 @@ async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
     let names: Vec<&str> = key.columns.iter().map(|c| &*c.name).collect();
     assert_eq!(names, ["region", "at"]);
 
-    let open = server
-        .open_table_rows("sqz_keys", "k", &key, 100)
-        .await
-        .unwrap();
+    let k = TableQuery {
+        schema: "sqz_keys",
+        table: "k",
+        key: &key,
+        filters: &[],
+        columns: None,
+    };
+    let open = server.open_table_rows(&k, 100).await.unwrap();
     assert_eq!(&*open.key_at, [0, 1]);
     let n_of = |page: &sequelizer_pg::Page| -> Vec<String> {
         (0..page.rows())
@@ -1927,7 +1931,7 @@ async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
         let after = last_key(last, &open.key_at).unwrap();
         let start = last.start + 100;
         let page = server
-            .table_page("sqz_keys", "k", &key, Some(&after), 0, start, 100, 3)
+            .table_page(&k, Some(&after), 0, start, 100, 3)
             .await
             .unwrap();
         pages.push(page);
@@ -1946,12 +1950,12 @@ async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
     // Rows 700 to 799, from the end of the third page (row 300): skip 400.
     let after = last_key(&pages[2], &open.key_at).unwrap();
     let far = server
-        .table_page("sqz_keys", "k", &key, Some(&after), 400, 700, 100, 3)
+        .table_page(&k, Some(&after), 400, 700, 100, 3)
         .await
         .unwrap();
     assert_eq!(far.start, 700);
     assert_eq!(n_of(&far), expected[700..800]);
-    assert_eq!(server.count_table("sqz_keys", "k").await.unwrap(), 1000);
+    assert_eq!(server.count_table(&k).await.unwrap(), 1000);
     db.batch_execute("DROP SCHEMA sqz_keys CASCADE")
         .await
         .unwrap();
@@ -2005,7 +2009,7 @@ async fn the_key_is_the_primary_or_a_plain_unique_not_null_index() {
 /// ends.
 #[tokio::test]
 async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
-    use sequelizer_pg::keyset::{KeyColumn, RowKey};
+    use sequelizer_pg::keyset::{KeyColumn, RowKey, TableQuery};
 
     let mut server = server().await;
     let key = RowKey {
@@ -2014,12 +2018,17 @@ async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
             type_name: "int".into(),
         }],
     };
+    let gone = TableQuery {
+        schema: "sqz_nowhere",
+        table: "gone",
+        key: &key,
+        filters: &[],
+        columns: None,
+    };
     assert!(!server.inside_transaction().await.unwrap());
     server.run("BEGIN", 10).await.unwrap();
     assert!(server.inside_transaction().await.unwrap());
-    let failed = server
-        .table_page("sqz_nowhere", "gone", &key, None, 0, 0, 10, 1)
-        .await;
+    let failed = server.table_page(&gone, None, 0, 0, 10, 1).await;
     assert_eq!(
         failed.unwrap_err().sql_state(),
         Some("42P01"),
@@ -2033,12 +2042,7 @@ async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
     server.run("COMMIT", 10).await.unwrap();
     assert!(!server.inside_transaction().await.unwrap());
     // Outside a transaction the read is sent as it is.
-    assert!(
-        server
-            .table_page("sqz_nowhere", "gone", &key, None, 0, 0, 10, 1)
-            .await
-            .is_err()
-    );
+    assert!(server.table_page(&gone, None, 0, 0, 10, 1).await.is_err());
     assert!(!server.inside_transaction().await.unwrap());
 }
 
@@ -2608,4 +2612,363 @@ async fn settling_after_a_cancel_keeps_the_persons_transaction() {
     ));
     server.close_rows().await.unwrap();
     server.run("ROLLBACK", 10).await.unwrap();
+}
+
+/// Filters narrow every page, the count and the plan, on every type the
+/// grid offers them for; the plan names the index it would use; and the
+/// commonest values come from the server's statistics.
+#[tokio::test]
+async fn a_table_is_read_through_its_filters() {
+    use sequelizer_engine::filter::{Filter, Test, Unit};
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(FILTER_TABLE).await.unwrap();
+    let mut server = server().await;
+    let key = server
+        .table("sqz_filter", "orders")
+        .await
+        .unwrap()
+        .unwrap()
+        .key
+        .unwrap();
+    let filter = |column: &str, type_name: &str, test| Filter {
+        column: column.into(),
+        type_name: type_name.into(),
+        test,
+    };
+    for (f, expected) in filter_cases() {
+        let described = f.describe();
+        assert_eq!(
+            counted(&mut server, &key, &[f]).await.unwrap(),
+            expected,
+            "{described}"
+        );
+    }
+    // All of them must hold.
+    let both = vec![
+        filter("status", "text", Test::Equals("paid".into())),
+        filter("note", "text", Test::IsNull),
+    ];
+    assert_eq!(counted(&mut server, &key, &both).await.unwrap(), 166);
+
+    // Paging by key goes on within the filter.
+    let query = TableQuery {
+        schema: "sqz_filter",
+        table: "orders",
+        key: &key,
+        filters: &both,
+        columns: None,
+    };
+    let open = server.open_table_rows(&query, 100).await.unwrap();
+    assert_eq!(open.first.rows(), 100);
+    let after = sequelizer_pg::keyset::last_key(&open.first, &open.key_at).unwrap();
+    let rest = server
+        .table_page(&query, Some(&after), 0, 100, 100, open.columns.len())
+        .await
+        .unwrap();
+    assert_eq!(rest.rows(), 66);
+
+    // The plan: an estimate, and the index on placed_at when it helps.
+    let recent = vec![filter(
+        "placed_at",
+        "timestamp with time zone",
+        Test::InLast {
+            amount: 1,
+            unit: Unit::Hour,
+        },
+    )];
+    let plan = server
+        .plan_rows(&TableQuery {
+            filters: &recent,
+            ..query
+        })
+        .await
+        .unwrap();
+    assert!(plan.rows > 0 && plan.rows < 2000, "{plan:?}");
+    assert!(
+        plan.index
+            .as_deref()
+            .is_some_and(|i| i.contains("placed_at")),
+        "{plan:?}"
+    );
+    let scan = server
+        .plan_rows(&TableQuery {
+            filters: &[filter("note", "text", Test::Contains("x".into()))],
+            ..query
+        })
+        .await
+        .unwrap();
+    assert_eq!(scan.index, None);
+
+    // The commonest values, from the last ANALYZE, with their shares.
+    let common = server
+        .common_values("sqz_filter", "orders", "status")
+        .await
+        .unwrap();
+    let values: Vec<&str> = common.iter().map(|(v, _)| &**v).collect();
+    assert_eq!(values.len(), 4, "{common:?}");
+    assert!(values.contains(&"o'k"));
+    assert!(common.iter().all(|(_, share)| (*share - 0.25).abs() < 0.01));
+    assert_eq!(
+        server
+            .common_values("sqz_filter", "orders", "nowhere")
+            .await
+            .unwrap(),
+        []
+    );
+    db.batch_execute("DROP SCHEMA sqz_filter CASCADE")
+        .await
+        .unwrap();
+}
+
+/// 2,000 orders whose counts under each filter are known.
+const FILTER_TABLE: &str = "DROP SCHEMA IF EXISTS sqz_filter CASCADE; CREATE SCHEMA sqz_filter;
+         CREATE TABLE sqz_filter.orders (
+           id bigint PRIMARY KEY, status text NOT NULL, total numeric(10,2),
+           placed_at timestamptz NOT NULL, meta jsonb, note text);
+         INSERT INTO sqz_filter.orders
+           SELECT g, (ARRAY['pending','paid','cancelled','o''k'])[1 + g % 4],
+                  g * 1.5, now() - g * interval '1 minute',
+                  pg_catalog.jsonb_build_object('device', CASE WHEN g % 10 = 0 THEN 'iOS' ELSE 'web' END),
+                  CASE WHEN g % 3 = 0 THEN NULL ELSE 'note ' || g END
+           FROM generate_series(1, 2000) g;
+         CREATE INDEX ON sqz_filter.orders (placed_at);
+         ANALYZE sqz_filter.orders;";
+
+/// Each filter on `sqz_filter.orders`, with the rows that pass it.
+fn filter_cases() -> Vec<(sequelizer_engine::filter::Filter, u64)> {
+    use sequelizer_engine::filter::{Filter, Test, Unit};
+
+    let filter = |column: &str, type_name: &str, test| Filter {
+        column: column.into(),
+        type_name: type_name.into(),
+        test,
+    };
+    vec![
+        (filter("status", "text", Test::Equals("paid".into())), 500),
+        (
+            filter("status", "text", Test::NotEquals("paid".into())),
+            1500,
+        ),
+        (
+            filter(
+                "status",
+                "text",
+                Test::OneOf(["pending".into(), "o'k".into()].into()),
+            ),
+            1000,
+        ),
+        (
+            filter("total", "numeric(10,2)", Test::Above("2997".into())),
+            2,
+        ),
+        (filter("total", "numeric(10,2)", Test::Below("3".into())), 1),
+        (filter("note", "text", Test::IsNull), 666),
+        (filter("note", "text", Test::IsNotNull), 1334),
+        // 19, 190 to 199 and 1900 to 1999, less every third (NULL there).
+        (filter("note", "text", Test::Contains("NOTE 19".into())), 75),
+        (filter("meta", "jsonb", Test::Contains("ios".into())), 200),
+        (
+            filter(
+                "placed_at",
+                "timestamp with time zone",
+                Test::InLast {
+                    amount: 1,
+                    unit: Unit::Hour,
+                },
+            ),
+            59,
+        ),
+    ]
+}
+
+/// The rows of `sqz_filter.orders` that pass `filters`, counted.
+async fn counted(
+    server: &mut Server,
+    key: &sequelizer_pg::keyset::RowKey,
+    filters: &[sequelizer_engine::filter::Filter],
+) -> Result<u64, Error> {
+    let query = sequelizer_pg::keyset::TableQuery {
+        schema: "sqz_filter",
+        table: "orders",
+        key,
+        filters,
+        columns: None,
+    };
+    server.count_table(&query).await
+}
+
+/// A peek at a cell: its value whole, by the row's key (a page cuts long
+/// ones), what a foreign key points to, and a JSON value filtered by its
+/// path. The foreign key's other end comes with its schema and name.
+#[tokio::test]
+async fn a_cell_is_read_whole_and_a_key_followed() {
+    use sequelizer_engine::filter::{Filter, Test};
+    use sequelizer_pg::keyset::{RowValue, TableQuery};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_cell CASCADE; CREATE SCHEMA sqz_cell;
+         CREATE TABLE sqz_cell.\"Customers\" (id bigint PRIMARY KEY, email text, since date);
+         INSERT INTO sqz_cell.\"Customers\" VALUES (7, 'a@example.com', '2023-04-18');
+         CREATE TABLE sqz_cell.orders (
+           id bigint PRIMARY KEY, customer_id bigint REFERENCES sqz_cell.\"Customers\",
+           meta jsonb, note text);
+         INSERT INTO sqz_cell.orders VALUES
+           (1, 7, '{\"device\": {\"os\": \"iOS\"}}', repeat('x', 100000)),
+           (2, 7, '{\"device\": {\"os\": \"web\"}}', NULL),
+           (3, NULL, '{\"device\": {\"os\": \"iOS\"}, \"o''k\": [1]}', 'short');",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let table = server.table("sqz_cell", "orders").await.unwrap().unwrap();
+    let key = table.key.unwrap();
+    let query = TableQuery {
+        schema: "sqz_cell",
+        table: "orders",
+        key: &key,
+        filters: &[],
+        columns: None,
+    };
+    // Whole, not cut; NULL as NULL; a row that's gone as gone.
+    let value = |key: &'static str| {
+        let query = &query;
+        let server = &server;
+        async move {
+            server
+                .row_value(query, &[key.into()], "note")
+                .await
+                .unwrap()
+        }
+    };
+    assert!(matches!(value("1").await, RowValue::Text(v) if v.len() == 100_000));
+    assert_eq!(value("2").await, RowValue::Null);
+    assert_eq!(value("9").await, RowValue::Gone);
+    // The foreign key's other end, by schema and name as they are.
+    let reference = table
+        .details
+        .points_to
+        .iter()
+        .find(|r| r.columns == ["customer_id".into()])
+        .unwrap();
+    assert_eq!(&*reference.other_schema, "sqz_cell");
+    assert_eq!(&*reference.other_name, "Customers");
+    let row = server
+        .referenced_row(
+            &reference.other_schema,
+            &reference.other_name,
+            &[("id".into(), "bigint".into())],
+            &["7".into()],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row,
+        [
+            ("id".into(), Some("7".into())),
+            ("email".into(), Some("a@example.com".into())),
+            ("since".into(), Some("2023-04-18".into())),
+        ]
+    );
+    assert_eq!(
+        server
+            .referenced_row(
+                "sqz_cell",
+                "Customers",
+                &[("id".into(), "bigint".into())],
+                &["8".into()]
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    // A JSON value, by its path.
+    let ios = [Filter {
+        column: "meta".into(),
+        type_name: "jsonb".into(),
+        test: Test::PathEquals {
+            path: ["device".into(), "os".into()].into(),
+            value: "iOS".into(),
+        },
+    }];
+    assert_eq!(
+        server
+            .count_table(&TableQuery {
+                filters: &ios,
+                ..query
+            })
+            .await
+            .unwrap(),
+        2
+    );
+    db.batch_execute("DROP SCHEMA sqz_cell CASCADE")
+        .await
+        .unwrap();
+}
+
+/// A login with SELECT on some columns only: the details say which, and
+/// reading just those by key works where `SELECT *` is refused.
+#[tokio::test]
+async fn a_login_reads_only_the_columns_it_may() {
+    use sequelizer_pg::ConnectOptions;
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_cols CASCADE; CREATE SCHEMA sqz_cols;
+         CREATE TABLE sqz_cols.cards (id bigint PRIMARY KEY, brand text, number text, last4 text);
+         INSERT INTO sqz_cols.cards VALUES (1, 'visa', '4111111111111111', '1111');
+         DROP ROLE IF EXISTS sqz_cols_ro;
+         CREATE ROLE sqz_cols_ro LOGIN PASSWORD 'sqz';
+         GRANT USAGE ON SCHEMA sqz_cols TO sqz_cols_ro;
+         GRANT SELECT (id, brand, last4) ON sqz_cols.cards TO sqz_cols_ro;",
+    )
+    .await
+    .unwrap();
+    let options = ConnectOptions::new("127.0.0.1", "sqz_cols_ro", "postgres")
+        .with_port(setup::port())
+        .with_password("sqz")
+        .with_tls(Tls::Off);
+    let mut server = Server::connect(&options).await.unwrap();
+    let table = server.table("sqz_cols", "cards").await.unwrap().unwrap();
+    let readable: Vec<(&str, bool)> = table
+        .details
+        .columns
+        .iter()
+        .map(|c| (&*c.name, c.readable))
+        .collect();
+    assert_eq!(
+        readable,
+        [
+            ("id", true),
+            ("brand", true),
+            ("number", false),
+            ("last4", true)
+        ]
+    );
+    let key = table.key.unwrap();
+    let columns: [Box<str>; 3] = ["id".into(), "brand".into(), "last4".into()];
+    let query = TableQuery {
+        schema: "sqz_cols",
+        table: "cards",
+        key: &key,
+        filters: &[],
+        columns: Some(&columns),
+    };
+    let open = server.open_table_rows(&query, 10).await.unwrap();
+    assert_eq!(open.columns.len(), 3);
+    assert_eq!(open.first.rows(), 1);
+    let everything = TableQuery {
+        columns: None,
+        ..query
+    };
+    let refused = server.open_table_rows(&everything, 10).await.unwrap_err();
+    assert_eq!(refused.sql_state(), Some("42501"));
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_cols CASCADE; DROP ROLE sqz_cols_ro")
+        .await
+        .unwrap();
 }

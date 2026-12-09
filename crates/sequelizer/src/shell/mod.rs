@@ -5,12 +5,15 @@
 
 mod chrome;
 mod explorer;
+mod filters;
 mod finder;
 mod history;
 mod object;
+mod peek;
 mod sample;
 mod table;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -23,7 +26,7 @@ use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
 
 use crate::Cancel;
-use crate::db::{Connection, Credentials, Password, Target};
+use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
@@ -36,10 +39,13 @@ use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent};
 use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
+use peek::{Body, PeekEvent, PeekView, Plan};
 use table::{TableEvent, TableView};
 
 pub use explorer::bind_keys as bind_explorer_keys;
+pub use filters::bind_keys as bind_filter_keys;
 pub use finder::bind_keys as bind_finder_keys;
+pub use peek::bind_keys as bind_peek_keys;
 
 /// The explorer's actions, for the shortcuts window.
 pub mod explorer_actions {
@@ -126,6 +132,11 @@ pub struct Shell {
     /// connection's, not a tab's.
     history: Entity<History>,
     _history_events: Subscription,
+    /// A peek at one cell, shared by every tab; `peeking` names the tab
+    /// it was opened from.
+    peek: Entity<PeekView>,
+    peeking: Option<u32>,
+    _peek_events: Subscription,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -185,6 +196,14 @@ impl ObjectTab {
                 view.set_place(label, connection.database(), cx);
                 view.load(connection, cx);
             }),
+        }
+    }
+
+    /// The table's view, when the tab is a table's.
+    const fn table(&self) -> Option<&Entity<TableView>> {
+        match &self.view {
+            Shown::Table(view) => Some(view),
+            Shown::Other(_) => None,
         }
     }
 
@@ -378,7 +397,11 @@ impl Shell {
                 HistoryEvent::Open(sql) => shell.new_tab(sql, window, cx),
             },
         );
+        let (peek, peek_events) = Self::peek_view(appearance, window, cx);
         let mut shell = Self {
+            peek,
+            peeking: None,
+            _peek_events: peek_events,
             history,
             _history_events: history_events,
             explorer,
@@ -451,6 +474,11 @@ impl Shell {
                 }
                 // The header's summary of the result changed.
                 ResultEvent::Changed => cx.notify(),
+                ResultEvent::Peek {
+                    row,
+                    column,
+                    anchor,
+                } => shell.peek_at(number, *row, *column, *anchor, window, cx),
             },
         );
         // The status bar shows the cursor's line and column.
@@ -633,9 +661,9 @@ impl Shell {
             let Ok(catalog) = reading.await else { return };
             shell
                 .update(cx, |shell, cx| {
-                    let catalog = std::sync::Arc::new(catalog);
+                    let catalog = Arc::new(catalog);
                     shell.explorer.update(cx, |explorer, cx| {
-                        explorer.set_catalog(std::sync::Arc::clone(&catalog), cx);
+                        explorer.set_catalog(Arc::clone(&catalog), cx);
                     });
                     // ⌘P, if open, can find columns now.
                     shell.finder.update(cx, Finder::refresh);
@@ -792,6 +820,11 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::Filtered => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.read_data(connection, cx));
+                    }
+                }
                 TableEvent::NoKey => {
                     let tab = shell.tabs.iter().find(|tab| {
                         tab.object.as_ref().is_some_and(
@@ -862,6 +895,143 @@ impl Shell {
             view: Shown::Other(view),
             _events: events,
         })
+    }
+
+    /// The peek, shared by every tab, and the shell's subscription to it.
+    fn peek_view(
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<PeekView>, Subscription) {
+        let peek = cx.new(|cx| PeekView::new(appearance, cx));
+        let events = cx.subscribe_in(&peek, window, |shell, _, event: &PeekEvent, window, cx| {
+            shell.peeked(event, window, cx);
+        });
+        (peek, events)
+    }
+
+    /// Opens the peek on a cell of tab `number`'s results: as held, read
+    /// whole by its row's key, or the row its foreign key points to.
+    fn peek_at(
+        &mut self,
+        number: u32,
+        row: u64,
+        column: usize,
+        anchor: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.number == number) else {
+            return;
+        };
+        let view = tab.object.as_ref().and_then(ObjectTab::table);
+        let grid = tab.results.read(cx);
+        let references = view
+            .and_then(|view| view.read(cx).references())
+            .unwrap_or(&[]);
+        let Some(plan) = peek::plan(grid, references, row, column) else {
+            return;
+        };
+        let Some(this) = grid.columns().and_then(|columns| columns.get(column)) else {
+            return;
+        };
+        // Copies of the column's name and type: the grid is let go of
+        // before the peek is updated, and the peek keeps them anyway.
+        let (name, type_name) = (this.name.clone(), this.type_name.clone());
+        let table = grid.table().map(Arc::clone);
+        let cell = peek::Cell {
+            column: &name,
+            type_name: &type_name,
+            row: row + 1,
+            anchor,
+            filterable: view.is_some(),
+        };
+        let connection = self.link.connection();
+        self.peek.update(cx, |peek, cx| match (plan, connection) {
+            (Plan::Show(body), _) => peek.show(&cell, body, None, window, cx),
+            (Plan::Whole(key), Some(connection)) => {
+                let Some(table) = table else {
+                    return;
+                };
+                let reading = connection.row_value(&table, key, cell.column);
+                // The task's own copy of the type, to lay the value out.
+                let type_name = Box::<str>::from(cell.type_name);
+                let task = cx.spawn(async move |peek, cx| {
+                    let body = match reading.await {
+                        Ok(RowValue::Text(value)) => PeekView::value_body(&type_name, Some(&value)),
+                        Ok(RowValue::Null) => Body::Null,
+                        Ok(RowValue::Gone) => {
+                            Body::Gone("The row is gone: deleted since it was read.".into())
+                        }
+                        Err(error) => Body::Gone(error.to_string().into()),
+                    };
+                    peek.update(cx, |peek, cx| peek.set_body(body, cx)).ok();
+                });
+                peek.show(&cell, Body::Reading, Some(task), window, cx);
+            }
+            (Plan::Follow(pointed), Some(connection)) => {
+                let reading = connection.referenced_row(
+                    &pointed.schema,
+                    &pointed.name,
+                    pointed.columns.clone().into(),
+                    pointed.values.clone().into(),
+                );
+                let task = cx.spawn(async move |peek, cx| {
+                    let body = match reading.await {
+                        Ok(row) => Body::Row { pointed, row },
+                        Err(error) => Body::Gone(error.to_string().into()),
+                    };
+                    peek.update(cx, |peek, cx| peek.set_body(body, cx)).ok();
+                });
+                peek.show(&cell, Body::Reading, Some(task), window, cx);
+            }
+            (Plan::Whole(_) | Plan::Follow(_), None) => {
+                peek.show(&cell, Body::Gone("Not connected.".into()), None, window, cx);
+            }
+        });
+        self.peeking = Some(number);
+    }
+
+    fn peeked(&mut self, event: &PeekEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.peeking;
+        match event {
+            PeekEvent::Closed => {
+                self.peeking = None;
+                if let Some(tab) = self.tabs.get(self.active) {
+                    tab.results.read(cx).focus_handle(cx).focus(window);
+                }
+            }
+            PeekEvent::Filter(filters) => {
+                let view = self
+                    .tabs
+                    .iter()
+                    .find(|tab| Some(tab.number) == from)
+                    .and_then(|tab| tab.object.as_ref())
+                    .and_then(ObjectTab::table);
+                if let Some(view) = view {
+                    // The bar's own copies.
+                    let filters = filters.clone();
+                    view.update(cx, |view, cx| view.add_filters(filters, cx));
+                }
+            }
+            PeekEvent::Open {
+                schema,
+                name,
+                filters,
+            } => {
+                self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                let opened = self
+                    .tabs
+                    .last()
+                    .and_then(|tab| tab.object.as_ref())
+                    .and_then(ObjectTab::table);
+                if let Some(view) = opened {
+                    // The new tab's own copies.
+                    let filters = filters.clone();
+                    view.update(cx, |view, cx| view.preset_filters(filters, cx));
+                }
+            }
+        }
     }
 
     /// Shows ⌘P with `text` typed: only once there is a listing to search.
@@ -941,6 +1111,13 @@ impl Shell {
                 .update(cx, |shell, cx| {
                     for tab in &shell.tabs {
                         tab.results.update(cx, ResultGrid::switched);
+                        if let Some(ObjectTab {
+                            view: Shown::Table(view),
+                            ..
+                        }) = &tab.object
+                        {
+                            view.update(cx, TableView::let_go);
+                        }
                     }
                     shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);
@@ -1084,6 +1261,8 @@ impl Shell {
             .update(cx, |e, cx| e.set_appearance(appearance, cx));
         self.finder
             .update(cx, |f, cx| f.set_appearance(appearance, cx));
+        self.peek
+            .update(cx, |p, cx| p.set_appearance(appearance, cx));
         cx.notify();
     }
 
@@ -1230,6 +1409,7 @@ impl Render for Shell {
                     .child(work),
             )
             .child(self.status_bar(palette, cx))
+            .child(self.peek.clone())
             .relative()
             .when(self.finding, |d| {
                 d.child(

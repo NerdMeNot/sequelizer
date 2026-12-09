@@ -42,7 +42,7 @@ use tokio_postgres::{Client, NoTls};
 pub use ai::{AiSession, Limits, Refused, Rows};
 pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
 pub use connect::{Report, Tested, test};
-pub use objects::open_sql;
+pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
 pub use url::{ParsedUrl, parse_url};
 

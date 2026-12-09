@@ -82,6 +82,8 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     // selection.
     shell::bind_explorer_keys(cx);
     shell::bind_finder_keys(cx);
+    shell::bind_filter_keys(cx);
+    shell::bind_peek_keys(cx);
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);

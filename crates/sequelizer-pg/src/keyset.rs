@@ -15,6 +15,8 @@
 
 use std::fmt::Write as _;
 
+use sequelizer_engine::filter::{Filter, Test};
+use sequelizer_engine::json::Step;
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::ddl::name;
@@ -44,6 +46,28 @@ pub struct TableRows {
     pub key_at: Box<[usize]>,
 }
 
+/// Which rows of which table to read, and which of its columns.
+#[derive(Debug, Clone, Copy)]
+pub struct TableQuery<'a> {
+    pub schema: &'a str,
+    pub table: &'a str,
+    pub key: &'a RowKey,
+    /// Every one must hold for a row to be read.
+    pub filters: &'a [Filter],
+    /// The columns to read, by name; every column (`*`) when `None`. A
+    /// login that may read only some columns reads those.
+    pub columns: Option<&'a [Box<str>]>,
+}
+
+/// What the server expects a filtered read of a table to cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowsPlan {
+    /// The planner's estimate of the rows that pass.
+    pub rows: u64,
+    /// The index it would read, if any: without one it reads the table.
+    pub index: Option<Box<str>>,
+}
+
 /// Savepoint around a page read inside the person's transaction.
 const SAVEPOINT: &str = "sequelizer_page";
 
@@ -54,21 +78,157 @@ fn literal(text: &str) -> String {
     format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
-/// The statement for one page of `schema.table`: after `after` (the key's
-/// values, as the server wrote them), skipping `skip` rows, `count` rows.
+/// A value read as a type: `E'41'::bigint`. The type is the catalog's own
+/// spelling of a column's type, never typed by the person.
+fn typed(value: &str, type_name: &str) -> String {
+    format!("{}::{type_name}", literal(value))
+}
+
+/// One filter as a condition on its column.
+#[must_use]
+pub fn condition(filter: &Filter) -> String {
+    let column = name(&filter.column);
+    let ty = &filter.type_name;
+    match &filter.test {
+        Test::Equals(v) => format!("{column} = {}", typed(v, ty)),
+        Test::NotEquals(v) => format!("{column} <> {}", typed(v, ty)),
+        Test::OneOf(values) if values.is_empty() => "false".to_owned(),
+        Test::OneOf(values) => {
+            let values: Vec<String> = values.iter().map(|v| typed(v, ty)).collect();
+            format!("{column} IN ({})", values.join(", "))
+        }
+        // As text, ignoring case; `strpos`, so `%` and `_` are only themselves.
+        Test::Contains(v) => format!(
+            "pg_catalog.strpos(pg_catalog.lower({column}::text), pg_catalog.lower({})) > 0",
+            literal(v)
+        ),
+        Test::Above(v) => format!("{column} > {}", typed(v, ty)),
+        Test::Below(v) => format!("{column} < {}", typed(v, ty)),
+        Test::IsNull => format!("{column} IS NULL"),
+        Test::IsNotNull => format!("{column} IS NOT NULL"),
+        Test::PathEquals { path, value } => {
+            let steps: Vec<String> = path.iter().map(|step| literal(step)).collect();
+            format!(
+                "{column} #>> ARRAY[{}]::text[] = {}",
+                steps.join(", "),
+                literal(value)
+            )
+        }
+        Test::InLast { amount, unit } => format!(
+            "{column} >= pg_catalog.now() - E'{amount} {}'::interval",
+            unit.word(*amount)
+        ),
+    }
+}
+
+/// A row's columns by name, each as text (`None` for NULL).
+pub type Fields = Vec<(Box<str>, Option<Box<str>>)>;
+
+/// A column's most common values and the share of rows holding each.
+pub type CommonValues = Vec<(Box<str>, f32)>;
+
+/// One value of one row, read again by the row's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowValue {
+    /// No row has that key any more.
+    Gone,
+    Null,
+    Text(String),
+}
+
+/// The SQL for the value at `path` in a JSON column, to paste into a
+/// statement: `meta->'device'->>'os'`, the last step as text.
+#[must_use]
+pub fn json_path(column: &str, path: &[Step]) -> String {
+    let mut text = name(column);
+    let last = path.len().saturating_sub(1);
+    for (i, step) in path.iter().enumerate() {
+        text.push_str(if i == last { "->>" } else { "->" });
+        match step {
+            Step::Key(key) if key.contains('\\') => text.push_str(&literal(key)),
+            Step::Key(key) => {
+                text.push('\'');
+                text.push_str(&key.replace('\'', "''"));
+                text.push('\'');
+            }
+            Step::Index(i) => text.push_str(&i.to_string()),
+        }
+    }
+    text
+}
+
+/// `WHERE (k1, k2) = (v1, v2)`: one row by its key.
+fn by_key(key: &RowKey, values: &[Box<str>]) -> Result<String> {
+    if values.len() != key.columns.len() {
+        return Err(Error::Unexpected(
+            "a row's key has the wrong number of values".into(),
+        ));
+    }
+    let columns: Vec<String> = key.columns.iter().map(|c| name(&c.name)).collect();
+    let values: Vec<String> = values
+        .iter()
+        .zip(&key.columns)
+        .map(|(v, c)| typed(v, &c.type_name))
+        .collect();
+    Ok(format!(
+        " WHERE ({}) = ({})",
+        columns.join(", "),
+        values.join(", ")
+    ))
+}
+
+/// `SELECT … FROM schema.table WHERE <filters>`, with nothing after.
+fn select_from(query: &TableQuery<'_>) -> String {
+    let columns = query.columns.map_or_else(
+        || "*".to_owned(),
+        |columns| {
+            columns
+                .iter()
+                .map(|c| name(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    );
+    let mut sql = format!(
+        "SELECT {columns} FROM {}.{}",
+        name(query.schema),
+        name(query.table)
+    );
+    for (i, filter) in query.filters.iter().enumerate() {
+        sql.push_str(if i == 0 { " WHERE (" } else { " AND (" });
+        sql.push_str(&condition(filter));
+        sql.push(')');
+    }
+    sql
+}
+
+/// The filters as the `WHERE` clause the person sees: one condition a
+/// line, nothing when there are none.
+#[must_use]
+pub fn where_clause(filters: &[Filter]) -> String {
+    filters
+        .iter()
+        .enumerate()
+        .map(|(i, f)| format!("{} {}", if i == 0 { "WHERE" } else { "AND" }, condition(f)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The statement for one page of the query's rows: after `after` (the
+/// key's values, as the server wrote them), skipping `skip` rows, `count`
+/// rows.
 ///
 /// # Errors
 /// When `after` has a different number of values than the key.
 pub fn page_sql(
-    schema: &str,
-    table: &str,
-    key: &RowKey,
+    query: &TableQuery<'_>,
     after: Option<&[Box<str>]>,
     skip: u64,
     count: u32,
 ) -> Result<String> {
+    let key = query.key;
     let columns: Vec<String> = key.columns.iter().map(|c| name(&c.name)).collect();
-    let mut sql = format!("SELECT * FROM {}.{}", name(schema), name(table));
+    let mut sql = select_from(query);
     let unwritten = || Error::Unexpected("writing a page's statement".into());
     if let Some(after) = after {
         if after.len() != key.columns.len() {
@@ -83,7 +243,12 @@ pub fn page_sql(
             .collect();
         write!(
             sql,
-            " WHERE ({}) > ({})",
+            " {} ({}) > ({})",
+            if query.filters.is_empty() {
+                "WHERE"
+            } else {
+                "AND"
+            },
             columns.join(", "),
             values.join(", ")
         )
@@ -122,12 +287,11 @@ impl Server {
     /// columns described: one round trip.
     pub async fn open_table_rows(
         &mut self,
-        schema: &str,
-        table: &str,
-        key: &RowKey,
+        query: &TableQuery<'_>,
         count: u32,
     ) -> Result<TableRows> {
-        let sql = page_sql(schema, table, key, None, 0, count)?;
+        let key = query.key;
+        let sql = page_sql(query, None, 0, count)?;
         let (described, first) = tokio::join!(self.client.prepare(&sql), self.read(&sql));
         let described = described?;
         let columns: Box<[ResultColumn]> = described
@@ -159,30 +323,24 @@ impl Server {
 
     /// Rows of `schema.table` from row `start` (0-based, for the grid):
     /// after `after`, skipping `skip`, `count` of them. One round trip.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "where the page is, spelled out for the statement"
-    )]
     pub async fn table_page(
         &mut self,
-        schema: &str,
-        table: &str,
-        key: &RowKey,
+        query: &TableQuery<'_>,
         after: Option<&[Box<str>]>,
         skip: u64,
         start: u64,
         count: u32,
         columns: usize,
     ) -> Result<Page> {
-        let sql = page_sql(schema, table, key, after, skip, count)?;
+        let sql = page_sql(query, after, skip, count)?;
         let messages = self.read(&sql).await?;
         page_of(&messages, start, columns)
     }
 
-    /// The table's rows, counted: the server reads it all, so only when
+    /// The query's rows, counted: the server reads them all, so only when
     /// the person asks.
-    pub async fn count_table(&mut self, schema: &str, table: &str) -> Result<u64> {
-        let sql = format!("SELECT count(*) FROM {}.{}", name(schema), name(table));
+    pub async fn count_table(&mut self, query: &TableQuery<'_>) -> Result<u64> {
+        let sql = format!("SELECT count(*) FROM ({}) AS counted", select_from(query));
         let messages = self.read(&sql).await?;
         messages
             .iter()
@@ -191,6 +349,122 @@ impl Server {
                 _ => None,
             })
             .ok_or_else(|| Error::Unexpected("no count came back".into()))
+    }
+
+    /// One value of one row, found by the row's key, whole (a page cuts
+    /// long ones).
+    pub async fn row_value(
+        &self,
+        query: &TableQuery<'_>,
+        key: &[Box<str>],
+        column: &str,
+    ) -> Result<RowValue> {
+        let sql = format!(
+            "SELECT {}::text FROM {}.{}{}",
+            name(column),
+            name(query.schema),
+            name(query.table),
+            by_key(query.key, key)?
+        );
+        let messages = self.read(&sql).await?;
+        Ok(messages
+            .iter()
+            .find_map(|m| match m {
+                SimpleQueryMessage::Row(row) => Some(
+                    row.get(0)
+                        .map_or(RowValue::Null, |v| RowValue::Text(v.to_owned())),
+                ),
+                _ => None,
+            })
+            .unwrap_or(RowValue::Gone))
+    }
+
+    /// The row of `schema.table` whose `columns` hold `values` (each read
+    /// as the type given): what a foreign key points to. Every column, by
+    /// name, as text; `None` when no row has them.
+    pub async fn referenced_row(
+        &self,
+        schema: &str,
+        table: &str,
+        columns: &[(Box<str>, Box<str>)],
+        values: &[Box<str>],
+    ) -> Result<Option<Fields>> {
+        let key = RowKey {
+            columns: columns
+                .iter()
+                .map(|(name, type_name)| KeyColumn {
+                    // The key's own copies, for the statement.
+                    name: name.clone(),
+                    type_name: type_name.clone(),
+                })
+                .collect(),
+        };
+        let sql = format!(
+            "SELECT * FROM {}.{}{} LIMIT 1",
+            name(schema),
+            name(table),
+            by_key(&key, values)?
+        );
+        let messages = self.read(&sql).await?;
+        Ok(messages.iter().find_map(|m| match m {
+            SimpleQueryMessage::Row(row) => Some(
+                row.columns()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (Box::from(c.name()), row.get(i).map(Box::from)))
+                    .collect(),
+            ),
+            _ => None,
+        }))
+    }
+
+    /// What the server expects the query to cost: its estimate of the
+    /// rows and the index it would use. An `EXPLAIN`: nothing is read.
+    pub async fn plan_rows(&self, query: &TableQuery<'_>) -> Result<RowsPlan> {
+        let sql = format!("EXPLAIN {}", select_from(query));
+        let messages = self.read(&sql).await?;
+        let lines: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| match m {
+                SimpleQueryMessage::Row(row) => row.get(0),
+                _ => None,
+            })
+            .collect();
+        plan_of(&lines).ok_or_else(|| Error::Unexpected("a plan without an estimate".into()))
+    }
+
+    /// The column's most common values and the share of rows each has,
+    /// from the last `ANALYZE` (`pg_stats`), commonest first, at most 12.
+    /// Empty when the table hasn't been analysed or the login can't read
+    /// the column.
+    pub async fn common_values(
+        &self,
+        schema: &str,
+        table: &str,
+        column: &str,
+    ) -> Result<CommonValues> {
+        let (schema, table, column) = (literal(schema), literal(table), literal(column));
+        // A partitioned table's statistics are its partitions' together
+        // (`inherited`); a plain table has only its own.
+        let sql = format!(
+            "SELECT u.v, u.f FROM pg_catalog.pg_stats s,
+               LATERAL ROWS FROM (pg_catalog.unnest(s.most_common_vals::text::text[]),
+                                  pg_catalog.unnest(s.most_common_freqs)) AS u(v, f)
+             WHERE s.schemaname = {schema} AND s.tablename = {table} AND s.attname = {column}
+               AND s.inherited = (SELECT pg_catalog.bool_or(i.inherited) FROM pg_catalog.pg_stats i
+                 WHERE i.schemaname = {schema} AND i.tablename = {table} AND i.attname = {column})
+             ORDER BY u.f DESC, u.v LIMIT 12"
+        );
+        let messages = self.read(&sql).await?;
+        Ok(messages
+            .iter()
+            .filter_map(|m| match m {
+                SimpleQueryMessage::Row(row) => {
+                    Some((Box::from(row.get(0)?), row.get(1)?.parse::<f32>().ok()?))
+                }
+                _ => None,
+            })
+            .collect())
     }
 
     /// Runs a read the app makes on its own. Inside a transaction (the
@@ -227,9 +501,39 @@ impl Server {
     }
 }
 
+/// The estimate and index from `EXPLAIN`'s text: the top line's `rows=`,
+/// and the first index any line reads (`Index Scan using i on t`,
+/// `Bitmap Index Scan on i`).
+fn plan_of(lines: &[&str]) -> Option<RowsPlan> {
+    let top = lines.first()?;
+    let rows = top
+        .split("rows=")
+        .nth(1)?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    let index = lines.iter().find_map(|line| {
+        let after = line
+            .split_once(" using ")
+            .or_else(|| line.split_once("Bitmap Index Scan on "))?
+            .1;
+        let index = after.split_whitespace().next()?;
+        Some(Box::from(index))
+    });
+    Some(RowsPlan { rows, index })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{KeyColumn, RowKey, key_of, last_key, literal, page_sql};
+    use sequelizer_engine::filter::{Filter, Test, Unit};
+
+    use sequelizer_engine::json::Step;
+
+    use super::{
+        KeyColumn, RowKey, TableQuery, condition, json_path, key_of, last_key, literal, page_sql,
+        plan_of, where_clause,
+    };
     use crate::results::Page;
 
     fn key(columns: &[(&str, &str)]) -> RowKey {
@@ -247,20 +551,19 @@ mod tests {
     #[test]
     fn a_page_starts_after_the_last_key_in_key_order() {
         let id = key(&[("id", "bigint")]);
+        let orders = query("shop", "orders", &id, &[]);
         assert_eq!(
-            page_sql("shop", "orders", &id, None, 0, 256).unwrap(),
+            page_sql(&orders, None, 0, 256).unwrap(),
             "SELECT * FROM shop.orders ORDER BY id LIMIT 256"
         );
         assert_eq!(
-            page_sql("shop", "orders", &id, Some(&["41".into()]), 0, 256).unwrap(),
+            page_sql(&orders, Some(&["41".into()]), 0, 256).unwrap(),
             "SELECT * FROM shop.orders WHERE (id) > (E'41'::bigint) ORDER BY id LIMIT 256"
         );
         let both = key(&[("Region", "text"), ("at", "timestamp with time zone")]);
         assert_eq!(
             page_sql(
-                "Sales",
-                "by day",
-                &both,
+                &query("Sales", "by day", &both, &[]),
                 Some(&["it's \\ here".into(), "2026-12-09 10:00:00+00".into()]),
                 512,
                 256
@@ -271,7 +574,161 @@ mod tests {
              ORDER BY \"Region\", at OFFSET 512 LIMIT 256"
         );
         // A key with the wrong number of values is refused, not guessed at.
-        assert!(page_sql("s", "t", &both, Some(&["x".into()]), 0, 1).is_err());
+        assert!(page_sql(&query("s", "t", &both, &[]), Some(&["x".into()]), 0, 1).is_err());
+    }
+
+    fn query<'a>(
+        schema: &'a str,
+        table: &'a str,
+        key: &'a RowKey,
+        filters: &'a [Filter],
+    ) -> TableQuery<'a> {
+        TableQuery {
+            schema,
+            table,
+            key,
+            filters,
+            columns: None,
+        }
+    }
+
+    fn filter(column: &str, type_name: &str, test: Test) -> Filter {
+        Filter {
+            column: column.into(),
+            type_name: type_name.into(),
+            test,
+        }
+    }
+
+    #[test]
+    fn filters_narrow_every_page_and_the_key_still_orders_them() {
+        let id = key(&[("id", "bigint")]);
+        let filters = [
+            filter(
+                "placed_at",
+                "timestamp with time zone",
+                Test::InLast {
+                    amount: 1,
+                    unit: Unit::Hour,
+                },
+            ),
+            filter(
+                "status",
+                "text",
+                Test::OneOf(["pending".into(), "o'k".into()].into()),
+            ),
+        ];
+        let filtered = query("shop", "orders", &id, &filters);
+        assert_eq!(
+            page_sql(&filtered, Some(&["41".into()]), 0, 256).unwrap(),
+            "SELECT * FROM shop.orders \
+             WHERE (placed_at >= pg_catalog.now() - E'1 hour'::interval) \
+             AND (status IN (E'pending'::text, E'o''k'::text)) \
+             AND (id) > (E'41'::bigint) ORDER BY id LIMIT 256"
+        );
+        assert_eq!(
+            where_clause(&filters),
+            "WHERE placed_at >= pg_catalog.now() - E'1 hour'::interval\n\
+             AND status IN (E'pending'::text, E'o''k'::text)"
+        );
+        // Only the columns the login may read, when it may not read all.
+        let shown: [Box<str>; 2] = ["id".into(), "Brand".into()];
+        let some = TableQuery {
+            columns: Some(&shown),
+            ..query("billing", "cards", &id, &[])
+        };
+        assert_eq!(
+            page_sql(&some, None, 0, 10).unwrap(),
+            "SELECT id, \"Brand\" FROM billing.cards ORDER BY id LIMIT 10"
+        );
+    }
+
+    #[test]
+    fn each_test_is_written_as_its_condition() {
+        let c = |test| condition(&filter("Total", "numeric(10,2)", test));
+        assert_eq!(
+            c(Test::Equals("5".into())),
+            "\"Total\" = E'5'::numeric(10,2)"
+        );
+        assert_eq!(
+            c(Test::NotEquals("5".into())),
+            "\"Total\" <> E'5'::numeric(10,2)"
+        );
+        assert_eq!(
+            c(Test::Above("5".into())),
+            "\"Total\" > E'5'::numeric(10,2)"
+        );
+        assert_eq!(
+            c(Test::Below("5".into())),
+            "\"Total\" < E'5'::numeric(10,2)"
+        );
+        assert_eq!(c(Test::IsNull), "\"Total\" IS NULL");
+        assert_eq!(c(Test::IsNotNull), "\"Total\" IS NOT NULL");
+        // Nothing chosen: nothing passes.
+        assert_eq!(c(Test::OneOf(Box::new([]))), "false");
+        assert_eq!(
+            condition(&filter(
+                "meta",
+                "jsonb",
+                Test::PathEquals {
+                    path: ["device".into(), "0".into()].into(),
+                    value: "i'OS".into()
+                }
+            )),
+            "meta #>> ARRAY[E'device', E'0']::text[] = E'i''OS'"
+        );
+        assert_eq!(
+            c(Test::Contains("50%_".into())),
+            "pg_catalog.strpos(pg_catalog.lower(\"Total\"::text), pg_catalog.lower(E'50%_')) > 0"
+        );
+    }
+
+    #[test]
+    fn a_json_path_reads_as_sql_to_paste() {
+        let path = [
+            Step::Key("device".into()),
+            Step::Index(0),
+            Step::Key("o'k".into()),
+        ];
+        assert_eq!(json_path("meta", &path), "meta->'device'->0->>'o''k'");
+        assert_eq!(
+            json_path("Meta", &[Step::Key("a\\b".into())]),
+            "\"Meta\"->>E'a\\\\b'"
+        );
+        assert_eq!(json_path("meta", &[]), "meta");
+    }
+
+    #[test]
+    fn a_plan_gives_its_estimate_and_the_index_it_reads() {
+        let indexed = [
+            "Bitmap Heap Scan on orders  (cost=12.4..520.1 rows=290 width=96)",
+            "  Recheck Cond: (placed_at >= (now() - '01:00:00'::interval))",
+            "  ->  Bitmap Index Scan on orders_placed_at_idx  (cost=0.00..12.3 rows=290 width=0)",
+        ];
+        assert_eq!(
+            plan_of(&indexed),
+            Some(super::RowsPlan {
+                rows: 290,
+                index: Some("orders_placed_at_idx".into())
+            })
+        );
+        let scan = ["Index Scan using orders_pkey on orders  (cost=0.29..8.3 rows=1 width=96)"];
+        assert_eq!(
+            plan_of(&scan).unwrap().index.as_deref(),
+            Some("orders_pkey")
+        );
+        let seq = [
+            "Seq Scan on orders  (cost=0.00..1931.0 rows=48000 width=96)",
+            "  Filter: x",
+        ];
+        assert_eq!(
+            plan_of(&seq),
+            Some(super::RowsPlan {
+                rows: 48_000,
+                index: None
+            })
+        );
+        assert_eq!(plan_of(&[]), None);
     }
 
     #[test]

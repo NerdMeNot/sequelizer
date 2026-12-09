@@ -89,7 +89,8 @@ const COLUMNS: &str = concat!(
             pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text,
             a.attgenerated::text, pg_catalog.col_description(a.attrelid, a.attnum),
             s.null_frac, s.n_distinct,
-            CASE WHEN a.attcollation <> ty.typcollation THEN co.collname END
+            CASE WHEN a.attcollation <> ty.typcollation THEN co.collname END,
+            pg_catalog.has_column_privilege(t.oid, a.attnum, 'SELECT')
      FROM t
      JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
      JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
@@ -150,7 +151,12 @@ const REFERENCES: &str = concat!(
                                          ELSE k.conrelid END
                   ORDER BY u.o),
             EXISTS (SELECT 1 FROM pg_catalog.pg_index x
-                    WHERE x.indrelid = k.conrelid AND x.indkey[0] = k.conkey[1])
+                    WHERE x.indrelid = k.conrelid AND x.indkey[0] = k.conkey[1]),
+            (SELECT n.nspname::text FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.oid = CASE WHEN side.outgoing THEN k.confrelid ELSE k.conrelid END),
+            (SELECT c.relname::text FROM pg_catalog.pg_class c
+              WHERE c.oid = CASE WHEN side.outgoing THEN k.confrelid ELSE k.conrelid END)
      FROM t JOIN pg_catalog.pg_constraint k
        ON k.contype = 'f' AND (k.conrelid = t.oid OR k.confrelid = t.oid)
      CROSS JOIN (VALUES (true), (false)) side(outgoing)
@@ -526,6 +532,7 @@ fn read_column(row: &Row) -> Result<(ColumnDetail, Option<Box<str>>)> {
             comment: row.try_get::<_, Option<&str>>(6)?.map(Into::into),
             null_fraction: row.try_get(7)?,
             distinct,
+            readable: row.try_get(10)?,
         },
         row.try_get::<_, Option<&str>>(9)?.map(Into::into),
     ))
@@ -593,6 +600,8 @@ fn read_reference(row: &Row) -> Result<Reference> {
         columns: names(3)?,
         other_columns: names(4)?,
         indexed: row.try_get(5)?,
+        other_schema: row.try_get::<_, &str>(6)?.into(),
+        other_name: row.try_get::<_, &str>(7)?.into(),
     })
 }
 

@@ -5,15 +5,17 @@
 //! Everything but Data comes from one read of the catalog
 //! ([`Connection::table`], one round trip), made when the tab opens and
 //! again on Refresh; switching sub-tabs reads nothing. Data is the tab's
-//! own results grid. The view holds no connection: the shell asks it to
-//! read, so a window that switches database never keeps the old one open.
+//! own results grid, under a bar of filters. The view holds no connection:
+//! the shell asks it to read, so a window that switches database never
+//! keeps the old one open (the filter bar's, for its plans, is let go).
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div, prelude::*, px,
-    rgb,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
+    prelude::*, px, rgb,
 };
 use sequelizer_engine::{
     ColumnDefault, ConstraintKind, DdlOptions, DdlSection, Distinct, IndexKind, Privileges,
@@ -24,6 +26,7 @@ use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::ResultGrid;
+use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::theme::size::{
     CARD_HEAD, CARD_ROW, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TABS,
 };
@@ -31,6 +34,7 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, badge, icon};
 use crate::units;
+use sequelizer_engine::filter::Filter;
 
 /// The table tab's sub-tabs, in the order they show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,8 @@ pub(super) enum TableEvent {
     /// The table has no key to page by: show Data through the tab's own
     /// statement and the server cursor instead.
     NoKey,
+    /// The filters changed: read Data again through them.
+    Filtered,
 }
 
 /// The read of the table's details.
@@ -145,6 +151,13 @@ pub(super) struct TableView {
     keyless: bool,
     /// Which list shows under the DDL; `None` when closed.
     uses: Option<Uses>,
+    /// Data's filters, over the grid.
+    filters: Entity<FilterBar>,
+    _filter_events: Subscription,
+    /// The login, for saying what it may read.
+    login: SharedString,
+    /// The person chose to see only the columns the login may read.
+    see_readable: bool,
 }
 
 /// The lists under the DDL.
@@ -191,6 +204,10 @@ impl TableView {
             editor.set_appearance(appearance, cx);
             editor
         });
+        let filters = cx.new(|cx| FilterBar::new(appearance, cx));
+        let filter_events = cx.subscribe(&filters, |_, _, event: &FilterEvent, cx| match event {
+            FilterEvent::Changed => cx.emit(TableEvent::Filtered),
+        });
         // SEQUELIZER_DEV_SUBTAB: the sub-tab a table opens on, for
         // screenshots. For development, never in normal use.
         let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
@@ -215,7 +232,22 @@ impl TableView {
             },
             keyless: false,
             uses: Some(Uses::DependsOn),
+            filters,
+            _filter_events: filter_events,
+            login: SharedString::default(),
+            // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
+            // screenshots. For development, never in normal use.
+            see_readable: std::env::var_os("SEQUELIZER_DEV_SEE_READABLE").is_some(),
         }
+    }
+
+    /// Lets go of the filter bar's connection: the window is moving to
+    /// another database, and the next load brings the new one.
+    pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.filters.update(cx, |bar, cx| {
+            let columns = bar.columns().to_vec();
+            bar.set_table(columns, 0, None, None, cx);
+        });
     }
 
     /// Reads the table's details on `connection`, then Data from the top;
@@ -252,24 +284,100 @@ impl TableView {
     }
 
     /// Data from the top: by the table's key, or through the cursor (the
-    /// shell runs the tab's statement) when it has none.
+    /// shell runs the tab's statement) when it has none. The filter bar
+    /// learns the table's columns, and the connection for its plans.
     fn start_data(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        // The view's own copy of the login's name, for what it may read.
+        self.login = connection.user().to_owned().into();
         let Some(table) = self.table() else {
             return;
         };
         let estimate = table.details().about.rows.unwrap_or(0);
-        if let Some(source) = table.source() {
+        // The bar's own list of the columns it may filter by (those the
+        // login may read), name and type: it outlives this read.
+        let columns: Vec<(Box<str>, Box<str>)> = table
+            .details()
+            .columns
+            .iter()
+            .filter(|c| c.readable)
+            .map(|c| (c.name.clone(), c.type_name.clone()))
+            .collect();
+        let hidden = table.hidden();
+        let source = table.source();
+        // A handle on the connection's task, for the bar's plans.
+        let handle = connection.clone();
+        // The bar's unfiltered source, for its plans: the read below
+        // takes its own with the filters in it.
+        let unfiltered = source.clone().map(Arc::new);
+        // Foreign keys' columns are drawn as links; the grid keeps its
+        // own copies of their names.
+        let links: Box<[Box<str>]> = table
+            .details()
+            .points_to
+            .iter()
+            .flat_map(|r| r.columns.iter().cloned())
+            .collect();
+        self.grid.update(cx, |grid, cx| grid.set_links(links, cx));
+        self.filters.update(cx, |bar, cx| {
+            bar.set_table(columns, estimate, Some(handle), unfiltered, cx);
+        });
+        if hidden > 0 && (!self.see_readable || source.is_none()) {
+            // Data says what the login may read, and waits to be asked.
             self.keyless = false;
-            self.grid
-                .update(cx, |grid, cx| grid.browse(connection, source, estimate, cx));
+            cx.notify();
+        } else if source.is_some() {
+            self.keyless = false;
+            self.read_data(connection, cx);
         } else {
             self.keyless = true;
             cx.emit(TableEvent::NoKey);
         }
     }
 
+    /// Data from the top, through the filters as they are now.
+    pub(super) fn read_data(&self, connection: &Connection, cx: &mut Context<Self>) {
+        let Some(table) = self.table() else {
+            return;
+        };
+        let Some(source) = table.source() else {
+            return;
+        };
+        let bar = self.filters.read(cx);
+        let estimate = bar
+            .estimate()
+            .unwrap_or_else(|| table.details().about.rows.unwrap_or(0));
+        let source = crate::db::TableSource {
+            // The read's own copy of the filters: the bar keeps its own.
+            filters: bar.filters().into(),
+            ..source
+        };
+        self.grid
+            .update(cx, |grid, cx| grid.browse(connection, source, estimate, cx));
+    }
+
+    /// The table's foreign keys, once its details are read.
+    pub(super) fn references(&self) -> Option<&[Reference]> {
+        self.table().map(|t| t.details().points_to.as_slice())
+    }
+
+    /// Narrows Data by `filters` too; the rows are read again.
+    pub(super) fn add_filters(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+        self.shown = Sub::Data;
+        self.filters.update(cx, |bar, cx| bar.add(filters, cx));
+        cx.notify();
+    }
+
+    /// Filters Data opens with, read once the details come.
+    pub(super) fn preset_filters(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+        self.shown = Sub::Data;
+        self.filters.update(cx, |bar, cx| bar.preset(filters, cx));
+        cx.notify();
+    }
+
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        self.filters
+            .update(cx, |bar, cx| bar.set_appearance(appearance, cx));
         self.ddl
             .editor
             .update(cx, |editor, cx| editor.set_appearance(appearance, cx));
@@ -500,17 +608,137 @@ impl TableView {
         )
     }
 
+    /// Some columns are hidden from the login, and Data shows only what
+    /// it may read once the person asks; `None` when it may read them all.
+    fn denied(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let table = self.table()?;
+        let hidden = table.hidden();
+        if hidden == 0 || (self.see_readable && table.source().is_some()) {
+            return None;
+        }
+        let readable: Vec<&str> = table.readable().collect();
+        let name = format!("{}.{}", self.schema, self.name);
+        let (title, words) = self.denied_words(&readable, hidden, &name);
+        let paged = table.source().is_some();
+        let show = match (readable.len(), paged) {
+            (0, _) => None,
+            (n, true) => Some(format!(
+                "Show the {}",
+                units::count(u64::try_from(n).unwrap_or(0), "column", "columns")
+            )),
+            (n, false) => Some(format!(
+                "Open the {} in SQL",
+                units::count(u64::try_from(n).unwrap_or(0), "column", "columns")
+            )),
+        };
+        let sql = table.readable_sql();
+        Some(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(S6))
+                .bg(rgb(palette.work))
+                .child(
+                    div()
+                        .max_w(px(640.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(S2))
+                        .child(div().title().child(title))
+                        .child(div().body().text_color(rgb(palette.muted)).child(words))
+                        .child(
+                            div()
+                                .caption()
+                                .mono()
+                                .text_color(rgb(palette.muted))
+                                .child(table.privilege_check(&self.login)),
+                        )
+                        .child(
+                            div()
+                                .pt(px(S2))
+                                .flex()
+                                .gap(px(S2))
+                                .children(show.map(|label| {
+                                    Button::new("denied-show", label)
+                                        .kind(Kind::Primary)
+                                        .render(palette)
+                                        .debug_selector(|| "denied-show".to_owned())
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if paged {
+                                                view.see_readable = true;
+                                                cx.emit(TableEvent::Filtered);
+                                                cx.notify();
+                                            } else {
+                                                // The tab's own copy of the statement.
+                                                cx.emit(TableEvent::OpenSql(sql.clone()));
+                                            }
+                                        }))
+                                }))
+                                .child(
+                                    Button::new("denied-who", "Who can see the rest?")
+                                        .render(palette)
+                                        .debug_selector(|| "denied-who".to_owned())
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.show(Sub::Grants, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// What the denied state says: its title and its explanation.
+    fn denied_words(&self, readable: &[&str], hidden: usize, name: &str) -> (String, String) {
+        let all = readable.len() + hidden;
+        if readable.is_empty() {
+            (
+                format!("You can't read any column of {name}"),
+                format!(
+                    "{} has no SELECT on the table or on any of its {all} columns.",
+                    self.login
+                ),
+            )
+        } else {
+            let listed = match readable {
+                [one] => (*one).to_owned(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            (
+                format!("You can see {} of {all} columns of {name}", readable.len()),
+                format!(
+                    "{} has column-level SELECT on {listed} only. The grid shows those and \
+                     lists the rest as hidden, rather than failing with “permission denied \
+                     for table {}” (42501).",
+                    self.login, self.name
+                ),
+            )
+        }
+    }
+
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        if self.shown == Sub::Data
+            && let Some(denied) = self.denied(palette, cx)
+        {
+            return denied;
+        }
         if self.shown == Sub::Data {
-            // An entity handle is a cheap reference.
+            // Entity handles are cheap references.
             return div()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .flex()
                 .flex_col()
+                .when(!self.keyless && self.table().is_some(), |d| {
+                    d.child(self.filters.clone())
+                })
                 .child(div().flex_1().min_h_0().w_full().child(self.grid.clone()))
                 .when(self.keyless, |d| d.child(keyless_note(palette)))
+                .children(self.hidden_note(palette))
                 .into_any_element();
         }
         if let Some(note) = self.not_ready(palette, cx) {
@@ -1825,7 +2053,23 @@ fn grants(details: &TableDetails, palette: &Palette) -> AnyElement {
 }
 
 /// Under Data when the table has no key.
-fn keyless_note(palette: &Palette) -> impl IntoElement {
+impl TableView {
+    /// Under Data, while only the readable columns are shown.
+    fn hidden_note(&self, palette: &Palette) -> Option<impl IntoElement> {
+        let table = self.table()?;
+        let hidden = table.hidden();
+        (hidden > 0 && self.see_readable).then(|| {
+            note_bar(palette).child(format!(
+                "{} hidden: {} may not read {}.",
+                units::count(u64::try_from(hidden).unwrap_or(0), "column", "columns"),
+                self.login,
+                if hidden == 1 { "it" } else { "them" }
+            ))
+        })
+    }
+}
+
+fn note_bar(palette: &Palette) -> Div {
     div()
         .flex_none()
         .w_full()
@@ -1836,11 +2080,14 @@ fn keyless_note(palette: &Palette) -> impl IntoElement {
         .bg(rgb(palette.work))
         .caption()
         .text_color(rgb(palette.muted))
-        .child(
-            "No primary key or unique index on NOT NULL columns, so rows can’t be told \
+}
+
+fn keyless_note(palette: &Palette) -> impl IntoElement {
+    note_bar(palette).child(
+        "No primary key or unique index on NOT NULL columns, so rows can’t be told \
              apart to page by: read through a cursor, in the order the server returns them, \
              and released after a minute idle.",
-        )
+    )
 }
 
 #[cfg(test)]

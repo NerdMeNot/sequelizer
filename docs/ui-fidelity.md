@@ -239,3 +239,23 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - The title bar has no ⌘P hint yet; the menu and the shortcuts window show it.
   - "Views that mention" also matches a column of a table the view reads, even when the view doesn't use that column: the stored query lists every column of each table it reads.
 - Since M3e: the title bar has "Go to object ⌘P" (shown once connected); recent objects are kept in Sequelizer's own file per connection and database (names only, the last 8); the sequence you clicked is drawn in the accent colour in the sequences table.
+
+## A table's Data: filters, keys and JSON (V_GridFilter, V_GridFk, V_GridJson)
+
+- [x] The filter bar over Data: chips for the filters applied, "+ Filter", and the server's estimate for the filtered rows with how long the plan took. It shows for a table read by its key.
+- [x] The editor: a column and a test (offered by the column's type, likeliest first: "in the last" for times, "contains" for text and JSON), a value, the exact `WHERE` clause, and what the plan says: the index it uses, or a warning that it reads the whole table when that table is big. Plans are asked for only once the filter is whole, 300 ms after typing pauses.
+- [x] The column's commonest values from `pg_stats`, with their shares, to click instead of typing; for "is one of", several.
+- [x] Every page, the count and the plan go through the filters. The filters are typed literals (`E'…'::type`), never spliced text.
+- [x] A chip opens its filter to change; its cross removes it.
+- [x] Space on a cell (or a click on a foreign key) peeks at it. JSON is laid out a member a line; clicking a line copies its path as SQL (`meta->'device'->>'os'`) or filters by its value (`meta #>> '{device,os}' = 'iOS'`). Other values show whole; one the page cut is read again by its row's key.
+- [x] Foreign-key columns are drawn as links. The peek shows the row the key points to (or says that no row has the value), "Open in <table>" opens that table on the row, and "All rows with this <column>" filters here.
+- [x] A login that may read only some columns (column-level SELECT, read with the table's details through `has_column_privilege`) is told which before anything is read: "You can see 4 of 10 columns of shop.orders". "Show the 4 columns" reads just those by key, says under the grid how many are hidden, and filters offer only those. When the key itself is hidden, the button opens the readable columns as a statement instead. "Who can see the rest?" opens Grants.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - The board's denied state shows its filter chip and Copy as / Export / + Row above the callout; here the bar appears once the columns are shown.
+  - One filter is edited at a time, in its own popover, rather than all of them in one.
+  - The near-duplicate hint ("canceled: 2 rows") isn't built.
+  - "Copy as", "Export" and "+ Row" on the bar come with editing and export, later in M4.
+  - The foreign-key peek doesn't count the rows that point to the same row: that would cost a count per click.
+  - "Open in customers", not "Open customer": a table's name doesn't say what one row of it is called.
+  - The explorer keeps its highlight on the table clicked when a peek opens another table.

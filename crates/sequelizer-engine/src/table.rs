@@ -93,6 +93,8 @@ pub struct ColumnDetail {
     /// Share of rows that are null, 0 to 1, from the last ANALYZE.
     pub null_fraction: Option<f32>,
     pub distinct: Option<Distinct>,
+    /// This login may read it: SELECT on the table, or on the column.
+    pub readable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +184,10 @@ pub struct Reference {
     /// The table at the other end, as the server names it: with its
     /// schema when that is not on the search path.
     pub table: Box<str>,
+    /// The other end's schema and name, as they are (not quoted), to read
+    /// or open it.
+    pub other_schema: Box<str>,
+    pub other_name: Box<str>,
     /// This end's columns, in key order.
     pub columns: Vec<Box<str>>,
     /// The other end's columns, in key order.

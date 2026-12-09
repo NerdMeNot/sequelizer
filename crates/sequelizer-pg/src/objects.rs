@@ -345,6 +345,25 @@ WHERE n.nspname = {}
     })
 }
 
+/// A table's rows, only `columns` of them: for a login that may read
+/// only those.
+#[must_use]
+pub fn columns_sql(schema: &str, name: &str, columns: &[&str]) -> String {
+    let columns: Vec<String> = columns.iter().map(|c| identifier(c)).collect();
+    format!(
+        "SELECT {} FROM {}.{}",
+        columns.join(", "),
+        identifier(schema),
+        identifier(name)
+    )
+}
+
+/// How the server is asked which columns `login` may read, in its words.
+#[must_use]
+pub fn column_privilege_check(login: &str, schema: &str, name: &str) -> String {
+    format!("has_column_privilege('{login}', '{schema}.{name}', col, 'SELECT') for each column")
+}
+
 /// A name as SQL: always quoted, so case and odd characters survive.
 fn identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))

@@ -79,6 +79,21 @@ impl Layout {
         Some(At { row, column })
     }
 
+    /// The point just under `cell`'s bottom-left corner, in the window:
+    /// where a peek at it opens.
+    pub fn below(&self, cell: At, scroll: Point<Pixels>) -> Point<Pixels> {
+        let top = self.row_height * px_of(usize::try_from(cell.row).unwrap_or(usize::MAX));
+        let left = self
+            .widths
+            .iter()
+            .take(cell.column)
+            .fold(px(0.), |sum, w| sum + *w);
+        point(
+            self.body.origin.x + left - scroll.x,
+            self.body.origin.y + top + self.row_height - scroll.y,
+        )
+    }
+
     /// `scroll` moved as little as needed to show `cell` whole.
     pub fn reveal(&self, cell: At, scroll: Point<Pixels>, row_height: Pixels) -> Point<Pixels> {
         let top = row_height * px_of(usize::try_from(cell.row).unwrap_or(usize::MAX));
@@ -322,6 +337,12 @@ impl Element for GridElement {
             rgb(palette.line).into()
         };
         let ring: Hsla = rgb(palette.accent).into();
+        // Link columns (foreign keys), by place among the result's.
+        let links: Vec<bool> = rows
+            .columns
+            .iter()
+            .map(|c| grid.links.contains(&c.name))
+            .collect();
         let selection = rows.selection;
         let column_count = rows.columns.len();
         let mut quads = Vec::new();
@@ -435,8 +456,13 @@ impl Element for GridElement {
                 let room = rooms.get(index).copied().unwrap_or(0);
                 // NULL is not a value: muted and in italics, so it never
                 // reads as the text 'NULL'.
+                let linked = links.get(index).copied().unwrap_or(false);
                 let (value, color, face) = match page.cell(within, index) {
-                    Some(Cell::Text { text: value, .. }) => (fit(value, room), text, font(FAMILY)),
+                    Some(Cell::Text { text: value, .. }) => (
+                        fit(value, room),
+                        if linked { ring } else { text },
+                        font(FAMILY),
+                    ),
                     Some(Cell::Null) => (
                         SharedString::new_static("NULL"),
                         muted,
@@ -447,12 +473,15 @@ impl Element for GridElement {
                 if value.is_empty() {
                     continue;
                 }
-                let shaped = text_system.shape_line(
-                    value.clone(),
-                    font_size,
-                    &[styled_run(value.len(), color, face, ty::REGULAR)],
-                    None,
-                );
+                let mut cell_run = styled_run(value.len(), color, face, ty::REGULAR);
+                if linked && color == ring {
+                    cell_run.underline = Some(gpui::UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(ring),
+                        wavy: false,
+                    });
+                }
+                let shaped = text_system.shape_line(value.clone(), font_size, &[cell_run], None);
                 let x = body.origin.x + left - scroll.x;
                 let numeric = rows.columns.get(index).is_some_and(|c| c.numeric);
                 let at = if numeric {
@@ -475,6 +504,7 @@ impl Element for GridElement {
                 rows.layout = Some(layout);
             }
             grid.seen(visible, metrics, cx);
+            grid.dev_peek(cx);
         });
 
         Some(Frame {

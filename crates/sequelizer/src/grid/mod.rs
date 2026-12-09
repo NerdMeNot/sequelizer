@@ -51,6 +51,7 @@ gpui::actions!(
         SelectRight,
         First,
         Last,
+        Peek,
     ]
 );
 
@@ -75,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("cmd-up", First, c),
         KeyBinding::new("cmd-down", Last, c),
+        KeyBinding::new("space", Peek, c),
     ]);
 }
 
@@ -251,7 +253,7 @@ struct Rows {
 impl Rows {
     fn new(
         source: Source,
-        connection: Connection,
+        connection: Option<Connection>,
         columns: Box<[ResultColumn]>,
         pages: Pages,
         took: Duration,
@@ -260,7 +262,7 @@ impl Rows {
         Self {
             complete: pages.len().is_some(),
             source,
-            connection: Some(connection),
+            connection,
             columns,
             pages,
             took,
@@ -279,6 +281,17 @@ impl Rows {
             dragging: false,
             note: None,
         }
+    }
+
+    fn new_open(
+        source: Source,
+        connection: Connection,
+        columns: Box<[ResultColumn]>,
+        pages: Pages,
+        took: Duration,
+        idle: Task<()>,
+    ) -> Self {
+        Self::new(source, Some(connection), columns, pages, took, idle)
     }
 
     /// Rows are numbered down the left for a table read in key order, so
@@ -346,6 +359,13 @@ pub enum ResultEvent {
     /// What [`ResultGrid::summary`] says changed: a page arrived, the rows
     /// were counted, or the cursor was released.
     Changed,
+    /// Space on a cell, or a click on a link: show the cell's value whole
+    /// (or what it points to) beside it, at `anchor` in the window.
+    Peek {
+        row: u64,
+        column: usize,
+        anchor: Point<Pixels>,
+    },
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -354,6 +374,11 @@ pub struct ResultGrid {
     state: State,
     focus: FocusHandle,
     appearance: Appearance,
+    /// Columns drawn as links (a table's foreign keys), by name: a click
+    /// on one peeks at what it points to.
+    links: Box<[Box<str>]>,
+    /// `SEQUELIZER_DEV_CELL`'s cell, peeked at once it is drawn.
+    dev_peek: Option<(u64, Box<str>)>,
 }
 
 impl Focusable for ResultGrid {
@@ -369,7 +394,143 @@ impl ResultGrid {
             state: State::Empty,
             focus: cx.focus_handle(),
             appearance: Appearance::default(),
+            links: Box::new([]),
+            // SEQUELIZER_DEV_CELL=<row>:<column>: peeks at that cell (row
+            // from 1) once drawn, for screenshots. For development, never
+            // in normal use.
+            dev_peek: std::env::var("SEQUELIZER_DEV_CELL").ok().and_then(|v| {
+                let (row, column) = v.split_once(':')?;
+                Some((row.parse::<u64>().ok()?.checked_sub(1)?, column.into()))
+            }),
         }
+    }
+
+    /// Peeks at `SEQUELIZER_DEV_CELL`'s cell once its row is held and drawn.
+    fn dev_peek(&mut self, cx: &mut Context<Self>) {
+        let Some((row, name)) = &self.dev_peek else {
+            return;
+        };
+        let State::Rows(rows) = &self.state else {
+            return;
+        };
+        let Some(column) = rows.columns.iter().position(|c| c.name == *name) else {
+            return;
+        };
+        if rows.layout.is_none() || rows.pages.row(*row).is_none() {
+            return;
+        }
+        let at = At { row: *row, column };
+        self.dev_peek = None;
+        self.select(cx, |_, _| Some(Selection::at(at)));
+        self.peek(cx);
+    }
+
+    /// The columns drawn as links, by name.
+    pub fn set_links(&mut self, links: Box<[Box<str>]>, cx: &mut Context<Self>) {
+        self.links = links;
+        cx.notify();
+    }
+
+    /// Whether the result's column `column` is drawn as a link.
+    fn is_link(&self, column: usize) -> bool {
+        match &self.state {
+            State::Rows(rows) => rows
+                .columns
+                .get(column)
+                .is_some_and(|c| self.links.contains(&c.name)),
+            _ => false,
+        }
+    }
+
+    /// The result's columns, once there are rows.
+    pub fn columns(&self) -> Option<&[ResultColumn]> {
+        match &self.state {
+            State::Rows(rows) => Some(&rows.columns),
+            _ => None,
+        }
+    }
+
+    /// A held cell: its text (`None` for NULL) and whether it was cut to
+    /// fit the page. `None` if the row isn't held.
+    pub fn cell(&self, row: u64, column: usize) -> Option<(Option<&str>, bool)> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let (page, within) = rows.pages.row(row)?;
+        match page.cell(within, column)? {
+            Cell::Null => Some((None, false)),
+            Cell::Text { text, cut } => Some((Some(text), cut)),
+        }
+    }
+
+    /// Shows `page` as every row there is, with no server behind it: a
+    /// table's when `table` is given (with its key's places), for tests.
+    #[cfg(test)]
+    pub fn hold(
+        &mut self,
+        columns: Box<[ResultColumn]>,
+        page: sequelizer_pg::Page,
+        table: Option<(Arc<TableSource>, Box<[usize]>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let len = u64::try_from(page.rows()).ok();
+        let source = match table {
+            Some((table, key_at)) => Source::Keyset(Keyset {
+                table,
+                key_at,
+                estimate: len.unwrap_or(0),
+                ends: BTreeMap::new(),
+            }),
+            None => Source::Cursor,
+        };
+        self.state = State::Rows(Box::new(Rows::new(
+            source,
+            None,
+            columns,
+            Pages::new(page, len),
+            Duration::ZERO,
+            Task::ready(()),
+        )));
+        cx.notify();
+    }
+
+    /// The table the rows are read from by key, if they are.
+    pub fn table(&self) -> Option<&Arc<TableSource>> {
+        match &self.state {
+            State::Rows(rows) => match &rows.source {
+                Source::Keyset(keyset) => Some(&keyset.table),
+                Source::Cursor => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The key of a held row of a table read by key, to read it again.
+    pub fn row_key(&self, row: u64) -> Option<Box<[Box<str>]>> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let Source::Keyset(keyset) = &rows.source else {
+            return None;
+        };
+        let (page, within) = rows.pages.row(row)?;
+        sequelizer_pg::keyset::key_of(page, within, &keyset.key_at)
+    }
+
+    /// Space: peek at the selection's head.
+    fn peek(&self, cx: &mut Context<Self>) {
+        let State::Rows(rows) = &self.state else {
+            return;
+        };
+        let (Some(selection), Some(layout)) = (rows.selection, rows.layout.as_ref()) else {
+            return;
+        };
+        let head = selection.head();
+        cx.emit(ResultEvent::Peek {
+            row: head.row,
+            column: head.column,
+            anchor: layout.below(head, rows.scroll),
+        });
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -426,7 +587,7 @@ impl ResultGrid {
                     },
                 };
                 grid.state = match outcome {
-                    Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows::new(
+                    Ok(Outcome::Rows(open)) => State::Rows(Box::new(Rows::new_open(
                         Source::Cursor,
                         connection,
                         open.columns,
@@ -503,7 +664,7 @@ impl ResultGrid {
                             paged: true,
                             error: None,
                         });
-                        grid.state = State::Rows(Box::new(Rows::new(
+                        grid.state = State::Rows(Box::new(Rows::new_open(
                             Source::Keyset(keyset),
                             connection,
                             rows.columns,
@@ -833,6 +994,15 @@ impl ResultGrid {
             Some(s) if extend => Some(s.extended_to(cell)),
             _ => Some(Selection::at(cell)),
         });
+        // A click on a link (not a shift-click) also peeks at it.
+        if !extend
+            && self.is_link(cell.column)
+            && self
+                .cell(cell.row, cell.column)
+                .is_some_and(|(v, _)| v.is_some())
+        {
+            self.peek(cx);
+        }
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1028,6 +1198,7 @@ impl Render for ResultGrid {
             State::Rows(_) => base
                 .key_context(CONTEXT)
                 .on_action(cx.listener(|grid, _: &Copy, _, cx| grid.copy(false, cx)))
+                .on_action(cx.listener(|grid, _: &Peek, _, cx| grid.peek(cx)))
                 .on_action(cx.listener(|grid, _: &CopyWithNames, _, cx| grid.copy(true, cx)))
                 .on_action(cx.listener(|grid, _: &SelectAll, _, cx| {
                     grid.select(cx, |_, bounds| Some(Selection::all(bounds)));
@@ -1194,6 +1365,8 @@ mod tests {
                         type_name: "bigint".into(),
                     }],
                 },
+                filters: Box::new([]),
+                columns: None,
             }),
             key_at: Box::new([0]),
             estimate: 10_000,

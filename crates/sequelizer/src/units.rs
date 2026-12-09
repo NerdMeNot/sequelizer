@@ -131,6 +131,17 @@ pub fn bar_share(rows: u64, most: u64) -> f32 {
 
 /// A duration the way people say it: milliseconds under ten seconds, then
 /// seconds with one decimal.
+/// A share of rows, 0 to 1, as the filter's values show it: a tenth of a
+/// percent below ten ("6.4 %"), whole above ("78 %").
+pub fn percent(share: f32) -> String {
+    let p = share * 100.;
+    if p < 10. {
+        format!("{p:.1} %")
+    } else {
+        format!("{p:.0} %")
+    }
+}
+
 pub fn duration(took: std::time::Duration) -> String {
     let ms = took.as_millis();
     if ms < 10_000 {

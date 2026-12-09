@@ -19,6 +19,7 @@ fn column(name: &str, type_name: &str) -> ColumnDetail {
         comment: None,
         null_fraction: None,
         distinct: None,
+        readable: true,
     }
 }
 
@@ -47,6 +48,15 @@ fn dependency(kind: &str, name: &str, via: &str) -> Dependency {
 /// `shop.orders` as the catalog might describe it: two columns, a key,
 /// one index in use and one never scanned.
 fn orders() -> TableRead {
+    orders_with(vec![column("id", "bigint"), column("status", "text")], None)
+}
+
+/// The orders table with these columns and key.
+fn orders_with(
+    columns: Vec<ColumnDetail>,
+    key: Option<sequelizer_pg::keyset::RowKey>,
+) -> TableRead {
+    let collations = vec![None; columns.len()];
     let details = TableDetails {
         about: About {
             owner: "app_owner".into(),
@@ -63,7 +73,7 @@ fn orders() -> TableRead {
             analyzed: None,
             tablespace: None,
         },
-        columns: vec![column("id", "bigint"), column("status", "text")],
+        columns,
         constraints: Vec::new(),
         indexes: vec![
             index("orders_pkey", IndexKind::Primary, true, 0),
@@ -87,10 +97,10 @@ fn orders() -> TableRead {
     let table = sequelizer_pg::table::Table {
         details,
         shapes: sequelizer_pg::table::Shapes {
-            collations: vec![None, None],
+            collations,
             ..Default::default()
         },
-        key: None,
+        key,
     };
     TableRead::made("shop", "orders", table)
 }
@@ -265,4 +275,128 @@ fn the_facts_read_as_the_board_writes_them() {
     assert_eq!(super::share(1, 1_000_000), "0.1 %");
     assert_eq!(super::share(0, 10), "0 %");
     assert_eq!(super::share(21, 1_000), "2 %");
+}
+
+#[gpui::test]
+fn a_filter_applied_over_data_asks_for_the_rows_again(cx: &mut TestAppContext) {
+    let (view, events, cx) = bench(cx);
+    let bar = view.read_with(cx, |view, _| view.filters.clone());
+    bar.update(cx, |bar, cx| {
+        bar.add(
+            vec![sequelizer_engine::filter::Filter {
+                column: "status".into(),
+                type_name: "text".into(),
+                test: sequelizer_engine::filter::Test::Equals("paid".into()),
+            }],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        events.read_with(cx, |events, _| events.clone()),
+        [TableEvent::Filtered]
+    );
+}
+
+/// A table opened from a peek starts with its filters, read with its
+/// first rows (no read asked for before the details come); filters added
+/// from a peek ask for the rows again, once for several, and show Data.
+#[gpui::test]
+fn a_peeks_filters_are_kept_until_the_rows_are_read_or_read_again(cx: &mut TestAppContext) {
+    use sequelizer_engine::filter::{Filter, Test};
+
+    let (view, events, cx) = bench(cx);
+    let by = |column: &str, value: &str| Filter {
+        column: column.into(),
+        type_name: "bigint".into(),
+        test: Test::Equals(value.into()),
+    };
+    view.update(cx, |view, cx| {
+        view.preset_filters(vec![by("id", "7")], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), []);
+    let filters = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.filters.read(cx).filters().to_vec())
+    };
+    assert_eq!(filters(cx), [by("id", "7")]);
+
+    view.update(cx, |view, cx| {
+        view.show(Sub::Ddl, cx);
+        view.add_filters(vec![by("customer_id", "3"), by("id", "9")], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Filtered]
+    );
+    assert_eq!(
+        filters(cx),
+        [by("id", "7"), by("customer_id", "3"), by("id", "9")]
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Data);
+}
+
+/// A login that may read only some columns is told so, and sees those
+/// once it asks; with no key it may read, they open as a statement.
+#[gpui::test]
+fn a_login_that_may_read_some_columns_is_told_and_shown_those(cx: &mut TestAppContext) {
+    use sequelizer_pg::keyset::{KeyColumn, RowKey};
+
+    let hidden = |name: &str, type_name: &str| ColumnDetail {
+        readable: false,
+        ..column(name, type_name)
+    };
+    let columns = || {
+        vec![
+            column("id", "bigint"),
+            column("brand", "text"),
+            hidden("number", "text"),
+            column("last4", "text"),
+        ]
+    };
+    let key = |name: &str| RowKey {
+        columns: vec![KeyColumn {
+            name: name.into(),
+            type_name: "bigint".into(),
+        }],
+    };
+    let (view, events, cx) = bench(cx);
+    view.update(cx, |view, cx| {
+        view.read = Read::Ready(Box::new(orders_with(columns(), Some(key("id")))));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let source = view.read_with(cx, |view, _| view.table().and_then(TableRead::source));
+    assert_eq!(
+        source.and_then(|s| s.columns).as_deref(),
+        Some(&["id".into(), "brand".into(), "last4".into()][..])
+    );
+    click("denied-show", cx);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Filtered]
+    );
+    assert!(view.read_with(cx, |view, _| view.see_readable));
+
+    // The key is hidden too: the readable columns open as a statement.
+    view.update(cx, |view, cx| {
+        view.see_readable = false;
+        view.read = Read::Ready(Box::new(orders_with(columns(), Some(key("number")))));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |view, _| view.table().and_then(TableRead::source))
+            .is_none()
+    );
+    click("denied-show", cx);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.last().cloned()),
+        Some(TableEvent::OpenSql(
+            r#"SELECT "id", "brand", "last4" FROM "shop"."orders""#.to_owned()
+        ))
+    );
+    click("denied-who", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Grants);
 }

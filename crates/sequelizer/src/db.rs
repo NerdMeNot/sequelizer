@@ -11,12 +11,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
+use sequelizer_engine::filter::Filter;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
-pub use sequelizer_pg::keyset::{RowKey, TableRows};
+pub use sequelizer_pg::keyset::{
+    CommonValues, Fields, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
+};
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
 
@@ -160,6 +163,29 @@ enum Request {
         table: Arc<TableSource>,
         reply: oneshot::Sender<Result<u64, Error>>,
     },
+    RowValue {
+        table: Arc<TableSource>,
+        key: Box<[Box<str>]>,
+        column: Box<str>,
+        reply: oneshot::Sender<Result<RowValue, Error>>,
+    },
+    ReferencedRow {
+        schema: Box<str>,
+        table: Box<str>,
+        columns: Box<[(Box<str>, Box<str>)]>,
+        values: Box<[Box<str>]>,
+        reply: oneshot::Sender<Result<Option<Fields>, Error>>,
+    },
+    PlanRows {
+        table: Arc<TableSource>,
+        reply: oneshot::Sender<Result<RowsPlan, Error>>,
+    },
+    CommonValues {
+        schema: Box<str>,
+        table: Box<str>,
+        column: Box<str>,
+        reply: oneshot::Sender<Result<CommonValues, Error>>,
+    },
 }
 
 /// A view whose definition mentions what was searched: schema, name and
@@ -227,12 +253,39 @@ impl ObjectRead {
     }
 }
 
-/// A table read by its key: which table, and the key.
-#[derive(Debug)]
+/// The SQL for a value inside a JSON column, in the engine's words.
+pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    sequelizer_pg::keyset::json_path(column, path)
+}
+
+/// The filters as the `WHERE` clause the person sees, in the engine's SQL.
+pub fn where_clause(filters: &[Filter]) -> String {
+    sequelizer_pg::keyset::where_clause(filters)
+}
+
+/// A table read by its key: which table, the key, the filters its rows
+/// pass, and which of its columns are read.
+#[derive(Debug, Clone)]
 pub struct TableSource {
     pub schema: Box<str>,
     pub name: Box<str>,
     pub key: RowKey,
+    pub filters: Box<[Filter]>,
+    /// Every column when `None`.
+    pub columns: Option<Box<[Box<str>]>>,
+}
+
+impl TableSource {
+    /// What the driver reads, borrowed from this.
+    pub fn query(&self) -> TableQuery<'_> {
+        TableQuery {
+            schema: &self.schema,
+            table: &self.name,
+            key: &self.key,
+            filters: &self.filters,
+            columns: self.columns.as_deref(),
+        }
+    }
 }
 
 /// Where a page of a table read by key starts: after `after` (the key of
@@ -281,14 +334,53 @@ impl TableRead {
         sequelizer_pg::ddl::drop_index(&self.schema, index)
     }
 
-    /// How Data reads it: by its key, when it has one.
+    /// The columns this login may read, by name.
+    pub fn readable(&self) -> impl Iterator<Item = &str> {
+        self.table
+            .details
+            .columns
+            .iter()
+            .filter(|c| c.readable)
+            .map(|c| &*c.name)
+    }
+
+    /// How many columns this login may not read.
+    pub fn hidden(&self) -> usize {
+        self.table
+            .details
+            .columns
+            .iter()
+            .filter(|c| !c.readable)
+            .count()
+    }
+
+    /// How Data reads it: by its key, when it has one this login may
+    /// read; only the columns it may read, when it may not read them all.
     pub fn source(&self) -> Option<TableSource> {
+        let key = self.table.key.as_ref()?;
+        let readable = |name: &str| self.readable().any(|r| r == name);
+        if !key.columns.iter().all(|c| readable(&c.name)) {
+            return None;
+        }
         // The source's own copies: it outlives this read, page after page.
-        self.table.key.as_ref().map(|key| TableSource {
+        Some(TableSource {
             schema: self.schema.clone(),
             name: self.name.clone(),
             key: key.clone(),
+            filters: Box::new([]),
+            columns: (self.hidden() > 0).then(|| self.readable().map(Box::from).collect()),
         })
+    }
+
+    /// How the engine is asked what `login` may read, to show the person.
+    pub fn privilege_check(&self, login: &str) -> String {
+        sequelizer_pg::column_privilege_check(login, &self.schema, &self.name)
+    }
+
+    /// The statement that reads only the columns this login may read.
+    pub fn readable_sql(&self) -> String {
+        let columns: Vec<&str> = self.readable().collect();
+        sequelizer_pg::columns_sql(&self.schema, &self.name, &columns)
     }
 }
 
@@ -669,6 +761,71 @@ impl Connection {
         self.request(move |reply| Request::TablePage { table, at, reply })
     }
 
+    /// What the server expects a filtered read of a table to cost.
+    pub fn plan_rows(
+        &self,
+        table: &Arc<TableSource>,
+    ) -> impl Future<Output = Result<RowsPlan, Error>> + 'static {
+        let table = Arc::clone(table);
+        self.request(move |reply| Request::PlanRows { table, reply })
+    }
+
+    /// A column's most common values and their shares, from the server's
+    /// statistics.
+    pub fn common_values(
+        &self,
+        schema: &str,
+        table: &str,
+        column: &str,
+    ) -> impl Future<Output = Result<CommonValues, Error>> + 'static {
+        // The names cross to the IO thread, so they are copied once.
+        let (schema, table, column) = (Box::from(schema), Box::from(table), Box::from(column));
+        self.request(move |reply| Request::CommonValues {
+            schema,
+            table,
+            column,
+            reply,
+        })
+    }
+
+    /// One value of a row of a table read by key, whole.
+    pub fn row_value(
+        &self,
+        table: &Arc<TableSource>,
+        key: Box<[Box<str>]>,
+        column: &str,
+    ) -> impl Future<Output = Result<RowValue, Error>> + 'static {
+        let table = Arc::clone(table);
+        // The name crosses to the IO thread, so it is copied once.
+        let column = Box::from(column);
+        self.request(move |reply| Request::RowValue {
+            table,
+            key,
+            column,
+            reply,
+        })
+    }
+
+    /// The row a foreign key points to: `columns` (name and type) holding
+    /// `values` in `schema.table`.
+    pub fn referenced_row(
+        &self,
+        schema: &str,
+        table: &str,
+        columns: Box<[(Box<str>, Box<str>)]>,
+        values: Box<[Box<str>]>,
+    ) -> impl Future<Output = Result<Option<Fields>, Error>> + 'static {
+        // The names cross to the IO thread, so they are copied once.
+        let (schema, table) = (Box::from(schema), Box::from(table));
+        self.request(move |reply| Request::ReferencedRow {
+            schema,
+            table,
+            columns,
+            values,
+            reply,
+        })
+    }
+
     /// A table's rows, counted on the server.
     pub fn count_table(
         &self,
@@ -723,97 +880,138 @@ impl Connection {
 /// connection by dropping it.
 async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
     while let Some(request) = queue.recv().await {
-        // A reply nobody waits for any more (the view went away) is fine to drop.
-        match request {
-            Request::Run {
-                sql,
-                first_page,
-                reply,
-            } => {
-                reply.send(server.run(&sql, first_page).await).ok();
-            }
-            Request::Fetch {
-                start,
-                count,
-                columns,
-                reply,
-            } => {
-                reply.send(server.fetch(start, count, columns).await).ok();
-            }
-            Request::Count { reply } => {
-                reply.send(server.count_rows().await).ok();
-            }
-            Request::Settle { reply } => {
-                reply.send(server.settle_after_cancel().await).ok();
-            }
-            Request::Close { reply } => {
-                reply.send(server.close_rows().await).ok();
-            }
-            Request::Catalog { reply } => {
-                reply.send(server.catalog().await).ok();
-            }
-            Request::Objects { reply } => {
-                reply.send(server.objects().await).ok();
-            }
-            Request::Databases { reply } => {
-                reply.send(server.databases().await).ok();
-            }
-            Request::Columns {
-                schema,
-                name,
-                reply,
-            } => {
-                reply.send(server.columns(&schema, &name).await).ok();
-            }
-            Request::Table {
-                schema,
-                name,
-                reply,
-            } => {
-                reply.send(server.table(&schema, &name).await).ok();
-            }
-            Request::Object {
-                schema,
-                name,
-                kind,
-                reply,
-            } => {
-                reply.send(server.object(&schema, &name, kind).await).ok();
-            }
-            Request::ViewsMentioning { text, reply } => {
-                reply.send(server.views_mentioning(&text).await).ok();
-            }
-            Request::OpenTableRows {
-                table,
-                count,
-                reply,
-            } => {
-                let rows = server
-                    .open_table_rows(&table.schema, &table.name, &table.key, count)
-                    .await;
-                reply.send(rows).ok();
-            }
-            Request::TablePage { table, at, reply } => {
-                let page = server
-                    .table_page(
-                        &table.schema,
-                        &table.name,
-                        &table.key,
-                        at.after.as_deref(),
-                        at.skip,
-                        at.start,
-                        at.count,
-                        at.columns,
-                    )
-                    .await;
-                reply.send(page).ok();
-            }
-            Request::CountTable { table, reply } => {
-                reply
-                    .send(server.count_table(&table.schema, &table.name).await)
-                    .ok();
-            }
+        answer(&mut server, request).await;
+    }
+}
+
+/// Answers one request. A reply nobody waits for any more (the view went
+/// away) is fine to drop.
+async fn answer(server: &mut Server, request: Request) {
+    match request {
+        Request::Run {
+            sql,
+            first_page,
+            reply,
+        } => {
+            reply.send(server.run(&sql, first_page).await).ok();
         }
+        Request::Fetch {
+            start,
+            count,
+            columns,
+            reply,
+        } => {
+            reply.send(server.fetch(start, count, columns).await).ok();
+        }
+        Request::Count { reply } => {
+            reply.send(server.count_rows().await).ok();
+        }
+        Request::Settle { reply } => {
+            reply.send(server.settle_after_cancel().await).ok();
+        }
+        Request::Close { reply } => {
+            reply.send(server.close_rows().await).ok();
+        }
+        Request::Catalog { reply } => {
+            reply.send(server.catalog().await).ok();
+        }
+        Request::Objects { reply } => {
+            reply.send(server.objects().await).ok();
+        }
+        Request::Databases { reply } => {
+            reply.send(server.databases().await).ok();
+        }
+        Request::Columns {
+            schema,
+            name,
+            reply,
+        } => {
+            reply.send(server.columns(&schema, &name).await).ok();
+        }
+        Request::Table {
+            schema,
+            name,
+            reply,
+        } => {
+            reply.send(server.table(&schema, &name).await).ok();
+        }
+        Request::Object {
+            schema,
+            name,
+            kind,
+            reply,
+        } => {
+            reply.send(server.object(&schema, &name, kind).await).ok();
+        }
+        Request::ViewsMentioning { text, reply } => {
+            reply.send(server.views_mentioning(&text).await).ok();
+        }
+        table => answer_table(server, table).await,
+    }
+}
+
+/// Answers a request about a table's rows, read by key.
+async fn answer_table(server: &mut Server, request: Request) {
+    match request {
+        Request::OpenTableRows {
+            table,
+            count,
+            reply,
+        } => {
+            let rows = server.open_table_rows(&table.query(), count).await;
+            reply.send(rows).ok();
+        }
+        Request::TablePage { table, at, reply } => {
+            let page = server
+                .table_page(
+                    &table.query(),
+                    at.after.as_deref(),
+                    at.skip,
+                    at.start,
+                    at.count,
+                    at.columns,
+                )
+                .await;
+            reply.send(page).ok();
+        }
+        Request::CountTable { table, reply } => {
+            reply.send(server.count_table(&table.query()).await).ok();
+        }
+        Request::RowValue {
+            table,
+            key,
+            column,
+            reply,
+        } => {
+            let value = server.row_value(&table.query(), &key, &column).await;
+            reply.send(value).ok();
+        }
+        Request::ReferencedRow {
+            schema,
+            table,
+            columns,
+            values,
+            reply,
+        } => {
+            let row = server
+                .referenced_row(&schema, &table, &columns, &values)
+                .await;
+            reply.send(row).ok();
+        }
+        Request::PlanRows { table, reply } => {
+            reply.send(server.plan_rows(&table.query()).await).ok();
+        }
+        Request::CommonValues {
+            schema,
+            table,
+            column,
+            reply,
+        } => {
+            let values = server.common_values(&schema, &table, &column).await;
+            reply.send(values).ok();
+        }
+        // Answered by `answer`.
+        _ => {}
     }
 }
 

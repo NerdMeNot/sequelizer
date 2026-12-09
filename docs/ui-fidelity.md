@@ -263,3 +263,19 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - The foreign-key peek doesn't count the rows that point to the same row: that would cost a count per click.
   - "Open in customers", not "Open customer": a table's name doesn't say what one row of it is called.
   - The explorer keeps its highlight on the table clicked when a peek opens another table.
+
+## Editing a table's rows (V_GridEdit, V_GridCommit)
+
+- [x] Enter or a double-click types a new value into a cell; Enter keeps it, Esc drops it, clicking away keeps it. ⌫ makes the selected cells NULL; ⌘⌫ marks the selected rows to be deleted (again: kept).
+- [x] A cell with a new value is tinted amber with its new value in the warning ink; a row to be deleted is tinted red and struck through. Nothing is sent until committed.
+- [x] The status bar says "N edits pending" with Review & commit… and Discard; ⌘S opens the review too.
+- [x] The review shows the exact statements (`BEGIN; UPDATE … WHERE id = 48117703 AND status = 'pending'; -- only if nobody changed it … COMMIT;`), the rows they touch, and the triggers they set off (from the catalog, enabled ones whose events and columns match).
+- [x] On production the connection's name is typed to confirm; Commit stays off until it matches.
+- [x] A refusal is rolled back whole and said in the person's terms: the login's privilege (with Grants), a row-level security policy (with Policies), a row someone changed since it was read (Discard and read again), an open transaction in a query tab, or the server's own words (a constraint).
+- [x] A cell that can't take a new value says why under it: the login may read but not change the column, a generated or identity column, NOT NULL, a value too long to edit in the grid, a table without a key.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - The dialog dims the table's area, not the whole window.
+  - The board's "Its payment is captured… Ask the assistant" is the assistant's (M7); not here yet.
+  - A refused statement isn't highlighted in the script; the refusal names it ("Statement 2 of 3").
+

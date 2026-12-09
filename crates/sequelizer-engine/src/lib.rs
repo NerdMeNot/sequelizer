@@ -21,6 +21,7 @@ mod check;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
 mod objects;
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
+pub mod edit;
 pub mod filter;
 pub mod json;
 mod object;
@@ -32,8 +33,8 @@ pub use object::{
 mod table;
 pub use table::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
-    Dependency, Distinct, Grant, Index, IndexKind, Maintained, Policy, Privileges, Reference,
-    Script, Shape, TabCounts, TableDetails, Trigger, TriggerState,
+    Dependency, Distinct, Fires, Grant, Index, IndexKind, Maintained, Policy, Privileges,
+    Reference, Script, Shape, TabCounts, TableDetails, Trigger, TriggerState, Writes,
 };
 
 /// A database engine Sequelizer can connect to.

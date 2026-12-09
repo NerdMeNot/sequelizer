@@ -11,12 +11,14 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
+use sequelizer_engine::edit::Edits;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
+pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::keyset::{
     CommonValues, Fields, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
@@ -186,6 +188,10 @@ enum Request {
         column: Box<str>,
         reply: oneshot::Sender<Result<CommonValues, Error>>,
     },
+    ApplyEdits {
+        statements: Vec<Statement>,
+        reply: oneshot::Sender<Result<Applied, Error>>,
+    },
 }
 
 /// A view whose definition mentions what was searched: schema, name and
@@ -317,6 +323,29 @@ impl TableRead {
     /// The DDL that makes the table again, with what `options` include.
     pub fn ddl(&self, options: DdlOptions) -> Script {
         sequelizer_pg::ddl::table_ddl(&self.schema, &self.name, &self.table, options)
+    }
+
+    /// The statements that make `edits`, as they will run and as the
+    /// commit dialog shows them; `None` for a table without a key.
+    ///
+    /// # Errors
+    /// When an edit names a column the table doesn't have.
+    pub fn statements(&self, edits: &Edits) -> Option<Result<Vec<Statement>, Error>> {
+        let key = self.table.key.as_ref()?;
+        let types: Vec<(&str, &str)> = self
+            .table
+            .details
+            .columns
+            .iter()
+            .map(|c| (&*c.name, &*c.type_name))
+            .collect();
+        let target = sequelizer_pg::edit::Target {
+            schema: &self.schema,
+            table: &self.name,
+            key,
+            types: &types,
+        };
+        Some(sequelizer_pg::edit::statements(&target, edits))
     }
 
     /// A read made up by a test.
@@ -806,6 +835,16 @@ impl Connection {
         })
     }
 
+    /// Runs a table's pending edits in one transaction, committed only if
+    /// every statement touches its row. Closes the open result first: the
+    /// connection holds one.
+    pub fn apply_edits(
+        &self,
+        statements: Vec<Statement>,
+    ) -> impl Future<Output = Result<Applied, Error>> + 'static {
+        self.request(move |reply| Request::ApplyEdits { statements, reply })
+    }
+
     /// The row a foreign key points to: `columns` (name and type) holding
     /// `values` in `schema.table`.
     pub fn referenced_row(
@@ -973,6 +1012,9 @@ async fn answer_table(server: &mut Server, request: Request) {
                 )
                 .await;
             reply.send(page).ok();
+        }
+        Request::ApplyEdits { statements, reply } => {
+            reply.send(server.apply_edits(&statements).await).ok();
         }
         Request::CountTable { table, reply } => {
             reply.send(server.count_table(&table.query()).await).ok();

@@ -2972,3 +2972,241 @@ async fn a_login_reads_only_the_columns_it_may() {
         .await
         .unwrap();
 }
+
+/// Edits as the commit dialog shows them, run on `server`, on
+/// `schema.orders`.
+async fn commit(
+    server: &mut Server,
+    schema: &str,
+    edits: &sequelizer_engine::edit::Edits,
+) -> Result<sequelizer_pg::edit::Applied, Error> {
+    use sequelizer_pg::edit::{Target, statements};
+    use sequelizer_pg::keyset::{KeyColumn, RowKey};
+
+    let key = RowKey {
+        columns: vec![KeyColumn {
+            name: "id".into(),
+            type_name: "bigint".into(),
+        }],
+    };
+    let types = [
+        ("id", "bigint"),
+        ("status", "text"),
+        ("total", "numeric(10,2)"),
+        ("owner", "text"),
+    ];
+    let target = Target {
+        schema,
+        table: "orders",
+        key: &key,
+        types: &types,
+    };
+    let written = statements(&target, edits)?;
+    server.apply_edits(&written).await
+}
+
+async fn statuses(
+    db: &tokio_postgres::Client,
+) -> Result<Vec<(i64, String)>, tokio_postgres::Error> {
+    Ok(db
+        .query("SELECT id, status FROM sqz_edit.orders ORDER BY id", &[])
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
+}
+
+/// `schema.orders`, three rows, made again.
+const EDIT_TABLE: &str = "CREATE TABLE orders (id bigint PRIMARY KEY, status text NOT NULL,
+         total numeric(10,2) CHECK (total >= 0), owner text);
+     INSERT INTO orders VALUES (1, 'pending', 10, 'ana'), (2, 'paid', 20, 'bo'),
+         (3, 'paid', 30, 'ana');";
+
+/// Edits commit together or not at all, and a refusal says why: the row
+/// changed since it was read, a constraint failed, or the person's own
+/// transaction is open.
+#[tokio::test]
+async fn edits_commit_together_or_say_why_not() {
+    use sequelizer_engine::edit::{Edits, Refusal};
+    use sequelizer_pg::edit::Applied;
+
+    let db = admin().await;
+    db.batch_execute(&format!(
+        "DROP SCHEMA IF EXISTS sqz_edit CASCADE; CREATE SCHEMA sqz_edit;
+         SET search_path = sqz_edit; {EDIT_TABLE} RESET search_path;"
+    ))
+    .await
+    .unwrap();
+    let mut server = server().await;
+
+    // Two rows changed and one deleted, together.
+    let mut edits = Edits::default();
+    edits.set(&["1"], "status", Some("pending"), Some("cancelled"));
+    edits.set(&["2"], "total", Some("20.00"), Some("25.50"));
+    edits.toggle_delete(&["3"]);
+    assert_eq!(
+        commit(&mut server, "sqz_edit", &edits).await.unwrap(),
+        Applied::Done { rows: 3 }
+    );
+    assert_eq!(
+        statuses(&db).await.unwrap(),
+        [(1, "cancelled".to_owned()), (2, "paid".to_owned())]
+    );
+
+    // Someone changed row 2 after it was read: nothing is committed.
+    let mut edits = Edits::default();
+    edits.set(&["1"], "status", Some("cancelled"), Some("refunded"));
+    edits.set(&["2"], "status", Some("pending"), Some("cancelled"));
+    assert_eq!(
+        commit(&mut server, "sqz_edit", &edits).await.unwrap(),
+        Applied::Refused(Refusal::Stale { statement: 1 })
+    );
+    assert_eq!(statuses(&db).await.unwrap()[0].1, "cancelled");
+
+    // A constraint: the server's words.
+    let mut edits = Edits::default();
+    edits.set(&["2"], "total", Some("25.50"), Some("-1"));
+    let Applied::Refused(Refusal::Server { message, .. }) =
+        commit(&mut server, "sqz_edit", &edits).await.unwrap()
+    else {
+        panic!("a check constraint refuses a negative total");
+    };
+    assert!(message.contains("orders_total_check"), "{message}");
+
+    // A new row.
+    let mut edits = Edits::default();
+    edits.insert(vec![
+        ("id".into(), Some("4".into())),
+        ("status".into(), Some("new".into())),
+    ]);
+    assert_eq!(
+        commit(&mut server, "sqz_edit", &edits).await.unwrap(),
+        Applied::Done { rows: 1 }
+    );
+
+    // Inside the person's own transaction nothing runs.
+    server.run("BEGIN", 10).await.unwrap();
+    let mut edits = Edits::default();
+    edits.set(&["4"], "status", Some("new"), Some("paid"));
+    assert_eq!(
+        commit(&mut server, "sqz_edit", &edits).await.unwrap(),
+        Applied::Refused(Refusal::InTransaction)
+    );
+    server.run("ROLLBACK", 10).await.unwrap();
+
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_edit CASCADE")
+        .await
+        .unwrap();
+}
+
+/// A login that may change only some columns is told so by the catalog
+/// and refused by the server; a row policy refuses a row it may read but
+/// not change, and a new value its check fails. The triggers an edit sets
+/// off are known from the catalog.
+#[tokio::test]
+async fn a_limited_login_is_refused_and_told_why() {
+    use sequelizer_engine::edit::{Edits, Refusal};
+    use sequelizer_pg::ConnectOptions;
+    use sequelizer_pg::edit::Applied;
+
+    let db = admin().await;
+    db.batch_execute(&format!(
+        "DROP SCHEMA IF EXISTS sqz_edit_rls CASCADE; CREATE SCHEMA sqz_edit_rls;
+         SET search_path = sqz_edit_rls; {EDIT_TABLE} RESET search_path;
+         DROP ROLE IF EXISTS sqz_edit_rw;
+         CREATE ROLE sqz_edit_rw LOGIN PASSWORD 'sqz';
+         GRANT USAGE ON SCHEMA sqz_edit_rls TO sqz_edit_rw;
+         GRANT SELECT, DELETE ON sqz_edit_rls.orders TO sqz_edit_rw;
+         GRANT UPDATE (status) ON sqz_edit_rls.orders TO sqz_edit_rw;
+         CREATE FUNCTION sqz_edit_rls.touch() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RETURN NEW; END $$;
+         CREATE TRIGGER on_status BEFORE UPDATE OF status ON sqz_edit_rls.orders
+             FOR EACH ROW EXECUTE FUNCTION sqz_edit_rls.touch();
+         CREATE TRIGGER on_insert AFTER INSERT OR DELETE ON sqz_edit_rls.orders
+             FOR EACH ROW EXECUTE FUNCTION sqz_edit_rls.touch();
+         CREATE TRIGGER off AFTER UPDATE ON sqz_edit_rls.orders
+             FOR EACH ROW EXECUTE FUNCTION sqz_edit_rls.touch();
+         ALTER TABLE sqz_edit_rls.orders DISABLE TRIGGER off;"
+    ))
+    .await
+    .unwrap();
+    let options = ConnectOptions::new("127.0.0.1", "sqz_edit_rw", "postgres")
+        .with_port(setup::port())
+        .with_password("sqz")
+        .with_tls(Tls::Off);
+    let mut limited = Server::connect(&options).await.unwrap();
+    let table = limited
+        .table("sqz_edit_rls", "orders")
+        .await
+        .unwrap()
+        .unwrap();
+    let details = &table.details;
+    let updatable: Vec<bool> = details.columns.iter().map(|c| c.updatable).collect();
+    assert_eq!(updatable, [false, true, false, false]);
+    assert_eq!(
+        details.writes,
+        sequelizer_engine::Writes {
+            insert: false,
+            delete: true
+        }
+    );
+    let fired = |test: &dyn Fn(&sequelizer_engine::Trigger) -> bool| -> Vec<&str> {
+        details
+            .triggers
+            .iter()
+            .filter(|t| test(t))
+            .map(|t| &*t.name)
+            .collect()
+    };
+    assert_eq!(fired(&|t| t.fires_on_update(&["status"])), ["on_status"]);
+    assert_eq!(
+        fired(&|t| t.fires_on_update(&["total"])),
+        Vec::<&str>::new()
+    );
+    assert_eq!(fired(&|t| t.fires_on_insert()), ["on_insert"]);
+    assert_eq!(fired(&|t| t.fires_on_delete()), ["on_insert"]);
+
+    // The total isn't the login's to change.
+    let mut edits = Edits::default();
+    edits.set(&["1"], "total", Some("10.00"), Some("1"));
+    assert!(matches!(
+        commit(&mut limited, "sqz_edit_rls", &edits).await.unwrap(),
+        Applied::Refused(Refusal::Privilege { statement: 0, .. })
+    ));
+
+    // Row security: the login sees every row, may change only its own,
+    // and may not mark one stolen.
+    db.batch_execute(
+        "ALTER TABLE sqz_edit_rls.orders ENABLE ROW LEVEL SECURITY;
+         UPDATE sqz_edit_rls.orders SET owner = 'sqz_edit_rw' WHERE id = 1;
+         CREATE POLICY reads ON sqz_edit_rls.orders FOR SELECT USING (true);
+         CREATE POLICY own ON sqz_edit_rls.orders FOR UPDATE
+             USING (owner = current_user) WITH CHECK (status <> 'stolen');",
+    )
+    .await
+    .unwrap();
+    let mut edits = Edits::default();
+    edits.set(&["2"], "status", Some("paid"), Some("refunded"));
+    assert!(matches!(
+        commit(&mut limited, "sqz_edit_rls", &edits).await.unwrap(),
+        Applied::Refused(Refusal::RowPolicy { statement: 0, .. })
+    ));
+    let mut edits = Edits::default();
+    edits.set(&["1"], "status", Some("pending"), Some("stolen"));
+    assert!(matches!(
+        commit(&mut limited, "sqz_edit_rls", &edits).await.unwrap(),
+        Applied::Refused(Refusal::RowPolicy { statement: 0, .. })
+    ));
+    let mut edits = Edits::default();
+    edits.set(&["1"], "status", Some("pending"), Some("refunded"));
+    assert_eq!(
+        commit(&mut limited, "sqz_edit_rls", &edits).await.unwrap(),
+        Applied::Done { rows: 1 }
+    );
+
+    drop(limited);
+    db.batch_execute("DROP SCHEMA sqz_edit_rls CASCADE; DROP ROLE sqz_edit_rw")
+        .await
+        .unwrap();
+}

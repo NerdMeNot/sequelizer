@@ -9,6 +9,8 @@
 //! the shell asks it to read, so a window that switches database never
 //! keeps the old one open (the filter bar's, for its plans, is let go).
 
+mod review;
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -110,6 +112,9 @@ pub(super) enum TableEvent {
     NoKey,
     /// The filters changed: read Data again through them.
     Filtered,
+    /// The reviewed edits are to be committed: run them on the
+    /// connection.
+    Commit,
 }
 
 /// The read of the table's details.
@@ -161,6 +166,10 @@ pub(super) struct TableView {
     /// Data came back with no rows, and what may explain it.
     nothing: Option<Nothing>,
     _grid_events: Subscription,
+    /// The pending edits being reviewed before they are committed.
+    review: Option<review::Review>,
+    /// On production, the connection's name: typed to commit edits.
+    confirm: Option<SharedString>,
 }
 
 /// Data came back empty.
@@ -210,10 +219,12 @@ pub(super) struct Opened<'a> {
     pub(super) index_last_used: bool,
     pub(super) source: Source,
     pub(super) appearance: Appearance,
+    /// On production, the connection's name, typed to commit edits.
+    pub(super) confirm: Option<SharedString>,
 }
 
 impl TableView {
-    pub(super) fn new(opened: Opened<'_>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(opened: Opened<'_>, window: &Window, cx: &mut Context<Self>) -> Self {
         let Opened {
             schema,
             name,
@@ -222,6 +233,7 @@ impl TableView {
             index_last_used,
             source,
             appearance,
+            confirm,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
@@ -233,23 +245,34 @@ impl TableView {
         let filter_events = cx.subscribe(&filters, |_, _, event: &FilterEvent, cx| match event {
             FilterEvent::Changed => cx.emit(TableEvent::Filtered),
         });
-        let grid_events = cx.subscribe(&grid, |view, _, event: &ResultEvent, cx| {
-            // A read by key that came back whole says exactly how many rows
-            // the filters let through; none at all may need explaining.
-            if let ResultEvent::Finished {
-                rows: Some(rows),
-                paged: true,
-                error: None,
-                ..
-            } = event
-            {
-                let rows = *rows;
-                view.filters.update(cx, |bar, cx| bar.counted(rows, cx));
-                if rows == 0 {
-                    view.found_nothing(cx);
+        let grid_events = cx.subscribe_in(
+            &grid,
+            window,
+            |view, _, event: &ResultEvent, window, cx| match event {
+                // A read by key that came back whole says exactly how many
+                // rows the filters let through; none at all may need
+                // explaining.
+                ResultEvent::Finished {
+                    rows: Some(rows),
+                    paged: true,
+                    error: None,
+                    ..
+                } => {
+                    let rows = *rows;
+                    view.filters.update(cx, |bar, cx| bar.counted(rows, cx));
+                    if rows == 0 {
+                        view.found_nothing(cx);
+                    }
                 }
-            }
-        });
+                ResultEvent::CannotEdit {
+                    column,
+                    why,
+                    anchor,
+                } => view.explain_refusal(*column, *why, *anchor, cx),
+                ResultEvent::Review => view.open_review(window, cx),
+                _ => {}
+            },
+        );
         // SEQUELIZER_DEV_SUBTAB: the sub-tab a table opens on, for
         // screenshots. For development, never in normal use.
         let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
@@ -282,6 +305,8 @@ impl TableView {
             see_readable: std::env::var_os("SEQUELIZER_DEV_SEE_READABLE").is_some(),
             nothing: None,
             _grid_events: grid_events,
+            review: None,
+            confirm,
         }
     }
 
@@ -348,6 +373,7 @@ impl TableView {
             .collect();
         let hidden = table.hidden();
         let source = table.source();
+        let editable = review::editable(table.details());
         // A handle on the connection's task, for the bar's plans.
         let handle = connection.clone();
         // The bar's unfiltered source, for its plans: the read below
@@ -371,6 +397,8 @@ impl TableView {
             cx.notify();
         } else if source.is_some() {
             self.keyless = false;
+            self.grid
+                .update(cx, |grid, cx| grid.set_editable(editable, cx));
             self.read_data(connection, cx);
         } else {
             self.keyless = true;
@@ -1367,6 +1395,12 @@ impl Render for TableView {
             .text_color(rgb(palette.work_text))
             .child(self.header(palette, cx))
             .child(self.body(palette, cx))
+            .relative()
+            .children(
+                self.review
+                    .as_ref()
+                    .map(|review| self.review_view(review, palette, cx)),
+            )
     }
 }
 

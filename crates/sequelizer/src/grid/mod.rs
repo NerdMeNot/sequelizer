@@ -6,8 +6,11 @@
 //! of it costs, plus a bounded cache.
 
 mod cache;
+mod editing;
 mod element;
 mod selection;
+
+pub use editing::{Editable, Unchangeable};
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -19,6 +22,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
     SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
 };
+use sequelizer_engine::edit::Edits;
 use sequelizer_pg::{Cell, Outcome, ResultColumn};
 
 use crate::assets::Icon;
@@ -52,6 +56,10 @@ gpui::actions!(
         First,
         Last,
         Peek,
+        Edit,
+        SetNull,
+        DeleteRows,
+        Review,
     ]
 );
 
@@ -77,6 +85,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-up", First, c),
         KeyBinding::new("cmd-down", Last, c),
         KeyBinding::new("space", Peek, c),
+        KeyBinding::new("enter", Edit, c),
+        KeyBinding::new("backspace", SetNull, c),
+        KeyBinding::new("delete", SetNull, c),
+        KeyBinding::new("cmd-backspace", DeleteRows, c),
+        KeyBinding::new("cmd-s", Review, c),
     ]);
 }
 
@@ -381,6 +394,16 @@ pub enum ResultEvent {
         column: usize,
         anchor: Point<Pixels>,
     },
+    /// The pending edits changed.
+    Edited,
+    /// A cell or row can't be changed as asked: say why, at `anchor`.
+    CannotEdit {
+        column: usize,
+        why: Unchangeable,
+        anchor: Point<Pixels>,
+    },
+    /// ⌘S: review the pending edits and commit them.
+    Review,
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -394,6 +417,16 @@ pub struct ResultGrid {
     links: Box<[Box<str>]>,
     /// `SEQUELIZER_DEV_CELL`'s cell, peeked at once it is drawn.
     dev_peek: Option<(u64, Box<str>)>,
+    /// Changes to the table's rows, waiting to be committed.
+    edits: Edits,
+    /// What the person may change.
+    editable: Editable,
+    /// The cell being typed into.
+    editing: Option<editing::CellEdit>,
+    /// Why the last change asked for can't be made, and where to say it.
+    explained: Option<(Point<Pixels>, SharedString)>,
+    /// `SEQUELIZER_DEV_EDIT`'s edits, made once their rows are drawn.
+    dev_edits: Option<String>,
 }
 
 impl Focusable for ResultGrid {
@@ -417,6 +450,14 @@ impl ResultGrid {
                 let (row, column) = v.split_once(':')?;
                 Some((row.parse::<u64>().ok()?.checked_sub(1)?, column.into()))
             }),
+            edits: Edits::default(),
+            editable: Editable::default(),
+            editing: None,
+            explained: None,
+            // SEQUELIZER_DEV_EDIT=<row>:<column>=<value>;<row>:-: edits made
+            // once drawn, for screenshots. For development, never in normal
+            // use.
+            dev_edits: std::env::var("SEQUELIZER_DEV_EDIT").ok(),
         }
     }
 
@@ -571,6 +612,9 @@ impl ResultGrid {
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
+        // A statement's rows are not a table's: nothing to edit.
+        self.edits.clear();
+        self.editing = None;
         // Kept to place the server's error in the editor.
         let text: Box<str> = sql.into();
         let running = connection.run(sql, PAGE_ROWS);
@@ -1015,6 +1059,7 @@ impl ResultGrid {
         }
         rows.selection = change(rows.selection, bounds);
         rows.active = Instant::now();
+        self.explained = None;
         if rows.note.take().is_some() {
             cx.emit(ResultEvent::Changed);
         }
@@ -1055,6 +1100,10 @@ impl ResultGrid {
         };
         rows.dragging = true;
         let extend = event.modifiers.shift;
+        if event.click_count == 2 && !extend {
+            self.begin_edit(window, cx);
+            return;
+        }
         self.select(cx, |selection, _| match selection {
             Some(s) if extend => Some(s.extended_to(cell)),
             _ => Some(Selection::at(cell)),
@@ -1130,7 +1179,14 @@ impl ResultGrid {
         cx.notify();
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The field over a cell would stay behind as the rows move.
+        self.finish_edit(true, window, cx);
         let State::Rows(rows) = &mut self.state else {
             return;
         };
@@ -1211,6 +1267,47 @@ impl ResultGrid {
     }
 }
 
+impl ResultGrid {
+    /// What the keys do while there are rows.
+    fn actions(base: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        base.key_context(CONTEXT)
+            .on_action(cx.listener(|grid, _: &Copy, _, cx| grid.copy(false, cx)))
+            .on_action(cx.listener(|grid, _: &Peek, _, cx| grid.peek(cx)))
+            .on_action(cx.listener(|grid, _: &Edit, window, cx| grid.begin_edit(window, cx)))
+            .on_action(cx.listener(|grid, _: &SetNull, _, cx| grid.set_null(cx)))
+            .on_action(cx.listener(|grid, _: &DeleteRows, _, cx| grid.toggle_delete(cx)))
+            .on_action(cx.listener(|_, _: &Review, _, cx| cx.emit(ResultEvent::Review)))
+            .on_action(cx.listener(|grid, _: &CopyWithNames, _, cx| grid.copy(true, cx)))
+            .on_action(cx.listener(|grid, _: &SelectAll, _, cx| {
+                grid.select(cx, |_, bounds| Some(Selection::all(bounds)));
+            }))
+            .on_action(cx.listener(|grid, _: &SelectRows, _, cx| {
+                grid.select(cx, |s, _| s.map(Selection::whole_rows));
+            }))
+            .on_action(cx.listener(|grid, _: &Unselect, window, cx| {
+                // Esc drops what is being typed, else stops a read of
+                // the table again, else unselects.
+                if grid.editing.is_some() {
+                    grid.finish_edit(false, window, cx);
+                } else if grid.reloading_since().is_some() {
+                    window.dispatch_action(Box::new(crate::Cancel), cx);
+                } else {
+                    grid.select(cx, |_, _| None);
+                }
+            }))
+            .on_action(cx.listener(|grid, _: &Up, _, cx| grid.step(-1, 0, false, cx)))
+            .on_action(cx.listener(|grid, _: &Down, _, cx| grid.step(1, 0, false, cx)))
+            .on_action(cx.listener(|grid, _: &Left, _, cx| grid.step(0, -1, false, cx)))
+            .on_action(cx.listener(|grid, _: &Right, _, cx| grid.step(0, 1, false, cx)))
+            .on_action(cx.listener(|grid, _: &SelectUp, _, cx| grid.step(-1, 0, true, cx)))
+            .on_action(cx.listener(|grid, _: &SelectDown, _, cx| grid.step(1, 0, true, cx)))
+            .on_action(cx.listener(|grid, _: &SelectLeft, _, cx| grid.step(0, -1, true, cx)))
+            .on_action(cx.listener(|grid, _: &SelectRight, _, cx| grid.step(0, 1, true, cx)))
+            .on_action(cx.listener(|grid, _: &First, _, cx| grid.step(i64::MIN, 0, false, cx)))
+            .on_action(cx.listener(|grid, _: &Last, _, cx| grid.step(i64::MAX, 0, false, cx)))
+    }
+}
+
 impl Render for ResultGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
@@ -1260,35 +1357,7 @@ impl Render for ResultGrid {
                 ))
             }
             State::Failed { failure, .. } => base.child(failed(failure, palette)),
-            State::Rows(_) => base
-                .key_context(CONTEXT)
-                .on_action(cx.listener(|grid, _: &Copy, _, cx| grid.copy(false, cx)))
-                .on_action(cx.listener(|grid, _: &Peek, _, cx| grid.peek(cx)))
-                .on_action(cx.listener(|grid, _: &CopyWithNames, _, cx| grid.copy(true, cx)))
-                .on_action(cx.listener(|grid, _: &SelectAll, _, cx| {
-                    grid.select(cx, |_, bounds| Some(Selection::all(bounds)));
-                }))
-                .on_action(cx.listener(|grid, _: &SelectRows, _, cx| {
-                    grid.select(cx, |s, _| s.map(Selection::whole_rows));
-                }))
-                .on_action(cx.listener(|grid, _: &Unselect, window, cx| {
-                    // Esc stops a read of the table again before it unselects.
-                    if grid.reloading_since().is_some() {
-                        window.dispatch_action(Box::new(crate::Cancel), cx);
-                    } else {
-                        grid.select(cx, |_, _| None);
-                    }
-                }))
-                .on_action(cx.listener(|grid, _: &Up, _, cx| grid.step(-1, 0, false, cx)))
-                .on_action(cx.listener(|grid, _: &Down, _, cx| grid.step(1, 0, false, cx)))
-                .on_action(cx.listener(|grid, _: &Left, _, cx| grid.step(0, -1, false, cx)))
-                .on_action(cx.listener(|grid, _: &Right, _, cx| grid.step(0, 1, false, cx)))
-                .on_action(cx.listener(|grid, _: &SelectUp, _, cx| grid.step(-1, 0, true, cx)))
-                .on_action(cx.listener(|grid, _: &SelectDown, _, cx| grid.step(1, 0, true, cx)))
-                .on_action(cx.listener(|grid, _: &SelectLeft, _, cx| grid.step(0, -1, true, cx)))
-                .on_action(cx.listener(|grid, _: &SelectRight, _, cx| grid.step(0, 1, true, cx)))
-                .on_action(cx.listener(|grid, _: &First, _, cx| grid.step(i64::MIN, 0, false, cx)))
-                .on_action(cx.listener(|grid, _: &Last, _, cx| grid.step(i64::MAX, 0, false, cx)))
+            State::Rows(_) => Self::actions(base, cx)
                 .child(
                     div()
                         .flex_1()
@@ -1310,7 +1379,8 @@ impl Render for ResultGrid {
                 .children(
                     self.reloading_since()
                         .map(|started| reload_note(started, palette)),
-                ),
+                )
+                .children(self.edit_overlays(palette)),
         }
     }
 }
@@ -1753,5 +1823,50 @@ mod server_tests {
             Some("399999".to_owned())
         );
         wait(connection.run("DROP TABLE sqz_grid_reload", 1)).unwrap();
+    }
+
+    /// Edits made over a table's rows are written from the table's read
+    /// and committed through the connection; a stale one is refused and
+    /// changes nothing.
+    #[gpui::test]
+    fn edits_commit_through_the_connection(cx: &mut TestAppContext) {
+        use sequelizer_engine::edit::{Edits, Refusal};
+
+        use crate::db::{Applied, RowValue};
+
+        cx.executor().allow_parking();
+        let io = Io::start().unwrap();
+        let connection = open(&io);
+        wait(connection.run(
+            "DROP TABLE IF EXISTS sqz_grid_edit; \
+             CREATE TABLE sqz_grid_edit (id int PRIMARY KEY, note text); \
+             INSERT INTO sqz_grid_edit VALUES (1, 'a'), (2, 'b')",
+            1,
+        ))
+        .unwrap();
+        let read = wait(connection.table("public", "sqz_grid_edit"))
+            .unwrap()
+            .unwrap();
+        let mut edits = Edits::default();
+        edits.set(&["1"], "note", Some("a"), Some("it's new"));
+        edits.toggle_delete(&["2"]);
+        let statements = read.statements(&edits).unwrap().unwrap();
+        assert_eq!(
+            wait(connection.apply_edits(statements)).unwrap(),
+            Applied::Done { rows: 2 }
+        );
+        let table = std::sync::Arc::new(read.source().unwrap());
+        let note = |id: &str| wait(connection.row_value(&table, Box::new([id.into()]), "note"));
+        assert_eq!(note("1").unwrap(), RowValue::Text("it's new".to_owned()));
+        assert_eq!(note("2").unwrap(), RowValue::Gone);
+
+        // Edited from the value before the commit: someone changed it.
+        let statements = read.statements(&edits).unwrap().unwrap();
+        assert_eq!(
+            wait(connection.apply_edits(statements)).unwrap(),
+            Applied::Refused(Refusal::Stale { statement: 0 })
+        );
+        wait(connection.run("DROP TABLE sqz_grid_edit", 1)).unwrap();
+        cx.run_until_parked();
     }
 }

@@ -20,6 +20,7 @@ fn column(name: &str, type_name: &str) -> ColumnDetail {
         null_fraction: None,
         distinct: None,
         readable: true,
+        updatable: true,
     }
 }
 
@@ -85,6 +86,10 @@ fn orders_with(
         pointed_from: Vec::new(),
         triggers: Vec::new(),
         row_security: false,
+        writes: sequelizer_engine::Writes {
+            insert: true,
+            delete: true,
+        },
         policies: Vec::new(),
         grants: Vec::new(),
         depends_on: vec![dependency(
@@ -113,8 +118,22 @@ fn bench(
     Entity<Vec<TableEvent>>,
     &mut VisualTestContext,
 ) {
+    bench_with(cx, orders(), None)
+}
+
+/// The view of `table` in a window; `confirm` is the connection's name on
+/// production.
+fn bench_with<'a>(
+    cx: &'a mut TestAppContext,
+    table: TableRead,
+    confirm: Option<&'static str>,
+) -> (
+    Entity<TableView>,
+    Entity<Vec<TableEvent>>,
+    &'a mut VisualTestContext,
+) {
     cx.update(crate::editor::bind_keys);
-    let (view, cx) = cx.add_window_view(|_, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         let grid = cx.new(|cx| ResultGrid::new(cx));
         let mut view = TableView::new(
             Opened {
@@ -125,10 +144,12 @@ fn bench(
                 index_last_used: true,
                 source: crate::editor::Source::default(),
                 appearance: Appearance::default(),
+                confirm: confirm.map(Into::into),
             },
+            window,
             cx,
         );
-        view.read = Read::Ready(Box::new(orders()));
+        view.read = Read::Ready(Box::new(table));
         view
     });
     let events = cx.new(|_| Vec::new());
@@ -345,6 +366,7 @@ fn a_login_that_may_read_some_columns_is_told_and_shown_those(cx: &mut TestAppCo
 
     let hidden = |name: &str, type_name: &str| ColumnDetail {
         readable: false,
+        updatable: false,
         ..column(name, type_name)
     };
     let columns = || {
@@ -464,5 +486,203 @@ fn no_rows_offers_the_likely_value_and_clearing(cx: &mut TestAppContext) {
     assert_eq!(
         events.read_with(cx, |e, _| e.clone()),
         [TableEvent::Filtered, TableEvent::Filtered]
+    );
+}
+
+/// Orders with a key, a nullable note and a total the login may only
+/// read, two rows of them held in Data, editable as the catalog allows.
+fn editing<'a>(
+    cx: &'a mut TestAppContext,
+    confirm: Option<&'static str>,
+) -> (
+    Entity<TableView>,
+    Entity<Vec<TableEvent>>,
+    &'a mut VisualTestContext,
+) {
+    use std::sync::Arc;
+
+    use gpui::Focusable as _;
+
+    use sequelizer_pg::keyset::{KeyColumn, RowKey};
+    use sequelizer_pg::{Page, ResultColumn};
+
+    use crate::db::TableSource;
+
+    let key = RowKey {
+        columns: vec![KeyColumn {
+            name: "id".into(),
+            type_name: "bigint".into(),
+        }],
+    };
+    let note = ColumnDetail {
+        nullable: true,
+        ..column("note", "text")
+    };
+    let total = ColumnDetail {
+        updatable: false,
+        ..column("total", "numeric(10,2)")
+    };
+    let table = orders_with(
+        vec![
+            column("id", "bigint"),
+            column("status", "text"),
+            note,
+            total,
+        ],
+        Some(key.clone()),
+    );
+    cx.update(|cx| {
+        crate::grid::bind_keys(cx);
+        crate::field::bind_keys(cx);
+    });
+    let (view, events, cx) = bench_with(cx, table, confirm);
+    let result = |name: &str| ResultColumn {
+        name: name.into(),
+        type_name: "text".into(),
+        numeric: false,
+    };
+    let page = Page::from_cells(
+        0,
+        4,
+        [
+            Some("1"),
+            Some("pending"),
+            None,
+            Some("10.00"),
+            Some("2"),
+            Some("paid"),
+            Some("hi"),
+            Some("20.00"),
+        ],
+    )
+    .unwrap();
+    let source = TableSource {
+        schema: "shop".into(),
+        name: "orders".into(),
+        key,
+        filters: Box::new([]),
+        columns: None,
+    };
+    view.update_in(cx, |view, window, cx| {
+        let editable = super::review::editable(view.table().unwrap().details());
+        view.grid.update(cx, |grid, cx| {
+            grid.hold(
+                Box::new([
+                    result("id"),
+                    result("status"),
+                    result("note"),
+                    result("total"),
+                ]),
+                page,
+                Some((Arc::new(source), Box::new([0]))),
+                cx,
+            );
+            grid.set_editable(editable, cx);
+        });
+        view.grid.read(cx).focus_handle(cx).focus(window);
+        view.login = "shop_app".into();
+    });
+    cx.run_until_parked();
+    (view, events, cx)
+}
+
+fn explanation(view: &Entity<TableView>, cx: &VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, cx| {
+        view.grid.read(cx).explanation().map(str::to_owned)
+    })
+}
+
+/// Enter types a new value into a cell, Esc drops it; ⌫ makes a cell
+/// NULL and ⌘⌫ marks the row to be deleted; what can't be changed says
+/// why, under the cell.
+#[gpui::test]
+fn cells_take_new_values_and_say_why_when_they_cant(cx: &mut TestAppContext) {
+    let (view, _, cx) = editing(cx, None);
+    let value = |column: &str, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.grid
+                .read(cx)
+                .edits()
+                .value(&["1"], column)
+                .map(|v| v.map(str::to_owned))
+        })
+    };
+
+    // The first arrow selects the first cell; the next moves to status.
+    cx.simulate_keystrokes("right right enter cmd-a");
+    cx.simulate_input("cancelled");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(value("status", cx), Some(Some("cancelled".to_owned())));
+
+    // Typed and then dropped.
+    cx.simulate_keystrokes("enter cmd-a");
+    cx.simulate_input("refunded");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(value("status", cx), Some(Some("cancelled".to_owned())));
+
+    // Status may not be NULL; the note may.
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(
+        explanation(&view, cx).as_deref(),
+        Some("status may not be NULL.")
+    );
+    cx.simulate_keystrokes("down right backspace");
+    assert_eq!(
+        view.read_with(cx, |v, cx| v
+            .grid
+            .read(cx)
+            .edits()
+            .value(&["2"], "note")
+            .map(|v| v.is_none())),
+        Some(true)
+    );
+
+    // The login may read the total, not change it.
+    cx.simulate_keystrokes("right enter");
+    assert_eq!(
+        explanation(&view, cx).as_deref(),
+        Some("shop_app may read total but not change it. Grants shows who may.")
+    );
+
+    // The second row goes; then a new value for it is refused.
+    cx.simulate_keystrokes("cmd-backspace");
+    assert!(view.read_with(cx, |v, cx| v.grid.read(cx).edits().deleted(&["2"])));
+    cx.simulate_keystrokes("left left enter");
+    assert_eq!(
+        explanation(&view, cx).as_deref(),
+        Some("This row is to be deleted. ⌘⌫ keeps it.")
+    );
+    let counts = view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts());
+    assert_eq!((counts.edits(), counts.rows()), (2, 2));
+}
+
+/// ⌘S shows the statements; Commit asks the shell to run them, on
+/// production only once the connection's name is typed; Back keeps the
+/// edits.
+#[gpui::test]
+fn edits_are_reviewed_and_committed_on_production_only_when_named(cx: &mut TestAppContext) {
+    let (view, events, cx) = editing(cx, Some("prod-orders"));
+    cx.simulate_keystrokes("right right enter cmd-a");
+    cx.simulate_input("cancelled");
+    cx.simulate_keystrokes("enter cmd-s");
+    assert!(view.read_with(cx, |v, _| v.review.is_some()));
+
+    // Not named yet: nothing is asked of the shell.
+    click("review-commit", cx);
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), []);
+    click("review-confirm", cx);
+    cx.simulate_input("prod-order");
+    click("review-commit", cx);
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), []);
+    click("review-confirm", cx);
+    cx.simulate_input("s");
+    click("review-commit", cx);
+    assert_eq!(events.read_with(cx, |e, _| e.clone()), [TableEvent::Commit]);
+
+    click("review-back", cx);
+    assert!(view.read_with(cx, |v, _| v.review.is_none()));
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts().edits()),
+        1
     );
 }

@@ -12,7 +12,7 @@ use gpui::{
 use sequelizer_pg::Cell;
 
 use super::selection::At;
-use super::{BENCH_FRAMES, ResultGrid, State};
+use super::{BENCH_FRAMES, ResultGrid, Source, State};
 use crate::theme::Palette;
 
 use crate::theme::ty;
@@ -91,6 +91,16 @@ impl Layout {
         point(
             self.body.origin.x + left - scroll.x,
             self.body.origin.y + top + self.row_height - scroll.y,
+        )
+    }
+
+    /// Where `cell` is drawn, in the window.
+    pub fn cell_bounds(&self, cell: At, scroll: Point<Pixels>) -> Bounds<Pixels> {
+        let below = self.below(cell, scroll);
+        let width = self.widths.get(cell.column).copied().unwrap_or(px(0.));
+        Bounds::new(
+            point(below.x, below.y - self.row_height),
+            size(width, self.row_height),
         )
     }
 
@@ -351,6 +361,16 @@ impl Element for GridElement {
             .collect();
         let selection = rows.selection;
         let column_count = rows.columns.len();
+        // Pending edits are looked up by each row's key, only while there
+        // are some.
+        let key_at = match &rows.source {
+            Source::Keyset(keyset) if !grid.edits.is_empty() => Some(&keyset.key_at),
+            _ => None,
+        };
+        let pending: Hsla = rgb(palette.pending).into();
+        let removed: Hsla = rgb(palette.removed).into();
+        let changed: Hsla = rgb(palette.warning).into();
+        let typing = grid.editing.as_ref().map(|editing| editing.at);
         let mut quads = Vec::new();
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
@@ -421,6 +441,42 @@ impl Element for GridElement {
                     stripe,
                 ));
             }
+            let key: Option<Vec<&str>> = match (key_at, held) {
+                (Some(key_at), Some((page, within))) => key_at
+                    .iter()
+                    .map(|&column| match page.cell(within, column)? {
+                        Cell::Text { text, cut: false } => Some(text),
+                        Cell::Text { cut: true, .. } | Cell::Null => None,
+                    })
+                    .collect(),
+                _ => None,
+            };
+            let deleted = key.as_deref().is_some_and(|key| grid.edits.deleted(key));
+            if deleted {
+                quads.push(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, top),
+                        size(bounds.size.width, row_height),
+                    ),
+                    removed,
+                ));
+            } else if let Some(key) = key.as_deref() {
+                for &(index, left, width) in &columns {
+                    let edited = rows
+                        .columns
+                        .get(index)
+                        .is_some_and(|c| grid.edits.value(key, &c.name).is_some());
+                    if edited {
+                        quads.push(fill(
+                            Bounds::new(
+                                point(body.origin.x + left - scroll.x, top),
+                                size(width, row_height),
+                            ),
+                            pending,
+                        ));
+                    }
+                }
+            }
             if gutter > px(0.) {
                 let number = SharedString::from((row + 1).to_string());
                 let shaped = text_system.shape_line(
@@ -463,7 +519,20 @@ impl Element for GridElement {
                 // NULL is not a value: muted and in italics, so it never
                 // reads as the text 'NULL'.
                 let linked = links.get(index).copied().unwrap_or(false);
-                let (value, color, face) = match page.cell(within, index) {
+                // The cell being typed into shows only the field over it.
+                if typing == Some(At { row, column: index }) {
+                    continue;
+                }
+                let new_value = key.as_deref().and_then(|key| {
+                    let name = &rows.columns.get(index)?.name;
+                    grid.edits.value(key, name)
+                });
+                let shown = match new_value {
+                    Some(Some(text)) => Some(Cell::Text { text, cut: false }),
+                    Some(None) => Some(Cell::Null),
+                    None => page.cell(within, index),
+                };
+                let (value, color, face) = match shown {
                     Some(Cell::Text { text: value, .. }) => (
                         fit(value, room),
                         if linked { ring } else { text },
@@ -479,7 +548,20 @@ impl Element for GridElement {
                 if value.is_empty() {
                     continue;
                 }
+                let color = if deleted {
+                    muted
+                } else if new_value.is_some() {
+                    changed
+                } else {
+                    color
+                };
                 let mut cell_run = styled_run(value.len(), color, face, ty::REGULAR);
+                if deleted {
+                    cell_run.strikethrough = Some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(muted),
+                    });
+                }
                 if linked && color == ring {
                     cell_run.underline = Some(gpui::UnderlineStyle {
                         thickness: px(1.),
@@ -511,6 +593,7 @@ impl Element for GridElement {
             }
             grid.seen(visible, metrics, cx);
             grid.dev_peek(cx);
+            grid.dev_edit(cx);
         });
 
         Some(Frame {

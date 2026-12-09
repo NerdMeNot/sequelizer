@@ -181,6 +181,11 @@ impl TextField {
         }
     }
 
+    #[must_use]
+    pub fn with_appearance(self, appearance: Appearance) -> Self {
+        Self { appearance, ..self }
+    }
+
     /// Changes what shows while the field is empty.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();

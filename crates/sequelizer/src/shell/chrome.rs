@@ -640,6 +640,7 @@ impl Shell {
             (None, Some(last)) => Some((last_words(last), palette.status_text)),
             (None, None) => None,
         });
+        let pending = tab.and_then(|tab| Self::pending_edits(tab, palette, cx));
         // An object's tab has no editor showing, so no cursor to place.
         let cursor = tab.filter(|tab| tab.object.is_none()).map(|tab| {
             let (line, column) = tab.editor.read(cx).cursor();
@@ -669,7 +670,11 @@ impl Shell {
             )
             .children(environment)
             .child(div().flex_1())
-            .children(last.map(|(text, ink)| div().text_color(rgb(ink)).child(text)))
+            .children(
+                last.filter(|_| pending.is_none())
+                    .map(|(text, ink)| div().text_color(rgb(ink)).child(text)),
+            )
+            .children(pending)
             .children(cursor.map(|cursor| {
                 div()
                     .flex()
@@ -678,6 +683,51 @@ impl Shell {
                     .child(separator(palette))
                     .child(cursor)
             }))
+    }
+}
+
+impl Shell {
+    /// A table's edits waiting to be committed: how many, and the way to
+    /// review or drop them.
+    fn pending_edits(tab: &QueryTab, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let view = tab.object.as_ref()?.table()?;
+        let edits = tab.results.read(cx).edits().counts().edits();
+        if edits == 0 {
+            return None;
+        }
+        let count = u64::try_from(edits).unwrap_or(u64::MAX);
+        // Entity handles are cheap references, one for each button.
+        let (review, results) = (view.clone(), tab.results.clone());
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(
+                    div()
+                        .semibold()
+                        .text_color(rgb(palette.warning))
+                        .child(format!("{} pending", units::count(count, "edit", "edits"))),
+                )
+                .child(
+                    Button::new("edits-review", "Review & commit…")
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .on_click(move |_, window, cx| {
+                            review.update(cx, |view, cx| view.open_review(window, cx));
+                        }),
+                )
+                .child(
+                    Button::new("edits-discard", "Discard")
+                        .kind(Kind::Secondary)
+                        .small()
+                        .render(palette)
+                        .on_click(move |_, _, cx| {
+                            results.update(cx, ResultGrid::discard_edits);
+                        }),
+                ),
+        )
     }
 }
 

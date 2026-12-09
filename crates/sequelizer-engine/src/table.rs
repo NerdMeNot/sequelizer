@@ -20,6 +20,8 @@ pub struct TableDetails {
     pub triggers: Vec<Trigger>,
     /// Whether row-level security is on; `policies` apply only then.
     pub row_security: bool,
+    /// What this login may do to the table's rows besides change them.
+    pub writes: Writes,
     pub policies: Vec<Policy>,
     pub grants: Vec<Grant>,
     /// What the table's columns, defaults, constraints, triggers and
@@ -95,6 +97,21 @@ pub struct ColumnDetail {
     pub distinct: Option<Distinct>,
     /// This login may read it: SELECT on the table, or on the column.
     pub readable: bool,
+    /// This login may change it: UPDATE on the table, or on the column.
+    pub updatable: bool,
+}
+
+impl ColumnDetail {
+    /// Whether a person may give it a new value: the login may, and the
+    /// server makes it itself (a generated column, an identity always).
+    #[must_use]
+    pub const fn editable(&self) -> bool {
+        self.updatable
+            && !matches!(
+                self.default,
+                Some(ColumnDefault::Generated(_) | ColumnDefault::Identity { always: true })
+            )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,16 +215,61 @@ pub struct Reference {
     pub indexed: bool,
 }
 
+/// Whether this login may add rows to the table and delete them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Writes {
+    pub insert: bool,
+    pub delete: bool,
+}
+
+/// The changes a trigger runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fires {
+    pub insert: bool,
+    /// On an update: of any column when empty, else of these.
+    pub update: Option<Box<[Box<str>]>>,
+    pub delete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
     pub name: Box<str>,
     /// `BEFORE UPDATE, each row`.
     pub when: Box<str>,
+    pub fires: Fires,
     /// `touch_updated_at()`, schema-qualified when elsewhere.
     pub calls: Box<str>,
     pub state: TriggerState,
     /// The whole statement that makes it, for DDL.
     pub statement: Box<str>,
+}
+
+impl Trigger {
+    /// Runs in an ordinary session: enabled, or enabled always.
+    const fn active(&self) -> bool {
+        matches!(self.state, TriggerState::Enabled | TriggerState::Always)
+    }
+
+    /// Whether an update of `columns` makes it run.
+    #[must_use]
+    pub fn fires_on_update(&self, columns: &[&str]) -> bool {
+        self.active()
+            && self
+                .fires
+                .update
+                .as_ref()
+                .is_some_and(|of| of.is_empty() || of.iter().any(|c| columns.contains(&&**c)))
+    }
+
+    #[must_use]
+    pub const fn fires_on_insert(&self) -> bool {
+        self.active() && self.fires.insert
+    }
+
+    #[must_use]
+    pub const fn fires_on_delete(&self) -> bool {
+        self.active() && self.fires.delete
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -20,6 +20,7 @@ mod connect;
 pub mod ddl;
 mod dial;
 pub mod discover;
+pub mod edit;
 pub mod keyset;
 pub mod object;
 mod objects;

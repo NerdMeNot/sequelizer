@@ -597,6 +597,7 @@ mod tests {
             pointed_from: Vec::new(),
             triggers: Vec::new(),
             row_security: false,
+            writes: sequelizer_engine::Writes::default(),
             policies: Vec::new(),
             grants: vec![
                 grant("PUBLIC", Privileges::SELECT, false),

@@ -317,6 +317,14 @@ pub fn dev_target() -> Option<(Target, Password)> {
     Some((target, password))
 }
 
+/// `SEQUELIZER_DEV_ENV=<environment>`: marks an unsaved connection, for
+/// screenshots. For development, never in normal use.
+fn dev_environment() -> Option<Environment> {
+    std::env::var("SEQUELIZER_DEV_ENV")
+        .ok()
+        .and_then(|key| Environment::from_key(&key))
+}
+
 impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
@@ -360,35 +368,7 @@ impl Shell {
                 }
             },
         );
-        let (link, saved) = match opening {
-            Opening::Connect {
-                target,
-                credentials,
-                label,
-                saved,
-            } => (
-                Self::connect(
-                    target,
-                    *credentials,
-                    label,
-                    saved.as_ref().map(|s| s.id),
-                    cx,
-                ),
-                saved,
-            ),
-            Opening::Open { saved, connection } => {
-                Self::opened(&connection, &saved.name, Some(saved.id), &explorer, cx);
-                (
-                    Link::Open {
-                        // The window's own copy of the name.
-                        label: saved.name.clone(),
-                        connection,
-                    },
-                    Some(saved),
-                )
-            }
-        };
-        let environment = saved.as_ref().map(|s| s.environment);
+        let (link, saved) = Self::link_of(opening, &explorer, cx);
         let history = cx.new(|_| History::new(appearance));
         let history_events = cx.subscribe_in(
             &history,
@@ -417,13 +397,53 @@ impl Shell {
             source: sample::sample_source(),
             link,
             cursor_owner: None,
+            environment: saved
+                .as_ref()
+                .map(|s| s.environment)
+                .or_else(dev_environment),
             saved,
-            environment,
             list_open: true,
             dragging: false,
         };
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
         shell
+    }
+
+    /// The connection the window opens on: connecting now, or already
+    /// open; and the saved connection it is, if it is one.
+    fn link_of(
+        opening: Opening,
+        explorer: &Entity<Explorer>,
+        cx: &mut Context<Self>,
+    ) -> (Link, Option<SavedConnection>) {
+        match opening {
+            Opening::Connect {
+                target,
+                credentials,
+                label,
+                saved,
+            } => (
+                Self::connect(
+                    target,
+                    *credentials,
+                    label,
+                    saved.as_ref().map(|s| s.id),
+                    cx,
+                ),
+                saved,
+            ),
+            Opening::Open { saved, connection } => {
+                Self::opened(&connection, &saved.name, Some(saved.id), explorer, cx);
+                (
+                    Link::Open {
+                        // The window's own copy of the name.
+                        label: saved.name.clone(),
+                        connection,
+                    },
+                    Some(saved),
+                )
+            }
+        }
     }
 
     // ---- Tabs ----
@@ -472,8 +492,11 @@ impl Shell {
                     shell.finished(number, last, error.as_ref(), cx);
                     shell.dev_second_tab(number, window, cx);
                 }
-                // The header's summary of the result changed.
-                ResultEvent::Changed => cx.notify(),
+                // The header's summary of the result changed, or the
+                // pending edits the status bar counts.
+                ResultEvent::Changed | ResultEvent::Edited => cx.notify(),
+                // A table's view says why, and reviews its edits.
+                ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
                 ResultEvent::Peek {
                     row,
                     column,
@@ -804,9 +827,12 @@ impl Shell {
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
             appearance: self.appearance,
+            // Typed to commit edits on production.
+            confirm: (self.environment == Some(Environment::Production))
+                .then(|| SharedString::from(label.to_string())),
         };
         let view = cx.new(|cx| {
-            let mut view = TableView::new(opened, cx);
+            let mut view = TableView::new(opened, window, cx);
             view.load(connection, cx);
             view
         });
@@ -825,6 +851,7 @@ impl Shell {
                         view.update(cx, |view, cx| view.read_data(connection, cx));
                     }
                 }
+                TableEvent::Commit => shell.commit_edits(view, window, cx),
                 TableEvent::NoKey => {
                     let tab = shell.tabs.iter().find(|tab| {
                         tab.object.as_ref().is_some_and(
@@ -842,6 +869,20 @@ impl Shell {
             view: Shown::Table(view),
             _events: events,
         })
+    }
+
+    /// Commits a table's reviewed edits. The connection holds one cursor,
+    /// which committing ends: the tab reading from it stops reading.
+    fn commit_edits(&mut self, view: &Entity<TableView>, window: &Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.link.connection() else {
+            return;
+        };
+        if let Some(owner) = self.cursor_owner.take()
+            && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
+        {
+            other.results.update(cx, ResultGrid::release);
+        }
+        view.update(cx, |view, cx| view.commit(connection, window, cx));
     }
 
     /// The screen of a view, materialized view, function, sequence or

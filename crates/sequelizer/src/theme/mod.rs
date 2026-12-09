@@ -83,6 +83,9 @@ pub struct Palette {
     pub ok: u32,
     /// Something worth knowing that blocks nothing: a test step's note.
     pub warning: u32,
+    /// A cell with a new value not committed yet, and a row to be deleted.
+    pub pending: u32,
+    pub removed: u32,
     /// Each environment's colour: the title bar strip, the active tab's
     /// edge, the sidebar's edge and the status bar dot.
     pub production: u32,
@@ -189,6 +192,8 @@ pub const SLATE_LIGHT: Palette = Palette {
     danger: 0x00C8_412B,
     ok: 0x002E_9A5B,
     warning: 0x00A0_5F0C,
+    pending: 0x00FD_F1D6,
+    removed: 0x00FB_E6E2,
     production: 0x00D2_553F,
     staging: 0x00C9_8A1E,
     development: 0x002F_6FDB,
@@ -249,6 +254,8 @@ pub const SLATE_DARK: Palette = Palette {
     danger: 0x00F2_836F,
     ok: 0x005C_C48A,
     warning: 0x00E8_A94B,
+    pending: 0x004A_3F22,
+    removed: 0x0050_2E2C,
     production: 0x00E0_604A,
     staging: 0x00E8_A94B,
     development: 0x005B_93F5,

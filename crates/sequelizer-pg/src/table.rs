@@ -10,9 +10,9 @@
 use std::time::SystemTime;
 
 use sequelizer_engine::{
-    About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, Dependency, Distinct, Grant,
-    Index, IndexKind, Maintained, Policy, Privileges, Reference, Shape, TableDetails, Trigger,
-    TriggerState,
+    About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, Dependency, Distinct, Fires,
+    Grant, Index, IndexKind, Maintained, Policy, Privileges, Reference, Shape, TableDetails,
+    Trigger, TriggerState, Writes,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
@@ -54,7 +54,9 @@ const ABOUT: &str = concat!(
             act.dead, act.live, act.vacuumed, act.autovacuumed, act.analyzed,
             act.autoanalyzed,
             (SELECT sp.spcname::text FROM pg_catalog.pg_tablespace sp
-             WHERE sp.oid = c.reltablespace)
+             WHERE sp.oid = c.reltablespace),
+            pg_catalog.has_table_privilege(c.oid, 'INSERT'),
+            pg_catalog.has_table_privilege(c.oid, 'DELETE')
      FROM t JOIN pg_catalog.pg_class c ON c.oid = t.oid
      -- Activity: a partitioned table's is its partitions' (counts summed,
      -- the latest time each).
@@ -90,7 +92,8 @@ const COLUMNS: &str = concat!(
             a.attgenerated::text, pg_catalog.col_description(a.attrelid, a.attnum),
             s.null_frac, s.n_distinct,
             CASE WHEN a.attcollation <> ty.typcollation THEN co.collname END,
-            pg_catalog.has_column_privilege(t.oid, a.attnum, 'SELECT')
+            pg_catalog.has_column_privilege(t.oid, a.attnum, 'SELECT'),
+            pg_catalog.has_column_privilege(t.oid, a.attnum, 'UPDATE')
      FROM t
      JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
      JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
@@ -377,6 +380,10 @@ impl Server {
         let Some(about) = about.first() else {
             return Ok(None);
         };
+        let writes = Writes {
+            insert: about.try_get(19)?,
+            delete: about.try_get(20)?,
+        };
         let (about, row_security, mut shapes) = read_about(about)?;
         let (columns, collations): (Vec<_>, Vec<_>) = columns
             .iter()
@@ -401,6 +408,7 @@ impl Server {
                 pointed_from: pointed_from.into_iter().map(|(_, r)| r).collect(),
                 triggers: present(triggers.iter().map(read_trigger))?,
                 row_security,
+                writes,
                 policies: policies.iter().map(read_policy).collect::<Result<_>>()?,
                 grants: grants.iter().map(read_grant).collect::<Result<_>>()?,
                 depends_on: depends_on
@@ -533,6 +541,7 @@ fn read_column(row: &Row) -> Result<(ColumnDetail, Option<Box<str>>)> {
             null_fraction: row.try_get(7)?,
             distinct,
             readable: row.try_get(10)?,
+            updatable: row.try_get(11)?,
         },
         row.try_get::<_, Option<&str>>(9)?.map(Into::into),
     ))
@@ -652,6 +661,7 @@ fn read_trigger(row: &Row) -> Result<Option<Trigger>> {
         return Ok(None);
     };
     let columns: Vec<&str> = row.try_get(4)?;
+    let bits: i32 = row.try_get(1)?;
     let state = match row.try_get::<_, &str>(2)? {
         "D" => TriggerState::Disabled,
         "R" => TriggerState::Replica,
@@ -660,7 +670,12 @@ fn read_trigger(row: &Row) -> Result<Option<Trigger>> {
     };
     Ok(Some(Trigger {
         name: row.try_get::<_, &str>(0)?.into(),
-        when: firing(row.try_get(1)?, &columns).into(),
+        when: firing(bits, &columns).into(),
+        fires: Fires {
+            insert: bits & INSERT != 0,
+            update: (bits & UPDATE != 0).then(|| columns.iter().map(|&c| c.into()).collect()),
+            delete: bits & DELETE != 0,
+        },
         calls: format!("{}()", row.try_get::<_, &str>(3)?).into(),
         state,
         statement: statement.into(),

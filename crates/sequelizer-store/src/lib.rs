@@ -18,7 +18,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Name};
-use sequelizer_engine::{AiAccess, Engine, Environment, Route, SshKey, Surface, TlsMode};
+use sequelizer_engine::{
+    AiAccess, Engine, Environment, ObjectKind, Route, SshKey, Surface, TlsMode,
+};
 
 /// What can go wrong with the local store.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +51,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Scope<'a> {
     pub connection: &'a str,
     pub database: &'a str,
+}
+
+/// An object pinned to the top of the explorer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub schema: Box<str>,
+    pub name: Box<str>,
+    pub kind: ObjectKind,
 }
 
 /// Who ran a statement.
@@ -574,6 +584,60 @@ impl Store {
         let rows = statement.query_map(params![host, port], |row| row.get::<_, String>(0))?;
         rows.map(|row| Ok(row.map(String::into_boxed_str)?))
             .collect()
+    }
+
+    /// Pins an object to the top of the explorer. Pinning it again keeps
+    /// its place.
+    pub fn pin(&self, scope: Scope<'_>, schema: &str, name: &str, kind: ObjectKind) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO pinned (connection, database, schema, name, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![scope.connection, scope.database, schema, name, kind.key()],
+        )?;
+        Ok(())
+    }
+
+    /// Takes a pin away. Returns whether there was one.
+    pub fn unpin(
+        &self,
+        scope: Scope<'_>,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+    ) -> Result<bool> {
+        let changed = self.db.execute(
+            "DELETE FROM pinned WHERE connection = ?1 AND database = ?2 AND schema = ?3
+               AND name = ?4 AND kind = ?5",
+            params![scope.connection, scope.database, schema, name, kind.key()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// The pins of one database, oldest first. A kind this version does
+    /// not know is passed over.
+    pub fn pins(&self, scope: Scope<'_>) -> Result<Vec<Pin>> {
+        let mut statement = self.db.prepare(
+            "SELECT schema, name, kind FROM pinned WHERE connection = ?1 AND database = ?2
+             ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.filter_map(|row| match row {
+            Ok((schema, name, kind)) => ObjectKind::from_key(&kind).map(|kind| {
+                Ok(Pin {
+                    schema: schema.into_boxed_str(),
+                    name: name.into_boxed_str(),
+                    kind,
+                })
+            }),
+            Err(error) => Some(Err(error.into())),
+        })
+        .collect()
     }
 
     /// Notes that `id` was just opened, so it sorts first.

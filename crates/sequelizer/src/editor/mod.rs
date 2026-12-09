@@ -263,6 +263,12 @@ impl SqlEditor {
         });
     }
 
+    /// Types `text` at each cursor, replacing any selection, as one
+    /// undoable edit.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.act(cx, |editor| editor.type_text(text));
+    }
+
     /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
     pub fn run_statement(&self, cx: &mut Context<Self>) {
         let newest = self.editor.newest();

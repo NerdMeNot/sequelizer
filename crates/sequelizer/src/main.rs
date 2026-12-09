@@ -76,6 +76,9 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     windows::start(cx);
     editor::bind_keys(cx);
     field::bind_keys(cx);
+    // After the field's: Up and Down in the explorer's filter move its
+    // selection.
+    shell::bind_explorer_keys(cx);
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);

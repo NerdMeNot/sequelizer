@@ -27,11 +27,46 @@ Boards: the storyboard canvas, `project/*.dc.html`.
 - [x] Rail: every item labelled, the list toggle labelled ⌘B.
 - [x] History tab lists this connection's runs from the history store.
 
-## Explorer (Nav, ExplorerStates, UXExplorer)
+## Explorer (Nav, ExplorerStates, ExplorerRules, ExplorerPanels, UXExplorer)
 
-- [ ] The sidebar is the explorer, not the connection list: database ▾ / schema ▾
-      scope, a filter, kind tabs with counts, PINNED, then every table with a
-      size bar and row estimate; a hint along its foot.
+- [x] The list beside the rail is the explorer: database ▾ / schema ▾ scope,
+      a filter, kind tabs with counts (Tables, Views, Functions, More ▾ with
+      the rest), PINNED, then every object of the kind in the schema, with a
+      log-scale size bar and the catalog's row estimate (~4.0M, ~900k, 0).
+- [x] One catalog round trip on connect (four pipelined queries); filtering,
+      counting and switching kind or schema are local. Extension members are
+      left out.
+- [x] The five situations: normal; filtering (matches here, then elsewhere
+      with their kind); no match (says what was searched, offers the closest
+      name in any schema); empty schema (owner, and whether this login can
+      CREATE there); 2,140 tables (only the rows in view are drawn).
+- [x] ▲ on a table with over 20% dead rows and over 1 GB, or past
+      autovacuum_freeze_max_age; its tooltip points to Admin › Maintenance.
+- [x] Click opens: a table, view or sequence's rows, a function's definition,
+      in one preview tab (italic title) that the next click reuses;
+      double-click or ⌘-click keeps a tab. The statement it ran is in the
+      editor.
+- [x] Insert and Peek on the row while hovered; Space peeks (columns, types,
+      size, comment; catalog only). ↑ ↓ ↵ and Esc work in the list and its
+      filter.
+
+Differences, the app over the boards:
+- The list is in the SQL section; there is no separate Explore section on
+  the rail yet, nor Saved, Boards, Optimise or Admin.
+- ⌘P "everything" search is not built; the filter's caption says
+  "Elsewhere in this database" instead.
+- Right-click pins or unpins (the boards' full menu: copy name, generate
+  SQL, export, ask about it, comes later). Dragging a name into the editor is
+  not built.
+- A click opens the data (or definition) as a statement in a query tab, not
+  the table tab with sub-tabs: that is M3. Types and aggregates open nothing
+  yet; their peek says so.
+- Peek shows columns for tables only (the completion catalog's); views say
+  their columns show when opened.
+- Switching database reconnects a saved connection with its Keychain
+  password; an unsaved one can't switch (it keeps no password).
+- Editing in the preview tab does not yet keep it.
+- Event triggers (database-level) are not listed.
 
 ## Connections (Connections, V_ConnEmpty, V_ConnDark, V_ConnLost, Welcome, V_First*)
 

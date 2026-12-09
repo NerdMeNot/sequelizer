@@ -264,7 +264,7 @@ pub fn popover_shadow(palette: &Palette) -> Vec<BoxShadow> {
 
 /// A tooltip: what the control does and its shortcut.
 pub struct Tip {
-    text: &'static str,
+    text: SharedString,
     keys: Option<&'static str>,
     appearance: Appearance,
 }
@@ -283,7 +283,8 @@ impl Render for Tip {
             .shadow(popover_shadow(palette))
             .small()
             .text_color(rgb(palette.tip_text))
-            .child(self.text)
+            // A cheap reference to the text.
+            .child(self.text.clone())
             .when_some(self.keys, |d, keys| {
                 d.child(div().text_color(rgb(palette.muted)).child(keys))
             })
@@ -292,13 +293,15 @@ impl Render for Tip {
 
 /// Builds a tooltip for `.tooltip(…)`.
 pub fn tip(
-    text: &'static str,
+    text: impl Into<SharedString>,
     keys: Option<&'static str>,
     appearance: Appearance,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
     move |_, cx| {
         cx.new(|_| Tip {
-            text,
+            // A cheap reference: each showing gets its own.
+            text: text.clone(),
             keys,
             appearance,
         })

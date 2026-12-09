@@ -90,6 +90,7 @@ pub struct Palette {
     pub development: u32,
     pub local: u32,
     pub code: Code,
+    pub kinds: Kinds,
 }
 
 impl Palette {
@@ -103,6 +104,32 @@ impl Palette {
         }
     }
 }
+
+/// The explorer's marks for kinds of object and scope levels: a white
+/// letter on each, so they read the same on both themes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Kinds {
+    pub table: u32,
+    pub view: u32,
+    pub function: u32,
+    pub sequence: u32,
+    pub type_: u32,
+    pub foreign: u32,
+    pub database: u32,
+    pub schema: u32,
+}
+
+/// The same marks on both themes, from the explorer boards.
+const KINDS: Kinds = Kinds {
+    table: 0x002F_8F6B,
+    view: 0x003E_9BB0,
+    function: 0x00C0_7A2C,
+    sequence: 0x007D_8592,
+    type_: 0x00A3_5C9B,
+    foreign: 0x005B_6472,
+    database: 0x008C_6BD1,
+    schema: 0x003E_7BD6,
+};
 
 /// The SQL editor's inks, from the Editor board (keywords violet, strings
 /// green, numbers amber, comments grey italic) and their dark steps.
@@ -166,6 +193,7 @@ pub const SLATE_LIGHT: Palette = Palette {
     staging: 0x00C9_8A1E,
     development: 0x002F_6FDB,
     local: 0x007A_8490,
+    kinds: KINDS,
     code: Code {
         text: 0x001D_232B,
         keyword: 0x007B_61C9,
@@ -225,6 +253,7 @@ pub const SLATE_DARK: Palette = Palette {
     staging: 0x00E8_A94B,
     development: 0x005B_93F5,
     local: 0x008D_97AA,
+    kinds: KINDS,
     code: Code {
         text: 0x00E6_E9F0,
         keyword: 0x00B8_A6F0,

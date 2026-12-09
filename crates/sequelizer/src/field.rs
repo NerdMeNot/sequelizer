@@ -181,6 +181,11 @@ impl TextField {
         }
     }
 
+    /// Changes what shows while the field is empty.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
+    }
+
     pub fn text(&self) -> &str {
         self.editor.text()
     }

@@ -1,0 +1,322 @@
+//! What the explorer lists, read into [`sequelizer_engine::Listing`]: every
+//! schema the login may use, and the tables, views, functions, sequences
+//! and types in them, with catalog estimates of rows and size. Four
+//! queries go out together (one round trip); nothing is counted or
+//! scanned, so a schema of 2,000 tables costs what one of 20 does.
+//!
+//! Objects that belong to an extension are left out: they are the
+//! extension's, and would bury the database's own under hundreds of
+//! `pg_trgm` functions.
+
+use sequelizer_engine::{Care, Listing, Object, ObjectKind, Schema};
+use tokio_postgres::Row;
+
+use crate::{Result, Server};
+
+/// The schemas listed: the login may use them, and they are not the
+/// system's own.
+macro_rules! visible {
+    ($n:literal) => {
+        concat!(
+            $n,
+            ".nspname <> 'information_schema' AND ",
+            $n,
+            ".nspname !~ '^pg_' AND pg_catalog.has_schema_privilege(",
+            $n,
+            ".oid, 'USAGE')"
+        )
+    };
+}
+
+/// Not part of an extension. `$class` is the object's catalog.
+macro_rules! own {
+    ($oid:literal, $class:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = '",
+            $class,
+            "'::pg_catalog.regclass AND d.objid = ",
+            $oid,
+            " AND d.deptype = 'e')"
+        )
+    };
+}
+
+const SCHEMAS: &str = concat!(
+    "SELECT n.nspname, pg_catalog.pg_get_userbyid(n.nspowner),
+            pg_catalog.has_schema_privilege(n.oid, 'CREATE')
+     FROM pg_catalog.pg_namespace n
+     WHERE ",
+    visible!("n"),
+    " ORDER BY n.nspname COLLATE \"C\""
+);
+
+/// Tables (a partitioned one with its partitions' totals, the partitions
+/// themselves not listed), views, materialized views, foreign tables and
+/// sequences. Size is pages times the block size: what VACUUM and ANALYZE
+/// last recorded, without a file system call per table.
+///
+/// A table wants care when over a fifth of its rows are dead and it is
+/// over 1 GB, or when its oldest transaction id is past
+/// `autovacuum_freeze_max_age`.
+const RELATIONS: &str = concat!(
+    "WITH sized AS (
+        SELECT c.oid, n.nspname, c.relname, c.relkind, c.relfrozenxid,
+               CASE WHEN c.relkind = 'p' THEN (
+                   SELECT pg_catalog.sum(greatest(pc.reltuples, 0))::int8
+                   FROM pg_catalog.pg_partition_tree(c.oid) t
+                   JOIN pg_catalog.pg_class pc ON pc.oid = t.relid
+                   WHERE t.isleaf)
+                 WHEN c.reltuples < 0 THEN NULL
+                 ELSE c.reltuples::int8 END AS estimate,
+               CASE WHEN c.relkind = 'p' THEN (
+                   SELECT pg_catalog.sum(pc.relpages)::int8
+                   FROM pg_catalog.pg_partition_tree(c.oid) t
+                   JOIN pg_catalog.pg_class pc ON pc.oid = t.relid
+                   WHERE t.isleaf)
+                 ELSE c.relpages::int8 END
+                 * pg_catalog.current_setting('block_size')::int8 AS bytes
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND NOT c.relispartition
+          AND ",
+    visible!("n"),
+    " AND ",
+    own!("c.oid", "pg_catalog.pg_class"),
+    "
+    )
+    SELECT s.nspname, s.relname, s.relkind::text, s.estimate, s.bytes,
+           CASE WHEN st.n_dead_tup + st.n_live_tup > 0
+                THEN (100 * st.n_dead_tup / (st.n_dead_tup + st.n_live_tup))::int4 END,
+           s.relkind IN ('r', 'm') AND pg_catalog.age(s.relfrozenxid)
+               > pg_catalog.current_setting('autovacuum_freeze_max_age')::int8
+    FROM sized s
+    LEFT JOIN pg_catalog.pg_stat_all_tables st ON st.relid = s.oid"
+);
+
+/// Functions, procedures and aggregates, named with their argument types,
+/// and what they return.
+const ROUTINES: &str = concat!(
+    "SELECT n.nspname,
+            p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
+            p.prokind::text,
+            CASE WHEN p.prokind = 'p' THEN NULL
+                 ELSE pg_catalog.format_type(p.prorettype, NULL) END
+     FROM pg_catalog.pg_proc p
+     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+     WHERE ",
+    visible!("n"),
+    " AND ",
+    own!("p.oid", "pg_catalog.pg_proc")
+);
+
+/// Enums, domains, ranges and stand-alone composite types: not the row
+/// type every table has, nor arrays.
+const TYPES: &str = concat!(
+    "SELECT n.nspname, t.typname, t.typtype::text
+     FROM pg_catalog.pg_type t
+     JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+     LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+     WHERE (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'c' AND c.relkind = 'c'))
+       AND ",
+    visible!("n"),
+    " AND ",
+    own!("t.oid", "pg_catalog.pg_type")
+);
+
+/// The databases this login may connect to, for the scope bar.
+const DATABASES: &str = "SELECT d.datname FROM pg_catalog.pg_database d
+     WHERE d.datallowconn AND NOT d.datistemplate
+       AND pg_catalog.has_database_privilege(d.oid, 'CONNECT')
+     ORDER BY d.datname COLLATE \"C\"";
+
+/// Dead rows past this share of a table's rows, in a table this large,
+/// earn it a maintenance mark.
+const BLOAT_PERCENT: i32 = 20;
+const BLOAT_BYTES: i64 = 1 << 30;
+
+impl Server {
+    /// Every schema this login may use and the objects in them.
+    pub async fn objects(&self) -> Result<Listing> {
+        let (schemas, relations, routines, types) = tokio::try_join!(
+            self.client.query_typed(SCHEMAS, &[]),
+            self.client.query_typed(RELATIONS, &[]),
+            self.client.query_typed(ROUTINES, &[]),
+            self.client.query_typed(TYPES, &[]),
+        )?;
+        let schemas = schemas
+            .iter()
+            .map(|row| {
+                Ok(Schema {
+                    name: row.try_get::<_, &str>(0)?.into(),
+                    owner: row.try_get::<_, &str>(1)?.into(),
+                    can_create: row.try_get(2)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let objects = relations
+            .iter()
+            .map(|row| relation(&schemas, row))
+            .chain(routines.iter().map(|row| routine(&schemas, row)))
+            .chain(types.iter().map(|row| type_(&schemas, row)))
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Listing::new(schemas, objects))
+    }
+
+    /// The databases this login may connect to.
+    pub async fn databases(&self) -> Result<Vec<Box<str>>> {
+        let rows = self.client.query_typed(DATABASES, &[]).await?;
+        rows.iter()
+            .map(|row| Ok(row.try_get::<_, &str>(0)?.into()))
+            .collect()
+    }
+}
+
+/// The statement that opens an object from the explorer, shown in the
+/// editor before it runs, so nothing happens that the person can't read:
+/// a table, view or sequence's rows (read a page at a time), a function's
+/// definition. `None` for a kind that opens nothing yet (types,
+/// aggregates).
+#[must_use]
+pub fn open_sql(schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
+    if kind.has_rows() || kind == ObjectKind::Sequence {
+        return Some(format!(
+            "SELECT * FROM {}.{}",
+            identifier(schema),
+            identifier(name)
+        ));
+    }
+    (kind == ObjectKind::Function).then(|| {
+        format!(
+            "SELECT pg_catalog.pg_get_functiondef(p.oid) AS definition
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = {}
+  AND p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = {}",
+            literal(schema),
+            literal(name)
+        )
+    })
+}
+
+/// A name as SQL: always quoted, so case and odd characters survive.
+fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Text as an SQL literal. The server's `standard_conforming_strings` has
+/// been on by default since 9.1 and is required by 14, so backslashes are
+/// plain characters.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The schema's index; `None` for a schema not listed (the login lost
+/// USAGE between the queries).
+fn schema_of(schemas: &[Schema], row: &Row) -> Result<Option<u32>> {
+    let name: &str = row.try_get(0)?;
+    // The schemas came back in byte order, which is how they compare here.
+    Ok(schemas
+        .binary_search_by(|s| s.name.as_bytes().cmp(name.as_bytes()))
+        .ok()
+        .and_then(|at| u32::try_from(at).ok()))
+}
+
+fn plain(schema: u32, name: &str, kind: ObjectKind) -> Object {
+    Object {
+        schema,
+        name: name.into(),
+        kind,
+        detail: None,
+        rows: None,
+        bytes: None,
+        care: None,
+    }
+}
+
+fn relation(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
+    let Some(schema) = schema_of(schemas, row)? else {
+        return Ok(None);
+    };
+    let kind = match row.try_get::<_, &str>(2)? {
+        "v" => ObjectKind::View,
+        "m" => ObjectKind::MaterializedView,
+        "f" => ObjectKind::ForeignTable,
+        "S" => ObjectKind::Sequence,
+        _ => ObjectKind::Table,
+    };
+    let rows = row
+        .try_get::<_, Option<i64>>(3)?
+        .and_then(|n| u64::try_from(n).ok());
+    let bytes: Option<i64> = row.try_get(4)?;
+    let dead: Option<i32> = row.try_get(5)?;
+    let frozen: Option<bool> = row.try_get(6)?;
+    let care = if frozen == Some(true) {
+        Some(Care::Wraparound)
+    } else {
+        dead.filter(|d| *d > BLOAT_PERCENT && bytes.is_some_and(|b| b > BLOAT_BYTES))
+            .and_then(|d| u8::try_from(d).ok())
+            .map(|dead_percent| Care::Bloat { dead_percent })
+    };
+    let sized = kind.has_rows() && kind != ObjectKind::View;
+    Ok(Some(Object {
+        rows: rows.filter(|_| sized),
+        bytes: bytes.and_then(|b| u64::try_from(b).ok()).filter(|_| sized),
+        care,
+        ..plain(schema, row.try_get(1)?, kind)
+    }))
+}
+
+fn routine(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
+    let Some(schema) = schema_of(schemas, row)? else {
+        return Ok(None);
+    };
+    let kind = match row.try_get::<_, &str>(2)? {
+        "a" => ObjectKind::Aggregate,
+        _ => ObjectKind::Function,
+    };
+    let returns: Option<&str> = row.try_get(3)?;
+    Ok(Some(Object {
+        detail: Some(returns.unwrap_or("procedure").into()),
+        ..plain(schema, row.try_get(1)?, kind)
+    }))
+}
+
+fn type_(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
+    let Some(schema) = schema_of(schemas, row)? else {
+        return Ok(None);
+    };
+    let what = match row.try_get::<_, &str>(2)? {
+        "e" => "enum",
+        "d" => "domain",
+        "r" => "range",
+        _ => "composite",
+    };
+    Ok(Some(Object {
+        detail: Some(what.into()),
+        ..plain(schema, row.try_get(1)?, ObjectKind::Type)
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use sequelizer_engine::ObjectKind;
+
+    use super::open_sql;
+
+    #[test]
+    fn opening_quotes_every_name() {
+        assert_eq!(
+            open_sql("public", "orders", ObjectKind::Table).as_deref(),
+            Some(r#"SELECT * FROM "public"."orders""#)
+        );
+        assert_eq!(
+            open_sql("Sales", r#"we"ird"#, ObjectKind::View).as_deref(),
+            Some(r#"SELECT * FROM "Sales"."we""ird""#)
+        );
+        let function = open_sql("o'brien", "f(text)", ObjectKind::Function).unwrap();
+        assert!(function.contains("n.nspname = 'o''brien'"), "{function}");
+        assert!(function.contains("= 'f(text)'"), "{function}");
+        assert_eq!(open_sql("public", "status", ObjectKind::Type), None);
+    }
+}

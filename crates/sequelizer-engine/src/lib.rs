@@ -19,6 +19,8 @@ use std::fmt;
 
 mod check;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
+mod objects;
+pub use objects::{Care, Found, Listing, Object, Schema};
 
 /// A database engine Sequelizer can connect to.
 ///

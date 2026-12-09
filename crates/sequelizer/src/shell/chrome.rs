@@ -8,7 +8,6 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, WindowControlArea, div, prelude::*,
     px, relative, rgb, rgba,
 };
-use sequelizer_store::SavedConnection;
 
 use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, ToggleList};
 use crate::assets::Icon;
@@ -20,9 +19,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{
-    Button, Kind, badge, button_shadow, caption, dot, icon, icon_button, keys_chip, tip,
-};
+use crate::ui::{Button, Kind, badge, button_shadow, dot, icon, icon_button, keys_chip, tip};
 use crate::units;
 
 /// A tab is no wider than this; its title is cut to fit.
@@ -67,7 +64,7 @@ impl Shell {
             .rounded(px(RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.hover_side)))
-            .tooltip(tip("Connections", Some("⌘B"), self.appearance))
+            .tooltip(tip("Connections", Some("⇧⌘O"), self.appearance))
             .child(icon(Icon::Database, ICON, marked.unwrap_or(palette.accent)))
             .child(match name {
                 Some(name) => div().body().semibold().child(name),
@@ -77,9 +74,7 @@ impl Shell {
                     .child("No connection"),
             })
             .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-            .on_click(cx.listener(|_, _, window, cx| {
-                window.dispatch_action(Box::new(ToggleList), cx);
-            }));
+            .on_click(cx.listener(|_, _, _, cx| Self::show_launcher(Ask::List, cx)));
         div()
             .id("title-bar")
             .window_control_area(WindowControlArea::Drag)
@@ -169,174 +164,17 @@ impl Shell {
             )
     }
 
-    /// The SQL section's list. Until the explorer lands it holds the saved
-    /// connections, each marked with its environment's colour.
-    pub(super) fn list(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let here = self.link.saved();
-        let rows = self.saved.iter().map(|saved| {
-            let state = if here == Some(saved.id) {
-                match self.link {
-                    Link::Connecting { .. } => Row::Connecting,
-                    Link::Failed { .. } => Row::Failed,
-                    Link::Open { .. } => Row::Open,
-                }
-            } else {
-                Row::Closed
-            };
-            Self::connection_row(saved, state, palette, self.appearance, cx)
-        });
+    /// The SQL section's list: the explorer.
+    pub(super) fn list(&self, palette: &Palette) -> impl IntoElement {
         div()
             .w(px(LIST))
             .flex_none()
             .h_full()
-            .flex()
-            .flex_col()
             .bg(rgb(palette.tree))
             .border_r_1()
             .border_color(rgb(palette.border))
-            .text_color(rgb(palette.tree_text))
-            .child(
-                div()
-                    .h(px(TABS))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pl(px(S4))
-                    .pr(px(6.))
-                    .child(caption("Connections", palette))
-                    .child(
-                        icon_button("new-connection", Icon::Plus, palette.muted, palette)
-                            .tooltip(tip("New connection", None, self.appearance))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                Self::show_launcher(Ask::New(None), cx);
-                            })),
-                    ),
-            )
-            .when(self.saved.is_empty(), |list| {
-                list.child(Self::empty_list(palette, cx))
-            })
-            .child(
-                div()
-                    .id("connection-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(S2))
-                    .pb(px(S2))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(rows),
-            )
-    }
-
-    /// The list before anything is saved: what it is for, and the way in.
-    fn empty_list(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(S4))
-            .pt(px(S2))
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .child(
-                div()
-                    .body()
-                    .semibold()
-                    .text_color(rgb(palette.tree_text))
-                    .child("No saved connections"),
-            )
-            .child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child("Save one to connect in a click. Its password goes to the Keychain."),
-            )
-            .child(
-                div().pt(px(S1)).child(
-                    Button::new("first-connection", "New connection")
-                        .icon(Icon::Plus)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            Self::show_launcher(Ask::New(None), cx);
-                        })),
-                ),
-            )
-    }
-
-    /// One saved connection: its environment's dot, its name, and where it
-    /// points. Click to connect; the pencil edits it.
-    fn connection_row(
-        saved: &SavedConnection,
-        state: Row,
-        palette: &Palette,
-        appearance: Appearance,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let id = saved.id;
-        let row_id = u64::try_from(id).unwrap_or_default();
-        let group = SharedString::from(format!("connection-{row_id}"));
-        let current = state != Row::Closed;
-        let (detail, detail_ink) = match state {
-            Row::Connecting => ("Connecting…".to_owned(), palette.muted),
-            Row::Failed => (
-                "Couldn’t connect · see the status bar".to_owned(),
-                palette.danger,
-            ),
-            Row::Open | Row::Closed => (
-                format!("{}@{} / {}", saved.user, saved.host, saved.database),
-                palette.muted,
-            ),
-        };
-        let hover = palette.hover_side;
-        div()
-            .id(("connection", row_id))
-            .group(group.clone())
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .pl(px(S2))
-            .pr(px(S1))
-            .py(px(6.))
-            .rounded(px(RADIUS))
-            .cursor_pointer()
-            .when(current, |d| d.bg(rgb(palette.chip)))
-            .when(!current, |d| d.hover(move |s| s.bg(rgb(hover))))
-            .on_click(cx.listener(move |shell, _, _, cx| shell.open_other(id, cx)))
-            .child(dot(palette.environment(saved.environment), 8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .body()
-                            .truncate()
-                            .when(current, |d| d.semibold().text_color(rgb(palette.chip_text)))
-                            .child(SharedString::from(saved.name.to_string())),
-                    )
-                    .child(
-                        div()
-                            .caption()
-                            .truncate()
-                            .text_color(rgb(detail_ink))
-                            .child(detail),
-                    ),
-            )
-            .child(
-                icon_button(("edit", row_id), Icon::Pencil, palette.muted, palette)
-                    .when(!current, |d| {
-                        d.invisible().group_hover(group, Styled::visible)
-                    })
-                    .tooltip(tip("Edit connection", None, appearance))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        Self::show_launcher(Ask::Edit(id), cx);
-                    })),
-            )
+            // An entity handle is a cheap reference.
+            .child(self.explorer.clone())
     }
 
     /// Tabs, the toolbar, and the active tab's editor over its results.
@@ -472,7 +310,13 @@ impl Shell {
                         palette.muted
                     },
                 ))
-                .child(div().truncate().child(format!("Query {}", tab.number)))
+                .child(
+                    div().truncate().when(tab.preview, Styled::italic).child(
+                        tab.title
+                            .clone()
+                            .unwrap_or_else(|| SharedString::from(format!("Query {}", tab.number))),
+                    ),
+                )
                 .child(
                     div()
                         .id(("close-tab", tab.number))
@@ -800,15 +644,6 @@ impl Shell {
                     .child(cursor)
             }))
     }
-}
-
-/// A connection row's relation to the window's connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Row {
-    Closed,
-    Connecting,
-    Open,
-    Failed,
 }
 
 /// A thin upright rule between status bar facts.

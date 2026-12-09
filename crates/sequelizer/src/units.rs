@@ -48,6 +48,75 @@ pub fn grouped(n: u64) -> String {
     )
 }
 
+/// A catalog estimate of rows, short: "~120", "~2k", "~4.0M", "~290M".
+/// Exactly none is "0": an empty table is worth knowing.
+pub fn approx_rows(n: u64) -> String {
+    match n {
+        0 => "0".to_owned(),
+        1..1_000 => format!("~{n}"),
+        1_000..1_000_000 => format!("~{}k", rounded(n, 1_000)),
+        1_000_000..10_000_000 => format!("~{}M", tenths(n, 1_000_000)),
+        10_000_000..1_000_000_000 => format!("~{}M", rounded(n, 1_000_000)),
+        _ => format!("~{}B", tenths(n, 1_000_000_000)),
+    }
+}
+
+/// A size on disk: "8 KB", "49.4 GB".
+pub fn bytes(n: u64) -> String {
+    const KB: u64 = 1 << 10;
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+    const TB: u64 = 1 << 40;
+    // The next unit from 1,000 of this one: "1.0 GB", never "1024 MB".
+    match n {
+        0..1_000 => format!("{n} B"),
+        1_000..1_000_000 => format!("{} KB", rounded(n, KB).max(1)),
+        1_000_000..1_000_000_000 => format!("{} MB", tenths(n, MB)),
+        1_000_000_000..1_000_000_000_000 => format!("{} GB", tenths(n, GB)),
+        _ => format!("{} TB", tenths(n, TB)),
+    }
+}
+
+/// `n / unit`, to the nearest whole, without overflowing.
+fn rounded(n: u64, unit: u64) -> u64 {
+    n / unit + u64::from(n % unit >= unit - unit / 2)
+}
+
+/// `n / unit` with one decimal, "4.0"; whole from 100 up, "131".
+fn tenths(n: u64, unit: u64) -> String {
+    let whole = n / unit;
+    if whole >= 100 {
+        return rounded(n, unit).to_string();
+    }
+    // The remainder is below `unit`, which is at most 2^40: times ten fits.
+    let tenth = rounded((n % unit) * 10, unit);
+    let (whole, tenth) = if tenth == 10 {
+        (whole + 1, 0)
+    } else {
+        (whole, tenth)
+    };
+    format!("{whole}.{tenth}")
+}
+
+/// How full a size bar is, on a log scale so 40 thousand and 900 million
+/// rows both read: `0..=1`, a sliver for any rows at all.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a bar's length needs no more than f64's 53 bits of a row count"
+)]
+pub fn bar_share(rows: u64, most: u64) -> f32 {
+    if rows == 0 || most == 0 {
+        return 0.;
+    }
+    let share = (rows as f64).ln_1p() / (most as f64).ln_1p();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to 0..=1 first: f32 holds it"
+    )]
+    let share = share.clamp(0.08, 1.) as f32;
+    share
+}
+
 /// A duration the way people say it: milliseconds under ten seconds, then
 /// seconds with one decimal.
 pub fn duration(took: std::time::Duration) -> String {
@@ -73,6 +142,46 @@ pub fn ago(now: u64, at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{approx_rows, bar_share, bytes};
+
+    #[test]
+    fn row_estimates_read_short() {
+        assert_eq!(approx_rows(0), "0");
+        assert_eq!(approx_rows(14), "~14");
+        assert_eq!(approx_rows(999), "~999");
+        assert_eq!(approx_rows(1_500), "~2k");
+        assert_eq!(approx_rows(212_000), "~212k");
+        assert_eq!(approx_rows(4_012_000), "~4.0M");
+        assert_eq!(approx_rows(48_200_000), "~48M");
+        assert_eq!(approx_rows(290_000_000), "~290M");
+        assert_eq!(approx_rows(2_100_000_000), "~2.1B");
+        assert_eq!(approx_rows(u64::MAX), "~18446744074B");
+        assert_eq!(approx_rows(9_960_000), "~10.0M");
+    }
+
+    #[test]
+    fn sizes_read_in_the_largest_unit_that_fits() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(8_192), "8 KB");
+        assert_eq!(bytes(5 << 20), "5.0 MB");
+        assert_eq!(bytes(53_042_806_784), "49.4 GB");
+        assert_eq!(bytes(300 << 30), "300 GB");
+        assert_eq!(bytes(u64::MAX), "16777216 TB");
+        assert_eq!(bytes((1 << 30) - 1), "1.0 GB");
+        assert_eq!(bytes(999_999), "977 KB");
+        assert_eq!(bytes(1_000), "1 KB");
+    }
+
+    #[test]
+    fn bars_use_a_log_scale_with_a_sliver_for_any_rows() {
+        assert!((bar_share(902_000_000, 902_000_000) - 1.).abs() < f32::EPSILON);
+        let small = bar_share(40_000, 902_000_000);
+        assert!(small > 0.4 && small < 0.6, "{small}");
+        assert!((bar_share(1, 902_000_000) - 0.08).abs() < f32::EPSILON);
+        assert!(bar_share(0, 902_000_000).abs() < f32::EPSILON);
+        assert!(bar_share(5, 0).abs() < f32::EPSILON);
+    }
+
     use super::*;
 
     #[test]

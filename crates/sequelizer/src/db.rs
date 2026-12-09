@@ -10,7 +10,9 @@
 use std::future::Future;
 
 use sequelizer_context::Catalog;
-use sequelizer_engine::{Capabilities, Checked, Engine, Route, Version};
+use sequelizer_engine::{
+    Capabilities, Checked, Dialect, Engine, Listing, ObjectKind, Route, Version,
+};
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot};
 
@@ -70,6 +72,12 @@ enum Request {
     },
     Catalog {
         reply: oneshot::Sender<Result<Catalog, Error>>,
+    },
+    Objects {
+        reply: oneshot::Sender<Result<Listing, Error>>,
+    },
+    Databases {
+        reply: oneshot::Sender<Result<Vec<Box<str>>, Error>>,
     },
 }
 
@@ -290,6 +298,28 @@ impl Connection {
         self.request(|reply| Request::Catalog { reply })
     }
 
+    /// What the explorer lists: every schema's objects with estimates,
+    /// in one pipelined round trip.
+    pub fn objects(&self) -> impl Future<Output = Result<Listing, Error>> + 'static {
+        self.request(|reply| Request::Objects { reply })
+    }
+
+    /// The databases the login may connect to, for the scope bar.
+    pub fn databases(&self) -> impl Future<Output = Result<Vec<Box<str>>, Error>> + 'static {
+        self.request(|reply| Request::Databases { reply })
+    }
+
+    /// The statement that opens an object from the explorer, in this
+    /// engine's SQL; `None` for a kind that opens nothing yet.
+    pub fn open_sql(&self, schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
+        // Every connection is PostgreSQL's so far; SQLite's driver will
+        // bring its own.
+        match self.capabilities.dialect {
+            Dialect::Postgres => sequelizer_pg::open_sql(schema, name, kind),
+            Dialect::Sqlite => None,
+        }
+    }
+
     /// Stops the statement running now, if any. Goes around the queue.
     pub fn cancel(&self, io: &Io) -> tokio::task::JoinHandle<Result<(), Error>> {
         // The canceller is a small token, copied for the task.
@@ -341,6 +371,12 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
             }
             Request::Catalog { reply } => {
                 reply.send(server.catalog().await).ok();
+            }
+            Request::Objects { reply } => {
+                reply.send(server.objects().await).ok();
+            }
+            Request::Databases { reply } => {
+                reply.send(server.databases().await).ok();
             }
         }
     }
@@ -405,6 +441,19 @@ mod server_tests {
         ))
         .unwrap();
         assert!(connection.capabilities().has_schemas());
+        // The explorer's two reads come back through the same queue.
+        assert!(
+            wait(connection.objects())
+                .unwrap()
+                .schema("public")
+                .is_some()
+        );
+        assert!(
+            wait(connection.databases())
+                .unwrap()
+                .iter()
+                .any(|d| &**d == "postgres")
+        );
 
         let ran = wait(connection.run("SELECT g FROM generate_series(1, 5000) g", 200)).unwrap();
         let Outcome::Rows(open) = ran else {

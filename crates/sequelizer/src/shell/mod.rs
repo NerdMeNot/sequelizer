@@ -4,6 +4,7 @@
 //! with their screens.
 
 mod chrome;
+mod explorer;
 mod history;
 mod sample;
 
@@ -11,10 +12,10 @@ use std::time::Duration;
 
 use gpui::{
     Action, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
-    MouseMoveEvent, ParentElement, Render, Styled, Subscription, Task, Window, actions, div,
-    prelude::*,
+    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
+    actions, div, prelude::*,
 };
-use sequelizer_engine::Environment;
+use sequelizer_engine::{Environment, ObjectKind};
 use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
 
@@ -28,7 +29,10 @@ use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
+use explorer::{Explorer, ExplorerEvent};
 use history::{History, HistoryEvent};
+
+pub use explorer::bind_keys as bind_explorer_keys;
 
 actions!(
     shell,
@@ -88,9 +92,12 @@ pub struct Shell {
     link: Link,
     /// The tab that ran last on the connection, which owns its one cursor.
     cursor_owner: Option<u32>,
-    /// Saved connections, most recently used first: the list, until the
-    /// explorer takes its place.
-    saved: Vec<SavedConnection>,
+    /// The saved connection the window is on, if it is one: switching
+    /// database reconnects with its settings and Keychain password.
+    saved: Option<SavedConnection>,
+    /// The list beside the rail.
+    explorer: Entity<Explorer>,
+    _explorer_events: Subscription,
     /// The connection's environment, which marks the window.
     environment: Option<Environment>,
     /// The section's list beside the rail; Cmd-B hides it.
@@ -101,13 +108,18 @@ pub struct Shell {
     /// connection's, not a tab's.
     history: Entity<History>,
     _history_events: Subscription,
-    _activation: Subscription,
 }
 
 /// One query tab: its editor, its results, and its last run.
 pub(super) struct QueryTab {
-    /// Titles the tab ("Query 2") and finds it from its views' events.
+    /// Finds the tab from its views' events, and titles it ("Query 2")
+    /// unless it has a title of its own.
     number: u32,
+    /// An object's name, for a tab opened from the explorer.
+    title: Option<SharedString>,
+    /// The explorer's preview tab: the next object opened replaces it.
+    /// Its title is in italics.
+    preview: bool,
     editor: Entity<SqlEditor>,
     results: Entity<ResultGrid>,
     /// The statement running now and where it starts in the editor, so a
@@ -139,8 +151,8 @@ pub(super) struct LastRun {
     pub(super) failed: bool,
 }
 
-/// The connection the window works on. `saved` is the saved connection's
-/// id, when it is one.
+/// The connection the window works on. While connecting, `saved` is the
+/// saved connection's id, when it is one, to record the opening under.
 enum Link {
     Connecting {
         label: Box<str>,
@@ -149,25 +161,15 @@ enum Link {
     },
     Open {
         label: Box<str>,
-        saved: Option<i64>,
         connection: Box<Connection>,
     },
     Failed {
         label: Box<str>,
-        saved: Option<i64>,
         message: Box<str>,
     },
 }
 
 impl Link {
-    const fn saved(&self) -> Option<i64> {
-        match self {
-            Self::Connecting { saved, .. }
-            | Self::Open { saved, .. }
-            | Self::Failed { saved, .. } => *saved,
-        }
-    }
-
     fn connection(&self) -> Option<&Connection> {
         match self {
             Self::Open { connection, .. } => Some(connection),
@@ -226,36 +228,6 @@ impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (link, environment) = match opening {
-            Opening::Connect {
-                target,
-                password,
-                label,
-                saved,
-            } => (
-                Self::connect(target, password, label, saved.as_ref().map(|s| s.id), cx),
-                saved.map(|s| s.environment),
-            ),
-            Opening::Open { saved, connection } => {
-                Self::load_catalog(&connection, cx);
-                record_opened(saved.id, &connection, cx);
-                (
-                    Link::Open {
-                        label: saved.name,
-                        saved: Some(saved.id),
-                        connection,
-                    },
-                    Some(saved.environment),
-                )
-            }
-        };
-        // The list is read again whenever the window comes forward: another
-        // window may have saved or forgotten a connection meanwhile.
-        let activation = cx.observe_window_activation(window, |_, window, cx| {
-            if window.is_window_active() {
-                Self::reload_saved(cx);
-            }
-        });
         // SEQUELIZER_DEV_DARK: start dark, for screenshots without changing
         // the system's setting. For development, never in normal use.
         let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
@@ -263,6 +235,35 @@ impl Shell {
         } else {
             Appearance::default()
         };
+        let explorer = cx.new(|cx| Explorer::new(appearance, window, cx));
+        let explorer_events = cx.subscribe_in(
+            &explorer,
+            window,
+            |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
+        );
+        let (link, saved) = match opening {
+            Opening::Connect {
+                target,
+                password,
+                label,
+                saved,
+            } => (
+                Self::connect(target, password, label, saved.as_ref().map(|s| s.id), cx),
+                saved,
+            ),
+            Opening::Open { saved, connection } => {
+                Self::opened(&connection, &saved.name, Some(saved.id), &explorer, cx);
+                (
+                    Link::Open {
+                        // The window's own copy of the name.
+                        label: saved.name.clone(),
+                        connection,
+                    },
+                    Some(saved),
+                )
+            }
+        };
+        let environment = saved.as_ref().map(|s| s.environment);
         let history = cx.new(|_| History::new(appearance));
         let history_events = cx.subscribe_in(
             &history,
@@ -274,7 +275,8 @@ impl Shell {
         let mut shell = Self {
             history,
             _history_events: history_events,
-            _activation: activation,
+            explorer,
+            _explorer_events: explorer_events,
             appearance,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
@@ -283,31 +285,13 @@ impl Shell {
             source: sample::sample_source(),
             link,
             cursor_owner: None,
-            saved: Vec::new(),
+            saved,
             environment,
             list_open: true,
             dragging: false,
         };
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
-        Self::reload_saved(cx);
         shell
-    }
-
-    /// Reads the saved list from the store's thread.
-    fn reload_saved(cx: &Context<Self>) {
-        let loading = cx.global::<Local>().ask(|store| store.connections());
-        // Detached on purpose: it ends by itself.
-        cx.spawn(async move |shell, cx| {
-            if let Some(Ok(saved)) = loading.await {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.saved = saved;
-                        cx.notify();
-                    })
-                    .ok();
-            }
-        })
-        .detach();
     }
 
     // ---- Tabs ----
@@ -363,6 +347,8 @@ impl Shell {
         let moved = cx.observe(&editor, |_, _, cx| cx.notify());
         self.tabs.push(QueryTab {
             number,
+            title: None,
+            preview: false,
             editor,
             results,
             running: None,
@@ -418,16 +404,6 @@ impl Shell {
 
     // ---- The connection ----
 
-    /// Opens another saved connection in its own window, or brings its
-    /// window forward.
-    fn open_other(&self, id: i64, cx: &mut Context<Self>) {
-        if let Some(saved) = self.saved.iter().find(|s| s.id == id) {
-            // Its window keeps its own copy of the settings.
-            let saved = saved.clone();
-            cx.defer(move |cx| windows::open_saved(saved, cx));
-        }
-    }
-
     /// Shows the Connections window, asked to show `ask`.
     fn show_launcher(ask: Ask, cx: &mut Context<Self>) {
         cx.defer(move |cx| {
@@ -462,21 +438,19 @@ impl Shell {
                 shell.cursor_owner = None;
                 shell.link = match opened {
                     Ok(connection) => {
-                        Self::load_catalog(&connection, cx);
-                        if let Some(id) = saved {
-                            record_opened(id, &connection, cx);
-                        }
+                        Self::opened(&connection, &label, saved, &shell.explorer, cx);
                         Link::Open {
                             label,
-                            saved,
                             connection: Box::new(connection),
                         }
                     }
-                    Err(error) => Link::Failed {
-                        label,
-                        saved,
-                        message: error.to_string().into(),
-                    },
+                    Err(error) => {
+                        shell.explorer.update(cx, Explorer::clear);
+                        Link::Failed {
+                            label,
+                            message: error.to_string().into(),
+                        }
+                    }
                 };
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
                 cx.notify();
@@ -508,8 +482,24 @@ impl Shell {
         });
     }
 
+    /// A connection opened: the explorer reads its objects, completion its
+    /// catalog, and the Connections window learns its version.
+    fn opened(
+        connection: &Connection,
+        label: &str,
+        saved: Option<i64>,
+        explorer: &Entity<Explorer>,
+        cx: &mut Context<Self>,
+    ) {
+        explorer.update(cx, |explorer, cx| explorer.load(connection, label, cx));
+        Self::load_catalog(connection, cx);
+        if let Some(id) = saved {
+            record_opened(id, connection, cx);
+        }
+    }
+
     /// Completion moves from the sample to the real catalog once it is
-    /// read, in every tab.
+    /// read, in every tab, and the explorer peeks from it.
     fn load_catalog(connection: &Connection, cx: &Context<Self>) {
         let dialect = connection.capabilities().dialect;
         let reading = connection.catalog();
@@ -518,9 +508,13 @@ impl Shell {
             let Ok(catalog) = reading.await else { return };
             shell
                 .update(cx, |shell, cx| {
+                    let catalog = std::sync::Arc::new(catalog);
+                    shell.explorer.update(cx, |explorer, cx| {
+                        explorer.set_catalog(std::sync::Arc::clone(&catalog), cx);
+                    });
                     shell.source = Source {
                         dialect,
-                        catalog: std::sync::Arc::new(catalog),
+                        catalog,
                         search_path: vec!["public".into()],
                     };
                     for tab in &shell.tabs {
@@ -529,6 +523,115 @@ impl Shell {
                         tab.editor
                             .update(cx, |editor, cx| editor.set_source(source, cx));
                     }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    // ---- The explorer ----
+
+    fn explored(&mut self, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ExplorerEvent::Open {
+                schema,
+                name,
+                kind,
+                keep,
+                beside,
+            } => self.open_object(schema, name, *kind, *keep, *beside, window, cx),
+            ExplorerEvent::Insert(text) => {
+                if let Some(tab) = self.active_tab() {
+                    tab.editor.update(cx, |editor, cx| editor.insert(text, cx));
+                    tab.editor.read(cx).focus_handle(cx).focus(window);
+                }
+            }
+            ExplorerEvent::Database(database) => self.switch_database(database, cx),
+        }
+    }
+
+    /// Opens an object as the explorer asks: what opening it runs goes in
+    /// the preview tab (or a tab of its own) and runs, so the person sees
+    /// the statement as well as its rows.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the explorer's request, unpacked"
+    )]
+    fn open_object(
+        &mut self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        keep: bool,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sql) = self
+            .link
+            .connection()
+            .and_then(|connection| connection.open_sql(schema, name, kind))
+        else {
+            return;
+        };
+        // The tab's own copy of the name, for its title.
+        let title = SharedString::from(name.to_owned());
+        let reused = (!beside)
+            .then(|| self.tabs.iter().position(|tab| tab.preview))
+            .flatten();
+        let index = if let Some(index) = reused {
+            self.show_tab(index, window, cx);
+            index
+        } else {
+            self.new_tab("", window, cx);
+            self.tabs.len().saturating_sub(1)
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.title = Some(title);
+        tab.preview = !keep && !beside;
+        tab.editor.update(cx, |editor, cx| {
+            editor.replace_all(&sql, cx);
+            editor.run_statement(cx);
+        });
+        cx.notify();
+    }
+
+    /// Connects the window to another database on the same server, with
+    /// the saved connection's settings and Keychain password. A connection
+    /// that isn't saved has no password to reconnect with, except the
+    /// development one from the environment.
+    fn switch_database(&self, database: &str, cx: &Context<Self>) {
+        let (target, password, label, id) = if let Some(saved) = &self.saved {
+            (
+                windows::target_of(saved),
+                Password::Keychain(crate::db::account_for(saved.id)),
+                // The new link's own copy of the name.
+                saved.name.clone(),
+                Some(saved.id),
+            )
+        } else if let Some((target, password)) = dev_target() {
+            let label = format!("{}@{}/{database}", target.user, target.host);
+            (target, password, label.into(), None)
+        } else {
+            return;
+        };
+        let target = Target {
+            database: database.into(),
+            ..target
+        };
+        let ready = windows::with_trusted_hosts(target, cx);
+        cx.spawn(async move |shell, cx| {
+            let target = ready.await;
+            shell
+                .update(cx, |shell, cx| {
+                    for tab in &shell.tabs {
+                        tab.results.update(cx, ResultGrid::release);
+                    }
+                    shell.link = Self::connect(target, password, label, id, cx);
+                    shell.explorer.update(cx, Explorer::clear);
+                    cx.notify();
                 })
                 .ok();
         })
@@ -661,6 +764,8 @@ impl Shell {
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
+        self.explorer
+            .update(cx, |e, cx| e.set_appearance(appearance, cx));
         cx.notify();
     }
 
@@ -800,7 +905,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(self.rail(palette, cx))
-                    .when(self.list_open, |row| row.child(self.list(palette, cx)))
+                    .when(self.list_open, |row| row.child(self.list(palette)))
                     .child(work),
             )
             .child(self.status_bar(palette, cx))

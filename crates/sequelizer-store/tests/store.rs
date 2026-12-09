@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
-use sequelizer_engine::{AiAccess, Engine, Environment, Route, SshKey, Surface, TlsMode};
+use sequelizer_engine::{
+    AiAccess, Engine, Environment, ObjectKind, Route, SshKey, Surface, TlsMode,
+};
 use sequelizer_store::{Actor, Audit, ConnectionSettings, Error, Ran, Scope, Store};
 
 const PROD: Scope<'static> = Scope {
@@ -426,4 +428,52 @@ fn a_saved_value_this_build_does_not_know_is_an_error_not_a_guess() {
         .unwrap();
     let store = Store::open(&file.0).unwrap();
     assert!(matches!(store.connections(), Err(Error::Unreadable(_))));
+}
+
+#[test]
+fn pins_are_kept_per_database_in_the_order_they_were_made() {
+    let store = Store::open_in_memory().unwrap();
+    let here = Scope {
+        connection: "prod-orders",
+        database: "orders",
+    };
+    let there = Scope {
+        connection: "prod-orders",
+        database: "billing",
+    };
+    store
+        .pin(here, "public", "orders", ObjectKind::Table)
+        .unwrap();
+    store
+        .pin(here, "public", "order_summary", ObjectKind::View)
+        .unwrap();
+    // Again: no second pin, and it keeps its place.
+    store
+        .pin(here, "public", "orders", ObjectKind::Table)
+        .unwrap();
+    store
+        .pin(there, "public", "invoices", ObjectKind::Table)
+        .unwrap();
+
+    let pins = store.pins(here).unwrap();
+    let names: Vec<(&str, ObjectKind)> = pins.iter().map(|p| (&*p.name, p.kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("orders", ObjectKind::Table),
+            ("order_summary", ObjectKind::View)
+        ]
+    );
+    assert!(
+        store
+            .unpin(here, "public", "orders", ObjectKind::Table)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .unpin(here, "public", "orders", ObjectKind::Table)
+            .unwrap()
+    );
+    assert_eq!(store.pins(here).unwrap().len(), 1);
+    assert_eq!(store.pins(there).unwrap().len(), 1);
 }

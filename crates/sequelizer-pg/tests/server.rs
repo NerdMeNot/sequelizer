@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use sequelizer_context::Name;
-use sequelizer_engine::{AiAccess, ConnectProblem, Level, Step, Version};
+use sequelizer_engine::{AiAccess, ConnectProblem, Level, ObjectKind, Step, Version};
 use sequelizer_pg::{
     AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
 };
@@ -1050,5 +1050,138 @@ async fn a_key_the_bastion_does_not_know_is_refused() {
         error.connect_problem(),
         ConnectProblem::SshRefused,
         "{error}"
+    );
+}
+
+#[tokio::test]
+async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_obj CASCADE;
+         DROP SCHEMA IF EXISTS sqz_obj_empty CASCADE;
+         CREATE SCHEMA sqz_obj;
+         CREATE SCHEMA sqz_obj_empty;
+         CREATE TABLE sqz_obj.orders (id bigint PRIMARY KEY, status text);
+         INSERT INTO sqz_obj.orders SELECT g, 'new' FROM generate_series(1, 500) g;
+         ANALYZE sqz_obj.orders;
+         CREATE TABLE sqz_obj.events (at date NOT NULL) PARTITION BY RANGE (at);
+         CREATE TABLE sqz_obj.events_2025 PARTITION OF sqz_obj.events
+             FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE TABLE sqz_obj.events_2026 PARTITION OF sqz_obj.events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         INSERT INTO sqz_obj.events SELECT DATE '2025-06-01' + (g % 400) FROM generate_series(1, 300) g;
+         ANALYZE sqz_obj.events;
+         CREATE VIEW sqz_obj.order_summary AS SELECT status, count(*) FROM sqz_obj.orders GROUP BY status;
+         CREATE MATERIALIZED VIEW sqz_obj.daily AS SELECT 1 AS one;
+         CREATE SEQUENCE sqz_obj.ticket_seq;
+         CREATE FUNCTION sqz_obj.order_total(bigint) RETURNS integer LANGUAGE sql AS 'SELECT 1';
+         CREATE PROCEDURE sqz_obj.tidy(days int) LANGUAGE sql AS 'SELECT 1';
+         CREATE AGGREGATE sqz_obj.total_of(int) (SFUNC = int4pl, STYPE = int);
+         CREATE TYPE sqz_obj.order_status AS ENUM ('new', 'paid');
+         CREATE DOMAIN sqz_obj.cents AS bigint CHECK (VALUE >= 0);
+         CREATE TYPE sqz_obj.money_pair AS (amount bigint, currency text);
+         CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sqz_obj;",
+    )
+    .await
+    .unwrap();
+
+    let server = server().await;
+    let listing = server.objects().await.unwrap();
+    db.batch_execute(
+        "DROP SCHEMA sqz_obj CASCADE;
+         DROP SCHEMA sqz_obj_empty CASCADE;",
+    )
+    .await
+    .unwrap();
+
+    let schema = listing.schema("sqz_obj").unwrap();
+    let names = |kind| -> Vec<&str> { listing.of(schema, kind).iter().map(|o| &*o.name).collect() };
+    // The partitions are inside their table, not beside it; the sequence
+    // behind the primary key is not there (bigint, not serial).
+    assert_eq!(names(ObjectKind::Table), ["events", "orders"]);
+    assert_eq!(names(ObjectKind::View), ["order_summary"]);
+    assert_eq!(names(ObjectKind::MaterializedView), ["daily"]);
+    assert_eq!(names(ObjectKind::Sequence), ["ticket_seq"]);
+    // pg_trgm's functions and types are the extension's, not listed.
+    assert_eq!(
+        names(ObjectKind::Function),
+        ["order_total(bigint)", "tidy(IN days integer)"]
+    );
+    assert_eq!(names(ObjectKind::Aggregate), ["total_of(integer)"]);
+    assert_eq!(
+        names(ObjectKind::Type),
+        ["cents", "money_pair", "order_status"]
+    );
+
+    let orders = listing.get("sqz_obj", "orders", ObjectKind::Table).unwrap();
+    assert_eq!(orders.rows, Some(500));
+    assert!(orders.bytes.is_some_and(|b| b > 0));
+    assert_eq!(orders.care, None);
+    let events = listing.get("sqz_obj", "events", ObjectKind::Table).unwrap();
+    assert_eq!(events.rows, Some(300), "the partitions' rows, added up");
+    let view = listing
+        .get("sqz_obj", "order_summary", ObjectKind::View)
+        .unwrap();
+    assert_eq!((view.rows, view.bytes), (None, None), "a view has no size");
+    let total = listing
+        .get("sqz_obj", "order_total(bigint)", ObjectKind::Function)
+        .unwrap();
+    assert_eq!(total.detail.as_deref(), Some("integer"));
+    let tidy = listing
+        .get("sqz_obj", "tidy(IN days integer)", ObjectKind::Function)
+        .unwrap();
+    assert_eq!(tidy.detail.as_deref(), Some("procedure"));
+    let status = listing
+        .get("sqz_obj", "order_status", ObjectKind::Type)
+        .unwrap();
+    assert_eq!(status.detail.as_deref(), Some("enum"));
+
+    let empty = listing.schema("sqz_obj_empty").unwrap();
+    let empty_schema = listing.schema_at(empty).unwrap();
+    assert!(empty_schema.can_create);
+    assert_eq!(&*empty_schema.owner, "postgres");
+    assert_eq!(listing.of(empty, ObjectKind::Table).len(), 0);
+    assert!(listing.schema("pg_catalog").is_none());
+    assert!(listing.schema("information_schema").is_none());
+}
+
+#[tokio::test]
+async fn lists_the_databases_this_login_may_connect_to() {
+    let databases = server().await.databases().await.unwrap();
+    assert!(databases.iter().any(|d| &**d == "postgres"));
+    assert!(!databases.iter().any(|d| d.starts_with("template")));
+}
+
+#[tokio::test]
+async fn what_opening_runs_reads_odd_names_and_function_definitions() {
+    let db = admin().await;
+    db.batch_execute(
+        r#"DROP SCHEMA IF EXISTS "sqz_Open" CASCADE;
+         CREATE SCHEMA "sqz_Open";
+         CREATE TABLE "sqz_Open"."we""ird" (id int);
+         INSERT INTO "sqz_Open"."we""ird" VALUES (1), (2);
+         CREATE PROCEDURE "sqz_Open".tidy(days int) LANGUAGE sql AS 'SELECT 1';"#,
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let listing = server.objects().await.unwrap();
+    let schema = listing.schema("sqz_Open").unwrap();
+    let mut opened = Vec::new();
+    for object in listing.objects().iter().filter(|o| o.schema == schema) {
+        let sql = sequelizer_pg::open_sql("sqz_Open", &object.name, object.kind).unwrap();
+        let Outcome::Rows(rows) = server.run(&sql, 10).await.unwrap() else {
+            panic!("{sql} returned no rows");
+        };
+        opened.push((object.kind, rows.first.rows()));
+        server.close_rows().await.unwrap();
+    }
+    db.batch_execute(r#"DROP SCHEMA "sqz_Open" CASCADE;"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        opened,
+        [(ObjectKind::Table, 2), (ObjectKind::Function, 1)],
+        "the table's two rows, the procedure's one definition"
     );
 }

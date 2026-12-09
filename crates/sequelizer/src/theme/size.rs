@@ -11,7 +11,7 @@ pub const STATUS: f32 = 26.;
 
 /// The section rail and the list beside it.
 pub const RAIL: f32 = 60.;
-pub const LIST: f32 = 264.;
+pub const LIST: f32 = 288.;
 
 /// A button or field's height, and the small kind in lists and bars.
 pub const CONTROL: f32 = 28.;

@@ -200,6 +200,21 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (host, port, fingerprint)
     ) WITHOUT ROWID;
     ",
+    // 5: objects pinned to the top of the explorer, per connection and
+    // database, in the order they were pinned.
+    "
+    CREATE TABLE pinned (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        name       TEXT    NOT NULL,
+        kind       TEXT    NOT NULL,
+        pinned_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+        -- A rowid table: the rowid keeps the order pins were made in,
+        -- which a timestamp in seconds cannot.
+        UNIQUE (connection, database, schema, name, kind)
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

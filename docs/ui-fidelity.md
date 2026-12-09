@@ -306,8 +306,9 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] Values are never cut to fit: a value too long or a number too large is rejected, as an INSERT would reject it.
 - [x] Light and dark checked by screenshot.
 - Differences from the boards:
-  - Records go into the temporary table as batched INSERTs, not `COPY FROM STDIN`: COPY's sink needs a direct `futures` dependency. Each record then goes in on its own (a subtransaction each), which is what lets every bad row be named.
-  - Encodings other than UTF-8 aren't converted; the dialog says to save as UTF-8. Files over 256 MB are turned away in favour of COPY from psql.
+  - Records go into the temporary table as batched INSERTs (500 records or 1 MB each), not `COPY FROM STDIN`: COPY's sink needs a direct `futures` dependency. They are then tried 2,000 at a time, each chunk as one INSERT; only a chunk with a bad row is tried again row by row (a subtransaction each), which is what lets every bad row be named.
+  - The file is never held in memory: it is read in 64 KB pieces to learn its columns (types are guessed from every value, not a sample), and again by the connection as the server takes it, at most two batches ahead. A 230 MB, 4-million-row file checks with the app at 111 MB peak (it idles at about 99 MB); the previous version reached 1.4 GB on the same file. Reading, sending and trying each show progress, and Cancel stops a check or import part way (rolled back).
+  - Encodings other than UTF-8 aren't converted; the dialog says which line isn't UTF-8. There is no size limit; a record over 16 MB, one with more than 1,600 fields, or a NUL byte says the file isn't delimited text.
   - For a value too long or out of range, and for foreign keys and checks, the server doesn't name a column, so the Column cell is blank there (the message says which).
   - Empty fields are NULL; there is no setting for an empty string.
 

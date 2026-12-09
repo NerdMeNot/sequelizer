@@ -937,8 +937,8 @@ fn an_import_maps_the_files_columns_then_asks_to_check(cx: &mut TestAppContext) 
     let (view, events, cx) = editing(cx, None);
     let path = std::env::temp_dir().join(format!("sqz-import-{}.csv", std::process::id()));
     std::fs::write(&path, "id,Status,extra\n7,new,x\n8,,y\n").unwrap();
-    view.update_in(cx, |_, window, cx| {
-        TableView::read_import(path.clone(), window, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.read_import(path.clone(), window, cx);
     });
     cx.run_until_parked();
     std::fs::remove_file(&path).unwrap();
@@ -953,8 +953,8 @@ fn an_import_maps_the_files_columns_then_asks_to_check(cx: &mut TestAppContext) 
 
     let bad = std::env::temp_dir().join(format!("sqz-import-bad-{}.csv", std::process::id()));
     std::fs::write(&bad, b"a,\xff\n").unwrap();
-    view.update_in(cx, |_, window, cx| {
-        TableView::read_import(bad.clone(), window, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.read_import(bad.clone(), window, cx);
     });
     cx.run_until_parked();
     std::fs::remove_file(&bad).unwrap();
@@ -1003,7 +1003,8 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
     let until = |cx: &mut VisualTestContext, done: &dyn Fn(&TableView, &gpui::App) -> bool| {
         let started = std::time::Instant::now();
         while !view.read_with(cx, |v, cx| done(v, cx)) {
-            assert!(started.elapsed().as_secs() < 10, "timed out");
+            let state = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::state));
+            assert!(started.elapsed().as_secs() < 10, "timed out: {state:?}");
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1012,11 +1013,13 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
 
     let path = std::env::temp_dir().join(format!("sqz-app-import-{}.csv", std::process::id()));
     std::fs::write(&path, "code,n\nA,5\nB,2\nC,-1\n").unwrap();
-    view.update_in(cx, |_, window, cx| {
-        TableView::read_import(path.clone(), window, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.read_import(path.clone(), window, cx);
     });
-    cx.run_until_parked();
-    std::fs::remove_file(&path).unwrap();
+    // The connection reads the file again for each check and import.
+    until(cx, &|v, _| {
+        v.import.as_ref().is_some_and(super::import::mapped)
+    });
     let run = |cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| {
             view.run_import(&connection, window, cx);
@@ -1057,4 +1060,5 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
         [TableEvent::Import, TableEvent::Import, TableEvent::Filtered]
     );
     wait(connection.run("DROP TABLE sqz_app_import", 1)).unwrap();
+    std::fs::remove_file(&path).unwrap();
 }

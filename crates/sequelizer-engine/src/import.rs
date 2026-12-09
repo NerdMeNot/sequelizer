@@ -1,19 +1,40 @@
-//! Reading a delimited text file for import: how it is written (the
-//! delimiter, whether the first line names the columns), its records and
-//! the line each starts on, a guess at each column's type from its
-//! values, and which of a table's columns each file column goes into.
-//! No IO: the caller reads the file.
+//! Reading a delimited text file for import, a piece at a time, so a
+//! file of any size takes the same memory: how it is written (the
+//! delimiter, whether the first record names the columns), its records
+//! and the line each starts on, a guess at each column's type from all
+//! its values, and which of a table's columns each file column goes into.
+//! No IO: the caller reads the file and feeds it in.
+
+/// The longest record read: past it the file isn't the kind of text
+/// that imports (a binary file, or a quote that never closes).
+pub const LONGEST_RECORD: usize = 16 * 1024 * 1024;
+
+/// The most fields a record may have: PostgreSQL's limit on a table's
+/// columns.
+pub const WIDEST_RECORD: usize = 1600;
 
 /// Why a file can't be read as delimited text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unreadable {
-    /// Not UTF-8: the byte offset where it stops being.
+    /// Not UTF-8: the line where it stops being.
     NotUtf8 {
-        at: usize,
+        line: u32,
     },
     Empty,
     /// A quoted field never closes: the line it opened on.
     OpenQuote {
+        line: u32,
+    },
+    /// A record longer than [`LONGEST_RECORD`]: the line it starts on.
+    TooLong {
+        line: u32,
+    },
+    /// A record with more fields than [`WIDEST_RECORD`].
+    TooWide {
+        line: u32,
+    },
+    /// A NUL byte, which no text has.
+    Nul {
         line: u32,
     },
 }
@@ -21,181 +42,421 @@ pub enum Unreadable {
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotUtf8 { at } => write!(
+            Self::NotUtf8 { line } => write!(
                 f,
-                "the file isn't UTF-8 text (byte {at} isn't); save it as UTF-8 and try again"
+                "line {line} isn't UTF-8 text; save the file as UTF-8 and try again"
             ),
             Self::Empty => write!(f, "the file is empty"),
             Self::OpenQuote { line } => {
                 write!(f, "a quoted field opened on line {line} never closes")
             }
+            Self::TooLong { line } => write!(
+                f,
+                "the record on line {line} is over {} MB: this doesn't look like a delimited text file",
+                LONGEST_RECORD / (1024 * 1024)
+            ),
+            Self::TooWide { line } => write!(
+                f,
+                "the record on line {line} has over {WIDEST_RECORD} fields, more than a table can have"
+            ),
+            Self::Nul { line } => write!(
+                f,
+                "line {line} has a NUL byte: this doesn't look like a text file"
+            ),
         }
     }
 }
 
-/// One record of the file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One record of the file: its fields in one string.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
     /// The line it starts on, from 1.
     pub line: u32,
-    pub fields: Vec<Box<str>>,
+    text: String,
+    /// Where each field ends in `text`.
+    ends: Vec<usize>,
 }
 
-/// A file read whole. The default is a file with nothing in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Delimited {
-    pub delimiter: char,
-    /// The first line's names, when it names the columns.
-    pub header: Option<Vec<Box<str>>>,
-    pub records: Vec<Record>,
-    /// The widest record's fields: the file's columns.
-    pub columns: usize,
+impl Record {
+    #[must_use]
+    pub const fn new(line: u32) -> Self {
+        Self {
+            line,
+            text: String::new(),
+            ends: Vec::new(),
+        }
+    }
+
+    /// The record with `field` after its others.
+    #[must_use]
+    pub fn with(mut self, field: &str) -> Self {
+        self.text.push_str(field);
+        self.ends.push(self.text.len());
+        self
+    }
+
+    /// How many fields it has.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// Field `i`, if the record has one.
+    #[must_use]
+    pub fn get(&self, i: usize) -> Option<&str> {
+        let end = *self.ends.get(i)?;
+        let start = match i.checked_sub(1) {
+            Some(before) => *self.ends.get(before)?,
+            None => 0,
+        };
+        self.text.get(start..end)
+    }
+
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        (0..self.len()).filter_map(|i| self.get(i))
+    }
+
+    /// The bytes its fields take.
+    #[must_use]
+    pub const fn size(&self) -> usize {
+        self.text.len()
+    }
 }
 
 /// The delimiter the first line uses most: comma, semicolon, tab or bar.
-fn delimiter_of(text: &str) -> char {
-    let first = text.lines().next().unwrap_or_default();
-    [',', ';', '\t', '|']
-        .into_iter()
-        .max_by_key(|d| first.matches(*d).count())
-        .filter(|d| first.contains(*d))
-        .unwrap_or(',')
+#[must_use]
+pub fn delimiter_of(start: &[u8]) -> char {
+    let first = start.split(|b| *b == b'\n').next().unwrap_or_default();
+    b",;\t|"
+        .iter()
+        .map(|&d| {
+            (
+                d,
+                first.iter().fold(0_usize, |n, b| n + usize::from(*b == d)),
+            )
+        })
+        .filter(|(_, n)| *n > 0)
+        .max_by_key(|(_, n)| *n)
+        .map_or(',', |(d, _)| char::from(d))
 }
 
-/// The records of `text`, RFC 4180 style: `"` quotes a field, `""` is a
-/// quote inside one, a quoted field may hold line breaks.
-fn records(text: &str, delimiter: char) -> Result<Vec<Record>, Unreadable> {
-    let mut out = Vec::new();
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut line: u32 = 1;
-    let mut start = 1;
-    let mut opened = 1;
-    let mut chars = text.chars().peekable();
-    // Whether anything was read since the last record ended.
-    let mut any = false;
-    while let Some(c) = chars.next() {
-        any = true;
-        match (quoted, c) {
-            (true, '"') if chars.peek() == Some(&'"') => {
-                chars.next();
-                field.push('"');
-            }
-            (true, '"') => quoted = false,
-            (true, c) => {
-                if c == '\n' {
-                    line += 1;
-                }
-                field.push(c);
-            }
-            (false, '"') if field.is_empty() => {
-                quoted = true;
-                opened = line;
-            }
-            (false, c) if c == delimiter => fields.push(std::mem::take(&mut field).into()),
-            (false, '\r') if chars.peek() == Some(&'\n') => {}
-            (false, '\n' | '\r') => {
-                fields.push(std::mem::take(&mut field).into());
-                out.push(Record {
-                    line: start,
-                    fields: std::mem::take(&mut fields),
-                });
-                line += 1;
-                start = line;
-                any = false;
-            }
-            (false, c) => field.push(c),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Unquoted,
+    Quoted,
+    /// A quote inside a quoted field: a `""` if another follows, else the
+    /// field's end.
+    QuoteInQuoted,
+}
+
+/// Reads records from a file fed a piece at a time, RFC 4180 style: `"`
+/// quotes a field, `""` is a quote inside one, a quoted field may hold
+/// line breaks. Its one record buffer is reused: steady reading
+/// allocates nothing.
+#[derive(Debug)]
+pub struct Parser {
+    delimiter: u8,
+    record: Record,
+    bytes: Vec<u8>,
+    field_start: usize,
+    state: State,
+    /// The last byte ended a record with `\r`: a `\n` next is part of it.
+    after_cr: bool,
+    /// Anything read since the last record ended.
+    any: bool,
+    line: u32,
+    opened: u32,
+    /// How much of a byte order mark the file has begun with, while it
+    /// still may: it is dropped, even split between pieces.
+    bom: Option<usize>,
+}
+
+const BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
+
+impl Parser {
+    /// A parser for fields split by `delimiter` (one of comma, semicolon,
+    /// tab or bar; anything else reads as comma).
+    #[must_use]
+    pub fn new(delimiter: char) -> Self {
+        Self {
+            delimiter: u8::try_from(delimiter)
+                .ok()
+                .filter(u8::is_ascii)
+                .unwrap_or(b','),
+            record: Record::new(1),
+            bytes: Vec::new(),
+            field_start: 0,
+            state: State::Unquoted,
+            after_cr: false,
+            any: false,
+            line: 1,
+            opened: 1,
+            bom: Some(0),
         }
     }
-    if quoted {
-        return Err(Unreadable::OpenQuote { line: opened });
+
+    /// Reads `bytes`, the file's next piece, calling `each` with every
+    /// record it completes (blank lines are no records).
+    ///
+    /// # Errors
+    /// See [`Unreadable`].
+    pub fn feed(&mut self, bytes: &[u8], each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        for &b in bytes {
+            if let Some(matched) = self.bom {
+                if BOM.get(matched) == Some(&b) {
+                    self.bom = (matched + 1 < BOM.len()).then_some(matched + 1);
+                    continue;
+                }
+                self.unheld(matched, each)?;
+            }
+            self.byte(b, each)?;
+        }
+        Ok(())
     }
-    if any {
-        fields.push(field.into());
-        out.push(Record {
-            line: start,
-            fields,
-        });
+
+    /// The start of a byte order mark held back, read after all: the
+    /// file doesn't begin with one.
+    fn unheld(&mut self, matched: usize, each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        self.bom = None;
+        for &b in BOM.get(..matched).unwrap_or_default() {
+            self.byte(b, each)?;
+        }
+        Ok(())
     }
-    // Blank lines are no records.
-    out.retain(|r| !(r.fields.len() == 1 && r.fields.first().is_some_and(|f| f.is_empty())));
-    Ok(out)
+
+    fn byte(&mut self, b: u8, each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        if b == 0 {
+            return Err(Unreadable::Nul { line: self.line });
+        }
+        if std::mem::take(&mut self.after_cr) && b == b'\n' {
+            return Ok(());
+        }
+        self.any = true;
+        match self.state {
+            State::Quoted => match b {
+                b'"' => self.state = State::QuoteInQuoted,
+                b'\n' => {
+                    self.line += 1;
+                    self.bytes.push(b);
+                }
+                _ => self.bytes.push(b),
+            },
+            State::QuoteInQuoted if b == b'"' => {
+                self.bytes.push(b);
+                self.state = State::Quoted;
+            }
+            State::QuoteInQuoted | State::Unquoted => {
+                self.state = State::Unquoted;
+                self.unquoted(b, each)?;
+            }
+        }
+        if self.bytes.len() > LONGEST_RECORD {
+            return Err(Unreadable::TooLong {
+                line: self.record.line,
+            });
+        }
+        Ok(())
+    }
+
+    fn unquoted(&mut self, b: u8, each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        match b {
+            b'"' if self.bytes.len() == self.field_start => {
+                self.state = State::Quoted;
+                self.opened = self.line;
+            }
+            d if d == self.delimiter => self.end_field()?,
+            b'\r' => {
+                self.end_record(each)?;
+                self.after_cr = true;
+            }
+            b'\n' => self.end_record(each)?,
+            _ => self.bytes.push(b),
+        }
+        Ok(())
+    }
+
+    fn end_field(&mut self) -> Result<(), Unreadable> {
+        if self.record.ends.len() >= WIDEST_RECORD {
+            return Err(Unreadable::TooWide {
+                line: self.record.line,
+            });
+        }
+        self.record.ends.push(self.bytes.len());
+        self.field_start = self.bytes.len();
+        Ok(())
+    }
+
+    fn end_record(&mut self, each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        self.end_field()?;
+        let blank = self.record.ends.len() == 1 && self.bytes.trim_ascii().is_empty();
+        if !blank {
+            // The buffer is moved into the record and back: no copy.
+            let bytes = std::mem::take(&mut self.bytes);
+            self.record.text = String::from_utf8(bytes).map_err(|_| Unreadable::NotUtf8 {
+                line: self.record.line,
+            })?;
+            each(&self.record);
+            self.bytes = std::mem::take(&mut self.record.text).into_bytes();
+        }
+        self.bytes.clear();
+        self.record.ends.clear();
+        self.field_start = 0;
+        self.line += 1;
+        self.record.line = self.line;
+        self.any = false;
+        Ok(())
+    }
+
+    /// The end of the file: the last record, if it has no line break.
+    ///
+    /// # Errors
+    /// When a quoted field is still open, or as [`Parser::feed`].
+    pub fn finish(mut self, each: &mut impl FnMut(&Record)) -> Result<(), Unreadable> {
+        if let Some(matched) = self.bom {
+            self.unheld(matched, each)?;
+        }
+        if self.state == State::Quoted {
+            return Err(Unreadable::OpenQuote { line: self.opened });
+        }
+        if self.any {
+            self.end_record(each)?;
+        }
+        Ok(())
+    }
 }
 
 /// Whether a first record names columns: every field filled, none alike,
 /// and none a number, a date or a yes/no.
 fn names_columns(first: &Record) -> bool {
-    let names = &first.fields;
-    let filled = names.iter().all(|n| !n.trim().is_empty());
-    let distinct = names
-        .iter()
+    let filled = first.fields().all(|n| !n.trim().is_empty());
+    let distinct = first
+        .fields()
         .enumerate()
-        .all(|(i, n)| names.iter().skip(i + 1).all(|m| m != n));
-    let wordy = names
-        .iter()
-        .all(|n| Guess::of(std::iter::once(&**n)).kind == Kind::Text);
+        .all(|(i, n)| first.fields().skip(i + 1).all(|m| m != n));
+    let wordy = first
+        .fields()
+        .all(|n| Guess::of(std::iter::once(n)).kind == Kind::Text);
     filled && distinct && wordy
 }
 
-/// Reads `bytes` as delimited text.
-///
-/// # Errors
-/// When it isn't UTF-8, is empty, or a quoted field never closes.
-pub fn read(bytes: &[u8]) -> Result<Delimited, Unreadable> {
-    let text = std::str::from_utf8(bytes).map_err(|e| Unreadable::NotUtf8 {
-        at: e.valid_up_to(),
-    })?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.trim().is_empty() {
-        return Err(Unreadable::Empty);
-    }
-    let delimiter = delimiter_of(text);
-    let mut all = records(text, delimiter)?;
-    let header = match all.split_first() {
-        Some((first, _)) if names_columns(first) => Some(all.remove(0).fields),
-        _ => None,
-    };
-    let columns = all
-        .iter()
-        .map(|r| r.fields.len())
-        .chain(header.as_ref().map(Vec::len))
-        .max()
-        .unwrap_or(0);
-    Ok(Delimited {
-        delimiter,
-        header,
-        records: all,
-        columns,
-    })
+/// What is learnt of one file column as the file is read.
+#[derive(Debug, Clone)]
+struct Learning {
+    guesser: Guesser,
+    /// Its first two different values, each cut to [`SAMPLE`] characters.
+    sample: Vec<Box<str>>,
 }
 
-impl Default for Delimited {
-    fn default() -> Self {
-        Self {
-            delimiter: ',',
-            header: None,
-            records: Vec::new(),
-            columns: 0,
+/// The characters of a column's sample shown.
+const SAMPLE: usize = 40;
+
+/// The first `SAMPLE + 1` characters of `value`: enough to show that it
+/// goes on.
+fn cut(value: &str) -> &str {
+    value
+        .char_indices()
+        .nth(SAMPLE + 1)
+        .map_or(value, |(at, _)| value.get(..at).unwrap_or(value))
+}
+
+/// A file's columns learnt record by record: its header, if the first
+/// record is one, each column's values' type and a sample, and how many
+/// records there are. Holds nothing of the records themselves.
+#[derive(Debug, Clone, Default)]
+pub struct Survey {
+    header: Option<Vec<Box<str>>>,
+    columns: Vec<Learning>,
+    records: u64,
+}
+
+/// One file column, as the survey found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileColumn {
+    /// The header's name, or `column_<n>`.
+    pub name: Box<str>,
+    /// Its first two different values, shortened.
+    pub sample: Box<str>,
+    pub guess: Guess,
+}
+
+/// What a survey found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Surveyed {
+    /// The first record names the columns (and isn't imported).
+    pub header: bool,
+    pub columns: Vec<FileColumn>,
+    /// Records to import.
+    pub records: u64,
+}
+
+impl Survey {
+    /// Learns from the file's next record.
+    pub fn add(&mut self, record: &Record) {
+        if self.header.is_none() && self.records == 0 && names_columns(record) {
+            self.header = Some(record.fields().map(|n| n.trim().into()).collect());
+            return;
+        }
+        self.records += 1;
+        if self.columns.len() < record.len() {
+            self.columns.resize_with(record.len(), || Learning {
+                guesser: Guesser::new(),
+                sample: Vec::with_capacity(2),
+            });
+        }
+        for (learning, value) in self.columns.iter_mut().zip(record.fields()) {
+            learning.guesser.add(value);
+            if learning.sample.len() < 2
+                && !value.is_empty()
+                && learning.sample.iter().all(|s| **s != *cut(value))
+            {
+                learning.sample.push(cut(value).into());
+            }
         }
     }
-}
 
-impl Delimited {
-    /// Column `i`'s name: the header's, or `column_<n>`.
-    #[must_use]
-    pub fn name(&self, i: usize) -> String {
-        self.header
-            .as_ref()
-            .and_then(|h| h.get(i))
-            .map_or_else(|| format!("column_{}", i + 1), |n| n.trim().to_owned())
-    }
-
-    /// Column `i`'s values, record by record (`""` where a record is short).
-    pub fn values(&self, i: usize) -> impl Iterator<Item = &str> {
-        self.records
-            .iter()
-            .map(move |r| r.fields.get(i).map_or("", |f| &**f))
+    /// What was learnt.
+    ///
+    /// # Errors
+    /// When the file had no records at all.
+    pub fn finish(self) -> Result<Surveyed, Unreadable> {
+        if self.records == 0 && self.header.is_none() {
+            return Err(Unreadable::Empty);
+        }
+        let header = self.header.unwrap_or_default();
+        let width = self.columns.len().max(header.len());
+        let records = self.records;
+        let mut learnt = self.columns.into_iter();
+        let columns = (0..width)
+            .map(|i| {
+                let learning = learnt.next();
+                let name = header
+                    .get(i)
+                    .map_or_else(|| format!("column_{}", i + 1).into(), Box::clone);
+                let (guess, sample) = learning.map_or_else(
+                    || (Guess::of(std::iter::empty()), String::new()),
+                    |l| (l.guesser.finish(records), l.sample.join(", ")),
+                );
+                let sample = match sample.char_indices().nth(SAMPLE) {
+                    Some((at, _)) => format!("{}…", sample.get(..at).unwrap_or_default()),
+                    None => sample,
+                };
+                FileColumn {
+                    name,
+                    sample: sample.into(),
+                    guess,
+                }
+            })
+            .collect();
+        Ok(Surveyed {
+            header: !header.is_empty(),
+            columns,
+            records,
+        })
     }
 }
 
@@ -241,10 +502,9 @@ fn is_decimal(v: &str) -> bool {
 }
 
 fn is_boolean(v: &str) -> bool {
-    matches!(
-        v.to_ascii_lowercase().as_str(),
-        "true" | "false" | "t" | "f" | "yes" | "no"
-    )
+    ["true", "false", "t", "f", "yes", "no"]
+        .iter()
+        .any(|w| v.eq_ignore_ascii_case(w))
 }
 
 /// `yyyy-mm-dd`.
@@ -278,42 +538,71 @@ fn is_timestamp(v: &str) -> bool {
         && v.as_bytes().get(13) == Some(&b':')
 }
 
-impl Guess {
-    /// The narrowest kind every non-empty value fits; text when none.
-    pub fn of<'a>(values: impl Iterator<Item = &'a str>) -> Self {
-        let mut empty = 0;
-        let mut other_dates = 0;
-        let mut seen = 0;
-        let mut fits = [true; 6];
-        let mut big = false;
-        for value in values.map(str::trim) {
-            if value.is_empty() {
-                empty += 1;
-                continue;
-            }
-            seen += 1;
-            let whole = is_whole(value);
-            if whole && value.parse::<i32>().is_err() {
-                big = true;
-            }
-            let other = is_other_date(value);
-            other_dates += usize::from(other);
-            let tests = [
-                whole && value.parse::<i64>().is_ok(),
-                is_decimal(value),
-                is_boolean(value),
-                is_date(value) || other,
-                is_timestamp(value),
-                true,
-            ];
-            for (fit, test) in fits.iter_mut().zip(tests) {
-                *fit &= test;
-            }
+/// A [`Guess`] made value by value, as a file is read.
+#[derive(Debug, Clone, Copy)]
+pub struct Guesser {
+    empty: usize,
+    other_dates: usize,
+    seen: usize,
+    /// Whole, decimal, boolean, date, timestamp: what every value so far
+    /// fits.
+    fits: [bool; 5],
+    big: bool,
+}
+
+impl Default for Guesser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Guesser {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            empty: 0,
+            other_dates: 0,
+            seen: 0,
+            fits: [true; 5],
+            big: false,
         }
-        let [whole, decimal, boolean, date, timestamp, _] = fits;
+    }
+
+    pub fn add(&mut self, value: &str) {
+        let value = value.trim();
+        if value.is_empty() {
+            self.empty += 1;
+            return;
+        }
+        self.seen += 1;
+        // Once only text fits, nothing more is learnt from the values.
+        if !self.fits.contains(&true) {
+            return;
+        }
+        let [whole, decimal, boolean, date, timestamp] = &mut self.fits;
+        if *whole {
+            *whole = is_whole(value) && value.parse::<i64>().is_ok();
+            self.big |= *whole && value.parse::<i32>().is_err();
+        }
+        *decimal &= is_decimal(value);
+        *boolean &= is_boolean(value);
+        if *date {
+            let other = is_other_date(value);
+            self.other_dates += usize::from(other);
+            *date = is_date(value) || other;
+        }
+        *timestamp &= is_timestamp(value);
+    }
+
+    /// The narrowest kind every non-empty value fits; text when none.
+    /// `records` is how many records the file has: a record too short to
+    /// reach the column counts as empty.
+    #[must_use]
+    pub fn finish(self, records: u64) -> Guess {
+        let [whole, decimal, boolean, date, timestamp] = self.fits;
         let kind = match () {
-            () if seen == 0 => Kind::Text,
-            () if whole && big => Kind::BigInteger,
+            () if self.seen == 0 => Kind::Text,
+            () if whole && self.big => Kind::BigInteger,
             () if whole => Kind::Integer,
             () if decimal => Kind::Decimal,
             () if boolean => Kind::Boolean,
@@ -321,11 +610,30 @@ impl Guess {
             () if timestamp => Kind::Timestamp,
             () => Kind::Text,
         };
-        Self {
+        let added = self.empty + self.seen;
+        let short = usize::try_from(records)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(added);
+        Guess {
             kind,
-            other_dates: if kind == Kind::Date { other_dates } else { 0 },
-            empty,
+            other_dates: if kind == Kind::Date {
+                self.other_dates
+            } else {
+                0
+            },
+            empty: self.empty + short,
         }
+    }
+}
+
+impl Guess {
+    /// The narrowest kind every non-empty value fits; text when none.
+    pub fn of<'a>(values: impl Iterator<Item = &'a str>) -> Self {
+        let mut guesser = Guesser::new();
+        for value in values {
+            guesser.add(value);
+        }
+        guesser.finish(0)
     }
 }
 
@@ -379,47 +687,114 @@ pub fn match_column(name: &str, columns: &[&str], taken: &[usize]) -> Option<(us
 
 #[cfg(test)]
 mod tests {
-    use super::{Guess, Kind, Matched, Unreadable, match_column, read};
+    use super::{
+        Guess, Kind, LONGEST_RECORD, Matched, Parser, Record, Survey, Surveyed, Unreadable,
+        delimiter_of, match_column,
+    };
 
-    #[test]
-    fn a_file_is_read_with_its_header_quotes_and_lines() {
-        let file = "\u{feff}code,discount,notes\r\nSPRING10,10,\"two\nlines\"\n\nEASTER5,5,\"say \"\"hi\"\"\"\nLAST,,";
-        let read = read(file.as_bytes()).unwrap();
-        assert_eq!(read.delimiter, ',');
-        assert_eq!(
-            read.header,
-            Some(vec!["code".into(), "discount".into(), "notes".into()])
-        );
-        let lines: Vec<_> = read.records.iter().map(|r| r.line).collect();
-        assert_eq!(lines, [2, 5, 6]);
-        assert_eq!(
-            read.records.first().map(|r| r.fields.clone()),
-            Some(vec!["SPRING10".into(), "10".into(), "two\nlines".into()])
-        );
-        assert_eq!(
-            read.values(2).collect::<Vec<_>>(),
-            ["two\nlines", "say \"hi\"", ""]
-        );
-        assert_eq!(read.columns, 3);
+    /// `bytes` fed in pieces of `piece` bytes: every record, or why not.
+    fn records(bytes: &[u8], piece: usize) -> Result<Vec<Record>, Unreadable> {
+        let mut parser = Parser::new(delimiter_of(bytes));
+        let mut out = Vec::new();
+        let mut keep = |r: &Record| out.push(r.clone());
+        for chunk in bytes.chunks(piece) {
+            parser.feed(chunk, &mut keep)?;
+        }
+        parser.finish(&mut keep)?;
+        Ok(out)
+    }
+
+    fn surveyed(bytes: &[u8]) -> Result<Surveyed, Unreadable> {
+        let mut survey = Survey::default();
+        for record in records(bytes, 7)? {
+            survey.add(&record);
+        }
+        survey.finish()
+    }
+
+    fn fields(record: &Record) -> Vec<&str> {
+        record.fields().collect()
     }
 
     #[test]
-    fn delimiters_and_headless_files_are_told() {
-        let read = read(b"1;2027-03-01\n2;2027-03-02\n").unwrap();
-        assert_eq!((read.delimiter, read.header.is_none()), (';', true));
-        assert_eq!(read.name(1), "column_2");
-        let tabs = super::read(b"a\tb\n1\t2\n").unwrap();
-        assert_eq!(tabs.delimiter, '\t');
+    fn a_file_is_read_with_its_quotes_and_lines_in_any_pieces() {
+        let file = "\u{feff}code,discount,notes\r\nSPRING10,10,\"two\r\nlines\"\n\nEASTER5,5,\"say \"\"hi\"\"\"\rLAST,,";
+        let whole = records(file.as_bytes(), file.len()).unwrap();
+        // Every way of cutting the file reads the same records: a quote,
+        // a CR LF or a BOM may be split between pieces.
+        for piece in 1..8 {
+            assert_eq!(records(file.as_bytes(), piece).unwrap(), whole, "{piece}");
+        }
+        let lines: Vec<_> = whole.iter().map(|r| r.line).collect();
+        assert_eq!(lines, [1, 2, 5, 6]);
+        assert_eq!(
+            whole.first().map(fields),
+            Some(vec!["code", "discount", "notes"])
+        );
+        assert_eq!(
+            whole.get(1).map(fields),
+            Some(vec!["SPRING10", "10", "two\r\nlines"])
+        );
+        assert_eq!(
+            whole.get(2).map(fields),
+            Some(vec!["EASTER5", "5", "say \"hi\""])
+        );
+        assert_eq!(whole.get(3).map(fields), Some(vec!["LAST", "", ""]));
+        assert_eq!(whole.get(3).and_then(|r| r.get(3)), None);
+    }
+
+    #[test]
+    fn a_survey_finds_the_header_types_and_samples_without_keeping_records() {
+        let file =
+            surveyed(b"code,discount,starts\nA,10,2027-03-01\nB,5,31/03/2027\nA,,\nC\n").unwrap();
+        assert!(file.header);
+        assert_eq!(file.records, 4);
+        let names: Vec<_> = file.columns.iter().map(|c| &*c.name).collect();
+        assert_eq!(names, ["code", "discount", "starts"]);
+        let column = |i: usize| file.columns.get(i).unwrap();
+        assert_eq!(&*column(0).sample, "A, B");
+        assert_eq!(column(1).guess.kind, Kind::Integer);
+        // The short record counts as empty where it doesn't reach.
+        assert_eq!(column(1).guess.empty, 2);
+        assert_eq!(
+            (column(2).guess.kind, column(2).guess.other_dates),
+            (Kind::Date, 1)
+        );
+
+        let headless = surveyed(b"1;2027-03-01\n2;2027-03-02\n").unwrap();
+        assert!(!headless.header);
+        assert_eq!(headless.records, 2);
+        assert_eq!(headless.columns.get(1).map(|c| &*c.name), Some("column_2"));
+        assert_eq!(delimiter_of(b"a\tb\n1\t2\n"), '\t');
+        let long = surveyed(format!("note\n{}\n", "x".repeat(100)).as_bytes()).unwrap();
+        assert_eq!(
+            long.columns.first().map(|c| c.sample.chars().count()),
+            Some(41)
+        );
     }
 
     #[test]
     fn what_cant_be_read_says_why() {
-        assert_eq!(read(b" \n "), Err(Unreadable::Empty));
+        assert_eq!(surveyed(b" \n "), Err(Unreadable::Empty));
         assert_eq!(
-            read(b"a,b\n\"x,y\n"),
+            records(b"a,b\n\"x,y\n", 3),
             Err(Unreadable::OpenQuote { line: 2 })
         );
-        assert_eq!(read(b"a,\xff"), Err(Unreadable::NotUtf8 { at: 2 }));
+        assert_eq!(
+            records(b"a\nb,\xff", 2),
+            Err(Unreadable::NotUtf8 { line: 2 })
+        );
+        assert_eq!(records(b"a\nb\0", 2), Err(Unreadable::Nul { line: 2 }));
+        assert_eq!(
+            records(&vec![b','; 1700], 64),
+            Err(Unreadable::TooWide { line: 1 })
+        );
+        // A file with no line breaks stops at the limit, not at its end.
+        let endless = vec![b'x'; LONGEST_RECORD + 2];
+        assert_eq!(
+            records(&endless, 65536),
+            Err(Unreadable::TooLong { line: 1 })
+        );
     }
 
     #[test]

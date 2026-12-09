@@ -3308,6 +3308,51 @@ async fn promotions(
     Ok((row.get(0), row.get(1)))
 }
 
+/// Batches handed over one at a time, as a file's reader would.
+struct Batches(std::vec::IntoIter<Vec<sequelizer_engine::import::Record>>);
+
+impl sequelizer_pg::import::Source for Batches {
+    fn next(
+        &mut self,
+    ) -> impl Future<Output = Option<Result<Vec<sequelizer_engine::import::Record>, Box<str>>>> + Send
+    {
+        std::future::ready(self.0.next().map(Ok))
+    }
+}
+
+/// A file's records after its header line, in batches of `size`.
+fn batches(
+    file: &[u8],
+    size: usize,
+) -> Result<Vec<Vec<sequelizer_engine::import::Record>>, sequelizer_engine::import::Unreadable> {
+    use sequelizer_engine::import::{Parser, Record, delimiter_of};
+    let mut parser = Parser::new(delimiter_of(file));
+    let mut records = Vec::new();
+    let mut keep = |r: &Record| records.push(r.clone());
+    parser.feed(file, &mut keep)?;
+    parser.finish(&mut keep)?;
+    Ok(records
+        .split_off(1)
+        .chunks(size)
+        .map(<[Record]>::to_vec)
+        .collect())
+}
+
+/// Imports `file` (after its header) in batches of two, hearing every
+/// step of progress.
+async fn import_file(
+    server: &mut Server,
+    plan: &sequelizer_pg::import::Plan<'_>,
+    file: &[u8],
+    commit: bool,
+) -> Result<sequelizer_pg::import::Imported, Error> {
+    let records = batches(file, 2).map_err(|e| Error::Unexpected(e.to_string().into()))?;
+    let mut source = Batches(records.into_iter());
+    server
+        .import(plan, &mut source, &mut |_| true, commit)
+        .await
+}
+
 /// The promotions file: one good record, one per way to fail, a key
 /// repeated, and an update of a row already there.
 const PROMOTIONS_FILE: &str = "code,discount,starts,channel\n\
@@ -3348,7 +3393,6 @@ const PROMOTIONS_COLUMNS: [sequelizer_pg::import::Column<'static>; 4] = [
 /// an import adds and updates the good rows and leaves the bad out.
 #[tokio::test]
 async fn imports_check_each_record_then_add_the_good_ones() {
-    use sequelizer_engine::import::read;
     use sequelizer_pg::import::{Imported, Plan};
 
     let db = admin().await;
@@ -3363,7 +3407,7 @@ async fn imports_check_each_record_then_add_the_good_ones() {
     )
     .await
     .unwrap();
-    let delimited = read(PROMOTIONS_FILE.as_bytes()).unwrap();
+    let file = PROMOTIONS_FILE.as_bytes();
     let plan = Plan {
         schema: "sqz_import",
         table: "promotions",
@@ -3373,10 +3417,7 @@ async fn imports_check_each_record_then_add_the_good_ones() {
     };
     let mut server = server().await;
     server.run("SET DateStyle = 'ISO, MDY'", 1).await.unwrap();
-    let Imported::Done(checked) = server
-        .import(&plan, &delimited.records, false)
-        .await
-        .unwrap()
+    let Imported::Done(checked) = import_file(&mut server, &plan, file, false).await.unwrap()
     else {
         panic!("no transaction is open");
     };
@@ -3384,16 +3425,16 @@ async fn imports_check_each_record_then_add_the_good_ones() {
     let rejected: Vec<_> = checked
         .rejected
         .iter()
-        .map(|r| (r.line, r.column, &*r.code))
+        .map(|r| (r.line, r.column, r.value.as_deref(), &*r.code))
         .collect();
     assert_eq!(
         rejected,
         [
-            (3, Some(2), "22008"),
-            (4, None, "23514"),
-            (5, None, "23514"),
-            (6, Some(0), "23502"),
-            (7, None, "23505"),
+            (3, Some(2), Some("31/03/2027"), "22008"),
+            (4, None, None, "23514"),
+            (5, None, None, "23514"),
+            (6, Some(0), None, "23502"),
+            (7, None, None, "23505"),
         ]
     );
     assert!(
@@ -3404,18 +3445,14 @@ async fn imports_check_each_record_then_add_the_good_ones() {
         "{:?}",
         checked.rejected
     );
-    assert_eq!(checked.lines, [3, 4, 5, 6, 7]);
+    assert_eq!((checked.failed, &*checked.runs), (5, &[(3, 7)][..]));
     // Nothing was written.
     assert_eq!(promotions(&db).await.unwrap(), (1, Some(1)));
 
-    let Imported::Done(done) = server
-        .import(&plan, &delimited.records, true)
-        .await
-        .unwrap()
-    else {
+    let Imported::Done(done) = import_file(&mut server, &plan, file, true).await.unwrap() else {
         panic!("no transaction is open");
     };
-    assert_eq!((done.inserted, done.updated, done.lines.len()), (1, 1, 5));
+    assert_eq!((done.inserted, done.updated, done.failed), (1, 1, 5));
     assert_eq!(promotions(&db).await.unwrap(), (2, Some(50)));
 
     // Into a new table, made from the columns' types.
@@ -3425,22 +3462,15 @@ async fn imports_check_each_record_then_add_the_good_ones() {
         key: &[],
         ..plan
     };
-    let Imported::Done(made) = server
-        .import(&plan, &delimited.records, true)
-        .await
-        .unwrap()
-    else {
+    let Imported::Done(made) = import_file(&mut server, &plan, file, true).await.unwrap() else {
         panic!("no transaction is open");
     };
-    assert_eq!((made.inserted, made.lines.len()), (6, 1));
+    assert_eq!((made.inserted, made.failed), (6, 1));
 
     // Inside the person's own transaction nothing runs.
     server.run("BEGIN", 1).await.unwrap();
     assert_eq!(
-        server
-            .import(&plan, &delimited.records, false)
-            .await
-            .unwrap(),
+        import_file(&mut server, &plan, file, false).await.unwrap(),
         Imported::InTransaction
     );
     server.run("ROLLBACK", 1).await.unwrap();
@@ -3455,7 +3485,6 @@ async fn imports_check_each_record_then_add_the_good_ones() {
 /// would be.
 #[tokio::test]
 async fn imports_never_cut_values_to_fit() {
-    use sequelizer_engine::import::read;
     use sequelizer_pg::import::{Column, Imported, Plan};
 
     let db = admin().await;
@@ -3466,10 +3495,8 @@ async fn imports_never_cut_values_to_fit() {
     )
     .await
     .unwrap();
-    let file = read(
-        b"code,cc,amount,name\nA,USA,1.00,ab\nB,US,1234.5,ab\nC,US,1.239,abcde\nD,US,1.239,abcd\n",
-    )
-    .unwrap();
+    let file =
+        b"code,cc,amount,name\nA,USA,1.00,ab\nB,US,1234.5,ab\nC,US,1.239,abcde\nD,US,1.239,abcd\n";
     let columns = [
         Column {
             file: 0,
@@ -3500,7 +3527,7 @@ async fn imports_never_cut_values_to_fit() {
         key: &["code"],
     };
     let mut server = server().await;
-    let Imported::Done(done) = server.import(&plan, &file.records, true).await.unwrap() else {
+    let Imported::Done(done) = import_file(&mut server, &plan, file, true).await.unwrap() else {
         panic!("no transaction is open");
     };
     let rejected: Vec<_> = done.rejected.iter().map(|r| (r.line, &*r.code)).collect();
@@ -3523,6 +3550,110 @@ async fn imports_never_cut_values_to_fit() {
     );
     drop(server);
     db.batch_execute("DROP SCHEMA sqz_import_fit CASCADE")
+        .await
+        .unwrap();
+}
+
+/// A file of thousands of rows goes in chunk by chunk: a chunk with a bad
+/// row is tried again row by row, the others in one statement each; the
+/// rejected are told as runs of the file. Stopping part way writes
+/// nothing.
+#[tokio::test]
+async fn large_imports_go_in_chunks_and_can_be_stopped() {
+    use sequelizer_pg::import::{Column, Imported, Plan, Progress};
+    use std::fmt::Write as _;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_import_big CASCADE; CREATE SCHEMA sqz_import_big;
+         CREATE TABLE sqz_import_big.readings (n int PRIMARY KEY, v int CHECK (v >= 0));",
+    )
+    .await
+    .unwrap();
+    // 5,000 rows; rows 10, 2,500 to 2,502 and the last are negative.
+    let bad = |n: u32| n == 10 || (2500..=2502).contains(&n) || n == 5000;
+    let file = (1..=5000_u32).fold(String::from("n,v\n"), |mut out, n| {
+        let v = if bad(n) { -1 } else { 1 };
+        writeln!(out, "{n},{v}").unwrap();
+        out
+    });
+    let columns = [
+        Column {
+            file: 0,
+            name: "n",
+            type_name: "integer",
+        },
+        Column {
+            file: 1,
+            name: "v",
+            type_name: "integer",
+        },
+    ];
+    let plan = Plan {
+        schema: "sqz_import_big",
+        table: "readings",
+        columns: &columns,
+        create: false,
+        key: &["n"],
+    };
+    let mut server = server().await;
+    let mut heard = Vec::new();
+    let mut source = Batches(batches(file.as_bytes(), 700).unwrap().into_iter());
+    let Imported::Done(done) = server
+        .import(
+            &plan,
+            &mut source,
+            &mut |p| {
+                heard.push(p);
+                true
+            },
+            false,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("no transaction is open");
+    };
+    assert_eq!(
+        (done.inserted, done.failed),
+        (4995, 5),
+        "{:?}",
+        done.rejected.first()
+    );
+    // Lines count from the header: row n is on line n + 1.
+    assert_eq!(done.runs, [(11, 11), (2501, 2503), (5001, 5001)]);
+    assert!(done.rejects(2502) && !done.rejects(2504));
+    assert_eq!(heard.first(), Some(&Progress::Sent(700)));
+    assert_eq!(
+        heard.last(),
+        Some(&Progress::Tried {
+            done: 5000,
+            of: 5000
+        })
+    );
+
+    // Told to stop as the rows are being tried: rolled back.
+    let mut source = Batches(batches(file.as_bytes(), 700).unwrap().into_iter());
+    let stopped = server
+        .import(
+            &plan,
+            &mut source,
+            &mut |p| !matches!(p, Progress::Tried { .. }),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped, Imported::Stopped);
+    let count: i64 = db
+        .query_one("SELECT count(*) FROM sqz_import_big.readings", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 0);
+    // The connection is ready for the next.
+    assert!(server.run("SELECT 1", 1).await.is_ok());
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_import_big CASCADE")
         .await
         .unwrap();
 }

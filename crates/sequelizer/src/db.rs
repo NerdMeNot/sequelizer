@@ -14,22 +14,40 @@ use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
-use sequelizer_engine::import::Record;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
-pub use sequelizer_pg::import::{Imported, Rejected, Report, may_hold, type_for, words_for};
+pub use sequelizer_pg::import::{
+    Imported, Progress, Rejected, Report, may_hold, type_for, words_for,
+};
 
-/// Runs an import's owned plan on `server`.
+/// The batches a reader thread sends, as the driver takes them.
+struct Queue(mpsc::Receiver<crate::delimited::Batch>);
+
+impl sequelizer_pg::import::Source for Queue {
+    fn next(&mut self) -> impl Future<Output = Option<crate::delimited::Batch>> + Send {
+        self.0.recv()
+    }
+}
+
+/// Runs an import's owned plan on `server`, reading `file` on a thread
+/// of its own as the server takes it (at most two batches ahead), and
+/// telling `progress`. It stops, rolled back, when nobody listens to
+/// `progress` any more.
 async fn import(
     server: &mut Server,
     plan: &ImportPlan,
-    records: &[Record],
+    file: crate::delimited::ImportFile,
     commit: bool,
+    progress: &watch::Sender<Progress>,
 ) -> Result<Imported, Error> {
+    let (batches, queue) = mpsc::channel(2);
+    let reading =
+        tokio::task::spawn_blocking(move || crate::delimited::send_batches(&file, &batches));
+    let mut source = Queue(queue);
     let columns: Vec<sequelizer_pg::import::Column<'_>> = plan
         .columns
         .iter()
@@ -47,7 +65,22 @@ async fn import(
         create: plan.create,
         key: &key,
     };
-    server.import(&borrowed, records, commit).await
+    let imported = server
+        .import(
+            &borrowed,
+            &mut source,
+            &mut |step| {
+                progress.send_replace(step);
+                !progress.is_closed()
+            },
+            commit,
+        )
+        .await;
+    // Closing the channel stops the reader at its next batch; how it
+    // ended is already in what the import said.
+    drop(source);
+    reading.await.ok();
+    imported
 }
 
 /// An import's plan, owned, to send to the connection: each file column
@@ -65,7 +98,7 @@ pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
 use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::io::Io;
 use crate::secrets::Secrets;
@@ -205,8 +238,9 @@ enum Request {
     },
     Import {
         plan: ImportPlan,
-        records: Arc<[Record]>,
+        file: crate::delimited::ImportFile,
         commit: bool,
+        progress: watch::Sender<Progress>,
         reply: oneshot::Sender<Result<Imported, Error>>,
     },
     ExportPart {
@@ -846,21 +880,28 @@ impl Connection {
         self.request(move |reply| Request::TablePage { table, at, reply })
     }
 
-    /// Imports `records` as `plan` says; with `commit` false, only checks
-    /// what it would do.
+    /// Imports `file`'s records as `plan` says; with `commit` false, only
+    /// checks what it would do. The receiver hears how far it has got
+    /// once the future is polled (which sends the request); dropping the
+    /// receiver stops the import, rolled back.
     pub fn import(
         &self,
         plan: ImportPlan,
-        records: &Arc<[Record]>,
+        file: crate::delimited::ImportFile,
         commit: bool,
-    ) -> impl Future<Output = Result<Imported, Error>> + 'static {
-        let records = Arc::clone(records);
-        self.request(move |reply| Request::Import {
+    ) -> (
+        watch::Receiver<Progress>,
+        impl Future<Output = Result<Imported, Error>> + 'static,
+    ) {
+        let (progress, heard) = watch::channel(Progress::Starting);
+        let running = self.request(move |reply| Request::Import {
             plan,
-            records,
+            file,
             commit,
+            progress,
             reply,
-        })
+        });
+        (heard, running)
     }
 
     /// Up to `count` rows of a table read by key after `after`, written
@@ -1097,12 +1138,13 @@ async fn answer_table(server: &mut Server, request: Request) {
         }
         Request::Import {
             plan,
-            records,
+            file,
             commit,
+            progress,
             reply,
         } => {
             reply
-                .send(import(server, &plan, &records, commit).await)
+                .send(import(server, &plan, file, commit, &progress).await)
                 .ok();
         }
         Request::ExportPart {

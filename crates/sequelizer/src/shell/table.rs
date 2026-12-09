@@ -1548,7 +1548,7 @@ impl Render for TableView {
                 Some(path) if path.starts_with("import") => {
                     let path = path.split_once(':').map_or("", |(_, path)| path);
                     let path = std::path::PathBuf::from(path);
-                    Self::read_import(path, window, cx);
+                    view.read_import(path, window, cx);
                 }
                 Some("copy-as") => {
                     view.menu = Some(DataMenu::CopyAs);

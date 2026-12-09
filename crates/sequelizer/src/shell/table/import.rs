@@ -3,30 +3,31 @@
 //! then a check of every record on the server (rolled back) that says
 //! line by line what wouldn't go in, then the import itself. The rows
 //! that wouldn't go in can be saved to a file to fix.
+//!
+//! The file is never held here: it is read a piece at a time, off the UI
+//! thread, to learn its columns, again by the connection as it sends the
+//! records, and again to save the rejected. Each reading says how far it
+//! has got and stops when the dialog stops listening.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, KeyDownEvent,
     ParentElement, Styled, Task, Window, anchored, deferred, div, prelude::*, px, rgb, rgba,
 };
-use sequelizer_engine::import::{Delimited, Guess, Kind, Matched, Record, match_column};
+use sequelizer_engine::import::{FileColumn, Guess, Kind, Matched, Surveyed, match_column};
 
 use super::{TableEvent, TableView};
 use crate::db::{
-    Connection, ImportPlan, Imported, Report, TableRead, may_hold, type_for, words_for,
+    Connection, ImportPlan, Imported, Progress, Report, TableRead, may_hold, type_for, words_for,
 };
+use crate::delimited::ImportFile;
 use crate::field::TextField;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind as ButtonKind, menu_panel, menu_row, popover_shadow};
 use crate::units;
-
-/// The largest file read for an import: past it, COPY from psql is the
-/// tool.
-const LARGEST: u64 = 256 * 1024 * 1024;
 
 /// One file column and where it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,19 +59,34 @@ enum Pick {
 }
 
 enum Step {
+    /// The file being read to learn its columns: bytes read, of its size.
+    Reading {
+        read: u64,
+        size: u64,
+        _task: Task<()>,
+    },
     Mapping,
-    Checking { _task: Task<()> },
+    Checking {
+        progress: Progress,
+        _task: Task<()>,
+    },
     Checked(Report),
-    Importing { _task: Task<()> },
+    Importing {
+        progress: Progress,
+        _task: Task<()>,
+    },
     Imported(Report),
     Failed(Box<str>),
 }
 
 /// The dialog's state.
 pub(in crate::shell) struct ImportDialog {
+    /// The file's name, and where it is.
     file: Box<str>,
+    path: PathBuf,
     bytes: u64,
-    records: Arc<[Record]>,
+    /// Records to import (after the header).
+    records: u64,
     delimiter: char,
     header: bool,
     mappings: Vec<Mapping>,
@@ -87,42 +103,24 @@ pub(in crate::shell) struct ImportDialog {
     saving: Option<Task<()>>,
 }
 
-/// Each file column's first two different values, shortened.
-fn sample(file: &Delimited, i: usize) -> Box<str> {
-    let mut seen: Vec<&str> = Vec::with_capacity(2);
-    for value in file.values(i).filter(|v| !v.is_empty()) {
-        if !seen.contains(&value) {
-            seen.push(value);
-        }
-        if seen.len() == 2 {
-            break;
-        }
-    }
-    let joined = seen.join(", ");
-    match joined.char_indices().nth(40) {
-        Some((at, _)) => format!("{}…", joined.get(..at).unwrap_or_default()).into(),
-        None => joined.into(),
-    }
-}
-
-/// The file's columns matched to `columns` (each a name), and guessed.
-fn mappings(file: &Delimited, columns: &[&str]) -> Vec<Mapping> {
+/// The file's columns matched to `columns` (each a name), with their
+/// guessed types.
+fn mappings(file: &[FileColumn], columns: &[&str]) -> Vec<Mapping> {
     let mut taken = Vec::new();
-    (0..file.columns)
-        .map(|i| {
-            let name = file.name(i);
-            let guess = Guess::of(file.values(i).take(10_000));
-            let found = match_column(&name, columns, &taken);
+    file.iter()
+        .map(|column| {
+            let found = match_column(&column.name, columns, &taken);
             if let Some((at, _)) = found {
                 taken.push(at);
             }
             Mapping {
-                sample: sample(file, i),
-                guess,
-                kind: guess.kind,
+                // The dialog's own copies: the survey is dropped.
+                name: column.name.clone(),
+                sample: column.sample.clone(),
+                guess: column.guess,
+                kind: column.guess.kind,
                 target: found.map(|(at, _)| at),
                 matched: found.map(|(_, how)| how),
-                name: name.into(),
             }
         })
         .collect()
@@ -203,70 +201,69 @@ impl TableView {
             if let Ok(Ok(Some(paths))) = asked.await
                 && let Some(path) = paths.into_iter().next()
             {
-                view.update_in(cx, |_, window, cx| Self::read_import(path, window, cx))
+                view.update_in(cx, |view, window, cx| view.read_import(path, window, cx))
                     .ok();
             }
         })
         .detach();
     }
 
-    /// Reads `path` off the UI thread, then opens the dialog on it, or
-    /// on why it can't be read.
-    pub(in crate::shell) fn read_import(path: PathBuf, window: &Window, cx: &Context<Self>) {
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let reading = cx.background_spawn(async move {
-            let bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            if bytes > LARGEST {
-                return Err(format!(
-                    "it is {} MB, too large to import here; COPY from psql reads a file as it goes",
-                    bytes / (1024 * 1024)
-                ));
-            }
-            let read = std::fs::read(&path).map_err(|e| e.to_string())?;
-            let file = sequelizer_engine::import::read(&read).map_err(|e| e.to_string())?;
-            Ok((bytes, file))
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let read = reading.await;
-            view.update_in(cx, |view, window, cx| {
-                let (bytes, file, failed) = match read {
-                    Ok((bytes, file)) => (bytes, file, None),
-                    Err(message) => (0, Delimited::default(), Some(message)),
-                };
-                view.open_import(&name, bytes, file, window, cx);
-                if let Some(message) = failed {
-                    view.import_failed(format!("{name} can't be imported: {message}.").into(), cx);
-                }
-            })
-            .ok();
+    /// Opens the dialog on `path` and reads the file off the UI thread to
+    /// learn its columns, saying how far it has got. Closing the dialog
+    /// stops the reading.
+    pub(in crate::shell) fn read_import(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (tell, mut heard) = tokio::sync::watch::channel((0, 0));
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        // The reader's own copy of the path: it outlives this call.
+        let reading = path.clone();
+        cx.background_spawn(async move {
+            answer.send(crate::delimited::survey(&reading, &tell)).ok();
         })
+        // It stops by itself once nobody hears it: see `survey`.
         .detach();
+        let task = cx.spawn_in(window, async move |view, cx| {
+            while heard.changed().await.is_ok() {
+                let (read, size) = *heard.borrow_and_update();
+                let shown = view.update(cx, |view, cx| {
+                    if let Some(Step::Reading {
+                        read: r, size: s, ..
+                    }) = view.import.as_mut().map(|d| &mut d.step)
+                    {
+                        (*r, *s) = (read, size);
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            let surveyed = answered
+                .await
+                .unwrap_or_else(|_| Err("the file couldn't be read".to_owned()));
+            view.update(cx, |view, cx| view.import_surveyed(surveyed, cx))
+                .ok();
+        });
+        self.open_import(path, task, window, cx);
     }
 
     fn open_import(
         &mut self,
-        name: &str,
-        bytes: u64,
-        file: Delimited,
+        path: PathBuf,
+        reading: Task<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(table) = self.table() else {
-            return;
-        };
-        let names: Vec<&str> = table
-            .details()
-            .columns
-            .iter()
-            .filter(|c| c.readable && c.editable())
-            .map(|c| &*c.name)
-            .collect();
-        let mappings = mappings(&file, &names);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let appearance = self.appearance;
-        let suggested = column_name(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
+        let suggested = column_name(name.rsplit_once('.').map_or(&*name, |(stem, _)| stem));
         let new_name = cx.new(|cx| {
             TextField::new(&suggested, cx)
                 .mono()
@@ -284,23 +281,73 @@ impl TableView {
         focus.focus(window);
         self.import = Some(ImportDialog {
             file: name.into(),
-            bytes,
-            delimiter: file.delimiter,
-            header: file.header.is_some(),
-            records: file.records.into(),
-            mappings,
+            path,
+            bytes: 0,
+            records: 0,
+            delimiter: ',',
+            header: false,
+            mappings: Vec::new(),
             into: Destination::Existing,
             new_name,
             confirm,
             picking: None,
             focus,
-            step: Step::Mapping,
+            step: Step::Reading {
+                read: 0,
+                size: 0,
+                _task: reading,
+            },
             commit: false,
             saving: None,
         });
+        cx.notify();
+    }
+
+    /// The file read: its columns matched to the table's, or why it
+    /// can't be imported.
+    fn import_surveyed(
+        &mut self,
+        surveyed: Result<Option<(char, Surveyed)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let names: Vec<&str> = self.table().map_or_else(Vec::new, |table| {
+            table
+                .details()
+                .columns
+                .iter()
+                .filter(|c| c.readable && c.editable())
+                .map(|c| &*c.name)
+                .collect()
+        });
+        let surveyed = surveyed.map(|found| {
+            found.map(|(delimiter, file)| (delimiter, mappings(&file.columns, &names), file))
+        });
+        let Some(dialog) = self.import.as_mut() else {
+            return;
+        };
+        match surveyed {
+            Ok(Some((delimiter, mappings, file))) => {
+                dialog.mappings = mappings;
+                dialog.records = file.records;
+                dialog.delimiter = delimiter;
+                dialog.header = file.header;
+                if let Step::Reading { size, .. } = dialog.step {
+                    dialog.bytes = size;
+                }
+                dialog.step = Step::Mapping;
+            }
+            // Nobody was listening: the dialog has moved on.
+            Ok(None) => {}
+            Err(why) => {
+                dialog.step =
+                    Step::Failed(format!("{} can't be imported: {why}.", dialog.file).into());
+            }
+        }
         // SEQUELIZER_DEV_DATA_OPEN=import!:<path> presses Check too, for
         // screenshots. For development, never in normal use.
-        if std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v.starts_with("import!:")) {
+        if matches!(dialog.step, Step::Mapping)
+            && std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v.starts_with("import!:"))
+        {
             self.press_import(false, cx);
         }
         cx.notify();
@@ -409,18 +456,60 @@ impl TableView {
             return;
         };
         let commit = dialog.commit;
-        let running = connection.import(plan, &dialog.records, commit);
+        let file = ImportFile {
+            // The connection's reader opens the file again.
+            path: dialog.path.clone(),
+            delimiter: dialog.delimiter,
+            header: dialog.header,
+        };
+        let (mut heard, running) = connection.import(plan, file, commit);
+        // Sent to the connection now, not when first awaited: progress
+        // comes only once it runs. Dropped with the dialog's task, which
+        // stops the import.
+        let running = cx.background_spawn(running);
         let task = cx.spawn_in(window, async move |view, cx| {
+            // Ends when the import does: the connection lets go of its end.
+            while heard.changed().await.is_ok() {
+                let step = *heard.borrow_and_update();
+                let shown = view.update(cx, |view, cx| {
+                    if let Some(
+                        Step::Checking { progress, .. } | Step::Importing { progress, .. },
+                    ) = view.import.as_mut().map(|d| &mut d.step)
+                    {
+                        *progress = step;
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
             let imported = running.await;
             view.update(cx, |view, cx| view.import_done(imported, cx))
                 .ok();
         });
         if let Some(dialog) = self.import.as_mut() {
+            let progress = Progress::Starting;
             dialog.step = if commit {
-                Step::Importing { _task: task }
+                Step::Importing {
+                    progress,
+                    _task: task,
+                }
             } else {
-                Step::Checking { _task: task }
+                Step::Checking {
+                    progress,
+                    _task: task,
+                }
             };
+        }
+        cx.notify();
+    }
+
+    /// Stop pressed while checking or importing: back to the columns.
+    /// Dropping the task stops the import, rolled back.
+    fn stop_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.import.as_mut() {
+            dialog.step = Step::Mapping;
         }
         cx.notify();
     }
@@ -443,6 +532,11 @@ impl TableView {
         dialog.step = match imported {
             Ok(Imported::Done(report)) if dialog.commit => Step::Imported(report),
             Ok(Imported::Done(report)) => Step::Checked(report),
+            Ok(Imported::Stopped) => Step::Mapping,
+            Ok(Imported::Unreadable(why)) => Step::Failed(
+                format!("Nothing was imported: the file couldn't be read to its end ({why}).")
+                    .into(),
+            ),
             Ok(Imported::InTransaction) => Step::Failed(
                 "A query tab began a transaction that hasn't ended. Commit or roll it back there first: importing here would commit it too. Nothing was imported.".into(),
             ),
@@ -452,34 +546,26 @@ impl TableView {
     }
 
     /// Save rejected.csv: the records that wouldn't go in, as they were
-    /// in the file, with its header.
+    /// in the file, under its column names. The file is read again, off
+    /// the UI thread, as it is written.
     fn save_rejected(&mut self, window: &Window, cx: &Context<Self>) {
         let Some(dialog) = self.import.as_ref() else {
             return;
         };
-        let lines = match &dialog.step {
-            Step::Checked(report) | Step::Imported(report) => &report.lines,
-            _ => return,
+        let (Step::Checked(report) | Step::Imported(report)) = &dialog.step else {
+            return;
         };
-        let names: Vec<String> = dialog.mappings.iter().map(|m| m.name.to_string()).collect();
-        let columns: Vec<(&str, sequelizer_engine::export::Kind)> = names
-            .iter()
-            .map(|n| (n.as_str(), sequelizer_engine::export::Kind::Text))
-            .collect();
-        let writer = sequelizer_engine::export::Writer {
-            format: sequelizer_engine::export::Format::Csv,
-            columns: &columns,
+        // The writer's own copies: it runs after the dialog may be gone.
+        let rejected = Report {
+            runs: report.runs.clone(),
+            ..Report::default()
         };
-        let mut text = String::new();
-        writer.header(&mut text);
-        for record in dialog
-            .records
-            .iter()
-            .filter(|r| lines.binary_search(&r.line).is_ok())
-        {
-            let values: Vec<Option<&str>> = record.fields.iter().map(|f| Some(&**f)).collect();
-            writer.row(&values, &mut text);
-        }
+        let names: Vec<Box<str>> = dialog.mappings.iter().map(|m| m.name.clone()).collect();
+        let file = ImportFile {
+            path: dialog.path.clone(),
+            delimiter: dialog.delimiter,
+            header: dialog.header,
+        };
         let stem = dialog
             .file
             .rsplit_once('.')
@@ -490,11 +576,13 @@ impl TableView {
         );
         let task = cx.spawn_in(window, async move |_, cx| {
             if let Ok(Ok(Some(path))) = asked.await {
-                // Written off the UI thread; a failure leaves no file, and
-                // the rows are still in the dialog to save again.
-                cx.background_spawn(async move { std::fs::write(path, text) })
-                    .await
-                    .ok();
+                // A failure leaves the rows in the dialog to save again.
+                cx.background_spawn(async move {
+                    let names: Vec<&str> = names.iter().map(|n| &**n).collect();
+                    crate::delimited::write_rejected(&file, |l| rejected.rejects(l), &names, &path)
+                })
+                .await
+                .ok();
             }
         });
         if let Some(dialog) = self.import.as_mut() {
@@ -512,16 +600,12 @@ impl TableView {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let records = u64::try_from(dialog.records.len()).unwrap_or(u64::MAX);
+        let records = dialog.records;
         let (title, body): (String, AnyElement) = match &dialog.step {
             Step::Checked(report) => (
                 format!(
                     "Checked: {} would fail",
-                    units::count(
-                        u64::try_from(report.lines.len()).unwrap_or(u64::MAX),
-                        "row",
-                        "rows"
-                    )
+                    units::count(report.failed, "row", "rows")
                 ),
                 self.report_view(dialog, report, false, palette, cx)
                     .into_any_element(),
@@ -936,9 +1020,9 @@ impl TableView {
                 )
             })
             .child(div().caption().text_color(rgb(palette.muted)).child(format!(
-                "{} · {} KB · UTF-8 · {delimiter} · {} · empty fields are NULL. Every record is tried in one transaction, each on its own: a check rolls back, an import keeps the rows that went in.",
+                "{} · {} · UTF-8 · {delimiter} · {} · empty fields are NULL. The file is sent as it is read, then tried a chunk at a time in one transaction: a check rolls back, an import keeps the rows that went in.",
                 dialog.file,
-                dialog.bytes.div_ceil(1024),
+                units::bytes(dialog.bytes),
                 if dialog.header { "header row" } else { "no header row" },
             )))
     }
@@ -950,28 +1034,43 @@ impl TableView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let checking = matches!(dialog.step, Step::Checking { .. } | Step::Importing { .. });
-        let records = u64::try_from(dialog.records.len()).unwrap_or(u64::MAX);
+        let records = dialog.records;
         let plan = self.import_plan(dialog, cx).is_some();
         div()
             .flex()
-            .justify_end()
+            .items_center()
             .gap(px(S2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .caption()
+                    .tabular()
+                    .text_color(rgb(palette.muted))
+                    .truncate()
+                    .debug_selector(|| "import-progress".to_owned())
+                    .children(progress_words(dialog)),
+            )
             .child(
                 Button::new("import-cancel", "Cancel")
                     .kind(ButtonKind::Secondary)
                     .keys("esc")
                     .render(palette)
                     .debug_selector(|| "import-cancel".to_owned())
-                    .on_click(cx.listener(|view, _, window, cx| view.close_import(window, cx))),
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        // While the server is at it, Cancel stops it and
+                        // keeps the columns as they are.
+                        if checking {
+                            view.stop_import(cx);
+                        } else {
+                            view.close_import(window, cx);
+                        }
+                    })),
             )
             .child(
                 Button::new(
                     "import-check",
-                    if checking {
-                        "Checking…".to_owned()
-                    } else {
-                        format!("Check all {}", units::count(records, "row", "rows"))
-                    },
+                    format!("Check all {}", units::count(records, "row", "rows")),
                 )
                 .kind(ButtonKind::Primary)
                 .disabled(checking || !plan)
@@ -991,7 +1090,7 @@ impl TableView {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let rejected = u64::try_from(report.lines.len()).unwrap_or(u64::MAX);
+        let rejected = report.failed;
         let good = report.inserted + report.updated;
         let stat = |label: &'static str, value: u64, color: u32| {
             div()
@@ -1156,7 +1255,7 @@ impl TableView {
         palette: &Palette,
     ) -> impl IntoElement {
         let rows = report.rejected.iter().map(|r| {
-            let (column, value) = rejected_value(dialog, r.line, r.column);
+            let (column, value) = rejected_value(dialog, r);
             rejected_row(r, column, value, palette)
         });
         let more = more_words(report).map(|words| {
@@ -1184,7 +1283,7 @@ impl TableView {
                     .pb(px(S1))
                     .caption()
                     .text_color(rgb(palette.muted))
-                    .child(div().w(px(60.)).child("Line"))
+                    .child(div().w(px(80.)).child("Line"))
                     .child(div().w(px(120.)).child("Column"))
                     .child(div().w(px(160.)).child("Value"))
                     .child(div().flex_1().child("The server said")),
@@ -1194,37 +1293,51 @@ impl TableView {
     }
 }
 
+/// How far reading the file, or the check or import, has got.
+fn progress_words(dialog: &ImportDialog) -> Option<String> {
+    let (progress, doing) = match &dialog.step {
+        Step::Reading { read, size, .. } => {
+            return Some(format!(
+                "Reading {}: {} of {}",
+                dialog.file,
+                units::bytes(*read),
+                units::bytes(*size)
+            ));
+        }
+        Step::Checking { progress, .. } => (progress, "Checked"),
+        Step::Importing { progress, .. } => (progress, "Imported"),
+        _ => return None,
+    };
+    Some(match *progress {
+        Progress::Starting => "Starting…".to_owned(),
+        Progress::Sent(sent) => format!(
+            "Sending rows: {} of {}",
+            units::grouped(sent),
+            units::grouped(dialog.records)
+        ),
+        Progress::Tried { done, of } => format!(
+            "{doing} {} of {} rows",
+            units::grouped(done),
+            units::grouped(of)
+        ),
+    })
+}
+
 /// The file column a rejection names (by its place among the plan's
-/// columns) and the record's value there.
-fn rejected_value(dialog: &ImportDialog, line: u32, column: Option<usize>) -> (String, String) {
-    let planned = dialog
+/// columns) and the record's value there, as the server sent it back.
+fn rejected_value(dialog: &ImportDialog, rejected: &crate::db::Rejected) -> (String, String) {
+    let mut planned = dialog
         .mappings
         .iter()
-        .enumerate()
-        .filter(|(_, m)| m.target.is_some() || dialog.into == Destination::New)
-        .map(|(i, _)| i);
-    let Some(file) = column.and_then(|c| planned.clone().nth(c)) else {
+        .filter(|m| m.target.is_some() || dialog.into == Destination::New);
+    let Some(mapping) = rejected.column.and_then(|c| planned.nth(c)) else {
         return (String::new(), String::new());
     };
-    let name = dialog
-        .mappings
-        .get(file)
-        .map(|m| m.name.to_string())
-        .unwrap_or_default();
-    let value = dialog
-        .records
-        .binary_search_by_key(&line, |r| r.line)
-        .ok()
-        .and_then(|at| dialog.records.get(at))
-        .and_then(|r| r.fields.get(file))
-        .map_or_else(String::new, |v| {
-            if v.is_empty() {
-                "(empty)".to_owned()
-            } else {
-                v.to_string()
-            }
-        });
-    (name, value)
+    let value = rejected
+        .value
+        .as_deref()
+        .map_or_else(|| "(empty)".to_owned(), str::to_owned);
+    (mapping.name.to_string(), value)
 }
 
 fn rejected_row(
@@ -1241,7 +1354,7 @@ fn rejected_row(
         .border_color(rgb(palette.line))
         .child(
             div()
-                .w(px(60.))
+                .w(px(80.))
                 .flex_none()
                 .mono()
                 .tabular()
@@ -1279,7 +1392,7 @@ fn rejected_row(
 /// listed one by one.
 fn more_words(report: &Report) -> Option<String> {
     let shown = u64::try_from(report.rejected.len()).unwrap_or(u64::MAX);
-    let all = u64::try_from(report.lines.len()).unwrap_or(u64::MAX);
+    let all = report.failed;
     if all <= shown {
         return None;
     }
@@ -1353,6 +1466,27 @@ pub(super) fn failure(dialog: &ImportDialog) -> Option<String> {
     }
 }
 
+/// The dialog's step and progress, said: for tests.
+#[cfg(all(test, feature = "server-tests"))]
+pub(super) fn state(dialog: &ImportDialog) -> String {
+    let step = match &dialog.step {
+        Step::Reading { .. } => "reading",
+        Step::Mapping => "mapping",
+        Step::Checking { .. } => "checking",
+        Step::Checked(_) => "checked",
+        Step::Importing { .. } => "importing",
+        Step::Imported(_) => "imported",
+        Step::Failed(why) => why,
+    };
+    format!("{step}: {:?}", progress_words(dialog))
+}
+
+/// The file has been read and its columns mapped: for tests.
+#[cfg(all(test, feature = "server-tests"))]
+pub(super) const fn mapped(dialog: &ImportDialog) -> bool {
+    matches!(dialog.step, Step::Mapping)
+}
+
 /// A check or an import has answered: for tests.
 #[cfg(all(test, feature = "server-tests"))]
 pub(super) const fn reported(dialog: &ImportDialog) -> bool {
@@ -1364,9 +1498,9 @@ pub(super) const fn reported(dialog: &ImportDialog) -> bool {
 
 /// What the last check or import counted: inserted, updated, rejected.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) fn counts(dialog: &ImportDialog) -> Option<(u64, u64, usize)> {
+pub(super) fn counts(dialog: &ImportDialog) -> Option<(u64, u64, u64)> {
     match &dialog.step {
-        Step::Checked(r) | Step::Imported(r) => Some((r.inserted, r.updated, r.lines.len())),
+        Step::Checked(r) | Step::Imported(r) => Some((r.inserted, r.updated, r.failed)),
         _ => None,
     }
 }
@@ -1387,14 +1521,25 @@ pub(super) fn said(dialog: &ImportDialog) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{Mapping, check_words, column_name, mappings};
-    use sequelizer_engine::import::{Kind, read};
+    use sequelizer_engine::import::{Kind, Parser, Record, Survey};
 
     #[test]
     fn file_columns_are_matched_guessed_and_checked() {
-        let file =
-            read(b"code,discount,starts,notes\nSPRING10,10,2027-03-01,a\nEASTER5,5,31/03/2027,b\n")
-                .unwrap();
-        let found = mappings(&file, &["code", "percent_off", "starts_on", "channel"]);
+        let mut survey = Survey::default();
+        let mut parser = Parser::new(',');
+        let mut learn = |r: &Record| survey.add(r);
+        parser
+            .feed(
+                b"code,discount,starts,notes\nSPRING10,10,2027-03-01,a\nEASTER5,5,31/03/2027,b\n",
+                &mut learn,
+            )
+            .unwrap();
+        parser.finish(&mut learn).unwrap();
+        let file = survey.finish().unwrap();
+        let found = mappings(
+            &file.columns,
+            &["code", "percent_off", "starts_on", "channel"],
+        );
         let summary: Vec<_> = found
             .iter()
             .map(|m| (&*m.name, &*m.sample, m.kind, m.target))

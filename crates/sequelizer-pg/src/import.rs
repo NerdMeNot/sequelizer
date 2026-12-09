@@ -1,13 +1,17 @@
-//! Importing a file's records into a table, row by row, so one bad row
-//! never stops the others and each says what was wrong with it.
+//! Importing a file's records into a table so one bad row never stops
+//! the others and each says what was wrong with it, taking the same
+//! memory here for a file of any size.
 //!
-//! In one transaction: the records go into a temporary table as text;
-//! records whose key is already earlier in the file are set aside; then a
-//! PL/pgSQL block inserts each remaining record in its own subtransaction
-//! (an update when the key is already in the table), casting each value
-//! to its column's type, and notes every failure with the server's words
-//! and, where it can tell, the column. A check rolls everything back; an
-//! import commits the rows that went in.
+//! In one transaction: the records come from a [`Source`] in batches and
+//! go into a temporary table as text; records whose key is already
+//! earlier in the file are set aside; then a PL/pgSQL function takes the
+//! rest a chunk at a time. Each chunk goes in as one statement (an update
+//! where the key is already in the table), casting each value to its
+//! column's type; only a chunk that fails is tried again record by
+//! record, each in its own subtransaction, noting every failure with the
+//! server's words and, where it can tell, the column. Between batches and
+//! chunks the caller hears how far it got and may stop it. A check rolls
+//! everything back; an import commits the rows that went in.
 
 use std::fmt::Write as _;
 
@@ -18,8 +22,12 @@ use crate::ddl::name;
 use crate::edit::quoted;
 use crate::{Error, Result, Server};
 
-/// Records sent to the temporary table per statement.
-const BATCH: usize = 500;
+/// Records tried per call of the chunk function: a statement short
+/// enough that stopping waits for little.
+const CHUNK: u32 = 2000;
+
+/// The longest of a rejected record's value and message sent back.
+const SHOWN_CHARS: u32 = 200;
 
 /// Rejected records reported one by one; the rest are counted.
 pub const SHOWN: usize = 200;
@@ -49,12 +57,35 @@ pub struct Plan<'a> {
     pub key: &'a [&'a str],
 }
 
+/// Where an import's records come from, a batch at a time.
+pub trait Source {
+    /// The next batch; `None` at the end; why not, when the rest can't
+    /// be read.
+    fn next(
+        &mut self,
+    ) -> impl Future<Output = Option<std::result::Result<Vec<Record>, Box<str>>>> + Send;
+}
+
+/// How far an import has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Progress {
+    #[default]
+    Starting,
+    /// Records sent to the server so far.
+    Sent(u64),
+    /// Records tried, of those sent.
+    Tried { done: u64, of: u64 },
+}
+
 /// One record that didn't go in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejected {
     pub line: u32,
     /// Which of the plan's columns, when the server's error tells.
     pub column: Option<usize>,
+    /// The record's value in that column, cut short (`None` for an empty
+    /// field, or no column).
+    pub value: Option<Box<str>>,
     pub message: Box<str>,
     /// The SQLSTATE; `23505` too for a key already earlier in the file.
     pub code: Box<str>,
@@ -67,10 +98,25 @@ pub struct Report {
     pub updated: u64,
     /// The first [`SHOWN`] rejected, in line order.
     pub rejected: Vec<Rejected>,
-    /// Every rejected record's line.
-    pub lines: Vec<u32>,
+    /// How many were rejected in all.
+    pub failed: u64,
+    /// The rejected records, as runs of records next to each other in
+    /// the file: the first's line and the last's. A file that fails
+    /// throughout is one run.
+    pub runs: Vec<(u32, u32)>,
     /// How many were rejected, by SQLSTATE and column.
     pub kinds: Vec<(Box<str>, Option<usize>, u64)>,
+}
+
+impl Report {
+    /// Whether the record on `line` was rejected.
+    #[must_use]
+    pub fn rejects(&self, line: u32) -> bool {
+        let at = self.runs.partition_point(|(first, _)| *first <= line);
+        at.checked_sub(1)
+            .and_then(|i| self.runs.get(i))
+            .is_some_and(|(_, last)| line <= *last)
+    }
 }
 
 /// How the import ended.
@@ -80,6 +126,17 @@ pub enum Imported {
     Done(Report),
     /// A transaction of the person's is open on this connection.
     InTransaction,
+    /// The caller stopped it: rolled back, nothing written.
+    Stopped,
+    /// The source couldn't be read to its end: rolled back.
+    Unreadable(Box<str>),
+}
+
+/// How the steps inside the transaction ended.
+enum Ended {
+    Report(Report),
+    Stopped,
+    Unreadable(Box<str>),
 }
 
 /// The type a new table's column is made with, for what its values
@@ -145,37 +202,63 @@ pub fn words_for(code: &str, count: u64) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The temporary table's statement, and the record batches' statements.
-fn load_sql(plan: &Plan<'_>, records: &[Record]) -> Vec<String> {
+/// The temporary tables: the records as text, with each record's place
+/// in the file, and the rejected.
+fn tables_sql(plan: &Plan<'_>) -> String {
     let columns = (0..plan.columns.len()).fold(String::new(), |mut out, i| {
         write!(out, ", c{i} text").ok();
         out
     });
-    let mut out = vec![format!(
-        "CREATE TEMP TABLE sqz_import (line int{columns}) ON COMMIT DROP;
-         CREATE TEMP TABLE sqz_import_errors (line int, col int, message text, code text) ON COMMIT DROP;
-         CREATE TEMP TABLE sqz_import_counts (inserted bigint, updated bigint) ON COMMIT DROP;
-         INSERT INTO pg_temp.sqz_import_counts VALUES (0, 0);"
-    )];
-    for batch in records.chunks(BATCH) {
-        let mut sql = String::from("INSERT INTO pg_temp.sqz_import VALUES ");
-        for (n, record) in batch.iter().enumerate() {
-            if n > 0 {
-                sql.push_str(", ");
-            }
-            write!(sql, "({}", record.line).ok();
-            for column in plan.columns {
-                // An empty field is NULL.
-                match record.fields.get(column.file).filter(|v| !v.is_empty()) {
-                    Some(value) => write!(sql, ", {}", quoted(value)).ok(),
-                    None => write!(sql, ", NULL").ok(),
-                };
-            }
-            sql.push(')');
-        }
-        out.push(sql);
+    format!(
+        "CREATE TEMP TABLE sqz_import (line int, ord bigint{columns}) ON COMMIT DROP;
+         CREATE TEMP TABLE sqz_import_errors (line int, col int, message text, code text) ON COMMIT DROP;"
+    )
+}
+
+/// `text` as a string literal, written onto `sql` (as `edit::quoted`
+/// writes it, without a string of its own).
+fn push_quoted(sql: &mut String, text: &str) {
+    let escaped = text.contains('\\');
+    if escaped {
+        sql.push('E');
     }
-    out
+    sql.push('\'');
+    for c in text.chars() {
+        match c {
+            '\'' => sql.push_str("''"),
+            '\\' if escaped => sql.push_str("\\\\"),
+            c => sql.push(c),
+        }
+    }
+    sql.push('\'');
+}
+
+/// A batch's statement, written into `sql` (cleared first, so one
+/// string serves every batch). `ord` is the first record's place.
+fn batch_sql(sql: &mut String, plan: &Plan<'_>, records: &[Record], ord: u64) {
+    sql.clear();
+    sql.push_str("INSERT INTO pg_temp.sqz_import VALUES ");
+    for (n, record) in records.iter().enumerate() {
+        if n > 0 {
+            sql.push_str(", ");
+        }
+        write!(
+            sql,
+            "({}, {}",
+            record.line,
+            ord + u64::try_from(n).unwrap_or(u64::MAX)
+        )
+        .ok();
+        for column in plan.columns {
+            sql.push_str(", ");
+            // An empty field is NULL.
+            match record.get(column.file).filter(|v| !v.is_empty()) {
+                Some(value) => push_quoted(sql, value),
+                None => sql.push_str("NULL"),
+            }
+        }
+        sql.push(')');
+    }
 }
 
 /// Sets aside records whose key is already earlier in the file: they
@@ -226,16 +309,10 @@ fn unmodified(type_name: &str) -> String {
     }
 }
 
-/// The block that inserts each record in its own subtransaction.
-fn insert_block(plan: &Plan<'_>) -> String {
-    let relation = format!("{}.{}", name(plan.schema), name(plan.table));
-    let names: Vec<String> = plan.columns.iter().map(|c| name(c.name)).collect();
-    let values: Vec<String> = plan
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("r.c{i}::{}", unmodified(c.type_name)))
-        .collect();
+/// What a record whose key is already in the table does: update that
+/// row, or (when every column is the key) nothing. Without a key, or
+/// with it unmapped, there is no conflict to meet.
+fn conflict_sql(plan: &Plan<'_>) -> String {
     let keyed = !plan.key.is_empty()
         && plan
             .key
@@ -247,7 +324,7 @@ fn insert_block(plan: &Plan<'_>) -> String {
         .filter(|c| !plan.key.contains(&c.name))
         .map(|c| format!("{0} = EXCLUDED.{0}", name(c.name)))
         .collect();
-    let conflict = match (keyed, rest.is_empty()) {
+    match (keyed, rest.is_empty()) {
         (false, _) => String::new(),
         (true, true) => format!(
             " ON CONFLICT ({}) DO NOTHING",
@@ -266,12 +343,28 @@ fn insert_block(plan: &Plan<'_>) -> String {
                 .join(", "),
             rest.join(", ")
         ),
-    };
+    }
+}
+
+/// The function that tries the next chunk of records: in one statement,
+/// or (when that fails) each in its own subtransaction. It answers the
+/// chunk's last line (`NULL` when none are left), how many it tried, and
+/// how many went in as new rows and as updates.
+fn chunk_function(plan: &Plan<'_>) -> String {
+    let relation = format!("{}.{}", name(plan.schema), name(plan.table));
+    let names: Vec<String> = plan.columns.iter().map(|c| name(c.name)).collect();
+    let values: Vec<String> = plan
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("sqz_r.c{i}::{}", unmodified(c.type_name)))
+        .collect();
+    let conflict = conflict_sql(plan);
     // Which value failed to cast: each is tried alone, after the fact.
     let casts = plan.columns.iter().enumerate().fold(String::new(), |mut out, (i, c)| {
         write!(
             out,
-            "\n        IF at IS NULL THEN BEGIN PERFORM r.c{i}::{}; EXCEPTION WHEN others THEN at := {i}; END; END IF;",
+            "\n        IF sqz_at IS NULL THEN BEGIN PERFORM sqz_r.c{i}::{}; EXCEPTION WHEN others THEN sqz_at := {i}; END; END IF;",
             unmodified(c.type_name)
         )
         .ok();
@@ -286,28 +379,49 @@ fn insert_block(plan: &Plan<'_>) -> String {
             out
         });
     format!(
-        "DO $sqz_import$
-DECLARE r record; fresh boolean; m text; c text; col text; at int;
+        "CREATE OR REPLACE FUNCTION pg_temp.sqz_import_rows(sqz_after int, sqz_n int,
+    OUT sqz_upto int, OUT sqz_tried int, OUT sqz_inserted bigint, OUT sqz_updated bigint)
+LANGUAGE plpgsql AS $sqz_import$
+#variable_conflict use_column
+DECLARE sqz_r record; sqz_fresh boolean; sqz_m text; sqz_c text; sqz_col text; sqz_at int;
 BEGIN
-  FOR r IN SELECT t.* FROM pg_temp.sqz_import t
-           WHERE NOT EXISTS (SELECT 1 FROM pg_temp.sqz_import_errors e WHERE e.line = t.line)
+  sqz_inserted := 0; sqz_updated := 0;
+  SELECT max(s.line), count(*) INTO sqz_upto, sqz_tried
+    FROM (SELECT t.line FROM pg_temp.sqz_import t WHERE t.line > sqz_after ORDER BY t.line LIMIT sqz_n) s;
+  IF sqz_upto IS NULL THEN RETURN; END IF;
+  BEGIN
+    WITH sqz_done AS (
+      INSERT INTO {relation} ({names})
+      SELECT {values} FROM pg_temp.sqz_import sqz_r
+      WHERE sqz_r.line > sqz_after AND sqz_r.line <= sqz_upto
+        AND NOT EXISTS (SELECT 1 FROM pg_temp.sqz_import_errors e WHERE e.line = sqz_r.line)
+      ORDER BY sqz_r.line{conflict} RETURNING (xmax = 0) AS sqz_new)
+    SELECT count(*) FILTER (WHERE sqz_done.sqz_new), count(*) FILTER (WHERE NOT sqz_done.sqz_new)
+      INTO sqz_inserted, sqz_updated FROM sqz_done;
+    RETURN;
+  EXCEPTION WHEN others THEN
+    sqz_inserted := 0; sqz_updated := 0;
+  END;
+  FOR sqz_r IN SELECT t.* FROM pg_temp.sqz_import t
+           WHERE t.line > sqz_after AND t.line <= sqz_upto
+             AND NOT EXISTS (SELECT 1 FROM pg_temp.sqz_import_errors e WHERE e.line = t.line)
            ORDER BY t.line LOOP
     BEGIN
-      fresh := NULL;
-      INSERT INTO {relation} ({names}) VALUES ({values}){conflict} RETURNING (xmax = 0) INTO fresh;
-      IF fresh THEN
-        UPDATE pg_temp.sqz_import_counts SET inserted = inserted + 1;
-      ELSIF NOT fresh THEN
-        UPDATE pg_temp.sqz_import_counts SET updated = updated + 1;
+      sqz_fresh := NULL;
+      INSERT INTO {relation} ({names}) VALUES ({values}){conflict} RETURNING (xmax = 0) INTO sqz_fresh;
+      IF sqz_fresh THEN
+        sqz_inserted := sqz_inserted + 1;
+      ELSIF NOT sqz_fresh THEN
+        sqz_updated := sqz_updated + 1;
       END IF;
     EXCEPTION WHEN others THEN
-      GET STACKED DIAGNOSTICS m = MESSAGE_TEXT, c = RETURNED_SQLSTATE, col = COLUMN_NAME;
-      at := NULL;
-      IF c LIKE '22%' THEN{casts}
-      ELSIF col <> '' THEN
-        at := CASE col{when} END;
+      GET STACKED DIAGNOSTICS sqz_m = MESSAGE_TEXT, sqz_c = RETURNED_SQLSTATE, sqz_col = COLUMN_NAME;
+      sqz_at := NULL;
+      IF sqz_c LIKE '22%' THEN{casts}
+      ELSIF sqz_col <> '' THEN
+        sqz_at := CASE sqz_col{when} END;
       END IF;
-      INSERT INTO pg_temp.sqz_import_errors VALUES (r.line, at, m, c);
+      INSERT INTO pg_temp.sqz_import_errors VALUES (sqz_r.line, sqz_at, left(sqz_m, {SHOWN_CHARS}), sqz_c);
     END;
   END LOOP;
 END $sqz_import$",
@@ -342,9 +456,24 @@ fn number<T: std::str::FromStr>(row: &tokio_postgres::SimpleQueryRow, i: usize) 
     row.get(i)?.parse().ok()
 }
 
+/// The value in a rejected record's column, cut short.
+fn value_sql(plan: &Plan<'_>) -> String {
+    let when = (0..plan.columns.len()).fold(String::new(), |mut out, i| {
+        write!(out, " WHEN {i} THEN t.c{i}").ok();
+        out
+    });
+    if when.is_empty() {
+        "NULL".to_owned()
+    } else {
+        format!("left(CASE e.col{when} END, {SHOWN_CHARS})")
+    }
+}
+
 impl Server {
-    /// Imports `records` as `plan` says, or with `commit` false only
-    /// checks what it would do (and changes nothing).
+    /// Imports the records `source` gives as `plan` says, or with
+    /// `commit` false only checks what it would do (and changes nothing).
+    /// `progress` hears how far it has got; when it answers `false` the
+    /// import stops and nothing is written.
     ///
     /// # Errors
     /// When the connection fails or the import itself can't be set up
@@ -352,7 +481,8 @@ impl Server {
     pub async fn import(
         &mut self,
         plan: &Plan<'_>,
-        records: &[Record],
+        source: &mut (impl Source + Send),
+        progress: &mut (impl FnMut(Progress) -> bool + Send),
         commit: bool,
     ) -> Result<Imported> {
         if self.in_transaction {
@@ -360,16 +490,19 @@ impl Server {
         }
         self.close_rows().await?;
         self.client.batch_execute("BEGIN").await?;
-        let report = self.import_each(plan, records).await;
-        let end = if commit && report.is_ok() {
-            "COMMIT"
-        } else {
-            "ROLLBACK"
+        let ended = self.import_each(plan, source, progress).await;
+        let end = match &ended {
+            Ok(Ended::Report(_)) if commit => "COMMIT",
+            _ => "ROLLBACK",
         };
-        match report {
-            Ok(report) => {
+        match ended {
+            Ok(ended) => {
                 self.client.batch_execute(end).await?;
-                Ok(Imported::Done(report))
+                Ok(match ended {
+                    Ended::Report(report) => Imported::Done(report),
+                    Ended::Stopped => Imported::Stopped,
+                    Ended::Unreadable(why) => Imported::Unreadable(why),
+                })
             }
             Err(error) => {
                 // The transaction is aborted or the connection gone; the
@@ -380,58 +513,115 @@ impl Server {
         }
     }
 
-    async fn import_each(&self, plan: &Plan<'_>, records: &[Record]) -> Result<Report> {
+    async fn import_each(
+        &self,
+        plan: &Plan<'_>,
+        source: &mut (impl Source + Send),
+        progress: &mut (impl FnMut(Progress) -> bool + Send),
+    ) -> Result<Ended> {
         if plan.create {
             self.client.batch_execute(&create_sql(plan)).await?;
         }
-        for sql in load_sql(plan, records) {
+        self.client.batch_execute(&tables_sql(plan)).await?;
+        // One statement's text, reused for every batch.
+        let mut sql = String::new();
+        let mut sent: u64 = 0;
+        while let Some(batch) = source.next().await {
+            let records = match batch {
+                Ok(records) => records,
+                Err(why) => return Ok(Ended::Unreadable(why)),
+            };
+            if records.is_empty() {
+                continue;
+            }
+            batch_sql(&mut sql, plan, &records, sent);
             self.client.batch_execute(&sql).await?;
+            sent += u64::try_from(records.len()).unwrap_or(u64::MAX);
+            if !progress(Progress::Sent(sent)) {
+                return Ok(Ended::Stopped);
+            }
         }
-        if let Some(sql) = duplicates_sql(plan) {
-            self.client.batch_execute(&sql).await?;
+        // The planner knows nothing of a temporary table until told.
+        let mut prepare =
+            String::from("CREATE INDEX ON pg_temp.sqz_import (line); ANALYZE pg_temp.sqz_import;");
+        if let Some(duplicates) = duplicates_sql(plan) {
+            prepare.push_str(&duplicates);
+            prepare.push(';');
         }
-        self.client.batch_execute(&insert_block(plan)).await?;
+        prepare.push_str("CREATE INDEX ON pg_temp.sqz_import_errors (line);");
+        prepare.push_str(&chunk_function(plan));
+        self.client.batch_execute(&prepare).await?;
+        let (mut inserted, mut updated, mut done, mut after) = (0_u64, 0_u64, 0_u64, 0_i64);
+        loop {
+            let messages = self
+                .client
+                .simple_query(&format!(
+                    "SELECT * FROM pg_temp.sqz_import_rows({after}, {CHUNK})"
+                ))
+                .await?;
+            let unexpected = || Error::Unexpected("the import's counts didn't come back".into());
+            let row = rows(&messages).next().ok_or_else(unexpected)?;
+            let Some(upto) = number::<i64>(row, 0) else {
+                break;
+            };
+            after = upto;
+            done += number::<u64>(row, 1).ok_or_else(unexpected)?;
+            inserted += number::<u64>(row, 2).ok_or_else(unexpected)?;
+            updated += number::<u64>(row, 3).ok_or_else(unexpected)?;
+            if !progress(Progress::Tried { done, of: sent }) {
+                return Ok(Ended::Stopped);
+            }
+        }
         let messages = self
             .client
             .simple_query(&format!(
-                "SELECT inserted, updated FROM pg_temp.sqz_import_counts;
-                 SELECT line, col, message, code FROM pg_temp.sqz_import_errors ORDER BY line LIMIT {SHOWN};
-                 SELECT string_agg(line::text, ',' ORDER BY line) FROM pg_temp.sqz_import_errors;
-                 SELECT code, col, count(*) FROM pg_temp.sqz_import_errors GROUP BY code, col ORDER BY count(*) DESC, code"
+                "DROP FUNCTION pg_temp.sqz_import_rows(int, int);
+                 SELECT e.line, e.col, e.message, e.code, {value}
+                   FROM pg_temp.sqz_import_errors e JOIN pg_temp.sqz_import t USING (line)
+                   ORDER BY e.line LIMIT {SHOWN};
+                 SELECT min(line), max(line) FROM (
+                   SELECT e.line, t.ord - row_number() OVER (ORDER BY e.line) AS run
+                   FROM pg_temp.sqz_import_errors e JOIN pg_temp.sqz_import t USING (line)) s
+                   GROUP BY run ORDER BY 1;
+                 SELECT code, col, count(*) FROM pg_temp.sqz_import_errors GROUP BY code, col ORDER BY count(*) DESC, code",
+                value = value_sql(plan),
             ))
             .await?;
-        // The four statements' rows, told apart by their columns.
-        let mut report = Report::default();
-        let mut parts = messages.split(|m| matches!(m, SimpleQueryMessage::CommandComplete(_)));
-        let counts = parts.next().unwrap_or_default();
-        let unexpected = || Error::Unexpected("the import's counts didn't come back".into());
-        let count = rows(counts).next().ok_or_else(unexpected)?;
-        report.inserted = number(count, 0).ok_or_else(unexpected)?;
-        report.updated = number(count, 1).ok_or_else(unexpected)?;
-        report.rejected = rows(parts.next().unwrap_or_default())
+        // The statements' rows, told apart by where each completes.
+        let mut parts = messages
+            .split(|m| matches!(m, SimpleQueryMessage::CommandComplete(_)))
+            .skip(1);
+        let rejected = rows(parts.next().unwrap_or_default())
             .filter_map(|row| {
                 Some(Rejected {
                     line: number(row, 0)?,
                     column: number(row, 1),
                     message: row.get(2)?.into(),
                     code: row.get(3)?.into(),
+                    value: row.get(4).map(Box::from),
                 })
             })
             .collect();
-        report.lines = rows(parts.next().unwrap_or_default())
-            .filter_map(|row| row.get(0))
-            .flat_map(|all| all.split(',').filter_map(|l| l.parse().ok()))
+        let runs = rows(parts.next().unwrap_or_default())
+            .filter_map(|row| Some((number(row, 0)?, number(row, 1)?)))
             .collect();
-        report.kinds = rows(parts.next().unwrap_or_default())
+        let kinds: Vec<(Box<str>, Option<usize>, u64)> = rows(parts.next().unwrap_or_default())
             .filter_map(|row| Some((row.get(0)?.into(), number(row, 1), number(row, 2)?)))
             .collect();
-        Ok(report)
+        Ok(Ended::Report(Report {
+            inserted,
+            updated,
+            rejected,
+            failed: kinds.iter().map(|(_, _, n)| n).sum(),
+            runs,
+            kinds,
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Plan, duplicates_sql, insert_block, load_sql};
+    use super::{Column, Plan, batch_sql, chunk_function, duplicates_sql};
     use sequelizer_engine::import::Record;
 
     const COLUMNS: [Column<'static>; 2] = [
@@ -489,32 +679,43 @@ mod tests {
 
     #[test]
     fn records_load_as_text_with_empty_as_null() {
-        let records = [Record {
-            line: 4,
-            fields: vec!["it's".into(), "x".into(), String::new().into()],
-        }];
-        let sql = load_sql(&plan(&["code"]), &records);
+        let records = [
+            Record::new(4).with("it's").with("x").with(""),
+            Record::new(6).with("a\\b"),
+        ];
+        let mut sql = String::from("left over");
+        batch_sql(&mut sql, &plan(&["code"]), &records, 10);
         assert_eq!(
-            sql.get(1).map(String::as_str),
-            Some("INSERT INTO pg_temp.sqz_import VALUES (4, 'it''s', NULL)")
+            sql,
+            "INSERT INTO pg_temp.sqz_import VALUES (4, 10, 'it''s', NULL), (6, 11, E'a\\\\b', NULL)"
         );
     }
 
     #[test]
+    fn rejected_runs_answer_whether_a_line_was() {
+        let report = super::Report {
+            runs: vec![(3, 3), (7, 12)],
+            ..super::Report::default()
+        };
+        let rejected: Vec<u32> = (1..15).filter(|l| report.rejects(*l)).collect();
+        assert_eq!(rejected, [3, 7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
     fn a_keyed_import_updates_and_sets_aside_repeats() {
-        let block = insert_block(&plan(&["code"]));
+        let block = chunk_function(&plan(&["code"]));
         assert!(
             block.contains(
-                "INSERT INTO shop.promotions (code, \"Percent\") VALUES (r.c0::text, r.c1::integer) \
+                "INSERT INTO shop.promotions (code, \"Percent\") VALUES (sqz_r.c0::text, sqz_r.c1::integer) \
                  ON CONFLICT (code) DO UPDATE SET \"Percent\" = EXCLUDED.\"Percent\" RETURNING"
             ),
             "{block}"
         );
-        assert!(block.contains("CASE col WHEN 'code' THEN 0 WHEN 'Percent' THEN 1 END"));
+        assert!(block.contains("CASE sqz_col WHEN 'code' THEN 0 WHEN 'Percent' THEN 1 END"));
         assert!(duplicates_sql(&plan(&["code"])).is_some_and(|s| s.contains("PARTITION BY c0")));
         // Without a key, or with it unmapped, every record is new.
-        assert!(!insert_block(&plan(&[])).contains("ON CONFLICT"));
-        assert!(!insert_block(&plan(&["id"])).contains("ON CONFLICT"));
+        assert!(!chunk_function(&plan(&[])).contains("ON CONFLICT"));
+        assert!(!chunk_function(&plan(&["id"])).contains("ON CONFLICT"));
         assert!(duplicates_sql(&plan(&["id"])).is_none());
     }
 }

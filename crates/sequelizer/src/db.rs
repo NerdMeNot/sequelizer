@@ -96,6 +96,10 @@ pub struct Target {
 
 /// Requests a connection's task answers, one at a time.
 enum Request {
+    /// After a cancel: see `Server::settle_after_cancel`.
+    Settle {
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
     Run {
         sql: Box<str>,
         first_page: u32,
@@ -685,11 +689,19 @@ impl Connection {
         }
     }
 
-    /// Stops the statement running now, if any. Goes around the queue.
+    /// Stops the statement running now, if any. Goes around the queue;
+    /// then, through it, settles a cancel the server may have held for
+    /// the next statement (see `Server::settle_after_cancel`).
     pub fn cancel(&self, io: &Io) -> tokio::task::JoinHandle<Result<(), Error>> {
         // The canceller is a small token, copied for the task.
         let canceller = self.canceller.clone();
-        io.spawn(async move { canceller.cancel().await })
+        // Queued only once the cancel has reached the server, so it runs
+        // after the statement that was stopped.
+        let settled = self.request(|reply| Request::Settle { reply });
+        io.spawn(async move {
+            canceller.cancel().await?;
+            settled.await
+        })
     }
 
     fn request<T: Send + 'static>(
@@ -730,6 +742,9 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
             }
             Request::Count { reply } => {
                 reply.send(server.count_rows().await).ok();
+            }
+            Request::Settle { reply } => {
+                reply.send(server.settle_after_cancel().await).ok();
             }
             Request::Close { reply } => {
                 reply.send(server.close_rows().await).ok();

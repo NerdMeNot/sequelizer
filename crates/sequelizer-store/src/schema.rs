@@ -215,6 +215,19 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (connection, database, schema, name, kind)
     );
     ",
+    // 6: objects opened lately, per connection and database, for ⌘P with
+    // nothing typed. Names only, never contents; the newest has the
+    // highest rowid, and only the last few are kept.
+    "
+    CREATE TABLE recent_object (
+        connection TEXT NOT NULL,
+        database   TEXT NOT NULL,
+        schema     TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        UNIQUE (connection, database, schema, name, kind)
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

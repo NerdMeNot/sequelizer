@@ -9,7 +9,7 @@ use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
 use sequelizer_store::Pin;
 
-use super::{Finder, FinderEvent, Line, Recent, results};
+use super::{Finder, FinderEvent, Line, results};
 use crate::shell::explorer::Explorer;
 use crate::theme::Appearance;
 
@@ -84,8 +84,8 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
         .collect()
 }
 
-fn recent(schema: &str, name: &str, kind: ObjectKind) -> Recent {
-    Recent {
+fn recent(schema: &str, name: &str, kind: ObjectKind) -> Pin {
+    Pin {
         schema: schema.into(),
         name: name.into(),
         kind,
@@ -292,8 +292,9 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
     cx.simulate_input("email");
     cx.simulate_keystrokes("enter");
     // The pick is remembered: the empty box lists it next time.
-    finder.update(cx, |finder, _| {
-        finder.opened("shop", "customers", ObjectKind::Table);
+    let explorer = finder.read_with(cx, |finder, _| finder.explorer.clone());
+    explorer.update(cx, |explorer, cx| {
+        explorer.opened("shop", "customers", ObjectKind::Table, cx);
     });
     cx.update(|window, cx| finder.update(cx, |finder, cx| finder.open("", window, cx)));
     cx.run_until_parked();

@@ -112,6 +112,11 @@ impl Shell {
                     .ml(px(S2))
                     .child(badge(e.display_name(), palette.environment(e)))
             }))
+            .child(div().flex_1())
+            // ⌘P, once there is something to go to.
+            .when(self.link.connection().is_some(), |bar| {
+                bar.child(Self::go_to_button(palette, cx))
+            })
             // The environment's strip, over the bar's own edge.
             .children(marked.map(|color| {
                 div()
@@ -121,6 +126,30 @@ impl Shell {
                     .bottom(px(-1.))
                     .h(px(2.))
                     .bg(rgb(color))
+            }))
+    }
+
+    /// The title bar's way into ⌘P.
+    fn go_to_button(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("go-to-object")
+            .debug_selector(|| "go-to-object".to_owned())
+            .h(px(24.))
+            .px(px(S2))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.hover_side)))
+            .body()
+            .text_color(rgb(palette.muted))
+            .child("Go to object")
+            .child(keys_chip("⌘P", palette, false))
+            .on_click(cx.listener(|shell, _, window, cx| {
+                shell.go_to_object("", window, cx);
             }))
     }
 

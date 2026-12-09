@@ -14,6 +14,7 @@
 
 use std::fmt::Write as _;
 
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow};
 
@@ -23,8 +24,12 @@ const CURSOR: &str = "sequelizer_rows";
 
 /// Whether the session is inside a transaction block: the two times differ
 /// there. Sent with the simple protocol, as one message, so outside a block
-/// it runs in its own implicit transaction and they are equal.
-pub(crate) const INSIDE: &str = "SELECT statement_timestamp() <> transaction_timestamp()";
+/// it runs in its own implicit transaction and they are equal. It runs in
+/// the person's session before each statement, so every name is the
+/// catalog's: a function or operator of the same name earlier in the
+/// search path is never called.
+pub(crate) const INSIDE: &str = "SELECT pg_catalog.statement_timestamp() \
+     OPERATOR(pg_catalog.<>) pg_catalog.transaction_timestamp()";
 
 /// The answer to [`INSIDE`].
 pub(crate) fn inside_of(messages: &[SimpleQueryMessage]) -> bool {
@@ -292,7 +297,7 @@ impl Server {
         // goes through the extended protocol, which takes exactly one
         // statement: `SELECT 1; DROP TABLE t` is refused, never half run.
         // BEGIN inside the person's transaction is only a warning.
-        let (inside, described, begun, declared, first) = tokio::join!(
+        let (checked, described, begun, declared, first) = tokio::join!(
             // Simple protocol: one message, so outside a transaction block
             // the two timestamps are equal. (Under the extended protocol the
             // implicit transaction starts at Parse and they differ.)
@@ -302,13 +307,28 @@ impl Server {
             self.client.execute_typed(&declare, &[]),
             self.client.simple_query(&fetch),
         );
-        let inside = inside?.iter().find_map(|m| match m {
-            SimpleQueryMessage::Row(row) => row.get(0).map(|v| v == "t"),
-            _ => None,
-        });
+        let inside = match &checked {
+            Ok(messages) => messages.iter().find_map(|m| match m {
+                SimpleQueryMessage::Row(row) => row.get(0).map(|v| v == "t"),
+                _ => None,
+            }),
+            Err(_) => None,
+        };
         let Some(inside) = inside else {
-            return Err(Error::Unexpected(
-                "no row from the transaction check".into(),
+            // The check failed (Stop landed on it) after the rest was sent
+            // and ran: undo our transaction or savepoint, going by what the
+            // last statement left, so no cursor of ours stays open.
+            if begun.is_ok() {
+                self.undo(if self.in_transaction {
+                    Open::TheirTransaction
+                } else {
+                    Open::OurTransaction
+                })
+                .await;
+            }
+            return Err(checked.err().map_or_else(
+                || Error::Unexpected("no row from the transaction check".into()),
+                Error::from,
             ));
         };
         self.in_transaction = inside;
@@ -331,7 +351,7 @@ impl Server {
                     .as_ref()
                     .err()
                     .and_then(tokio_postgres::Error::code)
-                    == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED);
+                    == Some(&SqlState::FEATURE_NOT_SUPPORTED);
                 return match (described, declared) {
                     (Ok(_), Err(_)) if cannot_hold => self.run_plain(sql).await,
                     (Err(error), _) | (_, Err(error)) => Err(error.into()),
@@ -426,6 +446,38 @@ impl Server {
         };
         self.client.batch_execute(&sql).await?;
         Ok(())
+    }
+
+    /// Run after a cancel, once the statement it was for has ended. A
+    /// cancel that reaches the server between two statements (or while it
+    /// reads the next one) is held, and stops whatever runs next: the
+    /// person's next statement, which they never asked to stop. This runs
+    /// a statement of our own for it to stop instead. Inside the person's
+    /// transaction it runs in a savepoint, so their transaction survives.
+    pub async fn settle_after_cancel(&mut self) -> Result<()> {
+        let sql = if self.in_transaction {
+            "SAVEPOINT sequelizer_settle; SELECT 1; RELEASE SAVEPOINT sequelizer_settle"
+        } else {
+            "SELECT 1"
+        };
+        match self.client.batch_execute(sql).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED) => {
+                if self.in_transaction {
+                    self.client
+                        .batch_execute(
+                            "ROLLBACK TO SAVEPOINT sequelizer_settle; \
+                             RELEASE SAVEPOINT sequelizer_settle",
+                        )
+                        .await?;
+                }
+                Ok(())
+            }
+            // The person's own transaction had already failed: nothing of
+            // ours is left to settle, and their next statement says so.
+            Err(error) if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Whether a result is open on this connection.

@@ -238,3 +238,4 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - Recent objects last only as long as the window. Restoring tabs and windows across restarts is planned separately.
   - The title bar has no ⌘P hint yet; the menu and the shortcuts window show it.
   - "Views that mention" also matches a column of a table the view reads, even when the view doesn't use that column: the stored query lists every column of each table it reads.
+- Since M3e: the title bar has "Go to object ⌘P" (shown once connected); recent objects are kept in Sequelizer's own file per connection and database (names only, the last 8); the sequence you clicked is drawn in the accent colour in the sequences table.

@@ -508,6 +508,8 @@ enum Tone {
     Plain,
     Good,
     Warning,
+    /// The one the person opened, among others.
+    Picked,
 }
 
 struct Fact {
@@ -550,7 +552,7 @@ fn screen(object: &ObjectRead, asked: &Asked<'_>) -> Screen {
         ObjectDetails::View(view) => view_screen(object, view, asked),
         ObjectDetails::Materialized(view) => matview_screen(object, view, asked),
         ObjectDetails::Function(function) => function_screen(object, function),
-        ObjectDetails::Sequences(all) => sequences_screen(object, all),
+        ObjectDetails::Sequences(all) => sequences_screen(object, all, asked.name),
         ObjectDetails::Type(found) => type_screen(object, found, asked),
     }
 }
@@ -944,7 +946,8 @@ fn share(ppb: u64) -> String {
 const NEAR: u64 = 500_000_000;
 
 /// A sequence's row: what it numbers, its last value, how much is used.
-fn sequence_row(sequence: &SequenceInfo, used: Option<u64>) -> Vec<Cell> {
+/// `picked`: the sequence the person opened, marked among the rest.
+fn sequence_row(sequence: &SequenceInfo, used: Option<u64>, picked: bool) -> Vec<Cell> {
     let what = sequence.column.as_ref().map_or_else(
         || format!("{} ({})", sequence.name, sequence.type_name),
         |column| {
@@ -956,7 +959,7 @@ fn sequence_row(sequence: &SequenceInfo, used: Option<u64>) -> Vec<Cell> {
     vec![
         Cell {
             text: what,
-            tone: Tone::Plain,
+            tone: if picked { Tone::Picked } else { Tone::Plain },
             mono: true,
         },
         plain(sequence.last_value.map_or_else(
@@ -974,12 +977,12 @@ fn sequence_row(sequence: &SequenceInfo, used: Option<u64>) -> Vec<Cell> {
     ]
 }
 
-fn sequences_screen(object: &ObjectRead, all: &[SequenceInfo]) -> Screen {
+fn sequences_screen(object: &ObjectRead, all: &[SequenceInfo], picked: &str) -> Screen {
     let mut ranked: Vec<(&SequenceInfo, Option<u64>)> = all.iter().map(|s| (s, used(s))).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
     let cells = ranked
         .iter()
-        .map(|(sequence, used)| sequence_row(sequence, *used))
+        .map(|(sequence, used)| sequence_row(sequence, *used, &*sequence.name == picked))
         .collect();
     let mut facts = Vec::new();
     let mut callout = None;
@@ -1287,6 +1290,7 @@ fn tone(tone: Tone, palette: &Palette) -> u32 {
         Tone::Plain => palette.work_text,
         Tone::Good => palette.ok,
         Tone::Warning => palette.warning,
+        Tone::Picked => palette.accent,
     }
 }
 

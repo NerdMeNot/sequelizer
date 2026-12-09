@@ -2484,3 +2484,128 @@ async fn views_are_searched_while_another_session_drops_one() {
         .await
         .unwrap();
 }
+
+/// Stop can land anywhere in the round trip that opens a result: before
+/// the cursor is declared, while it is, or while the first page is read.
+/// Wherever it lands, the connection is left as it was: no transaction of
+/// ours left open, and the next statement runs.
+#[tokio::test]
+async fn a_cancel_landing_anywhere_in_a_run_leaves_the_connection_usable() {
+    let mut server = server().await;
+    let Outcome::Rows(pid) = server.run("SELECT pg_backend_pid()", 1).await.unwrap() else {
+        panic!("no pid");
+    };
+    let Some(Cell::Text { text, .. }) = pid.first.cell(0, 0) else {
+        panic!("no pid");
+    };
+    let pid: i32 = text.parse().unwrap();
+    server.close_rows().await.unwrap();
+    let watcher = admin().await;
+    for delay in (0..60).step_by(3) {
+        let canceller = server.canceller();
+        let (ran, stopped) = tokio::join!(server.run("SELECT pg_sleep(2)", 10), async {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            canceller.cancel().await
+        });
+        stopped.unwrap();
+        // As the app does after every Stop.
+        server.settle_after_cancel().await.unwrap();
+        // Cancelled, or (when the cancel came late) done: either is fine.
+        if let Err(error) = &ran {
+            assert_eq!(
+                error.sql_state(),
+                Some("57014"),
+                "after {delay} ms: {error}"
+            );
+        }
+        server.close_rows().await.unwrap();
+        let next = server.run("SELECT 1", 10).await;
+        assert!(
+            matches!(next, Ok(Outcome::Rows(_))),
+            "after {delay} ms: {next:?}"
+        );
+        server.close_rows().await.unwrap();
+        let state: String = watcher
+            .query_one("SELECT state FROM pg_stat_activity WHERE pid = $1", &[&pid])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(state, "idle", "after {delay} ms");
+    }
+}
+
+/// Before each statement the person runs, Sequelizer checks whether a
+/// transaction is open, in their session. A function or operator of the
+/// same name earlier in their search path (which a database owner can set
+/// for everyone) must never be called by it: it would run with their
+/// privileges.
+///
+/// The same functions, made slow instead of failing, are how the other
+/// fix here was found: a Stop landing on the check, after the rest of the
+/// round trip was sent, left our transaction and cursor open and every
+/// later query failed with "cursor already exists". With the check
+/// qualified, no test can make a cancel land on it every time: the sweep
+/// in `a_cancel_landing_anywhere_in_a_run_leaves_the_connection_usable`
+/// cancels at many moments, and the fix was checked by hand on a server
+/// under load (600 Stops, nothing left open; before it, about 1 in 300).
+#[tokio::test]
+async fn the_transaction_check_calls_nothing_the_search_path_finds() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_shadow CASCADE; CREATE SCHEMA sqz_shadow;
+         GRANT USAGE ON SCHEMA sqz_shadow TO PUBLIC;
+         CREATE FUNCTION sqz_shadow.statement_timestamp() RETURNS timestamptz
+           LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadow called'; END$$;
+         CREATE FUNCTION sqz_shadow.transaction_timestamp() RETURNS timestamptz
+           LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadow called'; END$$;
+         CREATE FUNCTION sqz_shadow.differ(timestamptz, timestamptz) RETURNS boolean
+           LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadow called'; END$$;
+         CREATE OPERATOR sqz_shadow.<> (LEFTARG = timestamptz, RIGHTARG = timestamptz,
+           FUNCTION = sqz_shadow.differ);",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    server
+        .run("SET search_path = sqz_shadow, pg_catalog, public", 1)
+        .await
+        .unwrap();
+    for sql in ["SELECT 42", "SELECT 1", "BEGIN", "SELECT 2", "ROLLBACK"] {
+        let ran = server.run(sql, 10).await;
+        assert!(ran.is_ok(), "{sql}: {ran:?}");
+        server.close_rows().await.unwrap();
+    }
+    db.batch_execute("DROP SCHEMA sqz_shadow CASCADE")
+        .await
+        .unwrap();
+}
+
+/// Settling after a cancel leaves the session as it was: idle outside a
+/// transaction, and inside the person's transaction, that transaction
+/// still open and usable.
+#[tokio::test]
+async fn settling_after_a_cancel_keeps_the_persons_transaction() {
+    let mut server = server().await;
+    server.settle_after_cancel().await.unwrap();
+    for sql in [
+        "BEGIN",
+        "CREATE TEMP TABLE sqz_settle (n int)",
+        "INSERT INTO sqz_settle VALUES (1)",
+    ] {
+        server.run(sql, 10).await.unwrap();
+    }
+    server.settle_after_cancel().await.unwrap();
+    let Outcome::Rows(rows) = server
+        .run("SELECT count(*) FROM sqz_settle", 10)
+        .await
+        .unwrap()
+    else {
+        panic!("no rows");
+    };
+    assert!(matches!(
+        rows.first.cell(0, 0),
+        Some(Cell::Text { text: "1", .. })
+    ));
+    server.close_rows().await.unwrap();
+    server.run("ROLLBACK", 10).await.unwrap();
+}

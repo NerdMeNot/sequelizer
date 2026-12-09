@@ -477,3 +477,42 @@ fn pins_are_kept_per_database_in_the_order_they_were_made() {
     assert_eq!(store.pins(here).unwrap().len(), 1);
     assert_eq!(store.pins(there).unwrap().len(), 1);
 }
+
+#[test]
+fn recent_objects_are_kept_per_database_newest_first_and_only_the_last_few() {
+    let mut store = Store::open_in_memory().unwrap();
+    let here = Scope {
+        connection: "prod",
+        database: "shop",
+    };
+    let there = Scope {
+        connection: "prod",
+        database: "billing",
+    };
+    for i in 0..10 {
+        store
+            .object_opened(here, "public", &format!("t{i}"), ObjectKind::Table)
+            .unwrap();
+    }
+    // Opening one again moves it to the front instead of repeating it.
+    store
+        .object_opened(here, "public", "t3", ObjectKind::Table)
+        .unwrap();
+    store
+        .object_opened(there, "public", "invoices", ObjectKind::Table)
+        .unwrap();
+    let names: Vec<String> = store
+        .recent_objects(here)
+        .unwrap()
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect();
+    assert_eq!(names, ["t3", "t9", "t8", "t7", "t6", "t5", "t4", "t2"]);
+    assert_eq!(
+        usize::try_from(sequelizer_store::RECENT_OBJECTS).unwrap(),
+        names.len()
+    );
+    let other = store.recent_objects(there).unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(&*other[0].name, "invoices");
+}

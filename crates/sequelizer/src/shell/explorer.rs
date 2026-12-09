@@ -161,6 +161,8 @@ pub struct Explorer {
     /// Whose pins these are: the connection's name.
     connection: Box<str>,
     pins: Vec<Pin>,
+    /// Objects opened lately in this database, newest first (for ⌘P).
+    recent: Vec<Pin>,
     lines: Vec<Line>,
     /// Index into `lines`; always an object line.
     selected: Option<usize>,
@@ -229,6 +231,7 @@ impl Explorer {
             databases: Vec::new(),
             connection: Box::default(),
             pins: Vec::new(),
+            recent: Vec::new(),
             lines: Vec::new(),
             selected: None,
             peek: false,
@@ -275,22 +278,25 @@ impl Explorer {
         // Copied into the job: the store's thread outlives this call.
         let (owner, database) = (self.connection.clone(), self.database.clone());
         let pins = cx.global::<Local>().ask(move |store| {
-            // Pins that can't be read leave the list without them.
-            store
-                .pins(Scope {
-                    connection: &owner,
-                    database: &database,
-                })
-                .unwrap_or_default()
+            let scope = Scope {
+                connection: &owner,
+                database: &database,
+            };
+            // Pins or recents that can't be read leave the lists without them.
+            (
+                store.pins(scope).unwrap_or_default(),
+                store.recent_objects(scope).unwrap_or_default(),
+            )
         });
         let reading = cx.spawn(async move |this, cx| {
             let listed = objects.await;
             // The scope bar shows only this database when the list fails.
             let databases = databases.await.unwrap_or_default();
-            let pins = pins.await.unwrap_or_default();
+            let (pins, recent) = pins.await.unwrap_or_default();
             this.update(cx, |explorer, cx| {
                 explorer.databases = databases;
                 explorer.pins = pins;
+                explorer.recent = recent;
                 match listed {
                     Ok(listing) => {
                         explorer.listing = listing;
@@ -332,6 +338,42 @@ impl Explorer {
     /// This database's pins.
     pub(super) fn pins(&self) -> &[Pin] {
         &self.pins
+    }
+
+    /// Objects opened lately in this database, newest first.
+    pub(super) fn recent(&self) -> &[Pin] {
+        &self.recent
+    }
+
+    /// Notes that the window opened an object: first among the recent,
+    /// here and in Sequelizer's own file.
+    pub(super) fn opened(&mut self, schema: &str, name: &str, kind: ObjectKind, cx: &App) {
+        let object = Pin {
+            schema: schema.into(),
+            name: name.into(),
+            kind,
+        };
+        self.recent.retain(|r| *r != object);
+        // The store's own copy: its thread outlives this call.
+        let stored = object.clone();
+        self.recent.insert(0, object);
+        self.recent
+            .truncate(usize::try_from(sequelizer_store::RECENT_OBJECTS).unwrap_or(8));
+        if self.connection.is_empty() {
+            return;
+        }
+        // Copied into the job: the store's thread outlives this call.
+        let (owner, database) = (self.connection.clone(), self.database.clone());
+        cx.global::<Local>().send(move |store| {
+            let scope = Scope {
+                connection: &owner,
+                database: &database,
+            };
+            // A recent object that wasn't stored is only missing next time.
+            store
+                .object_opened(scope, &stored.schema, &stored.name, stored.kind)
+                .ok();
+        });
     }
 
     /// A listing and pins made up by a test, as if read.

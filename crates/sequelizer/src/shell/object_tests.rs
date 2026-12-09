@@ -325,7 +325,11 @@ fn sequences_are_ranked_by_headroom_and_the_closest_one_gets_a_plan() {
             sequence("unused_seq", None, "integer", None, int),
         ]),
     );
-    let shown = screen(&read, &ASKED);
+    let asked = Asked {
+        name: "ticket_seq",
+        ..ASKED
+    };
+    let shown = screen(&read, &asked);
     assert_eq!(shown.title, "3 sequences");
     let Left::Rows { rows, .. } = &shown.left else {
         panic!("not a table");
@@ -343,6 +347,9 @@ fn sequences_are_ranked_by_headroom_and_the_closest_one_gets_a_plan() {
     assert_eq!(rows.cells[0][2].text, "69 % used");
     assert_eq!(rows.cells[0][2].tone, Tone::Warning);
     assert_eq!(rows.cells[2][2].text, "not used yet");
+    // The one opened is marked; the ranking still leads with the closest.
+    let picked: Vec<Tone> = rows.cells.iter().map(|r| r[0].tone).collect();
+    assert_eq!(picked, [Tone::Plain, Tone::Picked, Tone::Plain]);
     assert_eq!(fact(&shown, "Left").0, "666,483,647 values");
     assert_eq!(
         shown.callout.as_ref().unwrap().0,

@@ -53,6 +53,9 @@ pub struct Scope<'a> {
     pub database: &'a str,
 }
 
+/// How many recently opened objects are kept per database.
+pub const RECENT_OBJECTS: u32 = 8;
+
 /// An object pinned to the top of the explorer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pin {
@@ -619,6 +622,64 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT schema, name, kind FROM pinned WHERE connection = ?1 AND database = ?2
              ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.filter_map(|row| match row {
+            Ok((schema, name, kind)) => ObjectKind::from_key(&kind).map(|kind| {
+                Ok(Pin {
+                    schema: schema.into_boxed_str(),
+                    name: name.into_boxed_str(),
+                    kind,
+                })
+            }),
+            Err(error) => Some(Err(error.into())),
+        })
+        .collect()
+    }
+
+    /// Notes that an object was just opened, so it comes first among the
+    /// recent ones. Only the newest [`RECENT_OBJECTS`] are kept.
+    pub fn object_opened(
+        &mut self,
+        scope: Scope<'_>,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let key = params![scope.connection, scope.database, schema, name, kind.key()];
+        tx.execute(
+            "DELETE FROM recent_object WHERE connection = ?1 AND database = ?2 AND schema = ?3
+               AND name = ?4 AND kind = ?5",
+            key,
+        )?;
+        tx.execute(
+            "INSERT INTO recent_object (connection, database, schema, name, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            key,
+        )?;
+        tx.execute(
+            "DELETE FROM recent_object WHERE connection = ?1 AND database = ?2 AND rowid NOT IN
+               (SELECT rowid FROM recent_object WHERE connection = ?1 AND database = ?2
+                ORDER BY rowid DESC LIMIT ?3)",
+            params![scope.connection, scope.database, RECENT_OBJECTS],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The objects opened lately in one database, newest first. A kind
+    /// this version does not know is passed over.
+    pub fn recent_objects(&self, scope: Scope<'_>) -> Result<Vec<Pin>> {
+        let mut statement = self.db.prepare(
+            "SELECT schema, name, kind FROM recent_object WHERE connection = ?1 AND database = ?2
+             ORDER BY rowid DESC",
         )?;
         let rows = statement.query_map(params![scope.connection, scope.database], |row| {
             Ok((

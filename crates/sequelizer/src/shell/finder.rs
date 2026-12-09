@@ -54,8 +54,6 @@ const PER_KIND: usize = 6;
 const COLUMNS: usize = 8;
 /// Objects scored before grouping.
 const SEARCHED: usize = 200;
-/// Recently opened objects kept.
-const RECENT: usize = 8;
 /// Typing must pause this long before view definitions are searched.
 const PAUSE: Duration = Duration::from_millis(250);
 /// View definitions are searched for at least this many characters.
@@ -75,14 +73,6 @@ pub(super) enum FinderEvent {
     /// The text changed: search view definitions once it pauses.
     Typed,
     Closed,
-}
-
-/// An object opened in this window, newest first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Recent {
-    schema: Box<str>,
-    name: Box<str>,
-    kind: ObjectKind,
 }
 
 /// One line of the results.
@@ -117,7 +107,6 @@ pub(super) struct Finder {
     focus: FocusHandle,
     field: Entity<TextField>,
     explorer: Entity<Explorer>,
-    recent: Vec<Recent>,
     lines: Vec<Line>,
     selected: Option<usize>,
     mentions: Mentions,
@@ -161,7 +150,6 @@ impl Finder {
             focus: cx.focus_handle(),
             field,
             explorer,
-            recent: Vec::new(),
             lines: Vec::new(),
             selected: None,
             mentions: Mentions::default(),
@@ -178,21 +166,6 @@ impl Finder {
         self.field.update(cx, |field, cx| field.set_text(text, cx));
         self.refresh(cx);
         self.field.read(cx).focus_handle(cx).focus(window);
-    }
-
-    /// Remembers what the window opened, for the next empty search.
-    pub(super) fn opened(&mut self, schema: &str, name: &str, kind: ObjectKind) {
-        self.recent
-            .retain(|r| !(&*r.schema == schema && &*r.name == name && r.kind == kind));
-        self.recent.insert(
-            0,
-            Recent {
-                schema: schema.into(),
-                name: name.into(),
-                kind,
-            },
-        );
-        self.recent.truncate(RECENT);
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -220,7 +193,7 @@ impl Finder {
             explorer.listing(),
             explorer.catalog(),
             explorer.pins(),
-            &self.recent,
+            explorer.recent(),
             &query,
             mentions,
         );
@@ -548,7 +521,7 @@ fn results(
     listing: &Listing,
     catalog: Option<&Catalog>,
     pins: &[Pin],
-    recent: &[Recent],
+    recent: &[Pin],
     query: &str,
     mentions: &[usize],
 ) -> Vec<Line> {
@@ -676,7 +649,7 @@ fn columns(catalog: Option<&Catalog>, query: &str) -> Vec<(u32, usize, usize)> {
 }
 
 /// With nothing typed: what is pinned, then what was opened lately.
-fn starting(listing: &Listing, pins: &[Pin], recent: &[Recent]) -> Vec<Line> {
+fn starting(listing: &Listing, pins: &[Pin], recent: &[Pin]) -> Vec<Line> {
     let pinned: Vec<usize> = pins
         .iter()
         .filter_map(|pin| listing.position(&pin.schema, &pin.name, pin.kind))

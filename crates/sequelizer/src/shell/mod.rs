@@ -740,8 +740,8 @@ impl Shell {
         let run = object.is_none();
         tab.object = object;
         tab.title = Some(title);
-        self.finder
-            .update(cx, |finder, _| finder.opened(schema, name, kind));
+        self.explorer
+            .update(cx, |explorer, cx| explorer.opened(schema, name, kind, cx));
         tab.preview = !keep && !beside;
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
@@ -865,7 +865,7 @@ impl Shell {
     }
 
     /// Shows ⌘P with `text` typed: only once there is a listing to search.
-    fn go_to_object(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_object(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.link.connection().is_none() {
             return;
         }

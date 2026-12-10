@@ -4,9 +4,9 @@
 //! `theme::size`, type from `theme::ty`, pieces from `ui`.
 
 use gpui::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, WindowControlArea, div, prelude::*,
-    px, relative, rgb, rgba,
+    ClickEvent, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WindowControlArea,
+    div, prelude::*, px, relative, rgb, rgba,
 };
 
 use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, ToggleList};
@@ -283,7 +283,8 @@ impl Shell {
                             .flex_col()
                             .child(self.panel_head(tab, palette, cx))
                             .child(div().flex_1().min_h_0().map(|d| match tab.panel {
-                                Panel::Result => d.child(tab.results.clone()),
+                                // Entity handles are cheap references.
+                                Panel::Result(_) => d.child(tab.shown().clone()),
                                 Panel::History => d.child(self.history.clone()),
                             })),
                     ),
@@ -515,22 +516,36 @@ impl Shell {
             Link::Open { label, .. } => Some(&**label),
             _ => None,
         };
-        let (summary, failed, countable, counting) = match tab.panel {
-            Panel::Result => tab
-                .results
-                .read(cx)
-                .summary()
-                .map_or((None, false, false, false), |s| {
-                    (Some(s.text), s.failed, s.countable, s.counting)
-                }),
+        let shown = tab.shown().read(cx).summary();
+        let (countable, counting) = shown
+            .as_ref()
+            .filter(|_| matches!(tab.panel, Panel::Result(_)))
+            .map_or((false, false), |s| (s.countable, s.counting));
+        let running = tab.running.is_some();
+        let (summary, failed) = match tab.panel {
+            // A run of several sums itself up; one statement, its result.
+            Panel::Result(_) => tab
+                .batch
+                .words(running)
+                .map(|(text, failed)| (Some(text), failed))
+                .or_else(|| shown.map(|s| (Some(s.text), s.failed)))
+                .unwrap_or((None, false)),
             Panel::History => (
                 connected.and_then(|label| self.history.read(cx).summary(label)),
                 false,
-                false,
-                false,
             ),
         };
-        let results = tab.results.downgrade();
+        let results = tab.shown().downgrade();
+        let several = tab.batch.is_several();
+        let result_tabs = (0..tab.batch.len().max(1)).map(|index| {
+            let label: SharedString = if several {
+                tab.batch.label(index, running).into()
+            } else {
+                "Result".into()
+            };
+            let reached = !several || tab.batch.reached(index);
+            panel_tab(Panel::Result(index), label, reached, tab.panel, palette, cx)
+        });
         div()
             .h(px(PANEL_HEAD))
             .flex_none()
@@ -546,15 +561,16 @@ impl Shell {
                 div()
                     .h_full()
                     .flex()
-                    .child(panel_tab(Panel::Result, "Result", tab.panel, palette, cx))
+                    .children(result_tabs)
                     .when(connected.is_some(), |d| {
                         d.child(panel_tab(
                             Panel::History,
                             if tab.panel == Panel::History {
-                                "History · this connection"
+                                "History · this connection".into()
                             } else {
-                                "History"
+                                "History".into()
                             },
+                            true,
                             tab.panel,
                             palette,
                             cx,
@@ -796,18 +812,27 @@ fn section(
 }
 
 /// One of the results panel's tabs: the shown one semibold over an
-/// accent line, the other quiet.
+/// accent line, the others quiet. A statement that never ran (`reached`
+/// false) is named but can't be shown.
 fn panel_tab(
     panel: Panel,
-    label: &'static str,
+    label: SharedString,
+    reached: bool,
     shown: Panel,
     palette: &Palette,
     cx: &Context<Shell>,
 ) -> impl IntoElement {
     let here = panel == shown;
     let strong = palette.work_text;
+    let id = match panel {
+        Panel::Result(index) => ElementId::NamedInteger(
+            "result-tab".into(),
+            u64::try_from(index).unwrap_or(u64::MAX),
+        ),
+        Panel::History => "history-tab".into(),
+    };
     div()
-        .id(label)
+        .id(id)
         .relative()
         .h_full()
         .px(px(S3))
@@ -826,12 +851,17 @@ fn panel_tab(
                     .bg(rgb(palette.accent)),
             )
         })
-        .when(!here, |d| {
+        .when(!here && reached, |d| {
             d.text_color(rgb(palette.muted))
                 .hover(move |s| s.text_color(rgb(strong)))
+                .on_click(cx.listener(move |shell, _, _, cx| shell.show_panel(panel, cx)))
+        })
+        .when(!reached, |d| {
+            d.cursor_default()
+                .text_color(rgb(palette.muted))
+                .opacity(0.6)
         })
         .child(label)
-        .on_click(cx.listener(move |shell, _, _, cx| shell.show_panel(panel, cx)))
 }
 
 /// The status bar's words for a finished statement.

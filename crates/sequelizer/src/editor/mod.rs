@@ -80,6 +80,7 @@ actions!(
         Paste,
         ShowCompletions,
         RunStatement,
+        RunAll,
         ShowCharacterPalette,
     ]
 );
@@ -144,6 +145,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("ctrl-space", ShowCompletions, c),
         KeyBinding::new("cmd-enter", RunStatement, c),
+        KeyBinding::new("cmd-shift-enter", RunAll, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
     ]);
 }
@@ -154,6 +156,9 @@ pub enum EditorEvent {
     /// Cmd-enter: run this statement (byte range in the text), or the
     /// selection when there is one.
     Run(Range<usize>),
+    /// Cmd-shift-enter: run every statement (byte ranges in the text, in
+    /// order), or every one in the selection when there is one.
+    RunAll(Vec<Range<usize>>),
     /// The person changed the text (typing, pasting, undo); not a
     /// replacement the app made with `replace_all`.
     Edited,
@@ -312,6 +317,28 @@ impl SqlEditor {
         };
         if let Some(range) = range {
             cx.emit(EditorEvent::Run(range));
+        }
+    }
+
+    /// Asks to run every statement, or every one inside the newest
+    /// selection, as Cmd-Shift-Enter does.
+    pub fn run_all(&self, cx: &mut Context<Self>) {
+        let newest = self.editor.newest();
+        let text = self.editor.text();
+        let within = if newest.is_empty() {
+            0..text.len()
+        } else {
+            newest.range()
+        };
+        let Some(part) = text.get(within.clone()) else {
+            return;
+        };
+        let ranges: Vec<Range<usize>> = sequelizer_sql::statements(self.source.dialect, part)
+            .into_iter()
+            .map(|r| r.start + within.start..r.end + within.start)
+            .collect();
+        if !ranges.is_empty() {
+            cx.emit(EditorEvent::RunAll(ranges));
         }
     }
 
@@ -739,6 +766,7 @@ impl SqlEditor {
             cx.notify();
         }))
         .on_action(cx.listener(|v, _: &RunStatement, _, cx| v.run_statement(cx)))
+        .on_action(cx.listener(|v, _: &RunAll, _, cx| v.run_all(cx)))
         .on_action(cx.listener(|_, _: &ShowCharacterPalette, window, _| {
             window.show_character_palette();
         }))

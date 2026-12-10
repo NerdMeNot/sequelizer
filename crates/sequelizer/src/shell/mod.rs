@@ -3,6 +3,7 @@
 //! status bar. The assistant dock and the bottom panel's other views come
 //! with their screens.
 
+mod batch;
 mod chrome;
 mod explorer;
 mod filters;
@@ -35,6 +36,7 @@ use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
+use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent};
 use history::{History, HistoryEvent};
@@ -150,7 +152,13 @@ pub(super) struct QueryTab {
     /// Its title is in italics.
     preview: bool,
     editor: Entity<SqlEditor>,
+    /// The first statement's result, and a table's Data.
     results: Entity<ResultGrid>,
+    /// The results of the second statement on, when several ran together.
+    more: Vec<(Entity<ResultGrid>, Subscription)>,
+    /// The statements of the last run: those still to run, and how each
+    /// ended.
+    batch: Batch,
     /// The statement running now and where it starts in the editor, so a
     /// finished run can be recorded and its error shown in place.
     running: Option<(Box<str>, usize)>,
@@ -163,6 +171,88 @@ pub(super) struct QueryTab {
     /// this tab's results.
     object: Option<ObjectTab>,
     _events: [Subscription; 3],
+}
+
+impl QueryTab {
+    /// The result of the run's statement at `index`.
+    fn grid(&self, index: usize) -> Option<&Entity<ResultGrid>> {
+        match index.checked_sub(1) {
+            None => Some(&self.results),
+            Some(more) => self.more.get(more).map(|(grid, _)| grid),
+        }
+    }
+
+    /// Every result the tab holds.
+    fn grids(&self) -> impl Iterator<Item = &Entity<ResultGrid>> {
+        std::iter::once(&self.results).chain(self.more.iter().map(|(grid, _)| grid))
+    }
+
+    /// The result the panel shows, or would show if it shows History.
+    fn shown(&self) -> &Entity<ResultGrid> {
+        match self.panel {
+            Panel::Result(index) => self.grid(index).unwrap_or(&self.results),
+            Panel::History => &self.results,
+        }
+    }
+
+    /// The result that is running now, else the one shown.
+    fn live(&self) -> &Entity<ResultGrid> {
+        if self.running.is_some() {
+            self.grid(self.batch.current()).unwrap_or(&self.results)
+        } else {
+            self.shown()
+        }
+    }
+}
+
+/// A new, empty result area.
+fn new_grid(appearance: Appearance, cx: &mut App) -> Entity<ResultGrid> {
+    cx.new(|cx| {
+        let mut results = ResultGrid::new(cx);
+        results.set_appearance(appearance, cx);
+        results
+    })
+}
+
+/// Listens to the result of statement `index` in tab `number`.
+fn watch_grid(
+    number: u32,
+    index: usize,
+    grid: &Entity<ResultGrid>,
+    window: &Window,
+    cx: &mut Context<Shell>,
+) -> Subscription {
+    cx.subscribe_in(
+        grid,
+        window,
+        move |shell, _, event: &ResultEvent, window, cx| match event {
+            ResultEvent::Finished {
+                took,
+                rows,
+                paged,
+                error,
+            } => {
+                let last = LastRun {
+                    took: *took,
+                    rows: *rows,
+                    paged: *paged,
+                    failed: error.is_some(),
+                };
+                shell.finished(number, index, last, error.as_ref(), window, cx);
+                shell.dev_second_tab(number, window, cx);
+            }
+            // The header's summary of the result changed, or the
+            // pending edits the status bar counts.
+            ResultEvent::Changed | ResultEvent::Edited => cx.notify(),
+            // A table's view says why, and reviews its edits.
+            ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
+            ResultEvent::Peek {
+                row,
+                column,
+                anchor,
+            } => shell.peek_at(number, index, *row, *column, *anchor, window, cx),
+        },
+    )
 }
 
 /// The view an object's tab shows, and the subscription to it.
@@ -227,7 +317,8 @@ impl ObjectTab {
 /// The results panel's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
-    Result,
+    /// The result of the run's statement at this index.
+    Result(usize),
     History,
 }
 
@@ -461,49 +552,18 @@ impl Shell {
             editor.set_appearance(appearance, cx);
             editor
         });
-        let results = cx.new(|cx| {
-            let mut results = ResultGrid::new(cx);
-            results.set_appearance(appearance, cx);
-            results
-        });
+        let results = new_grid(appearance, cx);
         let run = cx.subscribe(
             &editor,
             move |shell, editor, event: &EditorEvent, cx| match event {
-                EditorEvent::Run(range) => shell.run(number, &editor, range.clone(), cx),
+                EditorEvent::Run(range) => {
+                    shell.run(number, &editor, std::slice::from_ref(range), cx);
+                }
+                EditorEvent::RunAll(ranges) => shell.run(number, &editor, ranges, cx),
                 EditorEvent::Edited => shell.keep_if_preview(number, cx),
             },
         );
-        let finished = cx.subscribe_in(
-            &results,
-            window,
-            move |shell, _, event: &ResultEvent, window, cx| match event {
-                ResultEvent::Finished {
-                    took,
-                    rows,
-                    paged,
-                    error,
-                } => {
-                    let last = LastRun {
-                        took: *took,
-                        rows: *rows,
-                        paged: *paged,
-                        failed: error.is_some(),
-                    };
-                    shell.finished(number, last, error.as_ref(), cx);
-                    shell.dev_second_tab(number, window, cx);
-                }
-                // The header's summary of the result changed, or the
-                // pending edits the status bar counts.
-                ResultEvent::Changed | ResultEvent::Edited => cx.notify(),
-                // A table's view says why, and reviews its edits.
-                ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
-                ResultEvent::Peek {
-                    row,
-                    column,
-                    anchor,
-                } => shell.peek_at(number, *row, *column, *anchor, window, cx),
-            },
-        );
+        let finished = watch_grid(number, 0, &results, window, cx);
         // The status bar shows the cursor's line and column.
         let moved = cx.observe(&editor, |_, _, cx| cx.notify());
         self.tabs.push(QueryTab {
@@ -512,10 +572,12 @@ impl Shell {
             preview: false,
             editor,
             results,
+            more: Vec::new(),
+            batch: Batch::default(),
             running: None,
             last: None,
             split: SPLIT,
-            panel: Panel::Result,
+            panel: Panel::Result(0),
             object: None,
             _events: [run, finished, moved],
         });
@@ -549,7 +611,9 @@ impl Shell {
         let tab = self.tabs.remove(index);
         if self.cursor_owner == Some(tab.number) {
             self.cursor_owner = None;
-            tab.results.update(cx, |results, cx| results.close(cx));
+            for grid in tab.grids() {
+                grid.update(cx, |results, cx| results.close(cx));
+            }
         }
         let active = if self.active > index || self.active >= self.tabs.len() {
             self.active.saturating_sub(1)
@@ -652,9 +716,15 @@ impl Shell {
         ) else {
             return;
         };
+        // `SEQUELIZER_DEV_RUN_ALL=1` runs every statement, as ⌘⇧↵ does.
+        let all = std::env::var_os("SEQUELIZER_DEV_RUN_ALL").is_some();
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
-            editor.run_statement(cx);
+            if all {
+                editor.run_all(cx);
+            } else {
+                editor.run_statement(cx);
+            }
         });
     }
 
@@ -919,7 +989,9 @@ impl Shell {
         if let Some(owner) = self.cursor_owner.take()
             && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
         {
-            other.results.update(cx, ResultGrid::release);
+            for grid in other.grids() {
+                grid.update(cx, ResultGrid::release);
+            }
         }
         view.update(cx, |view, cx| view.commit(connection, window, cx));
     }
@@ -992,9 +1064,14 @@ impl Shell {
 
     /// Opens the peek on a cell of tab `number`'s results: as held, read
     /// whole by its row's key, or the row its foreign key points to.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a peek's tab, result, cell, and where to show it"
+    )]
     fn peek_at(
         &mut self,
         number: u32,
+        index: usize,
         row: u64,
         column: usize,
         anchor: gpui::Point<gpui::Pixels>,
@@ -1005,7 +1082,10 @@ impl Shell {
             return;
         };
         let view = tab.object.as_ref().and_then(ObjectTab::table);
-        let grid = tab.results.read(cx);
+        let Some(grid) = tab.grid(index) else {
+            return;
+        };
+        let grid = grid.read(cx);
         let references = view
             .and_then(|view| view.read(cx).references())
             .unwrap_or(&[]);
@@ -1078,7 +1158,7 @@ impl Shell {
             PeekEvent::Closed => {
                 self.peeking = None;
                 if let Some(tab) = self.tabs.get(self.active) {
-                    tab.results.read(cx).focus_handle(cx).focus(window);
+                    tab.shown().read(cx).focus_handle(cx).focus(window);
                 }
             }
             PeekEvent::Filter(filters) => {
@@ -1190,7 +1270,9 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| {
                     for tab in &shell.tabs {
-                        tab.results.update(cx, ResultGrid::switched);
+                        for grid in tab.grids() {
+                            grid.update(cx, ResultGrid::switched);
+                        }
                         if let Some(ObjectTab {
                             view: Shown::Table(view),
                             ..
@@ -1210,15 +1292,19 @@ impl Shell {
 
     // ---- Running ----
 
+    /// Runs the statements at `ranges` in the tab's editor, one after
+    /// another, each into a result of its own.
     fn run(
         &mut self,
         number: u32,
         editor: &Entity<SqlEditor>,
-        range: std::ops::Range<usize>,
+        ranges: &[std::ops::Range<usize>],
         cx: &mut Context<Self>,
     ) {
-        let (Some(connection), Some(index)) = (self.link.connection(), self.tab_index(number))
-        else {
+        if self.link.connection().is_none() || ranges.is_empty() {
+            return;
+        }
+        let Some(index) = self.tab_index(number) else {
             return;
         };
         // The connection holds one cursor: running here replaces the one
@@ -1226,30 +1312,78 @@ impl Shell {
         if let Some(owner) = self.cursor_owner.filter(|owner| *owner != number)
             && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
         {
-            other.results.update(cx, ResultGrid::release);
+            for grid in other.grids() {
+                grid.update(cx, ResultGrid::release);
+            }
         }
         self.cursor_owner = Some(number);
-        // Copied: the editor's text is borrowed from `cx`, which running
-        // needs, and the history entry keeps the statement as it ran.
-        let sql: Box<str> = editor.read(cx).slice(range.clone()).into();
-        let start = editor.read(cx).place(range.start);
+        let editor = editor.read(cx);
+        let statements = ranges
+            .iter()
+            .map(|range| Queued {
+                // Copied: the editor's text is borrowed from `cx`, which
+                // running needs, and history keeps the statement as it ran.
+                sql: editor.slice(range.clone()).into(),
+                offset: range.start,
+                start: editor.place(range.start),
+            })
+            .collect();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        tab.results
-            .update(cx, |results, cx| results.run(connection, &sql, start, cx));
-        tab.running = Some((sql, range.start));
-        // A run shows its result, whatever the panel showed before.
-        tab.panel = Panel::Result;
+        // Results from a longer run before have nothing to show now.
+        tab.more.truncate(ranges.len() - 1);
+        tab.batch = Batch::new(statements);
+        self.start_next(number, None, cx);
+    }
+
+    /// Runs the tab's next statement, if one is waiting, into its own
+    /// result; one that ran before it lets go of the cursor first.
+    /// `window` is needed only to make a result for the second statement
+    /// on.
+    fn start_next(&mut self, number: u32, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let appearance = self.appearance;
+        let (Some(connection), Some(tab)) = (
+            self.link.connection(),
+            self.tabs.iter_mut().find(|tab| tab.number == number),
+        ) else {
+            return;
+        };
+        let at = tab.batch.current();
+        if tab.grid(at).is_none() {
+            let Some(window) = window else {
+                return;
+            };
+            let grid = new_grid(appearance, cx);
+            let watching = watch_grid(number, at, &grid, window, cx);
+            tab.more.push((grid, watching));
+        }
+        let Some(next) = tab.batch.next() else {
+            return;
+        };
+        if let Some(before) = at.checked_sub(1).and_then(|i| tab.grid(i)) {
+            before.update(cx, ResultGrid::make_way);
+        }
+        if let Some(grid) = tab.grid(at) {
+            grid.update(cx, |grid, cx| {
+                grid.run(connection, &next.sql, next.start, cx);
+            });
+        }
+        tab.running = Some((next.sql, next.offset));
+        // A run shows the statement running, whatever the panel showed.
+        tab.panel = Panel::Result(at);
         cx.notify();
     }
 
-    /// Records the run in history and shows an error where it was found.
+    /// Records the run in history, shows an error where it was found, and
+    /// starts the next statement of the run unless this one failed.
     fn finished(
         &mut self,
         number: u32,
+        index: usize,
         last: LastRun,
         error: Option<&(Box<str>, Option<usize>)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let owner = self.cursor_owner;
@@ -1258,14 +1392,30 @@ impl Shell {
         };
         // Another tab ran after this one was queued: its statement has
         // already replaced this result's cursor.
-        if owner != Some(number) {
-            tab.results.update(cx, ResultGrid::release);
+        if owner != Some(number)
+            && let Some(grid) = tab.grid(index)
+        {
+            grid.update(cx, ResultGrid::release);
+        }
+        // Only the statement running now reports. A table's Data, read
+        // again, reports through the first result with nothing running.
+        if tab.running.is_some() && index != tab.batch.current() {
+            return;
         }
         tab.last = Some(last);
         let (took, rows) = (last.took, last.rows);
         let Some((sql, offset)) = tab.running.take() else {
             return;
         };
+        tab.batch.ended(last);
+        // A whole run of several went through: show it from the first.
+        if !last.failed
+            && tab.batch.is_several()
+            && tab.batch.current() == tab.batch.len()
+            && matches!(tab.panel, Panel::Result(_))
+        {
+            tab.panel = Panel::Result(0);
+        }
         if let Some(at) = error.and_then(|(_, at)| *at) {
             tab.editor
                 .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
@@ -1303,6 +1453,9 @@ impl Shell {
                 self.load_history(cx);
             }
         }
+        if owner == Some(number) {
+            self.start_next(number, Some(window), cx);
+        }
     }
 
     /// `SEQUELIZER_DEV_RUN2`: after the first tab's statement succeeds, a
@@ -1329,8 +1482,9 @@ impl Shell {
         for tab in &self.tabs {
             tab.editor
                 .update(cx, |e, cx| e.set_appearance(appearance, cx));
-            tab.results
-                .update(cx, |r, cx| r.set_appearance(appearance, cx));
+            for grid in tab.grids() {
+                grid.update(cx, |r, cx| r.set_appearance(appearance, cx));
+            }
             if let Some(object) = &tab.object {
                 object.set_appearance(appearance, cx);
             }
@@ -1459,7 +1613,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
-                    tab.results.read(cx).cancel(connection, cx);
+                    tab.live().read(cx).cancel(connection, cx);
                 }
             }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {

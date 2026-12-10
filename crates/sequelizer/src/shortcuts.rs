@@ -44,6 +44,7 @@ fn sections() -> [Section; 6] {
             "Editor",
             vec![
                 ("Run the statement", Box::new(editor::RunStatement)),
+                ("Run them all", Box::new(editor::RunAll)),
                 ("Stop it", Box::new(crate::Cancel)),
                 ("Completions", Box::new(editor::ShowCompletions)),
                 ("Comment or uncomment", Box::new(editor::ToggleComment)),

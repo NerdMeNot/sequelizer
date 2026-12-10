@@ -26,6 +26,16 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       on hover only.
 - [x] Rail: every item labelled, the list toggle labelled ⌘B.
 - [x] History tab lists this connection's runs from the history store.
+- [x] Several statements (V_EdMulti): ⌘⇧↵ runs every statement, or every one
+      in the selection; ⌘↵ still runs the one at the cursor. Each gets a tab in
+      the results header ("Result 1 · 5 rows", "Result 3 · 0 changed"), the
+      header's right side sums the run up ("3 statements · 19 ms total"), and
+      a whole run shows Result 1 when it ends. The first error stops the rest:
+      "Statement 4 of 5 failed · 1 not run" in red, the failed tab shown, its
+      error underlined in place, and the statements after it named but muted.
+      Differs from the board: no Messages tab (the driver keeps no notices
+      yet), and a result before the last keeps only its first page, since the
+      connection holds one cursor; it says to run it alone to read further.
 
 ## Explorer (Nav, ExplorerStates, ExplorerRules, ExplorerPanels, UXExplorer)
 

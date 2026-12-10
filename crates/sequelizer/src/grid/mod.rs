@@ -359,6 +359,9 @@ pub enum Released {
     /// Another statement ran on the same connection, which holds one
     /// cursor at a time.
     AnotherRan,
+    /// The next statement of the same run started: the connection holds
+    /// one cursor at a time.
+    NextStatement,
     /// The window moved to another database: the result's connection is
     /// closed.
     Switched,
@@ -832,12 +835,22 @@ impl ResultGrid {
     /// on screen; nothing more is fetched. Nothing is sent: the
     /// next statement closes the cursor itself.
     pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.let_go(Released::AnotherRan, cx);
+    }
+
+    /// Gives up the server's cursor for the next statement of the same
+    /// run, as [`Self::release`] does for another tab's.
+    pub fn make_way(&mut self, cx: &mut Context<Self>) {
+        self.let_go(Released::NextStatement, cx);
+    }
+
+    fn let_go(&mut self, why: Released, cx: &mut Context<Self>) {
         if let State::Rows(rows) = &mut self.state
             && rows.released.is_none()
             && matches!(rows.source, Source::Cursor)
         {
             // A count already queued still answers: it ran on this cursor.
-            rows.released = Some(Released::AnotherRan);
+            rows.released = Some(why);
             rows.pages.stop();
             cx.emit(ResultEvent::Changed);
             cx.notify();
@@ -1338,6 +1351,9 @@ impl ResultGrid {
                     Some(Released::AnotherRan) => {
                         format!("{text} · released when another tab ran: run again to read further")
                     }
+                    Some(Released::NextStatement) => format!(
+                        "{text} · released when the next statement ran: run this one alone to read further"
+                    ),
                     Some(Released::Switched) => {
                         format!("{text} · released when the database changed")
                     }

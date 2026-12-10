@@ -6471,6 +6471,7 @@ dependencies = [
 name = "sequelizer-pg"
 version = "0.1.0"
 dependencies = [
+ "futures-sink",
  "postgres-protocol",
  "russh",
  "rustls",

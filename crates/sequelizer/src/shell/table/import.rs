@@ -1304,23 +1304,45 @@ fn progress_words(dialog: &ImportDialog) -> Option<String> {
                 units::bytes(*size)
             ));
         }
-        Step::Checking { progress, .. } => (progress, "Checked"),
-        Step::Importing { progress, .. } => (progress, "Imported"),
+        Step::Checking { progress, .. } => (progress, Doing::Check),
+        Step::Importing { progress, .. } => (progress, Doing::Import),
         _ => return None,
     };
-    Some(match *progress {
+    Some(progress_said(*progress, dialog.records, doing))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Doing {
+    Check,
+    Import,
+}
+
+/// How far a check or import has got, of a file of `records` rows. Once
+/// every row is sent the server indexes them and sets repeats aside
+/// before the first is tried, which takes a while on a large file: that
+/// is said, so the line doesn't sit on "all sent" looking stuck.
+fn progress_said(progress: Progress, records: u64, doing: Doing) -> String {
+    let (verb, noun) = match doing {
+        Doing::Check => ("Checked", "check"),
+        Doing::Import => ("Imported", "import"),
+    };
+    match progress {
         Progress::Starting => "Starting…".to_owned(),
+        Progress::Sent(sent) if sent >= records => format!(
+            "Sent all {} rows; getting them ready to {noun}…",
+            units::grouped(sent)
+        ),
         Progress::Sent(sent) => format!(
             "Sending rows: {} of {}",
             units::grouped(sent),
-            units::grouped(dialog.records)
+            units::grouped(records)
         ),
         Progress::Tried { done, of } => format!(
-            "{doing} {} of {} rows",
+            "{verb} {} of {} rows",
             units::grouped(done),
             units::grouped(of)
         ),
-    })
+    }
 }
 
 /// The file column a rejection names (by its place among the plan's
@@ -1571,5 +1593,33 @@ mod tests {
         );
         assert_eq!(words(&found[3], None), ("not imported".to_owned(), false));
         assert_eq!(column_name("Spring Promos 2027"), "spring_promos_2027");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::{Doing, Progress, progress_said};
+
+    #[test]
+    fn the_line_says_what_the_server_is_doing() {
+        assert_eq!(
+            progress_said(Progress::Sent(500), 4_000_000, Doing::Check),
+            "Sending rows: 500 of 4,000,000"
+        );
+        assert_eq!(
+            progress_said(Progress::Sent(4_000_000), 4_000_000, Doing::Import),
+            "Sent all 4,000,000 rows; getting them ready to import…"
+        );
+        assert_eq!(
+            progress_said(
+                Progress::Tried {
+                    done: 2000,
+                    of: 4_000_000
+                },
+                4_000_000,
+                Doing::Check
+            ),
+            "Checked 2,000 of 4,000,000 rows"
+        );
     }
 }

@@ -38,6 +38,9 @@ tokio-postgres = { version = "0.7.19", default-features = false, features = ["ru
 # Already built by tokio-postgres. Used for its SCRAM-SHA-256 hashing, so the AI login's
 # password is never sent to the server, or kept anywhere, as plain text.
 postgres-protocol = { version = "0.6.13", default-features = false }
+# Already built by tokio-postgres. Only its `Sink` trait, to stream an import's rows
+# with COPY; the trait needs none of its features.
+futures-sink = { version = "0.3.34", default-features = false }
 # TLS for Postgres. All three are already in the tree through rig and gpui. Crypto is
 # aws-lc-rs, which reqwest already compiles; rustls 0.23.48 deprecates ring (no
 # post-quantum key exchange). The platform verifier checks server certificates

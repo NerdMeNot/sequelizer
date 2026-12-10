@@ -849,6 +849,7 @@ impl Element for GridElement {
         let dragging =
             matches!(&self.view.read(cx).state, State::Rows(rows) if rows.thumb_drag.is_some());
         if dragging {
+            // Each listener keeps a handle to the grid (a pointer, not its data).
             let moved = self.view.clone();
             window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
                 if phase == gpui::DispatchPhase::Capture {

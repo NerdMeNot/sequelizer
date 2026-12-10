@@ -3,7 +3,7 @@
 //! memory here for a file of any size.
 //!
 //! In one transaction: the records come from a [`Source`] in batches and
-//! go into a temporary table as text; records whose key is already
+//! stream into a temporary table as text, by one `COPY`; records whose key is already
 //! earlier in the file are set aside; then a PL/pgSQL function takes the
 //! rest a chunk at a time. Each chunk goes in as one statement (an update
 //! where the key is already in the table), casting each value to its
@@ -13,8 +13,12 @@
 //! chunks the caller hears how far it got and may stop it. A check rolls
 //! everything back; an import commits the rows that went in.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::future::poll_fn;
+use std::pin::pin;
 
+use futures_sink::Sink as _;
 use sequelizer_engine::import::{Kind, Record};
 use tokio_postgres::SimpleQueryMessage;
 
@@ -215,50 +219,51 @@ fn tables_sql(plan: &Plan<'_>) -> String {
     )
 }
 
-/// `text` as a string literal, written onto `sql` (as `edit::quoted`
-/// writes it, without a string of its own).
-fn push_quoted(sql: &mut String, text: &str) {
-    let escaped = text.contains('\\');
-    if escaped {
-        sql.push('E');
-    }
-    sql.push('\'');
-    for c in text.chars() {
-        match c {
-            '\'' => sql.push_str("''"),
-            '\\' if escaped => sql.push_str("\\\\"),
-            c => sql.push(c),
-        }
-    }
-    sql.push('\'');
-}
+/// Begins the import's transaction. The server is told to check every
+/// second, while a statement runs, that the app is still there: an app
+/// that quits or crashes mid-import would otherwise leave the server
+/// working, and holding its locks, until the statement ends (a wait on a
+/// row another session holds, for as long as that session holds it).
+/// For this transaction only. A server that can't check on its platform
+/// refuses the setting; the import goes on without it.
+const BEGIN_SQL: &str = "BEGIN;
+    DO $sqz$ BEGIN
+        PERFORM set_config('client_connection_check_interval', '1000', true);
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $sqz$;";
 
-/// A batch's statement, written into `sql` (cleared first, so one
-/// string serves every batch). `ord` is the first record's place.
-fn batch_sql(sql: &mut String, plan: &Plan<'_>, records: &[Record], ord: u64) {
-    sql.clear();
-    sql.push_str("INSERT INTO pg_temp.sqz_import VALUES ");
+/// Streams the records into the temporary table.
+const COPY_SQL: &str = "COPY pg_temp.sqz_import FROM STDIN";
+
+/// A batch as `COPY`'s text format: a line a record, fields split by
+/// tabs, `\\N` for NULL. `ord` is the first record's place.
+fn copy_rows(plan: &Plan<'_>, records: &[Record], ord: u64) -> Vec<u8> {
+    let size = records.iter().map(Record::size).sum::<usize>();
+    let mut out = Vec::with_capacity(size + records.len() * 24);
     for (n, record) in records.iter().enumerate() {
-        if n > 0 {
-            sql.push_str(", ");
-        }
-        write!(
-            sql,
-            "({}, {}",
-            record.line,
-            ord + u64::try_from(n).unwrap_or(u64::MAX)
-        )
-        .ok();
+        let place = ord + u64::try_from(n).unwrap_or(u64::MAX);
+        out.extend_from_slice(format!("{}\t{place}", record.line).as_bytes());
         for column in plan.columns {
-            sql.push_str(", ");
+            out.push(b'\t');
             // An empty field is NULL.
             match record.get(column.file).filter(|v| !v.is_empty()) {
-                Some(value) => push_quoted(sql, value),
-                None => sql.push_str("NULL"),
+                Some(value) => {
+                    for &b in value.as_bytes() {
+                        match b {
+                            b'\\' => out.extend_from_slice(b"\\\\"),
+                            b'\t' => out.extend_from_slice(b"\\t"),
+                            b'\n' => out.extend_from_slice(b"\\n"),
+                            b'\r' => out.extend_from_slice(b"\\r"),
+                            b => out.push(b),
+                        }
+                    }
+                }
+                None => out.extend_from_slice(b"\\N"),
             }
         }
-        sql.push(')');
+        out.push(b'\n');
     }
+    out
 }
 
 /// Sets aside records whose key is already earlier in the file: they
@@ -489,7 +494,7 @@ impl Server {
             return Ok(Imported::InTransaction);
         }
         self.close_rows().await?;
-        self.client.batch_execute("BEGIN").await?;
+        self.client.batch_execute(BEGIN_SQL).await?;
         let ended = self.import_each(plan, source, progress).await;
         let end = match &ended {
             Ok(Ended::Report(_)) if commit => "COMMIT",
@@ -523,8 +528,9 @@ impl Server {
             self.client.batch_execute(&create_sql(plan)).await?;
         }
         self.client.batch_execute(&tables_sql(plan)).await?;
-        // One statement's text, reused for every batch.
-        let mut sql = String::new();
+        // Leaving early drops the stream unfinished: the server is told
+        // the copy failed, and the transaction is rolled back.
+        let mut copy = pin!(self.client.copy_in::<_, VecDeque<u8>>(COPY_SQL).await?);
         let mut sent: u64 = 0;
         while let Some(batch) = source.next().await {
             let records = match batch {
@@ -534,13 +540,17 @@ impl Server {
             if records.is_empty() {
                 continue;
             }
-            batch_sql(&mut sql, plan, &records, sent);
-            self.client.batch_execute(&sql).await?;
+            poll_fn(|cx| copy.as_mut().poll_ready(cx)).await?;
+            // The batch's bytes move into the stream, not copied.
+            copy.as_mut()
+                .start_send(VecDeque::from(copy_rows(plan, &records, sent)))?;
+            poll_fn(|cx| copy.as_mut().poll_flush(cx)).await?;
             sent += u64::try_from(records.len()).unwrap_or(u64::MAX);
             if !progress(Progress::Sent(sent)) {
                 return Ok(Ended::Stopped);
             }
         }
+        copy.as_mut().finish().await?;
         // The planner knows nothing of a temporary table until told.
         let mut prepare =
             String::from("CREATE INDEX ON pg_temp.sqz_import (line); ANALYZE pg_temp.sqz_import;");
@@ -621,7 +631,7 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Plan, batch_sql, chunk_function, duplicates_sql};
+    use super::{Column, Plan, chunk_function, copy_rows, duplicates_sql};
     use sequelizer_engine::import::Record;
 
     const COLUMNS: [Column<'static>; 2] = [
@@ -683,11 +693,16 @@ mod tests {
             Record::new(4).with("it's").with("x").with(""),
             Record::new(6).with("a\\b"),
         ];
-        let mut sql = String::from("left over");
-        batch_sql(&mut sql, &plan(&["code"]), &records, 10);
+        let rows = copy_rows(&plan(&["code"]), &records, 10);
         assert_eq!(
-            sql,
-            "INSERT INTO pg_temp.sqz_import VALUES (4, 10, 'it''s', NULL), (6, 11, E'a\\\\b', NULL)"
+            String::from_utf8(rows).unwrap(),
+            "4\t10\tit's\t\\N\n6\t11\ta\\\\b\t\\N\n"
+        );
+        // Tabs and line ends inside a value are escaped, not split on.
+        let rows = copy_rows(&plan(&["code"]), &[Record::new(2).with("a\tb\r\nc")], 0);
+        assert_eq!(
+            String::from_utf8(rows).unwrap(),
+            "2\t0\ta\\tb\\r\\nc\t\\N\n"
         );
     }
 

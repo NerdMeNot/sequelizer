@@ -16,6 +16,7 @@ sequelizer-context.workspace = true
 sequelizer-engine.workspace = true
 tokio-postgres.workspace = true
 postgres-protocol.workspace = true
+futures-sink.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 rustls-platform-verifier.workspace = true

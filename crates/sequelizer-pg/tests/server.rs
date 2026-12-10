@@ -3554,6 +3554,154 @@ async fn imports_never_cut_values_to_fit() {
         .unwrap();
 }
 
+/// Rows stream in by COPY: tabs, line ends, backslashes, quotes and the
+/// text `\N` inside a value arrive as they were in the file; only an
+/// empty field is NULL.
+#[tokio::test]
+async fn imports_keep_every_character_of_a_value() {
+    use sequelizer_pg::import::{Column, Imported, Plan};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_import_chars CASCADE; CREATE SCHEMA sqz_import_chars;
+         CREATE TABLE sqz_import_chars.notes (n int PRIMARY KEY, body text);",
+    )
+    .await
+    .unwrap();
+    let file = "n,body\n1,\"tab\there\"\n2,\"two\r\nlines\"\n3,back\\slash \\N \\t\n4,\"it's \"\"quoted\"\"\"\n5,\n6,ünïcødé ✓\n";
+    let columns = [
+        Column {
+            file: 0,
+            name: "n",
+            type_name: "integer",
+        },
+        Column {
+            file: 1,
+            name: "body",
+            type_name: "text",
+        },
+    ];
+    let plan = Plan {
+        schema: "sqz_import_chars",
+        table: "notes",
+        columns: &columns,
+        create: false,
+        key: &["n"],
+    };
+    let mut server = server().await;
+    let Imported::Done(done) = import_file(&mut server, &plan, file.as_bytes(), true)
+        .await
+        .unwrap()
+    else {
+        panic!("no transaction is open");
+    };
+    assert_eq!((done.inserted, done.failed), (6, 0));
+    let bodies: Vec<Option<String>> = db
+        .query("SELECT body FROM sqz_import_chars.notes ORDER BY n", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            Some("tab\there".to_owned()),
+            Some("two\r\nlines".to_owned()),
+            Some("back\\slash \\N \\t".to_owned()),
+            Some("it's \"quoted\"".to_owned()),
+            None,
+            Some("ünïcødé ✓".to_owned()),
+        ]
+    );
+    drop(server);
+    db.batch_execute("DROP SCHEMA sqz_import_chars CASCADE")
+        .await
+        .unwrap();
+}
+
+/// How many sessions wait on a lock `db`'s session holds.
+async fn waiting(db: &tokio_postgres::Client, blocked: &str) -> Result<i64, tokio_postgres::Error> {
+    Ok(db.query_one(blocked, &[]).await?.get(0))
+}
+
+/// An import whose app goes away (quit, crashed, the Mac asleep) while
+/// the server is working on it ends on the server within seconds, not
+/// when the work is done: here it waits on a row another session holds,
+/// which would otherwise keep it (and the locks it holds) for as long as
+/// that session does.
+#[tokio::test]
+async fn an_import_ends_on_the_server_when_its_app_goes_away() {
+    use sequelizer_pg::import::{Column, Plan};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_import_gone CASCADE; CREATE SCHEMA sqz_import_gone;
+         CREATE TABLE sqz_import_gone.codes (code text PRIMARY KEY);",
+    )
+    .await
+    .unwrap();
+    // Held, not committed: a separate call, or the table would be in
+    // this transaction too.
+    db.batch_execute("BEGIN; INSERT INTO sqz_import_gone.codes VALUES ('HELD');")
+        .await
+        .unwrap();
+    let blocked =
+        "SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+    // The app, on a runtime of its own: shutting that down closes its
+    // connection the way a process ending does.
+    let app = std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let columns = [Column {
+                file: 0,
+                name: "code",
+                type_name: "text",
+            }];
+            let plan = Plan {
+                schema: "sqz_import_gone",
+                table: "codes",
+                columns: &columns,
+                create: false,
+                key: &["code"],
+            };
+            let mut server = server().await;
+            let importing = import_file(&mut server, &plan, b"code\nHELD\n", true);
+            // It never ends on its own: the row it needs is held.
+            let ended = tokio::time::timeout(Duration::from_secs(3), importing).await;
+            assert!(ended.is_err(), "{ended:?}");
+        });
+        drop(runtime);
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        waiting(&db, blocked).await.unwrap(),
+        1,
+        "the import waits on the held row"
+    );
+    tokio::task::spawn_blocking(move || app.join().unwrap())
+        .await
+        .unwrap();
+    let mut left = 1;
+    for _ in 0..50 {
+        left = waiting(&db, blocked).await.unwrap();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        left, 0,
+        "the server still runs the import of an app that is gone"
+    );
+    db.batch_execute("ROLLBACK; DROP SCHEMA sqz_import_gone CASCADE")
+        .await
+        .unwrap();
+}
+
 /// A file of thousands of rows goes in chunk by chunk: a chunk with a bad
 /// row is tried again row by row, the others in one statement each; the
 /// rejected are told as runs of the file. Stopping part way writes

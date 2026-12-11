@@ -2,15 +2,15 @@
 //! first, read from Sequelizer's own file, with a search. A click shows
 //! the whole statement in a card over the editor ([`HistoryPreview`]),
 //! from which it is added to the end of the query tab, leaving what is
-//! there as it was, or opened in a tab of its own.
+//! there as it was, or opened in a tab of its own. The list is grouped
+//! by day on this Mac's clock; ↑ and ↓ in the card move through it.
 
-use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions,
-    div, prelude::*, px, rgb, uniform_list,
+    KeyBinding, ListAlignment, ListState, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, Window, actions, div, list, prelude::*, px, rgb,
 };
 use sequelizer_store::{Actor, HistoryEntry, Scope};
 
@@ -33,7 +33,10 @@ const ROW: f32 = 48.;
 const CARD: f32 = 560.;
 const CARD_LINES: usize = 14;
 
-actions!(history_preview, [Close, Add, OpenNew]);
+/// A day's heading above its statements.
+const DAY: i64 = 86_400;
+
+actions!(history_preview, [Close, Add, OpenNew, Previous, Next]);
 
 const CONTEXT: &str = "HistoryPreview";
 
@@ -42,6 +45,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, Some(CONTEXT)),
         KeyBinding::new("enter", Add, Some(CONTEXT)),
         KeyBinding::new("cmd-enter", OpenNew, Some(CONTEXT)),
+        KeyBinding::new("up", Previous, Some(CONTEXT)),
+        KeyBinding::new("down", Next, Some(CONTEXT)),
     ]);
 }
 
@@ -51,6 +56,12 @@ pub enum HistoryEvent {
     Picked,
     /// The list was read (or couldn't be).
     Listed,
+}
+
+/// One line of the list: a day's heading, or the entry at this index.
+enum Item {
+    Day(SharedString),
+    Entry(usize),
 }
 
 pub struct HistoryList {
@@ -67,6 +78,12 @@ pub struct HistoryList {
     loading: Option<Task<()>>,
     /// How many times the list has been read.
     reads: u32,
+    /// The list's lines, headings among the entries, and where it is
+    /// scrolled to.
+    items: Vec<Item>,
+    lines: ListState,
+    /// This Mac's offset from UTC in seconds, for the day headings.
+    offset: i64,
     _search_events: Subscription,
 }
 
@@ -79,10 +96,10 @@ impl HistoryList {
                 .with_placeholder("Search history")
                 .with_appearance(appearance)
         });
-        let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| {
-            if matches!(event, FieldEvent::Changed) {
-                list.reload(cx);
-            }
+        let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Changed => list.reload(cx),
+            // ↵ in the search shows the first match.
+            FieldEvent::Submit => list.pick(0, cx),
         });
         Self {
             appearance,
@@ -93,6 +110,9 @@ impl HistoryList {
             picked: None,
             loading: None,
             reads: 0,
+            items: Vec::new(),
+            lines: ListState::new(0, ListAlignment::Top, px(ROW * 4.)),
+            offset: 0,
             _search_events: events,
         }
     }
@@ -132,15 +152,19 @@ impl HistoryList {
             (
                 store.history(scope, search, LIMIT).unwrap_or_default(),
                 store.history_count(scope).ok(),
+                // Headings in UTC if the clock can't be read.
+                store.local_offset().unwrap_or(0),
             )
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let Some((entries, total)) = asked.await else {
+            let Some((entries, total, offset)) = asked.await else {
                 return;
             };
             this.update(cx, |list, cx| {
                 list.entries = entries;
                 list.total = total;
+                list.offset = offset;
+                list.regroup();
                 list.loading = None;
                 list.reads = list.reads.saturating_add(1);
                 cx.emit(HistoryEvent::Listed);
@@ -162,10 +186,49 @@ impl HistoryList {
         self.entries.iter().find(|e| e.id == id)
     }
 
+    /// Puts a heading before each day's first entry, newest day first.
+    fn regroup(&mut self) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .unwrap_or(0);
+        let today = (now + self.offset).div_euclid(DAY);
+        let mut items = Vec::with_capacity(self.entries.len() + 8);
+        let mut last = None;
+        for (index, entry) in self.entries.iter().enumerate() {
+            let day = (entry.ran_at + self.offset).div_euclid(DAY);
+            if last != Some(day) {
+                items.push(Item::Day(units::day_heading(day, today).into()));
+                last = Some(day);
+            }
+            items.push(Item::Entry(index));
+        }
+        self.items = items;
+        self.lines.reset(self.items.len());
+    }
+
     /// Shows entry `index` (from 0) in the card.
     pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.select(index, cx) {
             cx.emit(HistoryEvent::Picked);
+        }
+    }
+
+    /// Shows the entry after (or before) the one in the card.
+    pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let at = self
+            .picked
+            .and_then(|id| self.entries.iter().position(|e| e.id == id));
+        let next = match (at, forward) {
+            (None, _) => 0,
+            (Some(at), true) => at
+                .saturating_add(1)
+                .min(self.entries.len().saturating_sub(1)),
+            (Some(at), false) => at.saturating_sub(1),
+        };
+        if Some(next) != at {
+            self.pick(next, cx);
         }
     }
 
@@ -176,6 +239,13 @@ impl HistoryList {
             return false;
         };
         self.picked = Some(entry.id);
+        let line = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Entry(i) if *i == index));
+        if let Some(line) = line {
+            self.lines.scroll_to_reveal_item(line);
+        }
         cx.notify();
         true
     }
@@ -186,21 +256,33 @@ impl HistoryList {
         cx.notify();
     }
 
-    fn rows(&self, range: Range<usize>, view: &Entity<Self>) -> Vec<gpui::AnyElement> {
+    /// Line `line` of the list: a day's heading or an entry.
+    fn line(&self, line: usize, view: &Entity<Self>) -> gpui::AnyElement {
         let palette = self.appearance.palette();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.entries
-            .get(range.clone())
-            .unwrap_or_default()
-            .iter()
-            .zip(range)
-            .map(|(entry, index)| {
-                let picked = self.picked == Some(entry.id);
-                row(entry, index, picked, now, palette, view)
-            })
-            .collect()
+        match self.items.get(line) {
+            Some(Item::Day(heading)) => div()
+                .px(px(S3))
+                .pt(px(S3))
+                .pb(px(S1))
+                .caption()
+                .semibold()
+                .text_color(rgb(palette.muted))
+                .child(heading.clone())
+                .into_any_element(),
+            Some(Item::Entry(index)) => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                self.entries.get(*index).map_or_else(
+                    || div().into_any_element(),
+                    |entry| {
+                        let picked = self.picked == Some(entry.id);
+                        row(entry, *index, picked, now, palette, view)
+                    },
+                )
+            }
+            None => div().into_any_element(),
+        }
     }
 }
 
@@ -355,8 +437,8 @@ impl Render for HistoryList {
         }
         let view = cx.entity();
         base.child(
-            uniform_list("history", self.entries.len(), move |range, _, cx| {
-                view.read(cx).rows(range, &view)
+            list(self.lines.clone(), move |line, _, cx| {
+                view.read(cx).line(line, &view)
             })
             .flex_1(),
         )
@@ -369,6 +451,8 @@ pub enum PreviewEvent {
     Add(Box<str>),
     /// Open it in a tab of its own.
     Open(Box<str>),
+    /// Show the entry after (true) or before it.
+    Step(bool),
     Closed,
 }
 
@@ -521,6 +605,8 @@ impl Render for HistoryPreview {
             .on_action(cx.listener(|card, _: &Close, _, cx| card.close(cx)))
             .on_action(cx.listener(|card, _: &Add, _, cx| card.add(cx)))
             .on_action(cx.listener(|card, _: &OpenNew, _, cx| card.open(cx)))
+            .on_action(cx.listener(|_, _: &Previous, _, cx| cx.emit(PreviewEvent::Step(false))))
+            .on_action(cx.listener(|_, _: &Next, _, cx| cx.emit(PreviewEvent::Step(true))))
             .occlude()
             .w(px(CARD))
             .max_w_full()
@@ -582,8 +668,71 @@ impl Render for HistoryPreview {
 
 #[cfg(test)]
 mod tests {
-    use super::first_code_line;
+    use gpui::{TestAppContext, VisualTestContext};
+    use sequelizer_store::{Actor, Ran, Scope};
+
+    use super::{HistoryList, Item, first_code_line};
+    use crate::local::Local;
+    use crate::theme::Appearance;
     use crate::units::ago;
+
+    /// Runs until `done`, letting the store's thread answer.
+    fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+        let started = std::time::Instant::now();
+        while !done(cx) {
+            assert!(started.elapsed().as_secs() < 10, "the store never answered");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn picked(list: &gpui::Entity<HistoryList>, cx: &VisualTestContext) -> Option<String> {
+        list.read_with(cx, |l, _| l.picked().map(|e| e.sql.to_string()))
+    }
+
+    #[gpui::test]
+    fn the_list_is_headed_by_day_and_stepped_through(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
+        let recorded = cx.update(|cx| {
+            cx.global::<Local>().ask(|store| {
+                for sql in ["SELECT 1", "SELECT 2", "SELECT 3"] {
+                    store
+                        .record(&Ran {
+                            scope: Scope {
+                                connection: "dev",
+                                database: "shop",
+                            },
+                            sql,
+                            actor: Actor::Person,
+                            duration_ms: 1,
+                            rows: Some(1),
+                            error: None,
+                        })
+                        .unwrap();
+                }
+            })
+        });
+        cx.foreground_executor().block_on(recorded);
+        let (list, cx) = cx.add_window_view(|_, cx| HistoryList::new(Appearance::default(), cx));
+        list.update(cx, |list, cx| list.load("dev", "shop", cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.reads() == 1));
+
+        // Everything ran today: one heading, then the three, newest first.
+        list.read_with(cx, |list, _| {
+            assert!(matches!(&list.items[0], Item::Day(day) if day.as_ref() == "Today"));
+            assert_eq!(list.items.len(), 4);
+        });
+        list.update(cx, |list, cx| list.step(true, cx));
+        assert_eq!(picked(&list, cx).as_deref(), Some("SELECT 3"));
+        list.update(cx, |list, cx| list.step(true, cx));
+        list.update(cx, |list, cx| list.step(true, cx));
+        list.update(cx, |list, cx| list.step(true, cx));
+        // The last stays the last.
+        assert_eq!(picked(&list, cx).as_deref(), Some("SELECT 1"));
+        list.update(cx, |list, cx| list.step(false, cx));
+        assert_eq!(picked(&list, cx).as_deref(), Some("SELECT 2"));
+    }
 
     #[test]
     fn times_read_as_people_say_them() {

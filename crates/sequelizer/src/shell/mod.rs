@@ -1663,8 +1663,14 @@ impl Shell {
             &preview,
             window,
             |shell, _, event: &PreviewEvent, window, cx| {
+                if let PreviewEvent::Step(forward) = event {
+                    let forward = *forward;
+                    shell.history.update(cx, |list, cx| list.step(forward, cx));
+                    return;
+                }
                 shell.history.update(cx, HistoryList::unpick);
                 match event {
+                    PreviewEvent::Step(_) => {}
                     PreviewEvent::Add(sql) => shell.add_to_query(sql, window, cx),
                     PreviewEvent::Open(sql) => shell.new_tab(sql, window, cx),
                     PreviewEvent::Closed => shell.show_tab(shell.active, window, cx),

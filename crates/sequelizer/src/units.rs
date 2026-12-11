@@ -190,6 +190,39 @@ pub fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// A day, counted from 1970-01-01 on this Mac's clock, as a list's
+/// heading reads it beside `today`: "Today", "Yesterday", "Monday" within
+/// the week, then "8 Dec", with the year once it isn't this one.
+pub fn day_heading(day: i64, today: i64) -> String {
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    match today - day {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        // 1970-01-01 was a Thursday.
+        2..7 => usize::try_from((day + 4).rem_euclid(7))
+            .ok()
+            .and_then(|i| WEEKDAYS.get(i))
+            .map_or_else(String::new, |name| (*name).to_owned()),
+        _ => {
+            let (year, month, date) = civil(day);
+            let (this_year, _, _) = civil(today);
+            if year == this_year {
+                format!("{date} {}", month_name(month))
+            } else {
+                format!("{date} {} {year}", month_name(month))
+            }
+        }
+    }
+}
+
 /// A month's short name, 1 to 12.
 pub fn month_name(month: i64) -> &'static str {
     const NAMES: [&str; 12] = [
@@ -278,5 +311,17 @@ mod tests {
         assert_eq!(duration(Duration::from_millis(9)), "9 ms");
         assert_eq!(duration(Duration::from_millis(9_999)), "9,999 ms");
         assert_eq!(duration(Duration::from_millis(12_480)), "12.4 s");
+    }
+
+    #[test]
+    fn days_are_headed_as_people_say_them() {
+        // 2026-12-12 is day 20_799, a Saturday.
+        let today = 20_799;
+        assert_eq!(civil(today), (2026, 12, 12));
+        assert_eq!(day_heading(today, today), "Today");
+        assert_eq!(day_heading(today - 1, today), "Yesterday");
+        assert_eq!(day_heading(today - 5, today), "Monday");
+        assert_eq!(day_heading(today - 7, today), "5 Dec");
+        assert_eq!(day_heading(today - 365, today), "12 Dec 2025");
     }
 }

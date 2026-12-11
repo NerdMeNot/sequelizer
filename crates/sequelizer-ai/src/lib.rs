@@ -21,6 +21,7 @@
 //! ```
 
 mod check;
+mod conversation;
 mod credential;
 mod error;
 mod gateway;
@@ -32,6 +33,7 @@ mod trouble;
 mod vendor;
 
 pub use check::{CHECK_PROMPT, Checked, check_model};
+pub use conversation::{Call, Conversation, Stepped, Tool, Turn};
 pub use credential::Credential;
 pub use error::Error;
 pub use gateway::{Answer, Ask, Gateway, Spend};

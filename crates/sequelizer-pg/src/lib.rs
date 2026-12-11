@@ -27,6 +27,7 @@ pub mod keyset;
 pub mod object;
 mod objects;
 mod overview;
+mod personal;
 mod problem;
 pub mod results;
 mod ssh;

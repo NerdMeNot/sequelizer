@@ -91,7 +91,7 @@ impl TryFrom<CompletionResponse> for Answer {
 /// HTTP client underneath is rig's shared one.
 #[derive(Debug)]
 pub struct Gateway {
-    model: DynModel<Completion>,
+    pub(crate) model: DynModel<Completion>,
 }
 
 impl Gateway {

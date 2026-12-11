@@ -14,7 +14,12 @@
 //! structure, not meaning: words in the question matched against names and
 //! comments, then one hop along foreign keys, then real usage as a tiebreak.
 
+mod brief;
 mod card;
+pub use brief::{
+    Brief, DESCRIBE_TABLE, EXPLAIN, FIND_TABLES, Part, RUN_QUERY, Reads, ToolSpec, describe, find,
+    parts, result_text, tools,
+};
 mod changes;
 pub use changes::{Change, changes};
 mod rank;

@@ -1,0 +1,303 @@
+//! A conversation with tools: the model asks for a tool, the caller runs it
+//! and answers, and the model goes on until it answers in words.
+//!
+//! The gateway knows nothing of databases: a [`Tool`] is a name, what it
+//! does, and its arguments, all text. The caller decides what each tool
+//! does and whether to run it; [`Gateway::step`] only carries the turns.
+
+use std::sync::Arc;
+
+use rig_core::completion::{CompletionRequest, ToolDefinition};
+use rig_core::message::{Message, ToolCall, ToolName, ToolResult, ToolResultContent};
+use rig_core::serde_json::{Map, Value, json};
+
+use crate::{Error, Gateway, Spend};
+
+/// A tool the model may call. Every argument is text and required: the
+/// tools Sequelizer offers take a table's name or a query, nothing more.
+#[derive(Debug, Clone)]
+pub struct Tool {
+    definition: Arc<ToolDefinition>,
+}
+
+impl Tool {
+    /// `arguments` are each argument's name and what it is for.
+    pub fn new(name: &str, description: &str, arguments: &[(&str, &str)]) -> Result<Self, Error> {
+        let name = ToolName::new(name).map_err(|_| Error::Turn("a tool needs a name".into()))?;
+        let properties: Map<String, Value> = arguments
+            .iter()
+            .map(|(argument, about)| {
+                (
+                    (*argument).to_owned(),
+                    json!({ "type": "string", "description": about }),
+                )
+            })
+            .collect();
+        let required: Vec<&str> = arguments.iter().map(|(argument, _)| *argument).collect();
+        let parameters = json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        });
+        Ok(Self {
+            definition: Arc::new(ToolDefinition::new(name, description, parameters)),
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.definition.name.as_str()
+    }
+}
+
+/// One call the model asked for.
+#[derive(Debug, Clone)]
+pub struct Call {
+    call: ToolCall,
+}
+
+impl Call {
+    /// The tool's name, as the model sent it: it may name no tool offered.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.call.function.name.as_str()
+    }
+
+    /// One text argument. `None` if it is missing or not text.
+    #[must_use]
+    pub fn text(&self, argument: &str) -> Option<&str> {
+        self.call
+            .function
+            .arguments
+            .get(argument)
+            .and_then(Value::as_str)
+    }
+}
+
+/// What one step brought back.
+#[derive(Debug)]
+pub struct Stepped {
+    /// What the model said in words this step; may be empty when it only
+    /// asked for tools.
+    pub text: String,
+    /// The tools it asked for, in order. Empty: the answer is complete.
+    pub calls: Vec<Call>,
+    pub spend: Spend,
+}
+
+/// How a step is sent: the system preamble, the tools offered, and the
+/// longest reply.
+#[derive(Debug, Clone, Copy)]
+pub struct Turn<'a> {
+    pub preamble: &'a str,
+    pub tools: &'a [Tool],
+    pub max_tokens: u64,
+}
+
+/// The turns so far. Each message is shared with the requests that carried
+/// it, so sending the conversation again copies pointers, not text.
+#[derive(Debug, Clone, Default)]
+pub struct Conversation {
+    history: Vec<Arc<Message>>,
+}
+
+impl Conversation {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The person's question.
+    pub fn ask(&mut self, question: &str) {
+        self.history.push(Arc::new(Message::user(question)));
+    }
+
+    /// Answers every call of the last step, in order, as one message:
+    /// providers expect each call answered before the model goes on. Each
+    /// answer is the tool's output, or why it failed or was refused.
+    pub fn answer(&mut self, answers: impl IntoIterator<Item = (Call, Result<String, String>)>) {
+        let results: Vec<ToolResult> = answers
+            .into_iter()
+            .map(|(call, outcome)| {
+                let (text, is_error) = match outcome {
+                    Ok(text) => (text, false),
+                    Err(why) => (why, true),
+                };
+                ToolResult {
+                    is_error,
+                    ..call.call.result(vec![ToolResultContent::text(text)])
+                }
+            })
+            .collect();
+        if !results.is_empty() {
+            self.history.push(Arc::new(Message::tool_results(results)));
+        }
+    }
+
+    /// How many messages it holds: the person's, the model's and the tools'.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.history.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty()
+    }
+
+    fn request(&self, turn: Turn<'_>) -> CompletionRequest {
+        // Any message would do: the history replaces it. Cloning the
+        // history copies pointers.
+        let mut request = CompletionRequest::new(Message::user(""));
+        request.chat_history.clone_from(&self.history);
+        request
+            .preamble(turn.preamble)
+            .tools(turn.tools.iter().map(|tool| Arc::clone(&tool.definition)))
+            .max_tokens(Some(turn.max_tokens))
+    }
+}
+
+impl Gateway {
+    /// Sends the conversation once. The model's reply joins it; if the
+    /// reply asks for tools, answer them with [`Conversation::answer`]
+    /// and step again.
+    pub async fn step(
+        &self,
+        conversation: &mut Conversation,
+        turn: Turn<'_>,
+    ) -> Result<Stepped, Error> {
+        if conversation.is_empty() {
+            return Err(Error::Turn("nothing has been asked".into()));
+        }
+        let response = self.model.call(conversation.request(turn)).await?;
+        if let Some(error) = response.error {
+            return Err(Error::Turn(error.into_boxed_str()));
+        }
+        let calls: Vec<Call> = response
+            .tool_calls()
+            .map(|call| Call { call: call.clone() })
+            .collect();
+        if let Some(message) = response.message() {
+            conversation.history.push(Arc::new(message));
+        }
+        Ok(Stepped {
+            text: response.text(),
+            calls,
+            spend: Spend {
+                input_tokens: response.usage.input_tokens,
+                output_tokens: response.usage.output_tokens,
+                cost_usd: response.usage.cost.map(|cost| cost.total),
+            },
+        })
+    }
+}
+
+impl Spend {
+    /// Two steps' spend together. A cost either side lacks stays unknown
+    /// only if both lack it.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        let add_u = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+        let add_f = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        Self {
+            input_tokens: add_u(self.input_tokens, other.input_tokens),
+            output_tokens: add_u(self.output_tokens, other.output_tokens),
+            cost_usd: add_f(self.cost_usd, other.cost_usd),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rig_core::message::{CallId, ToolFunction};
+
+    use super::*;
+
+    fn call(name: &str, arguments: Value) -> Call {
+        Call {
+            call: ToolCall::new(
+                CallId::from_wire("call-1"),
+                ToolFunction::new(ToolName::new(name).unwrap(), arguments),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_tool_takes_required_text_arguments() {
+        let tool = Tool::new("run_query", "Runs a query", &[("sql", "One SELECT")]).unwrap();
+        assert_eq!(tool.name(), "run_query");
+        let parameters = &tool.definition.parameters;
+        assert_eq!(parameters["required"], json!(["sql"]));
+        assert_eq!(parameters["properties"]["sql"]["type"], "string");
+        assert!(Tool::new("", "nothing", &[]).is_err());
+    }
+
+    #[test]
+    fn a_call_reads_its_text_arguments_only() {
+        let call = call("run_query", json!({ "sql": "select 1", "rows": 5 }));
+        assert_eq!(call.name(), "run_query");
+        assert_eq!(call.text("sql"), Some("select 1"));
+        assert_eq!(call.text("rows"), None);
+        assert_eq!(call.text("missing"), None);
+    }
+
+    #[test]
+    fn answers_go_back_as_one_message_with_errors_marked() {
+        let mut conversation = Conversation::new();
+        conversation.ask("How many orders?");
+        conversation.answer([
+            (call("a", json!({})), Ok("12".to_owned())),
+            (call("b", json!({})), Err("refused".to_owned())),
+        ]);
+        assert_eq!(conversation.len(), 2);
+        let results: Vec<&ToolResult> = conversation.history[1].results().collect();
+        assert_eq!(results.len(), 2);
+        assert!(!results[0].is_error);
+        assert!(results[1].is_error);
+        conversation.answer([]);
+        assert_eq!(conversation.len(), 2);
+    }
+
+    #[test]
+    fn the_request_carries_the_preamble_first_and_the_tools() {
+        let mut conversation = Conversation::new();
+        conversation.ask("hi");
+        let tools = [Tool::new("describe_table", "Columns", &[("table", "name")]).unwrap()];
+        let request = conversation.request(Turn {
+            preamble: "be brief",
+            tools: &tools,
+            max_tokens: 100,
+        });
+        assert_eq!(request.chat_history.len(), 2);
+        assert!(
+            matches!(&*request.chat_history[0], Message::System { content } if content == "be brief")
+        );
+        assert_eq!(request.tools.len(), 1);
+        assert_eq!(request.max_tokens, Some(100));
+    }
+
+    #[test]
+    fn spend_adds_up_and_keeps_what_is_known() {
+        let a = Spend {
+            input_tokens: Some(10),
+            output_tokens: None,
+            cost_usd: Some(0.5),
+        };
+        let b = Spend {
+            input_tokens: Some(5),
+            output_tokens: Some(3),
+            cost_usd: None,
+        };
+        let sum = a.plus(b);
+        assert_eq!(sum.input_tokens, Some(15));
+        assert_eq!(sum.output_tokens, Some(3));
+        assert_eq!(sum.cost_usd, Some(0.5));
+    }
+}

@@ -22,14 +22,22 @@
 //!    the AI's own login (SELECT on chosen schemas only) is the answer to
 //!    that, and is set per connection.
 //!
+//! 5. Personal columns (those commented `[pii]`) are left out or redacted
+//!    when the connection's [`Personal`] setting says so. Which result
+//!    column came from which table column is the server's answer; a query
+//!    that works a personal column into anything else (an expression, a
+//!    join key, a whole row) is refused, as is reading `pg_statistic`,
+//!    whose common values can be personal. See [`crate::personal`].
+//!
 //! Writes never go through here. A write the AI drafts runs in the person's
 //! own session after they approve it.
 
 use std::time::Duration;
 
-use sequelizer_engine::{AiAccess, AiVerdict, StatementKind};
-use tokio_postgres::SimpleQueryMessage;
+use sequelizer_engine::{AiAccess, AiVerdict, Personal, StatementKind};
+use tokio_postgres::{SimpleQueryMessage, Transaction};
 
+use crate::personal::{self, Withheld};
 use crate::{Result, Server};
 
 /// How much one AI read may cost.
@@ -77,6 +85,14 @@ pub enum Refused {
     ServerAction(Box<str>),
     #[error("the AI's login can do more than read: {}", crate::ai_login::list(.0))]
     UnsafeLogin(Box<[crate::ai_login::LoginProblem]>),
+    #[error(
+        "the query works {0} into its result, and this connection never sends personal columns; select it plainly, or leave it out"
+    )]
+    Personal(Box<str>),
+    #[error(
+        "the query reads pg_statistic, whose common values can be personal, and this connection never sends personal columns"
+    )]
+    Statistics,
 }
 
 /// What a read returned, as the server's text. At most [`Limits::rows`].
@@ -86,6 +102,9 @@ pub struct Rows {
     pub rows: Vec<Box<[Option<Box<str>>]>>,
     /// The query had more rows than the limit; they were not fetched.
     pub more: bool,
+    /// Personal columns the query selected, as `table.column`: left out of
+    /// `columns` and `rows`, or kept with every value `<redacted>`.
+    pub withheld: Box<[Box<str>]>,
 }
 
 /// The AI's access to one server: reads only. Borrowing the server
@@ -113,10 +132,24 @@ impl Server {
     }
 }
 
+/// What a read prepares before it fetches: the plan, checked, and the
+/// personal columns to withhold.
+struct Prepared {
+    plan: Vec<Box<str>>,
+    withheld: Withheld,
+}
+
 impl AiSession<'_> {
-    /// Runs one query and returns its first rows. Nothing it does outlives
-    /// the call: the transaction is always rolled back.
+    /// Runs one query and returns its first rows, sending personal
+    /// columns as they are. Nothing it does outlives the call: the
+    /// transaction is always rolled back.
     pub async fn read(&mut self, sql: &str) -> Result<Rows> {
+        self.read_as(sql, Personal::Sent).await
+    }
+
+    /// As [`Self::read`], with personal columns treated as `personal`
+    /// says: left out, redacted, or sent.
+    pub async fn read_as(&mut self, sql: &str, personal: Personal) -> Result<Rows> {
         let sql = sql.trim().trim_end_matches(';');
         let limits = self.limits;
         let tx = self
@@ -126,40 +159,13 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-
-        // Sent together, in order, in one round trip. DECLARE plans the
-        // query but runs nothing; only FETCH does.
-        let settings = format!(
-            "SET LOCAL statement_timeout = {}; SET LOCAL lock_timeout = {}; \
-             SET LOCAL idle_in_transaction_session_timeout = {}",
-            millis(limits.statement_timeout),
-            millis(limits.lock_timeout),
-            millis(limits.statement_timeout),
-        );
-        let explain = format!("EXPLAIN (VERBOSE, COSTS OFF) {sql}");
-        let declare = format!("DECLARE sequelizer_ai NO SCROLL CURSOR FOR {sql}");
-        // All three are awaited, then checked in the order they were sent:
-        // once one fails the rest only say "transaction is aborted", so the
-        // first error is the one that explains what went wrong.
-        let (settings, plan, declared) = tokio::join!(
-            tx.batch_execute(&settings),
-            tx.query_typed(&explain, &[]),
-            tx.execute_typed(&declare, &[]),
-        );
-        settings?;
-        let plan = plan?;
-        declared?;
-        let refused = plan.iter().find_map(|line| {
-            line.try_get::<_, &str>(0)
-                .ok()
-                .and_then(server_action)
-                .map(Box::<str>::from)
-        });
-        if let Some(function) = refused {
-            tx.rollback().await?;
-            return Err(Refused::ServerAction(function).into());
-        }
-
+        let prepared = match prepare(&tx, sql, limits, personal).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
         // One more than the limit, to know whether there was more.
         let fetch = format!(
             "FETCH FORWARD {} FROM sequelizer_ai",
@@ -167,8 +173,95 @@ impl AiSession<'_> {
         );
         let messages = tx.simple_query(&fetch).await?;
         tx.rollback().await?;
-        Ok(collect(messages, limits.rows))
+        Ok(prepared
+            .withheld
+            .apply(collect(messages, limits.rows), personal))
     }
+
+    /// The plan the server would use for `sql`, as `EXPLAIN` writes it.
+    /// Nothing runs: the query is only planned, inside the same read-only
+    /// transaction, and must be one query, as for [`Self::read`].
+    pub async fn explain(&mut self, sql: &str) -> Result<Box<[Box<str>]>> {
+        let sql = sql.trim().trim_end_matches(';');
+        let tx = self
+            .server
+            .client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await?;
+        let prepared = prepare(&tx, sql, self.limits, Personal::Sent).await;
+        tx.rollback().await?;
+        Ok(prepared?.plan.into_boxed_slice())
+    }
+}
+
+/// Sets the limits, plans the query, declares its cursor and checks the
+/// plan, in one round trip. Personal columns are read from the catalog,
+/// and the query's result columns traced to their tables, only when they
+/// are not sent.
+async fn prepare(
+    tx: &Transaction<'_>,
+    sql: &str,
+    limits: Limits,
+    personal: Personal,
+) -> Result<Prepared> {
+    let settings = format!(
+        "SET LOCAL statement_timeout = {}; SET LOCAL lock_timeout = {}; \
+         SET LOCAL idle_in_transaction_session_timeout = {}",
+        millis(limits.statement_timeout),
+        millis(limits.lock_timeout),
+        millis(limits.statement_timeout),
+    );
+    let explain = format!("EXPLAIN (VERBOSE) {sql}");
+    let declare = format!("DECLARE sequelizer_ai NO SCROLL CURSOR FOR {sql}");
+    let guarded = personal != Personal::Sent;
+    // Sent together, in order. DECLARE plans the query but runs nothing;
+    // only FETCH does. All are awaited, then checked in the order they
+    // were sent: once one fails the rest only say "transaction is
+    // aborted", so the first error is the one that explains what went
+    // wrong.
+    let (settings, plan, declared, columns, origins) = tokio::join!(
+        tx.batch_execute(&settings),
+        tx.query_typed(&explain, &[]),
+        tx.execute_typed(&declare, &[]),
+        async {
+            if guarded {
+                Some(tx.query_typed(personal::COLUMNS, &[]).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if guarded {
+                Some(tx.prepare(sql).await)
+            } else {
+                None
+            }
+        },
+    );
+    settings?;
+    let plan: Vec<Box<str>> = plan?
+        .iter()
+        .filter_map(|line| line.try_get::<_, &str>(0).ok().map(Box::from))
+        .collect();
+    declared?;
+    if let Some(function) = plan.iter().find_map(|line| server_action(line)) {
+        return Err(Refused::ServerAction(function.into()).into());
+    }
+    let withheld = match (columns, origins) {
+        (Some(columns), Some(origins)) => {
+            let columns = personal::columns(&columns?);
+            let origins: Vec<_> = origins?
+                .columns()
+                .iter()
+                .map(|column| column.table_oid().zip(column.column_id()))
+                .collect();
+            personal::withhold(&plan, &columns, &origins)?
+        }
+        _ => Withheld::default(),
+    };
+    Ok(Prepared { plan, withheld })
 }
 
 fn millis(duration: Duration) -> u128 {
@@ -198,6 +291,7 @@ fn collect(messages: Vec<SimpleQueryMessage>, limit: u32) -> Rows {
         columns,
         rows,
         more: total > limit,
+        withheld: Box::default(),
     }
 }
 

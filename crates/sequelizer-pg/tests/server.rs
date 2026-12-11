@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use sequelizer_context::Name;
-use sequelizer_engine::{AiAccess, ConnectProblem, Level, ObjectKind, Step, Transaction, Version};
+use sequelizer_engine::{
+    AiAccess, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
+};
 use sequelizer_pg::{
     AiLoginSpec, AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls,
     new_password,
@@ -270,6 +272,158 @@ async fn the_ai_gets_at_most_the_row_limit() {
     assert_eq!(few.rows.len(), 0);
     assert!(!few.more);
     assert_eq!(few.columns.len(), 1);
+}
+
+#[tokio::test]
+async fn personal_columns_are_withheld_or_the_query_refused() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_pii CASCADE;
+         CREATE SCHEMA sqz_pii;
+         CREATE TABLE sqz_pii.customers (id int PRIMARY KEY, name text, \"E-mail\" text);
+         COMMENT ON COLUMN sqz_pii.customers.\"E-mail\" IS 'Where receipts go [pii]';
+         CREATE TABLE sqz_pii.orders (id int, customer_id int, total int);
+         INSERT INTO sqz_pii.customers VALUES (1, 'Ada', 'ada@x.com'), (2, 'Bo', NULL);
+         INSERT INTO sqz_pii.orders VALUES (10, 1, 5), (11, 2, 7);
+         CREATE VIEW sqz_pii.contacts AS SELECT id, \"E-mail\" AS mail FROM sqz_pii.customers;
+         CREATE TABLE sqz_pii.people (id int, name text, email text) PARTITION BY RANGE (id);
+         COMMENT ON COLUMN sqz_pii.people.email IS '[pii]';
+         CREATE TABLE sqz_pii.people_a PARTITION OF sqz_pii.people FOR VALUES FROM (0) TO (10);
+         CREATE TABLE sqz_pii.people_b PARTITION OF sqz_pii.people FOR VALUES FROM (10) TO (20);
+         INSERT INTO sqz_pii.people VALUES (1, 'Ada', 'ada@x.com'), (11, 'Bo', 'bo@x.com');",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+
+    let never = ai
+        .read_as(
+            "SELECT * FROM sqz_pii.customers ORDER BY id",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(&*never.columns, [Box::from("id"), Box::from("name")]);
+    assert_eq!(&*never.withheld, [Box::from("customers.E-mail")]);
+    assert_eq!(never.rows.first().unwrap().len(), 2);
+
+    let redacted = ai
+        .read_as(
+            "SELECT c.\"E-mail\" FROM sqz_pii.customers c ORDER BY c.id",
+            Personal::Redacted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        redacted.rows.first().unwrap().first().unwrap().as_deref(),
+        Some("<redacted>")
+    );
+    assert_eq!(redacted.rows.get(1).unwrap().first().unwrap(), &None);
+
+    // Through a view, and sorted by it: still withheld, never leaked.
+    let view = ai
+        .read_as(
+            "SELECT mail FROM sqz_pii.contacts ORDER BY mail",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert!(view.columns.is_empty(), "{view:?}");
+
+    // Filters and other tables are fine.
+    let counted = ai
+        .read_as(
+            "SELECT count(*) FROM sqz_pii.customers WHERE \"E-mail\" LIKE '%@x.com'",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        counted.rows.first().unwrap().first().unwrap().as_deref(),
+        Some("1")
+    );
+    let joined = ai
+        .read_as(
+            "SELECT o.id, c.name FROM sqz_pii.orders o JOIN sqz_pii.customers c ON c.id = o.customer_id",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert!(joined.withheld.is_empty());
+
+    for sql in [
+        "SELECT lower(\"E-mail\") FROM sqz_pii.customers",
+        "SELECT count(DISTINCT \"E-mail\") FROM sqz_pii.customers",
+        "SELECT row_to_json(c) FROM sqz_pii.customers c",
+        "SELECT c::text FROM sqz_pii.customers c",
+        "SELECT x.m FROM (SELECT \"E-mail\" || '' AS m FROM sqz_pii.customers) x",
+        "WITH m AS MATERIALIZED (SELECT \"E-mail\" AS m FROM sqz_pii.customers) SELECT m FROM m",
+        "SELECT most_common_vals::text FROM pg_stats WHERE schemaname = 'sqz_pii'",
+        "SELECT name FROM sqz_pii.customers UNION ALL SELECT \"E-mail\" FROM sqz_pii.customers",
+        "SELECT name FROM sqz_pii.customers UNION SELECT \"E-mail\" FROM sqz_pii.customers",
+        "SELECT (SELECT \"E-mail\" FROM sqz_pii.customers WHERE id = 1)",
+        "SELECT o.id, (SELECT c.\"E-mail\" FROM sqz_pii.customers c WHERE c.id = o.customer_id) FROM sqz_pii.orders o",
+        "SELECT id, lag(\"E-mail\") OVER (ORDER BY id) FROM sqz_pii.customers",
+        "SELECT json_agg(c) FROM sqz_pii.customers c",
+        "SELECT string_agg(\"E-mail\", ',') FROM sqz_pii.customers",
+        "SELECT array[\"E-mail\"] FROM sqz_pii.customers",
+        "SELECT o.id, l.m FROM sqz_pii.orders o, LATERAL (SELECT c.\"E-mail\" || '' AS m FROM sqz_pii.customers c WHERE c.id = o.customer_id OFFSET 0) l",
+        "SELECT \"E-mail\" IS NOT NULL AND \"E-mail\" LIKE 'a%' FROM sqz_pii.customers",
+        "SELECT lower(email) FROM sqz_pii.people",
+        "SELECT id, email FROM sqz_pii.people",
+    ] {
+        let refused = ai.read_as(sql, Personal::Never).await;
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Refused(Refused::Personal(_) | Refused::Statistics))
+            ),
+            "{sql}: {refused:?}"
+        );
+    }
+    // A partitioned table's other columns read as usual.
+    let names = ai
+        .read_as(
+            "SELECT id, name FROM sqz_pii.people ORDER BY id",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(names.rows.len(), 2);
+    // A partition read on its own keeps its parent's comment.
+    let partition = ai
+        .read_as("SELECT email FROM sqz_pii.people_b", Personal::Never)
+        .await
+        .unwrap();
+    assert_eq!(&*partition.withheld, [Box::from("people_b.email")]);
+    // Sent: as it is.
+    let sent = ai
+        .read_as(
+            "SELECT lower(\"E-mail\") FROM sqz_pii.customers WHERE id = 1",
+            Personal::Sent,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sent.rows.first().unwrap().first().unwrap().as_deref(),
+        Some("ada@x.com")
+    );
+
+    let plan = ai
+        .explain("SELECT * FROM sqz_pii.orders WHERE id = 10")
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().any(|line| line.contains("sqz_pii.orders")),
+        "{plan:?}"
+    );
+    assert!(ai.explain("ANALYZE SELECT 1").await.is_err());
+    db.batch_execute("DROP SCHEMA sqz_pii CASCADE")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

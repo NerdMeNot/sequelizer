@@ -1,0 +1,441 @@
+//! What the assistant is told at the start of every question, its tools,
+//! and the tools that need only the catalog.
+//!
+//! The brief says which database it is, what the person is looking at, the
+//! tables the question seems to need, and the rules: it never changes the
+//! database, and it runs reads only when the connection allows it. The
+//! rules are told so the model doesn't try; they are enforced elsewhere.
+
+use std::fmt::Write as _;
+
+use crate::card::Card;
+use crate::{Budget, Catalog, Selection, Table, select};
+
+/// A tool the assistant may call: its name, what it does, and its text
+/// arguments with what each is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub arguments: &'static [(&'static str, &'static str)],
+}
+
+pub const DESCRIBE_TABLE: ToolSpec = ToolSpec {
+    name: "describe_table",
+    description: "Columns, types, keys, comments and row estimate of one table or view, from the catalog. Runs nothing on the database.",
+    arguments: &[(
+        "table",
+        "The table's name, schema-qualified (sales.orders) or bare when only one schema has it",
+    )],
+};
+
+pub const FIND_TABLES: ToolSpec = ToolSpec {
+    name: "find_tables",
+    description: "Tables whose names, columns or comments match some words, best first, from the catalog. Runs nothing on the database.",
+    arguments: &[("words", "A few words describing what you are looking for")],
+};
+
+pub const RUN_QUERY: ToolSpec = ToolSpec {
+    name: "run_query",
+    description: "Runs one SELECT on the database, read-only, with a timeout and a row limit, and returns its rows as text. Prefer aggregates and LIMIT to listing many rows. Anything that writes is refused.",
+    arguments: &[("sql", "One SELECT statement, without a trailing semicolon")],
+};
+
+pub const EXPLAIN: ToolSpec = ToolSpec {
+    name: "explain",
+    description: "The database's plan for one SELECT, without running it: which indexes and joins it would use and its estimates.",
+    arguments: &[("sql", "One SELECT statement")],
+};
+
+/// The tools offered: the catalog's always, the database's only where the
+/// AI may run reads.
+#[must_use]
+pub fn tools(reads: bool) -> &'static [ToolSpec] {
+    if reads {
+        &[DESCRIBE_TABLE, FIND_TABLES, RUN_QUERY, EXPLAIN]
+    } else {
+        &[DESCRIBE_TABLE, FIND_TABLES]
+    }
+}
+
+/// What the AI's reads may cost on this connection, when it may run any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    /// Rows of each result sent to the model.
+    pub rows: u32,
+    pub timeout_secs: u64,
+    /// Whether personal columns are left out or redacted.
+    pub withholds_personal: bool,
+}
+
+/// Everything the brief is written from.
+#[derive(Debug, Clone, Copy)]
+pub struct Brief<'a> {
+    /// The engine and its version, as people say it: "PostgreSQL 16".
+    pub engine: &'a str,
+    pub database: &'a str,
+    /// "production", "staging"…, when the connection says.
+    pub environment: Option<&'a str>,
+    /// `None`: the AI may not run anything here, only write SQL.
+    pub reads: Option<Reads>,
+    /// The "Looking at" tray: what the person is looking at, as label and
+    /// text, already cut to what the connection's privacy allows.
+    pub looking_at: &'a [(&'a str, &'a str)],
+}
+
+impl Brief<'_> {
+    /// The system preamble for `question`: the rules, the tray, and the
+    /// tables `question` seems to need from `catalog`, within `budget`.
+    #[must_use]
+    pub fn preamble(&self, catalog: &Catalog, question: &str, budget: Budget) -> String {
+        let selection = select(catalog, question, budget);
+        self.write(catalog, &selection)
+    }
+
+    fn write(&self, catalog: &Catalog, selection: &Selection<'_>) -> String {
+        let mut text = String::with_capacity(selection.text.len() + 1_500);
+        // Writing to a String cannot fail.
+        self.write_to(&mut text, catalog, selection)
+            .unwrap_or_default();
+        text
+    }
+
+    fn write_to(
+        &self,
+        text: &mut String,
+        catalog: &Catalog,
+        selection: &Selection<'_>,
+    ) -> std::fmt::Result {
+        write!(
+            text,
+            "You are the assistant in Sequelizer, a database client. You answer questions about the {} database \"{}\"",
+            self.engine, self.database
+        )?;
+        match self.environment {
+            Some(environment) => writeln!(text, " ({environment}).")?,
+            None => writeln!(text, ".")?,
+        }
+        text.push_str(
+            "\nRules:\n\
+             - You never change the database. Anything that would (INSERT, UPDATE, DELETE, DDL, GRANT) you write as SQL in a ```sql block for the person to run themselves, and say it has not run.\n",
+        );
+        match self.reads {
+            Some(reads) => {
+                writeln!(
+                    text,
+                    "- You may run one SELECT at a time with run_query. It runs read-only, stops after {} s, and you see at most {} rows. Prefer counts and aggregates to listing rows.",
+                    reads.timeout_secs, reads.rows
+                )?;
+                if reads.withholds_personal {
+                    text.push_str("- Columns marked personal are left out or redacted from what you see; don't try to work around that.\n");
+                }
+            }
+            None => text.push_str(
+                "- You cannot run queries on this connection. Write the SQL in a ```sql block for the person to run, and say what it will show.\n",
+            ),
+        }
+        text.push_str(
+            "- Look up tables you are not shown with find_tables and describe_table rather than guessing names.\n\
+             - Answer briefly, in plain words. The person sees every query you ran, so don't repeat it unless asked. Put SQL meant for them in ```sql blocks.\n",
+        );
+        if !self.looking_at.is_empty() {
+            text.push_str("\nThe person is looking at:\n");
+            for (label, value) in self.looking_at {
+                writeln!(text, "- {label}: {value}")?;
+            }
+        }
+        if catalog.is_empty() {
+            text.push_str("\nThe database has no tables you can see.\n");
+            return Ok(());
+        }
+        text.push_str("\nTables that may matter (from the catalog; row counts are estimates):\n");
+        text.push_str(&selection.text);
+        let rest = catalog.len().saturating_sub(selection.tables.len());
+        if rest > 0 {
+            writeln!(
+                text,
+                "\n{rest} other tables are not shown; find them with find_tables."
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// `describe_table`: the table's card, or why there is none.
+pub fn describe(catalog: &Catalog, name: &str) -> Result<String, String> {
+    let name = name.trim().trim_matches('"');
+    let (schema, table) = match name.rsplit_once('.') {
+        Some((schema, table)) => (Some(schema.trim_matches('"')), table.trim_matches('"')),
+        None => (None, name),
+    };
+    let found: Vec<&Table> = catalog
+        .tables()
+        .iter()
+        .filter(|t| {
+            t.name.table.eq_ignore_ascii_case(table)
+                && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(Card(one).to_string()),
+        [] => Err(format!(
+            "No table or view named {name}. Use find_tables to search."
+        )),
+        several => Err(format!(
+            "{name} is in several schemas: {}. Name one.",
+            several
+                .iter()
+                .map(|t| t.name.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// `find_tables`: the best matches' names, with each one's comment.
+#[must_use]
+pub fn find(catalog: &Catalog, words: &str) -> String {
+    let selection = select(catalog, words, Budget::default().with_max_tables(15));
+    if selection.fallback || selection.tables.is_empty() {
+        return "Nothing matched those words.".to_owned();
+    }
+    selection
+        .tables
+        .iter()
+        .fold(String::new(), |mut text, table| {
+            text.push_str(&table.name.to_string());
+            if let Some(comment) = &table.comment {
+                text.push_str("  -- ");
+                text.push_str(comment);
+            }
+            text.push('\n');
+            text
+        })
+}
+
+/// The most text a query result may take in the conversation.
+const RESULT_BYTES: usize = 12_000;
+/// The longest a cell is written out.
+const CELL_CHARS: usize = 200;
+
+/// A query's result written for the model: a header, then tab-separated
+/// rows, cut to a size a model reads well. `NULL` is written as `NULL`.
+#[must_use]
+pub fn result_text<R: AsRef<[Option<Box<str>>]>>(
+    columns: &[Box<str>],
+    rows: &[R],
+    more: bool,
+    withheld: &[Box<str>],
+) -> String {
+    let header = columns
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<&str>>()
+        .join("\t");
+    let mut text = format!(
+        "{} rows{}\n{header}\n",
+        rows.len(),
+        if more { " (more not fetched)" } else { "" }
+    );
+    let mut shown = 0;
+    for row in rows {
+        let line = row
+            .as_ref()
+            .iter()
+            .map(|cell| match cell {
+                None => "NULL".to_owned(),
+                Some(value) => cut(value),
+            })
+            .collect::<Vec<String>>()
+            .join("\t");
+        if text.len() + line.len() + 1 > RESULT_BYTES {
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+        shown += 1;
+    }
+    if shown < rows.len() {
+        // Writing to a String cannot fail.
+        writeln!(text, "… {} more rows not shown", rows.len() - shown).unwrap_or_default();
+    }
+    if !withheld.is_empty() {
+        writeln!(
+            text,
+            "Personal columns withheld: {}",
+            withheld
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>()
+                .join(", ")
+        )
+        .unwrap_or_default();
+    }
+    text
+}
+
+fn cut(value: &str) -> String {
+    let flat = value.replace(['\t', '\n', '\r'], " ");
+    match flat.char_indices().nth(CELL_CHARS) {
+        Some((at, _)) => format!("{}…", flat.get(..at).unwrap_or_default()),
+        None => flat,
+    }
+}
+
+/// One piece of an answer: words, or SQL written for the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part<'a> {
+    Text(&'a str),
+    Sql(&'a str),
+}
+
+/// An answer split at its fenced code blocks. A `` ```sql `` block (or one
+/// with no language) is SQL; others stay text. An unclosed block runs to the end.
+#[must_use]
+pub fn parts(answer: &str) -> Vec<Part<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = answer;
+    while let Some(open) = rest.find("```") {
+        let before = rest.get(..open).unwrap_or_default().trim();
+        if !before.is_empty() {
+            parts.push(Part::Text(before));
+        }
+        let after_fence = rest.get(open + 3..).unwrap_or_default();
+        let (language, body) = after_fence.split_once('\n').unwrap_or((after_fence, ""));
+        let (code, next) = body.split_once("```").unwrap_or((body, ""));
+        let code = code.trim();
+        let language = language.trim().to_ascii_lowercase();
+        if !code.is_empty() {
+            if language.is_empty() || language == "sql" || language == "postgresql" {
+                parts.push(Part::Sql(code));
+            } else {
+                parts.push(Part::Text(code));
+            }
+        }
+        rest = next;
+    }
+    let tail = rest.trim();
+    if !tail.is_empty() {
+        parts.push(Part::Text(tail));
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Column, Name};
+
+    fn catalog() -> Catalog {
+        Catalog::new(vec![
+            Table::new(
+                Name::new("sales", "orders"),
+                vec![Column::new("id", "bigint"), Column::new("total", "numeric")],
+            )
+            .with_comment("One row per checkout")
+            .with_rows(48_200),
+            Table::new(
+                Name::new("public", "customers"),
+                vec![Column::new("id", "bigint")],
+            ),
+            Table::new(
+                Name::new("audit", "customers"),
+                vec![Column::new("id", "bigint")],
+            ),
+        ])
+    }
+
+    #[test]
+    fn the_brief_tells_the_rules_the_tray_and_the_tables() {
+        let tray = [("Editor", "select * from sales.orders")];
+        let brief = Brief {
+            engine: "PostgreSQL 16",
+            database: "shop",
+            environment: Some("production"),
+            reads: Some(Reads {
+                rows: 50,
+                timeout_secs: 30,
+                withholds_personal: true,
+            }),
+            looking_at: &tray,
+        };
+        let text = brief.preamble(&catalog(), "orders total", Budget::default());
+        assert!(text.contains("\"shop\" (production)"));
+        assert!(text.contains("never change the database"));
+        assert!(text.contains("at most 50 rows"));
+        assert!(text.contains("personal"));
+        assert!(text.contains("- Editor: select * from sales.orders"));
+        assert!(text.contains("sales.orders  ~48.2k rows") || text.contains("sales.orders"));
+        let suggest = Brief {
+            reads: None,
+            ..brief
+        }
+        .preamble(&catalog(), "x", Budget::default());
+        assert!(suggest.contains("cannot run queries"));
+        assert!(!suggest.contains("run_query"));
+    }
+
+    #[test]
+    fn tools_need_reads_to_touch_the_database() {
+        assert!(
+            tools(false)
+                .iter()
+                .all(|t| t.name != "run_query" && t.name != "explain")
+        );
+        assert!(tools(true).iter().any(|t| t.name == "run_query"));
+    }
+
+    #[test]
+    fn describe_finds_one_table_or_says_why_not() {
+        let catalog = catalog();
+        assert!(
+            describe(&catalog, "orders")
+                .unwrap()
+                .starts_with("sales.orders")
+        );
+        assert!(describe(&catalog, "public.customers").is_ok());
+        assert!(
+            describe(&catalog, "customers")
+                .unwrap_err()
+                .contains("several schemas")
+        );
+        assert!(
+            describe(&catalog, "nothing")
+                .unwrap_err()
+                .contains("find_tables")
+        );
+    }
+
+    #[test]
+    fn results_are_cut_to_size_and_say_what_was_withheld() {
+        let columns = [Box::from("id"), Box::from("note")];
+        let rows: Vec<Box<[Option<Box<str>>]>> = (0..2_000)
+            .map(|i| vec![Some(Box::from(i.to_string())), None].into_boxed_slice())
+            .collect();
+        let text = result_text(&columns, &rows, true, &[Box::from("customers.email")]);
+        assert!(text.starts_with("2000 rows (more not fetched)\nid\tnote\n0\tNULL\n"));
+        assert!(text.contains("more rows not shown"));
+        assert!(text.ends_with("Personal columns withheld: customers.email\n"));
+        assert!(text.len() < RESULT_BYTES + 200);
+        let long = "x".repeat(500);
+        assert_eq!(cut(&long).chars().count(), CELL_CHARS + 1);
+        assert_eq!(cut("a\tb\nc"), "a b c");
+    }
+
+    #[test]
+    fn answers_split_into_words_and_sql() {
+        let answer =
+            "Two orders.\n```sql\nSELECT 1\n```\nThen:\n```python\nprint(1)\n```\n```\nSELECT 2";
+        assert_eq!(
+            parts(answer),
+            vec![
+                Part::Text("Two orders."),
+                Part::Sql("SELECT 1"),
+                Part::Text("Then:"),
+                Part::Text("print(1)"),
+                Part::Sql("SELECT 2"),
+            ]
+        );
+        assert_eq!(parts("plain"), vec![Part::Text("plain")]);
+    }
+}

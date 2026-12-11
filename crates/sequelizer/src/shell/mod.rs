@@ -613,6 +613,7 @@ impl Shell {
             |shell, _, event: &AssistantEvent, window, cx| match event {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
                 AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                AssistantEvent::ApplySql(sql) => shell.apply_sql(sql, window, cx),
                 AssistantEvent::Expand => shell.open_thread_tab(window, cx),
                 AssistantEvent::Go(going) => shell.go(going, window, cx),
                 AssistantEvent::Close => {
@@ -2265,6 +2266,7 @@ impl Shell {
                 return;
             };
             let grid = new_grid(appearance, cx);
+            grid.update(cx, |grid, _| grid.offer_fix());
             let watching = watch_grid(number, at, &grid, window, cx);
             tab.more.push((grid, watching));
         }
@@ -2608,8 +2610,15 @@ impl Shell {
     fn refresh_tray(&self, cx: &mut Context<Self>) {
         if self.dock == Dock::Assistant {
             let tray = self.looking_at(cx);
-            self.assistant
-                .update(cx, |assistant, cx| assistant.set_tray(tray, cx));
+            // An answer's SQL applies to the query tab in front, not in Admin.
+            let target = self
+                .active_tab()
+                .filter(|tab| tab.object.is_none() && !self.admin_shown())
+                .map(|tab| tab.number);
+            self.assistant.update(cx, |assistant, cx| {
+                assistant.set_tray(tray, cx);
+                assistant.set_target(target, cx);
+            });
         }
     }
 
@@ -2671,8 +2680,12 @@ impl Shell {
         // change is shown.
         let before = editor.read(cx).slice(range.clone()).to_owned();
         let start = range.start;
-        let edit =
-            cx.new(|cx| InlineEdit::new(appearance, place, catalog, range, &before, window, cx));
+        // A queue handle: the bar plans each change on it.
+        let connection = self.link.connection().cloned();
+        let edit = cx.new(|cx| {
+            InlineEdit::new(appearance, place, catalog, range, &before, window, cx)
+                .with_connection(connection)
+        });
         let events = cx.subscribe_in(
             &edit,
             window,
@@ -2703,15 +2716,52 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Apply to Query N": an answer's SQL in place of the statement under
+    /// the cursor, shown as a change to keep or undo; on an empty tab, or
+    /// with the cursor past the statements, it is simply added.
+    fn apply_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.close_edit(false, window, cx);
+        }
+        let Some(editor) = self
+            .active_tab()
+            .filter(|tab| tab.object.is_none())
+            .map(|tab| Entity::clone(&tab.editor))
+        else {
+            return;
+        };
+        let replaces = {
+            let editor = editor.read(cx);
+            !editor.is_blank() && editor.statement().is_some()
+        };
+        if replaces {
+            self.edit_with_ai(window, cx);
+        }
+        match &self.editing {
+            Some((_, edit, _)) => edit.update(cx, |edit, cx| edit.offer(sql, cx)),
+            None => editor.update(cx, |editor, cx| {
+                editor.append(sql, cx);
+                editor.focus_handle(cx).focus(window, cx);
+            }),
+        }
+    }
+
     /// "Fix it": the inline edit on the statement that failed, asked to
     /// fix the error.
     fn fix_error(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             self.close_edit(false, window, cx);
         }
-        // The statement that failed, where the server placed its error.
+        // The statement that failed: where the server placed its error,
+        // else the start of the one that failed in a run of several.
         if let Some(tab) = self.active_tab() {
-            tab.editor.update(cx, SqlEditor::go_to_error);
+            let failed = tab.batch.failed_at();
+            tab.editor.update(cx, |editor, cx| {
+                if let Some(start) = failed {
+                    editor.go_to(start, cx);
+                }
+                editor.go_to_error(cx);
+            });
         }
         self.edit_with_ai(window, cx);
         if let Some((_, edit, _)) = &self.editing {
@@ -2775,7 +2825,10 @@ impl Shell {
                     let (words, apply) = instruction
                         .strip_suffix('!')
                         .map_or((instruction.as_str(), false), |words| (words, true));
-                    edit.update(cx, |edit, cx| edit.ask(words, apply, cx));
+                    // Empty words just open the bar.
+                    if !words.is_empty() {
+                        edit.update(cx, |edit, cx| edit.ask(words, apply, cx));
+                    }
                 }
             });
         }

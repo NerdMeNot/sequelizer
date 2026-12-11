@@ -498,7 +498,9 @@ pub(super) fn turn_view(
                     Part::Sql(sql) if assistant.awaits_approval(sql) => {
                         write_card(assistant, this, (index, part), sql, palette)
                     }
-                    Part::Sql(sql) => sql_block(this, (index, part), sql, palette),
+                    Part::Sql(sql) => {
+                        sql_block(this, (index, part), sql, assistant.target(), palette)
+                    }
                     // A link that leads nowhere here shows nothing.
                     Part::Go(place) => match assistant.going(place) {
                         Some(going) => go_button(this, (index, part), going, &place, palette),
@@ -606,10 +608,14 @@ fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),
     sql: &str,
+    target: Option<u32>,
     palette: &Palette,
 ) -> Div {
+    let applier = WeakEntity::clone(this);
     let this = WeakEntity::clone(this);
-    let (open, copy): (Box<str>, String) = (sql.into(), sql.to_owned());
+    // Each button's handler owns the text it sends.
+    let (open, copy, apply): (Box<str>, String, Box<str>) =
+        (sql.into(), sql.to_owned(), sql.into());
     let ids = (id.0 * 1_000 + id.1, id.0 * 1_000 + id.1 + 500);
     div()
         .flex()
@@ -634,16 +640,35 @@ fn sql_block(
                         .text_color(rgb(palette.muted))
                         .child("SQL · draft, not run"),
                 )
-                .child(
-                    Button::new(("open-sql", ids.0), "Open in editor")
+                .children(target.map(|number| {
+                    Button::new(("apply-sql", ids.0), format!("Apply to Query {number}"))
                         .kind(Kind::Quiet)
                         .small()
                         .render(palette)
                         .on_click(move |_, _, cx| {
-                            let open = open.clone();
-                            this.update(cx, |_, cx| cx.emit(AssistantEvent::OpenSql(open)))
+                            let apply = apply.clone();
+                            applier
+                                .update(cx, |_, cx| cx.emit(AssistantEvent::ApplySql(apply)))
                                 .ok();
-                        }),
+                        })
+                }))
+                .child(
+                    Button::new(
+                        ("open-sql", ids.0),
+                        if target.is_some() {
+                            "New tab"
+                        } else {
+                            "Open in editor"
+                        },
+                    )
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(move |_, _, cx| {
+                        let open = open.clone();
+                        this.update(cx, |_, cx| cx.emit(AssistantEvent::OpenSql(open)))
+                            .ok();
+                    }),
                 )
                 .child(
                     Button::new(("copy-sql", ids.1), "Copy")

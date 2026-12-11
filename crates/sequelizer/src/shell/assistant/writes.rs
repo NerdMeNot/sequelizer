@@ -90,6 +90,25 @@ impl Assistant {
         }
     }
 
+    /// `SEQUELIZER_DEV_APPLY=1`: once an answer is in, presses Apply to
+    /// Query N on its first SQL, as the person would.
+    pub(super) fn dev_apply(&self, cx: &mut Context<Self>) {
+        if std::env::var("SEQUELIZER_DEV_APPLY").is_err() || self.target.is_none() {
+            return;
+        }
+        let sql = self.turns.last().and_then(|shown| {
+            sequelizer_context::parts(&shown.answer)
+                .into_iter()
+                .find_map(|part| match part {
+                    sequelizer_context::Part::Sql(sql) => Some(Box::<str>::from(sql)),
+                    sequelizer_context::Part::Go(_) | sequelizer_context::Part::Text(_) => None,
+                })
+        });
+        if let Some(sql) = sql {
+            cx.emit(super::AssistantEvent::ApplySql(sql));
+        }
+    }
+
     /// `SEQUELIZER_DEV_GO=1`: once an answer is in, presses the button of
     /// its first link to a place, as the person would.
     pub(super) fn dev_go(&self, cx: &mut Context<Self>) {

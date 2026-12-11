@@ -799,7 +799,7 @@ fn cost(value: f64) -> String {
 
 /// A count the database sent as a number, as a whole one: rounded, and
 /// never below 0.
-fn whole(value: f64) -> u64 {
+pub(super) fn whole(value: f64) -> u64 {
     if value.is_finite() && value > 0.0 {
         // Past u64's range it saturates.
         format!("{value:.0}").parse().unwrap_or(u64::MAX)

@@ -14,10 +14,12 @@ use gpui::{
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::{Brief, Budget, Catalog, Name, Part};
 use sequelizer_engine::Environment;
+use sequelizer_engine::plan::{Effect, Explain};
 
 use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
 use crate::ai::{self, Key};
 use crate::assets::Icon;
+use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::settings::Page;
@@ -26,6 +28,15 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, icon};
 use crate::windows;
+
+/// Changes asked for often, offered before anything is typed: words any
+/// statement can take, whatever its tables.
+const COMMON: [&str; 4] = [
+    "Tidy the layout",
+    "Add LIMIT 100",
+    "Count the rows instead",
+    "Make it faster",
+];
 
 /// The editor's rows the bar takes, above the statement.
 pub const ROOM_ROWS: usize = 4;
@@ -73,6 +84,14 @@ enum Stage {
     },
 }
 
+/// The statement before, in the planner's eyes: not asked yet, or its
+/// rows and cost (none if it couldn't be planned).
+#[derive(Debug, Clone, Copy)]
+enum Was {
+    Unplanned,
+    Planned(Option<(f64, f64)>),
+}
+
 pub struct InlineEdit {
     appearance: Appearance,
     field: Entity<TextField>,
@@ -86,6 +105,13 @@ pub struct InlineEdit {
     stage: Stage,
     task: Option<Task<()>>,
     apply_when_ready: bool,
+    /// The person's connection, to plan the change (nothing runs), what
+    /// the plan says, and the planning under way.
+    connection: Option<Connection>,
+    /// What the statement before reached in its plan.
+    was: Was,
+    effect: Option<Effect>,
+    planning: Option<Task<()>>,
     _events: Subscription,
 }
 
@@ -123,8 +149,18 @@ impl InlineEdit {
             stage: Stage::Asking,
             task: None,
             apply_when_ready: false,
+            connection: None,
+            was: Was::Unplanned,
+            effect: None,
+            planning: None,
             _events: events,
         }
+    }
+
+    /// Plans each change shown on `connection`, to say what it does.
+    #[must_use]
+    pub fn with_connection(self, connection: Option<Connection>) -> Self {
+        Self { connection, ..self }
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -161,6 +197,21 @@ impl InlineEdit {
         }
     }
 
+    /// Shows `sql`, from the assistant's answer, as the change: no model
+    /// is asked, and words typed after refine it as usual.
+    pub fn offer(&mut self, sql: &str, cx: &mut Context<Self>) {
+        let after = keep_trailing(&self.before, sql);
+        self.stage = Stage::Ready {
+            asked: "".into(),
+            after: after.into(),
+            note: "From the assistant's answer. Type to change it further.".into(),
+            spend: Spend::default(),
+            model: "".into(),
+        };
+        self.propose(cx);
+        cx.notify();
+    }
+
     /// The change couldn't be shown: the statement changed meanwhile.
     pub fn stale(&mut self, cx: &mut Context<Self>) {
         self.stage = failed(
@@ -181,7 +232,41 @@ impl InlineEdit {
                 before: self.before.clone(),
                 after: after.clone(),
             });
+            self.plan(cx);
         }
+    }
+
+    /// Plans the statement before and the change, side by side: the
+    /// planner only, in a savepoint of its own, so nothing runs. A
+    /// statement that can't be planned (it failed, or isn't a query)
+    /// just says nothing.
+    fn plan(&mut self, cx: &Context<Self>) {
+        self.effect = None;
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        // The statement before is planned once.
+        let known = self.was;
+        let before = matches!(known, Was::Unplanned)
+            .then(|| connection.explain(self.before.clone(), Explain::Plan));
+        let after = connection.explain(self.current.clone(), Explain::Plan);
+        self.planning = Some(cx.spawn(async move |this, cx| {
+            let was = match before {
+                Some(planning) => planning.await.ok().and_then(|plan| plan.reach()),
+                None => match known {
+                    Was::Planned(was) => was,
+                    Was::Unplanned => None,
+                },
+            };
+            let now = after.await;
+            this.update(cx, |edit, cx| {
+                edit.was = Was::Planned(was);
+                edit.effect = now.ok().and_then(|now| Effect::of(was, &now));
+                cx.notify();
+            })
+            // The bar closed meanwhile.
+            .ok();
+        }));
     }
 
     fn start(&mut self, instruction: Box<str>, cx: &mut Context<Self>) {
@@ -501,9 +586,14 @@ impl InlineEdit {
         let row = div().h(px(22.)).flex().items_center().gap(px(S2));
         match &self.stage {
             Stage::Asking => row
-                .child(quiet.child(
-                    "Changes only this statement, in place. Nothing runs. Sent: the statement and the catalog.",
-                ))
+                .children(COMMON.iter().enumerate().map(|(at, words)| {
+                    Button::new(("edit-common", at), *words)
+                        .kind(Kind::Secondary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |edit, _, _, cx| edit.ask(words, false, cx)))
+                }))
+                .child(quiet.child("Nothing runs. Sent: the statement and the catalog."))
                 .child(hint("↵ ask · esc close", palette)),
             Stage::Working => row
                 .child(quiet.child("Rewriting…"))
@@ -530,10 +620,25 @@ impl InlineEdit {
             Stage::Ready {
                 note, spend, model, ..
             } => row
-                .child(quiet.child(if note.is_empty() {
+                .child(quiet.child(if model.is_empty() {
+                    note.to_string()
+                } else if note.is_empty() {
                     source(spend, model)
                 } else {
                     format!("{note} · {}", source(spend, model))
+                }))
+                .children(self.effect.map(|effect| {
+                    let ink = if effect.costlier().is_some() {
+                        palette.warning
+                    } else {
+                        palette.muted
+                    };
+                    div()
+                        .flex_none()
+                        .caption()
+                        .tabular()
+                        .text_color(rgb(ink))
+                        .child(effect_words(&effect))
                 }))
                 .child(
                     Button::new("edit-undo", "Undo")
@@ -565,6 +670,23 @@ fn hint(keys: &'static str, palette: &Palette) -> Div {
 }
 
 /// Where the change came from and what it cost.
+/// What the plan says of the change, in a few words.
+fn effect_words(effect: &Effect) -> String {
+    // Estimates are whole numbers of rows and cost units.
+    let round = |n: f64| crate::units::compact(crate::shell::plan::whole(n));
+    let rows = round(effect.rows);
+    let said = if effect.writes {
+        format!("Plan: changes about {rows} rows")
+    } else {
+        format!("Plan: about {rows} rows · cost {}", round(effect.cost))
+    };
+    match (effect.costlier(), effect.was) {
+        (Some(times), _) => format!("{said}, {times:.0}× before"),
+        (None, Some((_, was))) if !effect.writes => format!("{said}, was {}", round(was)),
+        _ => said,
+    }
+}
+
 fn source(spend: &Spend, model: &str) -> String {
     let model = model.split_once('/').map_or(model, |(_, name)| name);
     let tokens = spend
@@ -580,6 +702,34 @@ fn source(spend: &Spend, model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plan_says_what_the_change_does() {
+        let effect = |rows, cost, was, writes| Effect {
+            rows,
+            cost,
+            was,
+            writes,
+        };
+        assert_eq!(
+            effect_words(&effect(4.0, 8_000.0, Some((4.0, 7_000.0)), false)),
+            "Plan: about 4 rows · cost 8 k, was 7 k"
+        );
+        // Much costlier than before: said as how many times.
+        assert_eq!(
+            effect_words(&effect(4_000.0, 90_000.0, Some((10.0, 1_000.0)), false)),
+            "Plan: about 4 k rows · cost 90 k, 90× before"
+        );
+        // A statement that failed before has nothing to compare with.
+        assert_eq!(
+            effect_words(&effect(10.0, 8.0, None, false)),
+            "Plan: about 10 rows · cost 8"
+        );
+        assert_eq!(
+            effect_words(&effect(120.0, 50.0, None, true)),
+            "Plan: changes about 120 rows"
+        );
+    }
 
     #[test]
     fn the_editors_trailing_space_is_kept() {

@@ -307,8 +307,14 @@ impl SqlEditor {
     /// Puts the cursor on the error marked, if one is.
     pub fn go_to_error(&mut self, cx: &mut Context<Self>) {
         if let Some(start) = self.error.as_ref().map(|error| error.start) {
-            self.act(cx, |editor| editor.click(start));
+            self.go_to(start, cx);
         }
+    }
+
+    /// Puts the one cursor at `offset`.
+    pub fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.editor.buffer().clamp(offset);
+        self.act(cx, |editor| editor.click(offset));
     }
 
     /// Marks the word at `offset` as where the server found an error, and

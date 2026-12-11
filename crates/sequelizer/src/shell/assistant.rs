@@ -57,6 +57,8 @@ pub enum AssistantEvent {
     Ask(Box<str>),
     /// Open this SQL in a new tab.
     OpenSql(Box<str>),
+    /// Apply this SQL to the query tab in front, shown as a change.
+    ApplySql(Box<str>),
     /// Hide the panel.
     Close,
     /// Show the thread as a tab.
@@ -257,6 +259,8 @@ pub struct Assistant {
     /// The connection's catalog: the brief and the catalog tools read it.
     catalog: Arc<Catalog>,
     tray: Vec<Chip>,
+    /// The query tab an answer's SQL is applied to: the one in front.
+    target: Option<u32>,
     /// Labels of tray items the person took out; kept while the tray
     /// shows the same thing.
     removed: Vec<&'static str>,
@@ -316,6 +320,7 @@ impl Assistant {
             place: None,
             catalog: Arc::default(),
             tray: Vec::new(),
+            target: None,
             removed: Vec::new(),
             rules: None,
             composer,
@@ -358,6 +363,18 @@ impl Assistant {
     }
 
     /// What the person is looking at now.
+    /// The query tab in front, which an answer's SQL can be applied to.
+    pub fn set_target(&mut self, target: Option<u32>, cx: &mut Context<Self>) {
+        if target != self.target {
+            self.target = target;
+            cx.notify();
+        }
+    }
+
+    pub const fn target(&self) -> Option<u32> {
+        self.target
+    }
+
     pub fn set_tray(&mut self, tray: Vec<Chip>, cx: &mut Context<Self>) {
         if tray != self.tray {
             self.removed
@@ -488,6 +505,7 @@ impl Assistant {
                 assistant.answering = None;
                 assistant.dev_write(cx);
                 assistant.dev_go(cx);
+                assistant.dev_apply(cx);
                 cx.notify();
             })
             .ok();

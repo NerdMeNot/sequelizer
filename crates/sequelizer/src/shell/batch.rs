@@ -26,6 +26,8 @@ pub(super) struct Batch {
     queue: VecDeque<Queued>,
     ran: Vec<LastRun>,
     total: usize,
+    /// Where the statement running now, or last, starts in the editor.
+    at: Option<usize>,
 }
 
 impl Batch {
@@ -34,12 +36,24 @@ impl Batch {
             total: statements.len(),
             queue: statements.into(),
             ran: Vec::new(),
+            at: None,
         }
     }
 
     /// The next statement to run, taken off the queue.
     pub(super) fn next(&mut self) -> Option<Queued> {
-        self.queue.pop_front()
+        let next = self.queue.pop_front();
+        // Asked again once the run ended, it keeps the last statement's.
+        if let Some(queued) = &next {
+            self.at = queued.offset;
+        }
+        next
+    }
+
+    /// Where the statement that failed starts in the editor, if one did
+    /// and it was the editor's.
+    pub(super) fn failed_at(&self) -> Option<usize> {
+        self.at.filter(|_| self.failed().is_some())
     }
 
     /// Which statement runs now, or ran last: they run in order, so it is
@@ -179,6 +193,8 @@ mod tests {
         batch.ended(ran(None, false, true));
         assert_eq!(batch.next(), None);
         assert_eq!(batch.failed(), Some(1));
+        // "Fix it" finds the statement that failed, not the cursor's.
+        assert_eq!(batch.failed_at(), Some(20));
         assert_eq!(
             batch.words(false),
             Some(("Statement 2 of 3 failed · 1 not run".into(), true))

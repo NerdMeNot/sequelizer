@@ -16,7 +16,7 @@ use sequelizer_engine::admin::{
 };
 use sequelizer_pg::admin::Signalled;
 
-use super::{Action, AdminView, Link, Page, Read};
+use super::{Action, AdminView, Got, Link, Page, Read};
 use crate::shell::table::{code, fixed, grow, table_card, words};
 use crate::theme::Palette;
 use crate::theme::size::{CARD_HEAD, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
@@ -31,21 +31,28 @@ pub(super) const PAD: f32 = S6;
 const CHAINS: usize = 3;
 
 /// A figure in the top card.
-struct Figure {
-    label: &'static str,
-    value: String,
-    note: String,
-    alarm: bool,
+pub(super) struct Figure {
+    pub(super) label: &'static str,
+    pub(super) value: String,
+    pub(super) note: String,
+    pub(super) alarm: bool,
 }
 
 impl AdminView {
-    pub(super) fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let at = match &self.read {
-            Read::Ready { at, .. } => self.clock(*at).map(|t| format!(" · read {t}")),
-            Read::Nothing | Read::Failed(_) => None,
-        }
-        .unwrap_or_default();
-        let status = match (&self.link, &self.read, self.page) {
+    /// What the header says under the page's name: connecting, signed
+    /// in as, live or paused, and when the page was last read.
+    fn status(&self) -> String {
+        let read_at = match (self.page, &self.read, &self.upkeep, &self.settings) {
+            (Page::Sessions, Read::Ready { at, .. }, _, _)
+            | (Page::Overview | Page::Maintenance, _, Got::Ready(_, at), _)
+            | (Page::Settings, _, _, Got::Ready(_, at)) => Some(*at),
+            _ => None,
+        };
+        let at = read_at
+            .and_then(|at| self.clock(at))
+            .map_or_else(String::new, |t| format!(" · read {t}"));
+        let read = read_at.is_some();
+        match (&self.link, read, self.page) {
             (Link::Opening { .. }, _, _) => "Connecting…".to_owned(),
             (Link::SignIn, _, _) => "Not signed in".to_owned(),
             (Link::Failed(_), _, _) => "Not connected".to_owned(),
@@ -57,17 +64,31 @@ impl AdminView {
                     "reading its grants…"
                 }
             ),
-            (Link::Open { .. }, Read::Nothing, _) => "Reading the sessions…".to_owned(),
+            (Link::Open { .. }, false, Page::Sessions) => "Reading the sessions…".to_owned(),
+            (Link::Open { .. }, false, _) => "Reading…".to_owned(),
+            (Link::Open { .. }, true, Page::Settings) => {
+                format!("Read when this page opened{at}")
+            }
+            (Link::Open { .. }, true, Page::Maintenance) if self.running.is_none() => {
+                format!("Read when this page opened, and after each job{at}")
+            }
             (Link::Open { .. }, _, _) if self.paused => {
                 format!("Paused: press Resume to read again{at}")
             }
             (Link::Open { .. }, _, _) if self.hovering => {
                 format!("Paused while the pointer is on the list{at}")
             }
+            (Link::Open { .. }, _, Page::Overview) => {
+                format!("Live, every 10 s while this tab is shown{at}")
+            }
             (Link::Open { .. }, _, _) => format!("Live, every 2 s while this tab is shown{at}"),
-        };
-        let sessions = self.page == Page::Sessions;
-        let live = self.connection().is_some() && sessions && !self.paused && !self.hovering;
+        }
+    }
+
+    pub(super) fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let status = self.status();
+        let sessions = matches!(self.page, Page::Sessions | Page::Overview);
+        let live = self.connection().is_some() && self.wants_live();
         div()
             .flex_none()
             .px(px(PAD))
@@ -91,7 +112,10 @@ impl AdminView {
                             )),
                     )
                     .child(div().headline().child(match self.page {
+                        Page::Overview => "Overview",
                         Page::Sessions => "Sessions and locks",
+                        Page::Maintenance => "Maintenance",
+                        Page::Settings => "Server settings",
                         Page::Access => "This login's access",
                     }))
                     .child(
@@ -548,7 +572,7 @@ impl AdminView {
     }
 }
 
-fn figures_card(figures: &[Figure; 5], palette: &Palette) -> AnyElement {
+pub(super) fn figures_card(figures: &[Figure], palette: &Palette) -> AnyElement {
     let count = figures.len();
     crate::shell::table::card(palette)
         .flex()
@@ -595,7 +619,12 @@ fn figures_card(figures: &[Figure; 5], palette: &Palette) -> AnyElement {
 }
 
 /// A card that says one thing: a title and a sentence, marked in `ink`.
-fn note_card(title: &'static str, text: String, ink: u32, palette: &Palette) -> AnyElement {
+pub(super) fn note_card(
+    title: &'static str,
+    text: String,
+    ink: u32,
+    palette: &Palette,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -766,7 +795,7 @@ fn figures(activity: &Activity) -> [Figure; 5] {
 
 /// How long, the way the board says it: "0.04 s", "12 s", "6 m 12 s",
 /// "2 h 5 m", "3 days".
-fn held_for(d: Duration) -> String {
+pub(super) fn held_for(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0 => format!("{:.2} s", d.as_secs_f64()),

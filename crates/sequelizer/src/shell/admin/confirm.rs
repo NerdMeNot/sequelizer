@@ -26,6 +26,7 @@ const MINUTES: [(u32, &str, Option<u32>); 3] =
 enum Done {
     Signalled(Signalled),
     Set,
+    Changed,
 }
 
 impl AdminView {
@@ -48,15 +49,40 @@ impl AdminView {
                 FieldEvent::Changed => cx.notify(),
             })
         });
+        let value = match &action {
+            Action::Setting { value, .. } => {
+                let text = value.as_deref().unwrap_or_default();
+                Some(cx.new(|cx| {
+                    TextField::new(text, cx)
+                        .mono()
+                        .with_placeholder("its new value")
+                        .with_appearance(appearance)
+                }))
+            }
+            Action::Signal { .. } | Action::Timeout { .. } | Action::Job(_) => None,
+        };
+        let value_events = value.as_ref().map(|field| {
+            cx.subscribe_in(field, window, |view, field, event, _, cx| match event {
+                FieldEvent::Submit => view.run(cx),
+                FieldEvent::Changed => {
+                    let text: Box<str> = field.read(cx).text().into();
+                    view.revalue(Some(text), cx);
+                }
+            })
+        });
         let focus = cx.focus_handle();
-        match &typed {
-            Some(field) => field.read(cx).focus_handle(cx).focus(window, cx),
-            None => focus.focus(window, cx),
+        match (&value, &typed) {
+            (Some(field), _) | (None, Some(field)) => {
+                field.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            (None, None) => focus.focus(window, cx),
         }
         self.confirm = Some(Confirm {
             action,
             typed,
             _typed: subscription,
+            value,
+            _value: value_events,
             focus,
             state: Step::Ready,
         });
@@ -76,7 +102,28 @@ impl AdminView {
             .typed
             .as_ref()
             .is_none_or(|field| field.read(cx).text() == &*self.place.target.database);
-        typed && confirm.state != Step::Running
+        let valued = match &confirm.action {
+            Action::Setting {
+                value: Some(value), ..
+            } => !value.trim().is_empty(),
+            _ => true,
+        };
+        typed && valued && confirm.state != Step::Running
+    }
+
+    /// Changes the setting's new value being confirmed (`None`: back to
+    /// its default).
+    pub(super) fn revalue(&mut self, value: Option<Box<str>>, cx: &mut Context<Self>) {
+        if let Some(Confirm {
+            action: Action::Setting { value: v, .. },
+            state,
+            ..
+        }) = &mut self.confirm
+        {
+            *v = value;
+            *state = Step::Ready;
+        }
+        cx.notify();
     }
 
     /// Changes the timeout being confirmed: whose sessions, how long.
@@ -114,6 +161,18 @@ impl AdminView {
         let sql: Box<str> = confirm.action.sql(&self.place.target.database).into();
         let action = confirm.action.clone();
         let task = match &action {
+            Action::Job(job) => {
+                self.start_job(job, cx);
+                return;
+            }
+            Action::Setting { name, value } => {
+                let changing = connection.change_setting(name.clone(), value.clone());
+                cx.spawn(async move |view, cx| {
+                    let result = changing.await.map(|()| Done::Changed);
+                    view.update(cx, |view, cx| view.finished(&action, sql, result, cx))
+                        .ok();
+                })
+            }
             Action::Signal { pid, signal } => {
                 let sending = connection.signal(*pid, *signal);
                 cx.spawn(async move |view, cx| {
@@ -154,7 +213,7 @@ impl AdminView {
             Ok(Done::Signalled(Signalled::Gone)) => {
                 "no such session: it had already ended".to_owned()
             }
-            Ok(Done::Signalled(Signalled::Sent) | Done::Set) => "ok".to_owned(),
+            Ok(Done::Signalled(Signalled::Sent) | Done::Set | Done::Changed) => "ok".to_owned(),
             Err(error) => format!("error: {error}"),
         };
         cx.emit(AdminEvent::Audit {
@@ -168,7 +227,12 @@ impl AdminView {
                         (Action::Signal { pid, signal }, Done::Signalled(done)) => {
                             done_words(*pid, *signal, done)
                         }
-                        (Action::Timeout { .. }, _) | (_, Done::Set) => {
+                        (Action::Setting { name, value }, _) => match value {
+                            Some(value) => format!("{name} is now {value}."),
+                            None => format!("{name} is back to its default."),
+                        },
+                        (Action::Timeout { .. } | Action::Job(_), _)
+                        | (Action::Signal { .. }, Done::Set | Done::Changed) => {
                             "The timeout is set for new sessions.".to_owned()
                         }
                     }
@@ -182,6 +246,8 @@ impl AdminView {
                     let area = match action {
                         Action::Signal { .. } => AreaKey::EndSession,
                         Action::Timeout { .. } => AreaKey::Roles,
+                        Action::Job(_) => AreaKey::Maintenance,
+                        Action::Setting { .. } => AreaKey::Settings,
                     };
                     let needs = self
                         .access
@@ -226,6 +292,14 @@ impl AdminView {
             Action::Timeout { login, .. } => (
                 format!("End {login}'s idle transactions{on_production}?"),
                 self.timeout_body(confirm, palette, cx),
+            ),
+            Action::Job(job) => (
+                format!("{}{on_production}?", job.title),
+                self.job_body(job, palette),
+            ),
+            Action::Setting { name, .. } => (
+                format!("Change {name}{on_production}?"),
+                self.setting_body(confirm, palette, cx),
             ),
         };
         let card = div()
@@ -395,7 +469,11 @@ impl AdminView {
     fn confirm_buttons(confirm: &Confirm, may: bool, palette: &Palette, cx: &Context<Self>) -> Div {
         let running = confirm.state == Step::Running;
         let label = match (&confirm.action, running) {
+            (Action::Job(_), true) => "Opening a connection…".to_owned(),
             (_, true) => "Sending…".to_owned(),
+            (Action::Job(_), false) => "Run".to_owned(),
+            (Action::Setting { value: Some(_), .. }, false) => "Set and reload".to_owned(),
+            (Action::Setting { value: None, .. }, false) => "Reset and reload".to_owned(),
             (
                 Action::Signal {
                     pid,

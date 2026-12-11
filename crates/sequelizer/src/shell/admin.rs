@@ -23,17 +23,21 @@
 
 mod access;
 mod confirm;
+mod home;
+mod maintenance;
+mod server;
 mod sessions;
 mod signin;
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::admin::{Access, Activity, Applies, Signal};
+use sequelizer_engine::admin::{Access, Activity, Applies, Job, Setting, Signal, Upkeep};
 use sequelizer_pg::admin::{idle_timeout_sql, signal_sql};
+use sequelizer_pg::settings::setting_sql;
 
 use crate::db::{Connection, Target};
 use crate::field::TextField;
@@ -41,8 +45,12 @@ use crate::theme::Appearance;
 
 pub(super) use signin::{Own, Place};
 
-/// How often Sessions reads again while shown.
+/// How often Sessions reads again while shown (and a running job's
+/// progress, on Maintenance).
 const EVERY: Duration = Duration::from_secs(2);
+
+/// How often the overview reads again while shown.
+const OVERVIEW_EVERY: Duration = Duration::from_secs(10);
 
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,17 +70,50 @@ enum Link {
         login: Box<str>,
         /// It is the window's own login.
         own: bool,
+        way: Box<signin::Way>,
     },
     /// Admin has no password to sign in with: the person gives a login.
     SignIn,
     Failed(Box<str>),
 }
 
-/// Admin's pages, down its own rail.
+/// Admin's pages, as tabs under its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Overview,
     Sessions,
+    Maintenance,
+    Settings,
     Access,
+}
+
+impl Page {
+    /// `SEQUELIZER_DEV_ADMIN`'s page: any other value is the overview.
+    fn from_dev(value: Option<&str>) -> Self {
+        match value {
+            Some("sessions") => Self::Sessions,
+            Some("maintenance") => Self::Maintenance,
+            Some("settings") => Self::Settings,
+            Some("access") => Self::Access,
+            _ => Self::Overview,
+        }
+    }
+}
+
+/// A read a page shows.
+enum Got<T> {
+    Nothing,
+    Ready(Box<T>, SystemTime),
+    Failed(Box<str>),
+}
+
+impl<T> Got<T> {
+    const fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value, _) => Some(value),
+            Self::Nothing | Self::Failed(_) => None,
+        }
+    }
 }
 
 /// The last read of the sessions.
@@ -99,6 +140,14 @@ enum Action {
         everyone: bool,
         minutes: u32,
     },
+    /// A maintenance job, run on a connection of its own.
+    Job(Box<Job>),
+    /// A server setting set (or, with `None`, back to its default) and
+    /// the configuration reloaded.
+    Setting {
+        name: Box<str>,
+        value: Option<Box<str>>,
+    },
 }
 
 impl Action {
@@ -118,6 +167,8 @@ impl Action {
                 everyone,
                 minutes,
             } => idle_timeout_sql(&Self::applies(login, *everyone), database, *minutes),
+            Self::Job(job) => job.sql.to_string(),
+            Self::Setting { name, value } => setting_sql(name, value.as_deref()),
         }
     }
 }
@@ -128,6 +179,9 @@ struct Confirm {
     /// On production: where the database's name is typed.
     typed: Option<Entity<TextField>>,
     _typed: Option<Subscription>,
+    /// A setting's new value, typed.
+    value: Option<Entity<TextField>>,
+    _value: Option<Subscription>,
     focus: FocusHandle,
     state: Step,
 }
@@ -152,6 +206,20 @@ pub(super) struct AdminView {
     link: Link,
     access: Option<Access>,
     read: Read,
+    upkeep: Got<Upkeep>,
+    settings: Got<Vec<Setting>>,
+    /// When the overview last read.
+    overview_at: Option<Instant>,
+    /// The maintenance job running, if one is.
+    running: Option<maintenance::Running>,
+    /// What came of the last job when it wasn't plainly done (it failed,
+    /// or left what it was for in place), until another starts.
+    job_note: Option<maintenance::JobNote>,
+    /// The job that just finished, to see in the next read whether it
+    /// did what it was for.
+    ran: Option<sequelizer_engine::admin::Work>,
+    /// Which settings Server settings lists, and its filter.
+    listing: server::Listing,
     /// A read under way.
     reading: Option<Task<()>>,
     /// The two-second loop, while it runs.
@@ -175,6 +243,8 @@ pub(super) struct AdminView {
     dev_end: Option<String>,
     /// `SEQUELIZER_DEV_ADMIN_LOGIN`, waiting for Admin to sign in.
     dev_login: Option<String>,
+    /// `SEQUELIZER_DEV_ADMIN_RUN`, waiting for its page's read.
+    dev_run: Option<String>,
 }
 
 impl EventEmitter<AdminEvent> for AdminView {}
@@ -194,14 +264,17 @@ impl AdminView {
             appearance,
             focus: cx.focus_handle(),
             place,
-            page: if std::env::var("SEQUELIZER_DEV_ADMIN").as_deref() == Ok("access") {
-                Page::Access
-            } else {
-                Page::Sessions
-            },
+            page: Page::from_dev(std::env::var("SEQUELIZER_DEV_ADMIN").ok().as_deref()),
             link: Link::SignIn,
             access: None,
             read: Read::Nothing,
+            upkeep: Got::Nothing,
+            settings: Got::Nothing,
+            overview_at: None,
+            running: None,
+            job_note: None,
+            ran: None,
+            listing: server::Listing::default(),
             reading: None,
             live: None,
             ticking: false,
@@ -216,6 +289,7 @@ impl AdminView {
             said: None,
             dev_end: std::env::var("SEQUELIZER_DEV_ADMIN_END").ok(),
             dev_login: std::env::var("SEQUELIZER_DEV_ADMIN_LOGIN").ok(),
+            dev_run: std::env::var("SEQUELIZER_DEV_ADMIN_RUN").ok(),
         };
         view.start(cx);
         view
@@ -241,7 +315,10 @@ impl AdminView {
         }
     }
 
-    /// Reads the sessions now, unless a read is under way.
+    /// Reads what the page shows, unless a read is under way: the
+    /// sessions and the server's upkeep for the overview, the sessions for
+    /// Sessions, the upkeep (and a running job's progress) for
+    /// Maintenance, the settings for Server settings.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection() else {
             return;
@@ -249,17 +326,65 @@ impl AdminView {
         if self.reading.is_some() {
             return;
         }
-        let reading = connection.activity();
+        let page = self.page;
+        let activity =
+            matches!(page, Page::Overview | Page::Sessions).then(|| connection.activity());
+        // While a job runs, Maintenance reads only its progress every two
+        // seconds; the upkeep is read again once it ends.
+        let upkeep = match page {
+            Page::Overview => true,
+            Page::Maintenance => self.running.is_none() || self.upkeep.ready().is_none(),
+            Page::Sessions | Page::Settings | Page::Access => false,
+        }
+        .then(|| connection.upkeep());
+        let settings = (page == Page::Settings).then(|| connection.settings());
+        let progress = self
+            .running
+            .as_ref()
+            .and_then(|running| running.pid)
+            .filter(|_| page == Page::Maintenance)
+            .map(|pid| connection.progress(pid));
+        if page == Page::Overview {
+            self.overview_at = Some(Instant::now());
+        }
         self.reading = Some(cx.spawn(async move |view, cx| {
-            let read = match reading.await {
-                Ok(activity) => Read::Ready {
-                    activity: Box::new(activity),
-                    at: SystemTime::now(),
-                },
-                Err(error) => Read::Failed(error.to_string().into()),
+            let activity = match activity {
+                Some(reading) => Some(reading.await),
+                None => None,
+            };
+            let upkeep = match upkeep {
+                Some(reading) => Some(reading.await),
+                None => None,
+            };
+            let settings = match settings {
+                Some(reading) => Some(reading.await),
+                None => None,
+            };
+            let progress = match progress {
+                Some(reading) => reading.await.ok().flatten(),
+                None => None,
             };
             view.update(cx, |view, cx| {
-                view.read = read;
+                let now = SystemTime::now();
+                if let Some(read) = activity {
+                    view.read = match read {
+                        Ok(activity) => Read::Ready {
+                            activity: Box::new(activity),
+                            at: now,
+                        },
+                        Err(error) => Read::Failed(error.to_string().into()),
+                    };
+                }
+                if let Some(read) = upkeep {
+                    view.upkeep = got(read, now);
+                    view.check_ran();
+                }
+                if let Some(read) = settings {
+                    view.settings = got(read, now);
+                }
+                if let Some(running) = &mut view.running {
+                    running.progress = progress;
+                }
                 view.reading = None;
                 cx.notify();
             })
@@ -285,14 +410,16 @@ impl AdminView {
         .detach();
     }
 
-    /// Whether the loop should be reading: on Sessions, not paused, not
-    /// under the pointer, and nothing open over the page.
+    /// Whether the loop should be reading: on Sessions or the overview, or
+    /// on Maintenance while a job runs; not paused, not under the pointer,
+    /// and nothing open over the page.
     const fn wants_live(&self) -> bool {
-        matches!(self.page, Page::Sessions)
-            && !self.paused
-            && !self.hovering
-            && self.confirm.is_none()
-            && self.sign_in.is_none()
+        let page = match self.page {
+            Page::Sessions | Page::Overview => true,
+            Page::Maintenance => self.running.is_some(),
+            Page::Settings | Page::Access => false,
+        };
+        page && !self.paused && !self.hovering && self.confirm.is_none() && self.sign_in.is_none()
     }
 
     /// Starts the two-second loop if it isn't running. Called while
@@ -310,7 +437,7 @@ impl AdminView {
                     .update(cx, |view, cx| {
                         let go_on = view.drawn && view.wants_live();
                         view.drawn = false;
-                        if go_on {
+                        if go_on && view.due() {
                             view.refresh(cx);
                         } else {
                             view.ticking = false;
@@ -323,6 +450,15 @@ impl AdminView {
                 }
             }
         }));
+    }
+
+    /// Whether the page is due a read: the overview every ten seconds,
+    /// the rest on every tick.
+    fn due(&self) -> bool {
+        self.page != Page::Overview
+            || self
+                .overview_at
+                .is_none_or(|at| at.elapsed() >= OVERVIEW_EVERY)
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -339,10 +475,16 @@ impl AdminView {
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        if page == Page::Sessions {
-            self.refresh(cx);
-        }
+        // A read for the page left is dropped; this page reads now.
+        self.reading = None;
+        self.overview_at = None;
+        self.refresh(cx);
         cx.notify();
+    }
+
+    /// Shows Sessions and locks: where a Work screen's link lands.
+    pub(super) fn show_sessions(&mut self, cx: &mut Context<Self>) {
+        self.show(Page::Sessions, cx);
     }
 
     /// A time of day on this Mac's clock: "14:06:22".
@@ -437,10 +579,18 @@ impl Render for AdminView {
         {
             self.dev_sign_in(&spec, window, cx);
         }
+        if let Some(spec) = self.dev_run.take()
+            && !self.dev_run(&spec, window, cx)
+        {
+            self.dev_run = Some(spec);
+        }
         self.keep_live(cx);
         let palette = self.appearance.palette();
         let page = match self.page {
+            Page::Overview => self.overview_page(palette, cx),
             Page::Sessions => self.sessions_page(palette, cx),
+            Page::Maintenance => self.maintenance_page(palette, cx),
+            Page::Settings => self.settings_page(palette, cx),
             Page::Access => self.access_page(palette, cx),
         };
         div()
@@ -474,6 +624,13 @@ impl Render for AdminView {
                     .as_ref()
                     .map(|sign_in| self.sign_in_view(sign_in, palette, cx)),
             )
+    }
+}
+
+fn got<T>(read: Result<T, sequelizer_pg::Error>, at: SystemTime) -> Got<T> {
+    match read {
+        Ok(value) => Got::Ready(Box::new(value), at),
+        Err(error) => Got::Failed(error.to_string().into()),
     }
 }
 

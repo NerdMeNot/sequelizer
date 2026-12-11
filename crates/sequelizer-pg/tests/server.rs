@@ -4929,3 +4929,169 @@ async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() 
         .await
         .unwrap();
 }
+
+#[cfg(test)]
+async fn upkeep_until(
+    what: &str,
+    server: &Server,
+    ready: impl Fn(&sequelizer_engine::admin::Upkeep) -> bool,
+) -> sequelizer_engine::admin::Upkeep {
+    // An idle session hands its statistics over within about 10 s.
+    for _ in 0..300 {
+        let upkeep = server.upkeep().await.unwrap();
+        if ready(&upkeep) {
+            return upkeep;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let last = server.upkeep().await.unwrap();
+    panic!("the statistics never showed {what}: {last:#?}");
+}
+
+#[tokio::test]
+async fn dead_rows_become_a_vacuum_job_that_runs_and_a_plain_login_may_not() {
+    use sequelizer_engine::admin::WorkKind;
+
+    let setup = admin().await;
+    // One statement at a time: before PostgreSQL 15, rows inserted and
+    // deleted in one transaction aren't counted as dead.
+    for statement in [
+        "DROP TABLE IF EXISTS sqz_upkeep",
+        "CREATE TABLE sqz_upkeep (id int) WITH (autovacuum_enabled = false)",
+        "INSERT INTO sqz_upkeep SELECT g FROM generate_series(1, 20000) g",
+        "ANALYZE sqz_upkeep",
+        "DELETE FROM sqz_upkeep",
+        "DROP ROLE IF EXISTS sqz_upkeep_ro",
+        "CREATE ROLE sqz_upkeep_ro LOGIN PASSWORD 'sqz'",
+    ] {
+        setup.batch_execute(statement).await.unwrap();
+    }
+    // Before 15 a session sends its statistics at most every 500 ms, and
+    // only when a statement ends: one more, later, sends the delete's.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    setup.batch_execute("SELECT 1").await.unwrap();
+    let ours = |u: &sequelizer_engine::admin::Upkeep| {
+        u.jobs
+            .iter()
+            .find(|j| &*j.work.table == "sqz_upkeep" && j.work.kind == WorkKind::Vacuum)
+            .cloned()
+    };
+    let server = server().await;
+    let upkeep = upkeep_until("the dead rows", &server, |u| ours(u).is_some()).await;
+    let job = ours(&upkeep).unwrap();
+    assert!(job.may);
+    assert_eq!(&*job.sql, "VACUUM (ANALYZE, VERBOSE) public.sqz_upkeep;");
+    // The live count is the server's estimate, so only the dead rows are
+    // certain.
+    assert!(job.why.starts_with("20,000 dead rows ("), "{}", job.why);
+    assert!(upkeep.oldest.is_some());
+
+    // A login that doesn't own the table is told so, not offered Run.
+    let plain = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_upkeep_ro", "postgres")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let theirs = upkeep_until("the dead rows to a plain login", &plain, |u| {
+        ours(u).is_some()
+    })
+    .await;
+    assert!(!ours(&theirs).unwrap().may);
+    drop(plain);
+
+    // A job runs on a connection of its own, which Admin follows by pid.
+    let runner = setup::server().await;
+    assert!(runner.backend_pid().await.unwrap() > 0);
+    assert_eq!(
+        server
+            .progress(runner.backend_pid().await.unwrap())
+            .await
+            .unwrap(),
+        None
+    );
+    runner.run_work(&job.work).await.unwrap();
+    // Its ANALYZE leaves the catalog's estimate of live rows at none. (The
+    // dead rows themselves may stay counted while another session's
+    // transaction, older than the delete, can still see them.)
+    let live: f32 = setup
+        .query_one(
+            "SELECT reltuples FROM pg_class WHERE oid = 'public.sqz_upkeep'::regclass",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(live < 1.0, "{live}");
+    setup
+        .batch_execute("DROP TABLE sqz_upkeep; DROP ROLE sqz_upkeep_ro;")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn settings_are_read_with_their_defaults_and_changed_only_by_who_may() {
+    use sequelizer_engine::admin::Effect;
+
+    let setup = admin().await;
+    setup
+        .batch_execute(
+            "DROP ROLE IF EXISTS sqz_settings_ro; CREATE ROLE sqz_settings_ro LOGIN PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    let server = server().await;
+    let settings = server.settings().await.unwrap();
+    let find = |list: &[sequelizer_engine::admin::Setting], name: &str| {
+        list.iter().find(|s| &*s.name == name).cloned().unwrap()
+    };
+    let buffers = find(&settings, "shared_buffers");
+    // Its built-in default is 8MB on 14, 128MB from 15.
+    assert!(
+        matches!(&*buffers.default, "8MB" | "128MB"),
+        "{}",
+        buffers.default
+    );
+    assert_eq!(buffers.effect, Effect::Restart);
+    assert!(buffers.may);
+    assert_eq!(find(&settings, "server_version").effect, Effect::Fixed);
+
+    server
+        .change_setting("log_min_duration_statement", Some("10s"))
+        .await
+        .unwrap();
+    // The reload reaches new sessions.
+    let fresh = setup::server().await;
+    let changed = find(
+        &fresh.settings().await.unwrap(),
+        "log_min_duration_statement",
+    );
+    assert_eq!(&*changed.value, "10s");
+    assert!(changed.changed);
+    server
+        .change_setting("log_min_duration_statement", None)
+        .await
+        .unwrap();
+
+    let plain = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_settings_ro", "postgres")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    assert!(!find(&plain.settings().await.unwrap(), "work_mem").may);
+    let refused = plain
+        .change_setting("work_mem", Some("8MB"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
+    drop(plain);
+    setup
+        .batch_execute("DROP ROLE sqz_settings_ro;")
+        .await
+        .unwrap();
+}

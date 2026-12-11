@@ -58,7 +58,10 @@ impl AdminView {
             .gap(px(S6))
             .border_b_1()
             .border_color(rgb(palette.border))
+            .child(item(Page::Overview, "Overview", false))
             .child(item(Page::Sessions, "Sessions and locks", false))
+            .child(item(Page::Maintenance, "Maintenance", false))
+            .child(item(Page::Settings, "Server settings", false))
             .child(item(Page::Access, "This login's access", limited))
     }
 

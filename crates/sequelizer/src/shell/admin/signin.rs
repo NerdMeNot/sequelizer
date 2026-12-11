@@ -5,6 +5,8 @@
 //! Keychain only if they ask. A window opened without being saved has no
 //! password to sign Admin in with, so Admin asks for one.
 
+use std::future::Future;
+
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
     SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb, rgba,
@@ -36,7 +38,10 @@ pub(in crate::shell) struct Place {
     pub(in crate::shell) own: Own,
 }
 
-/// The window's own password, where Admin finds it again.
+/// A login's password, where Admin finds it again: for its own
+/// connection, and for each job's. Cloned only to open another connection
+/// as the same login.
+#[derive(Clone)]
 pub(in crate::shell) enum Own {
     /// The saved connection's, in the Keychain.
     Saved(i64),
@@ -72,6 +77,13 @@ impl Own {
             Self::Nothing => None,
         }
     }
+}
+
+/// How Admin signed in: enough to open another connection as the same
+/// login.
+pub(super) struct Way {
+    target: Target,
+    secret: Own,
 }
 
 /// Another saved connection to the same server, with a login of its own.
@@ -155,12 +167,12 @@ impl AdminView {
         match (chosen.as_deref(), sibling, self.place.saved) {
             (Some(_), Some(sibling), _) => {
                 let (target, id) = (self.on_database(&sibling.target), sibling.id);
-                self.sign_in_as(target, Credentials::saved(id), false, None, cx);
+                self.sign_in_as(target, Own::Saved(id), false, None, cx);
             }
             (Some(login), None, Some(id)) => {
                 let target = as_login(&self.place.target, login);
-                let password = Password::Keychain(admin_login_account_for(id));
-                self.sign_in_as(target, Credentials::password(password), false, None, cx);
+                let secret = Own::Keychain(admin_login_account_for(id));
+                self.sign_in_as(target, secret, false, None, cx);
             }
             _ => self.sign_in_own(cx),
         }
@@ -178,35 +190,75 @@ impl AdminView {
     /// Signs Admin in as the window's own login, or asks for a password
     /// when the window has none to give.
     fn sign_in_own(&mut self, cx: &mut Context<Self>) {
-        if let Some(credentials) = self.place.own.credentials() {
-            // The window's target, copied for Admin's connection.
-            let target = self.place.target.clone();
-            self.sign_in_as(target, credentials, true, None, cx);
-        } else {
+        if matches!(self.place.own, Own::Nothing) {
             self.link = Link::SignIn;
             cx.notify();
+        } else {
+            // The window's target and secret, copied for Admin's connection.
+            let (target, secret) = (self.place.target.clone(), self.place.own.clone());
+            self.sign_in_as(target, secret, true, None, cx);
         }
     }
 
+    /// Opens another connection as the login Admin is signed in as, for a
+    /// job that may run for hours while Admin goes on reading.
+    /// What to open it with: the target (once its trusted hosts are read)
+    /// and the login's secret.
+    pub(super) fn like_admin(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(impl Future<Output = Target> + use<>, Credentials)> {
+        let Link::Open { way, .. } = &self.link else {
+            return None;
+        };
+        let credentials = way.secret.credentials()?;
+        // Copied: the target travels to the IO thread with the request.
+        Some((
+            windows::with_trusted_hosts(way.target.clone(), cx),
+            credentials,
+        ))
+    }
+
     /// Opens Admin's connection as `target`'s login. The connection it
-    /// replaces closes once this one is open. With `keep`, the login becomes Admin's on that saved connection
-    /// once it has signed in, never before.
+    /// replaces closes once this one is open. With `keep`, the login
+    /// becomes Admin's on that saved connection once it has signed in,
+    /// never before.
     fn sign_in_as(
         &mut self,
         target: Target,
-        credentials: Credentials,
+        secret: Own,
         own: bool,
         keep: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        let credentials = match (&secret, keep) {
+            (Own::Given(password), Some(id)) => Some(Credentials::password(Password::Remember {
+                account: admin_login_account_for(id),
+                // Kept in the Keychain once it has signed in.
+                password: Box::clone(password),
+            })),
+            _ => secret.credentials(),
+        };
+        let Some(credentials) = credentials else {
+            self.link = Link::SignIn;
+            cx.notify();
+            return;
+        };
+        let way = Box::new(Way {
+            // Kept to open each job's connection as the same login.
+            target: target.clone(),
+            secret,
+        });
         let login = Box::clone(&target.user);
         let target = windows::with_trusted_hosts(target, cx);
         let task = cx.spawn(async move |view, cx| {
             let target = target.await;
             let opening = cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));
             let opened = opening.await;
-            view.update(cx, |view, cx| view.signed_in(opened, login, own, keep, cx))
-                .ok();
+            view.update(cx, |view, cx| {
+                view.signed_in(opened, login, own, keep, way, cx);
+            })
+            .ok();
         });
         if self.connection().is_none() {
             self.link = Link::Opening { _task: task };
@@ -227,6 +279,7 @@ impl AdminView {
         login: Box<str>,
         own: bool,
         keep: Option<i64>,
+        way: Box<Way>,
         cx: &mut Context<Self>,
     ) {
         self.switching = None;
@@ -245,6 +298,7 @@ impl AdminView {
                     connection: Box::new(connection),
                     login,
                     own,
+                    way,
                 };
                 self.sign_in = None;
                 self.access = None;
@@ -328,17 +382,10 @@ impl AdminView {
         let own = *login == *self.place.target.user;
         let keep = self.place.saved.filter(|_| sheet.keep && !own);
         let password: Box<str> = sheet.password.read(cx).text().into();
-        let password = match keep {
-            Some(id) => Password::Remember {
-                account: admin_login_account_for(id),
-                password,
-            },
-            None => Password::Given(password),
-        };
         if let Some(sheet) = &mut self.sign_in {
             sheet.state = Step::Running;
         }
-        self.sign_in_as(target, Credentials::password(password), own, keep, cx);
+        self.sign_in_as(target, Own::Given(password), own, keep, cx);
     }
 
     /// Signs Admin in as another saved connection's login.
@@ -348,7 +395,7 @@ impl AdminView {
         };
         let (target, id) = (self.on_database(&sibling.target), sibling.id);
         let keep = self.place.saved;
-        self.sign_in_as(target, Credentials::saved(id), false, keep, cx);
+        self.sign_in_as(target, Own::Saved(id), false, keep, cx);
     }
 
     /// Signs Admin in as the window's login again, and forgets the one

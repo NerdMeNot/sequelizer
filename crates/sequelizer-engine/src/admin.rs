@@ -330,6 +330,179 @@ impl Signal {
     }
 }
 
+/// The server's housekeeping, as Admin's overview and Maintenance read
+/// it: what needs doing, and the facts that say how urgent it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Upkeep {
+    /// What needs doing, most urgent first.
+    pub jobs: Vec<Job>,
+    /// How old the database's oldest unfrozen transaction is.
+    pub oldest: Option<Oldest>,
+    /// The table with the most dead rows, if any has many.
+    pub dead: Option<Dead>,
+    pub replicas: Replicas,
+    /// A server setting worth changing for the server's sake, worded as a
+    /// job: its SQL is shown, and it is changed on Server settings.
+    pub setting: Option<Note>,
+}
+
+/// Advice that is acted on elsewhere, worded by the driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub urgency: Urgency,
+    pub title: Box<str>,
+    pub why: Box<str>,
+    pub sql: Box<str>,
+}
+
+/// How close the database is to running out of transaction ids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Oldest {
+    pub age: u64,
+    /// The table holding it back, if this login can see it.
+    pub table: Option<Box<str>>,
+    /// Of the way to the point where the server stops taking writes, 0–1.
+    pub share: f64,
+    /// Past the age at which the server vacuums to freeze on its own.
+    pub overdue: bool,
+}
+
+/// The table with the most dead rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dead {
+    pub table: Box<str>,
+    pub rows: u64,
+    /// Their share of the table's rows, in percent.
+    pub percent: u64,
+    /// Roughly the space they take.
+    pub bytes: u64,
+}
+
+/// The replicas streaming from this server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Replicas {
+    #[default]
+    None,
+    /// Connected, but how far behind is hidden from this login.
+    Hidden(u32),
+    /// The furthest behind: its name and how far.
+    Lag {
+        count: u32,
+        name: Box<str>,
+        behind: Option<Duration>,
+    },
+}
+
+/// One piece of housekeeping, worded by the driver: why, the exact SQL,
+/// what it locks and what that does to others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub urgency: Urgency,
+    pub work: Work,
+    pub title: Box<str>,
+    pub why: Box<str>,
+    pub sql: Box<str>,
+    pub lock: Box<str>,
+    pub impact: Box<str>,
+    /// This login may run it.
+    pub may: bool,
+}
+
+/// What a job does, and to which table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Work {
+    pub kind: WorkKind,
+    pub schema: Box<str>,
+    pub table: Box<str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkKind {
+    /// Mark old rows frozen, before the transaction counter wraps.
+    Freeze,
+    /// Reclaim dead rows' space, and refresh statistics.
+    Vacuum,
+    /// Refresh statistics only.
+    Analyze,
+    /// Have the server vacuum this table sooner from now on.
+    Sooner,
+}
+
+/// How soon a job matters, most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Urgency {
+    Now,
+    ThisWeek,
+    Soon,
+    Tidy,
+}
+
+impl Urgency {
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Now => "Now",
+            Self::ThisWeek => "This week",
+            Self::Soon => "Soon",
+            Self::Tidy => "Tidy",
+        }
+    }
+}
+
+/// How far a running job has got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    /// What it is doing now, in the engine's words.
+    pub phase: Box<str>,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// One server setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub name: Box<str>,
+    pub value: Box<str>,
+    pub default: Box<str>,
+    pub effect: Effect,
+    /// Not its built-in default.
+    pub changed: bool,
+    /// Changed in the file, waiting for a restart.
+    pub pending: bool,
+    pub description: Box<str>,
+    /// Why it is worth a look, if it is.
+    pub why: Option<Box<str>>,
+    /// A common value to change it to, when there is one.
+    pub suggest: Option<Box<str>>,
+    /// This login may change it.
+    pub may: bool,
+}
+
+/// When a change to a setting takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Once the configuration is reloaded.
+    Reload,
+    /// In sessions opened after the reload.
+    NewSessions,
+    /// Only when the server restarts.
+    Restart,
+    /// Fixed when the server was built or created.
+    Fixed,
+}
+
+impl Effect {
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Reload => "reload",
+            Self::NewSessions => "new sessions",
+            Self::Restart => "restart",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

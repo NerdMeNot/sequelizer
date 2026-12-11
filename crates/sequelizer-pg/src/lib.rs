@@ -32,9 +32,11 @@ mod overview;
 mod personal;
 mod problem;
 pub mod results;
+pub mod settings;
 mod ssh;
 pub mod table;
 mod tls;
+pub mod upkeep;
 mod url;
 
 use std::fmt;

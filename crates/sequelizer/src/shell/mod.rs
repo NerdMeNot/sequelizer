@@ -1024,7 +1024,7 @@ impl Shell {
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
-            ExplorerEvent::Admin => self.open_admin(window, cx),
+            ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
                 let mode = if std::env::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
@@ -1337,7 +1337,7 @@ impl Shell {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
                 OverviewEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
-                OverviewEvent::OpenSessions => shell.open_admin(window, cx),
+                OverviewEvent::OpenSessions => shell.open_admin(true, window, cx),
             },
         );
         self.new_tab("", window, cx);
@@ -1401,13 +1401,22 @@ impl Shell {
     }
 
     /// Shows Admin: its tab if one is open, otherwise a new one, which
-    /// opens Admin's own connection.
-    fn open_admin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// opens Admin's own connection. With `sessions`, on Sessions and
+    /// locks (a Work screen's link to a blocking session).
+    fn open_admin(&mut self, sessions: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .tabs
             .iter()
             .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_admin))
         {
+            if sessions
+                && let Some(ObjectTab {
+                    view: Shown::Admin(view),
+                    ..
+                }) = self.tabs.get(index).and_then(|tab| tab.object.as_ref())
+            {
+                view.update(cx, AdminView::show_sessions);
+            }
             self.show_tab(index, window, cx);
             return;
         }
@@ -1429,6 +1438,9 @@ impl Shell {
         };
         let appearance = self.appearance;
         let view = cx.new(|cx| AdminView::new(place, appearance, cx));
+        if sessions {
+            view.update(cx, AdminView::show_sessions);
+        }
         let events =
             cx.subscribe_in(
                 &view,
@@ -2538,7 +2550,7 @@ impl Shell {
             shell.edit_with_ai(window, cx);
         }))
         .on_action(cx.listener(|shell, _: &ShowAdmin, window, cx| {
-            shell.open_admin(window, cx);
+            shell.open_admin(false, window, cx);
         }))
     }
 

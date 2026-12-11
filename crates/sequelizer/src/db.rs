@@ -11,7 +11,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
-use sequelizer_engine::admin::{Access, Activity, Applies, Signal};
+use sequelizer_engine::admin::{
+    Access, Activity, Applies, Progress as WorkProgress, Setting, Signal, Upkeep, Work,
+};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
@@ -225,6 +227,28 @@ enum Request {
     },
     Access {
         reply: oneshot::Sender<Result<Access, Error>>,
+    },
+    Upkeep {
+        reply: oneshot::Sender<Result<Upkeep, Error>>,
+    },
+    BackendPid {
+        reply: oneshot::Sender<Result<i32, Error>>,
+    },
+    RunWork {
+        work: Work,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
+    Progress {
+        pid: i32,
+        reply: oneshot::Sender<Result<Option<WorkProgress>, Error>>,
+    },
+    Settings {
+        reply: oneshot::Sender<Result<Vec<Setting>, Error>>,
+    },
+    ChangeSetting {
+        name: Box<str>,
+        value: Option<Box<str>>,
+        reply: oneshot::Sender<Result<(), Error>>,
     },
     IdleTimeout {
         applies: Applies,
@@ -935,6 +959,45 @@ impl Connection {
         self.request(|reply| Request::Access { reply })
     }
 
+    /// What needs doing on this database, and the overview's facts.
+    pub fn upkeep(&self) -> impl Future<Output = Result<Upkeep, Error>> + 'static {
+        self.request(|reply| Request::Upkeep { reply })
+    }
+
+    /// The server's id for this connection's session.
+    pub fn backend_pid(&self) -> impl Future<Output = Result<i32, Error>> + 'static {
+        self.request(|reply| Request::BackendPid { reply })
+    }
+
+    /// Runs one maintenance job: an Admin action, once confirmed. Hours,
+    /// for a large table: run it on a connection of its own.
+    pub fn run_work(&self, work: Work) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.request(move |reply| Request::RunWork { work, reply })
+    }
+
+    /// How far session `pid`'s job has got.
+    pub fn progress(
+        &self,
+        pid: i32,
+    ) -> impl Future<Output = Result<Option<WorkProgress>, Error>> + 'static {
+        self.request(move |reply| Request::Progress { pid, reply })
+    }
+
+    /// Every server setting this login may see.
+    pub fn settings(&self) -> impl Future<Output = Result<Vec<Setting>, Error>> + 'static {
+        self.request(|reply| Request::Settings { reply })
+    }
+
+    /// Changes a server setting (`None`: back to its default) and reloads
+    /// the configuration: an Admin action, once confirmed.
+    pub fn change_setting(
+        &self,
+        name: Box<str>,
+        value: Option<Box<str>>,
+    ) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.request(move |reply| Request::ChangeSetting { name, value, reply })
+    }
+
     /// Ends idle transactions after `minutes` in new sessions of one login
     /// or of this database: an Admin action, once the person confirmed it.
     pub fn set_idle_timeout(
@@ -1348,6 +1411,26 @@ async fn answer_admin(server: &Server, request: Request) {
         Request::Access { reply } => {
             reply.send(server.access().await).ok();
         }
+        Request::Upkeep { reply } => {
+            reply.send(server.upkeep().await).ok();
+        }
+        Request::BackendPid { reply } => {
+            reply.send(server.backend_pid().await).ok();
+        }
+        Request::RunWork { work, reply } => {
+            reply.send(server.run_work(&work).await).ok();
+        }
+        Request::Progress { pid, reply } => {
+            reply.send(server.progress(pid).await).ok();
+        }
+        Request::Settings { reply } => {
+            reply.send(server.settings().await).ok();
+        }
+        Request::ChangeSetting { name, value, reply } => {
+            reply
+                .send(server.change_setting(&name, value.as_deref()).await)
+                .ok();
+        }
         Request::IdleTimeout {
             applies,
             database,
@@ -1407,10 +1490,7 @@ async fn answer(server: &mut Server, request: Request) {
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
         }
-        request @ (Request::Activity { .. }
-        | Request::Access { .. }
-        | Request::IdleTimeout { .. }
-        | Request::Signal { .. }) => answer_admin(server, request).await,
+        request if request.is_admin() => answer_admin(server, request).await,
         Request::Profile {
             schema,
             table,
@@ -1463,6 +1543,25 @@ async fn answer(server: &mut Server, request: Request) {
             reply.send(server.views_mentioning(&text).await).ok();
         }
         table => answer_table(server, table).await,
+    }
+}
+
+impl Request {
+    /// Admin's requests, answered by `answer_admin`.
+    const fn is_admin(&self) -> bool {
+        matches!(
+            self,
+            Self::Activity { .. }
+                | Self::Access { .. }
+                | Self::Upkeep { .. }
+                | Self::BackendPid { .. }
+                | Self::RunWork { .. }
+                | Self::Progress { .. }
+                | Self::Settings { .. }
+                | Self::ChangeSetting { .. }
+                | Self::IdleTimeout { .. }
+                | Self::Signal { .. }
+        )
     }
 }
 

@@ -1068,3 +1068,60 @@ fn the_local_offset_is_whole_minutes_within_a_day() {
     assert!(offset.abs() <= 14 * 3600, "{offset}");
     assert_eq!(offset % 60, 0, "{offset}");
 }
+
+#[test]
+fn health_readings_are_kept_read_back_and_forgotten() {
+    use sequelizer_engine::health::{Counter, Reading};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let reading = |taken: i64| Reading {
+        taken,
+        reset: Some(10),
+        all: Counter {
+            calls: 120,
+            total_ms: 4_500.5,
+            count: 3,
+        },
+        hidden: Counter {
+            calls: 20,
+            total_ms: 0.5,
+            count: 1,
+        },
+        statements: vec![(-42, 100, 4_000.0), (7, 0, 0.0)],
+    };
+    store
+        .keep_health_reading("db:5432/orders", &reading(1_000), &[])
+        .unwrap();
+    store
+        .keep_health_reading("db:5432/orders", &reading(5_000), &[])
+        .unwrap();
+    store
+        .keep_health_reading("db:5432/other", &reading(2_000), &[])
+        .unwrap();
+    assert_eq!(
+        store.health_readings("db:5432/orders").unwrap(),
+        [1_000, 5_000]
+    );
+    let back = store
+        .health_reading("db:5432/orders", 1_000)
+        .unwrap()
+        .unwrap();
+    let mut statements = back.statements.clone();
+    statements.sort_by_key(|s| s.0);
+    assert_eq!(Reading { statements, ..back }, reading(1_000));
+    // Keeping one forgets the stale, statements and all.
+    store
+        .keep_health_reading("db:5432/orders", &reading(9_000), &[1_000])
+        .unwrap();
+    assert_eq!(
+        store.health_readings("db:5432/orders").unwrap(),
+        [5_000, 9_000]
+    );
+    assert!(
+        store
+            .health_reading("db:5432/orders", 1_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.health_readings("db:5432/other").unwrap(), [2_000]);
+}

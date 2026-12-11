@@ -5095,3 +5095,111 @@ async fn settings_are_read_with_their_defaults_and_changed_only_by_who_may() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn health_reads_the_statements_once_created_and_hides_others_text() {
+    use sequelizer_engine::health::Statements;
+
+    let admin = admin().await;
+    for sql in [
+        "DROP DATABASE IF EXISTS sqz_health WITH (FORCE)",
+        "DROP ROLE IF EXISTS sqz_health_ro",
+        "CREATE ROLE sqz_health_ro LOGIN PASSWORD 'sqz'",
+        "CREATE DATABASE sqz_health",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+    let server = Server::connect(&options_for("sqz_health")).await.unwrap();
+    // The servers load the module at start; this database hasn't created
+    // it yet, and a superuser may.
+    let health = server.health().await.unwrap();
+    assert_eq!(health.statements, Statements::NotCreated { may: true });
+    assert!(health.at > 0);
+    // A database just created may have no blocks counted yet (on 14 the
+    // stats collector reports late): then there is no ratio, never a wrong one.
+    assert!(health.io.hit.is_none_or(|hit| (0.0..=1.0).contains(&hit)));
+    assert_eq!(
+        health.io.reads.is_some(),
+        server.version() >= Version::new(16, 0),
+        "pg_stat_io comes with 16"
+    );
+    assert!(health.replication.upstream.is_none());
+    assert!(health.replication.archive.is_none(), "archive_mode is off");
+    assert!(health.vacuum.freeze_max > 0);
+
+    let db = admin_of("sqz_health").await;
+    db.batch_execute(
+        "CREATE EXTENSION pg_stat_statements;
+         CREATE TABLE sqz_health_t (id int) WITH (autovacuum_enabled = false);
+         INSERT INTO sqz_health_t SELECT g FROM generate_series(1, 2000) g;",
+    )
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        db.batch_execute("SELECT 'sqz_health_marker', count(*) FROM sqz_health_t")
+            .await
+            .unwrap();
+    }
+    // Constants become $1 in the statistics: it is known by its shape.
+    let ours = |query: &str| query.starts_with("SELECT $1, count(*) FROM sqz_health_t");
+    let health = server.health().await.unwrap();
+    let Statements::Ready(totals) = &health.statements else {
+        panic!("{:?}", health.statements);
+    };
+    let marker = totals.statements.iter().find(|s| ours(&s.query)).unwrap();
+    assert_eq!(marker.calls, 3);
+    assert_eq!(&*marker.login, "postgres");
+    // Once statements have read blocks, the ratio is there (allowing the
+    // stats collector on 14 time to report them).
+    let mut hit = health.io.hit;
+    for _ in 0..40 {
+        if hit.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        hit = server.health().await.unwrap().io.hit;
+    }
+    assert!(hit.is_some_and(|hit| (0.0..=1.0).contains(&hit)), "{hit:?}");
+    assert!(totals.all.calls >= 3);
+    assert!(totals.reset.is_some());
+    assert!(
+        health.tables.iter().any(|t| &*t.table == "sqz_health_t"),
+        "{:?}",
+        health.tables
+    );
+    // A reading taken now, then three more calls: the span has them alone.
+    let then = totals.reading(health.at);
+    for _ in 0..3 {
+        db.batch_execute("SELECT 'sqz_health_marker', count(*) FROM sqz_health_t")
+            .await
+            .unwrap();
+    }
+    let Statements::Ready(later) = server.health().await.unwrap().statements else {
+        panic!("the statements went away");
+    };
+    let since = later.since(&then).unwrap();
+    let marker = since.statements.iter().find(|s| ours(&s.query)).unwrap();
+    assert_eq!(marker.calls, 3);
+
+    // A plain login sees every statement counted, but not others' text.
+    let plain = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_health_ro", "sqz_health")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let Statements::Ready(theirs) = plain.health().await.unwrap().statements else {
+        panic!("a plain login reads the statements too");
+    };
+    assert!(!theirs.statements.iter().any(|s| ours(&s.query)));
+    assert!(theirs.hidden.calls >= 6, "{:?}", theirs.hidden);
+    drop((plain, server, db));
+    for sql in [
+        "DROP DATABASE sqz_health WITH (FORCE)",
+        "DROP ROLE sqz_health_ro",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+}

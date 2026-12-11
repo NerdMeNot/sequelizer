@@ -358,6 +358,32 @@ const MIGRATIONS: &[&str] = &[
         login      TEXT    NOT NULL
     ) WITHOUT ROWID;
     ",
+    // 13: Admin's Health keeps a reading of a server's statement totals at
+    // most hourly while it is shown, so it can tell what happened over a
+    // day or a week. Statement ids and counts only: never their text.
+    "
+    CREATE TABLE health_reading (
+        server       TEXT    NOT NULL,
+        taken        INTEGER NOT NULL,
+        reset        INTEGER,
+        calls        INTEGER NOT NULL,
+        total_ms     REAL    NOT NULL,
+        count        INTEGER NOT NULL,
+        hidden_calls INTEGER NOT NULL,
+        hidden_ms    REAL    NOT NULL,
+        hidden_count INTEGER NOT NULL,
+        PRIMARY KEY (server, taken)
+    ) WITHOUT ROWID;
+    CREATE TABLE health_statement (
+        server   TEXT    NOT NULL,
+        taken    INTEGER NOT NULL,
+        id       INTEGER NOT NULL,
+        calls    INTEGER NOT NULL,
+        total_ms REAL    NOT NULL,
+        PRIMARY KEY (server, taken, id),
+        FOREIGN KEY (server, taken) REFERENCES health_reading ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

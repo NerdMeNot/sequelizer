@@ -46,6 +46,10 @@ impl AdminView {
             (Page::Sessions, Read::Ready { at, .. }, _, _)
             | (Page::Overview | Page::Maintenance, _, Got::Ready(_, at), _)
             | (Page::Settings, _, _, Got::Ready(_, at)) => Some(*at),
+            (Page::Health, ..) => match &self.health {
+                Got::Ready(_, at) => Some(*at),
+                Got::Nothing | Got::Failed(_) => None,
+            },
             _ => None,
         };
         let at = read_at
@@ -78,6 +82,9 @@ impl AdminView {
             (Link::Open { .. }, _, _) if self.hovering => {
                 format!("Paused while the pointer is on the list{at}")
             }
+            (Link::Open { .. }, _, Page::Health) => {
+                format!("Live, every 60 s while this tab is shown{at}")
+            }
             (Link::Open { .. }, _, Page::Overview) => {
                 format!("Live, every 10 s while this tab is shown{at}")
             }
@@ -87,7 +94,7 @@ impl AdminView {
 
     pub(super) fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let status = self.status();
-        let sessions = matches!(self.page, Page::Sessions | Page::Overview);
+        let sessions = matches!(self.page, Page::Sessions | Page::Overview | Page::Health);
         let live = self.connection().is_some() && self.wants_live();
         div()
             .flex_none()
@@ -113,6 +120,7 @@ impl AdminView {
                     )
                     .child(div().headline().child(match self.page {
                         Page::Overview => "Overview",
+                        Page::Health => "Health",
                         Page::Sessions => "Sessions and locks",
                         Page::Maintenance => "Maintenance",
                         Page::Settings => "Server settings",

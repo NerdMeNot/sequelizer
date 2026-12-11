@@ -59,7 +59,10 @@ impl AdminView {
                         .with_appearance(appearance)
                 }))
             }
-            Action::Signal { .. } | Action::Timeout { .. } | Action::Job(_) => None,
+            Action::Signal { .. }
+            | Action::Timeout { .. }
+            | Action::Job(_)
+            | Action::CreateStatementStats => None,
         };
         let value_events = value.as_ref().map(|field| {
             cx.subscribe_in(field, window, |view, field, event, _, cx| match event {
@@ -165,6 +168,14 @@ impl AdminView {
                 self.start_job(job, cx);
                 return;
             }
+            Action::CreateStatementStats => {
+                let creating = connection.create_statement_stats();
+                cx.spawn(async move |view, cx| {
+                    let result = creating.await.map(|()| Done::Changed);
+                    view.update(cx, |view, cx| view.finished(&action, sql, result, cx))
+                        .ok();
+                })
+            }
             Action::Setting { name, value } => {
                 let changing = connection.change_setting(name.clone(), value.clone());
                 cx.spawn(async move |view, cx| {
@@ -231,6 +242,9 @@ impl AdminView {
                             Some(value) => format!("{name} is now {value}."),
                             None => format!("{name} is back to its default."),
                         },
+                        (Action::CreateStatementStats, _) => {
+                            "The statement statistics are created: they count from now.".to_owned()
+                        }
                         (Action::Timeout { .. } | Action::Job(_), _)
                         | (Action::Signal { .. }, Done::Set | Done::Changed) => {
                             "The timeout is set for new sessions.".to_owned()
@@ -247,7 +261,7 @@ impl AdminView {
                         Action::Signal { .. } => AreaKey::EndSession,
                         Action::Timeout { .. } => AreaKey::Roles,
                         Action::Job(_) => AreaKey::Maintenance,
-                        Action::Setting { .. } => AreaKey::Settings,
+                        Action::Setting { .. } | Action::CreateStatementStats => AreaKey::Settings,
                     };
                     let needs = self
                         .access
@@ -266,19 +280,19 @@ impl AdminView {
         cx.notify();
     }
 
-    /// The confirmation over the page.
-    pub(super) fn confirm_view(
+    /// The confirmation's title and what it says the action will do.
+    fn confirm_parts(
         &self,
         confirm: &Confirm,
         palette: &Palette,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> (String, Div) {
         let on_production = if self.place.production {
             " on production"
         } else {
             ""
         };
-        let (title, body) = match &confirm.action {
+        match &confirm.action {
             Action::Signal { pid, signal } => (
                 format!(
                     "{} {pid}{on_production}?",
@@ -301,7 +315,21 @@ impl AdminView {
                 format!("Change {name}{on_production}?"),
                 self.setting_body(confirm, palette, cx),
             ),
-        };
+            Action::CreateStatementStats => (
+                format!("Create the statement statistics{on_production}?"),
+                Self::create_stats_body(palette),
+            ),
+        }
+    }
+
+    /// The confirmation over the page.
+    pub(super) fn confirm_view(
+        &self,
+        confirm: &Confirm,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (title, body) = self.confirm_parts(confirm, palette, cx);
         let card = div()
             .id("admin-confirm")
             .track_focus(&confirm.focus)
@@ -472,6 +500,7 @@ impl AdminView {
             (Action::Job(_), true) => "Opening a connection…".to_owned(),
             (_, true) => "Sending…".to_owned(),
             (Action::Job(_), false) => "Run".to_owned(),
+            (Action::CreateStatementStats, false) => "Create".to_owned(),
             (Action::Setting { value: Some(_), .. }, false) => "Set and reload".to_owned(),
             (Action::Setting { value: None, .. }, false) => "Reset and reload".to_owned(),
             (

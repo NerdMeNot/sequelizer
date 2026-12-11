@@ -23,6 +23,7 @@
 
 mod access;
 mod confirm;
+mod health;
 mod home;
 mod maintenance;
 mod server;
@@ -37,6 +38,7 @@ use gpui::{
 };
 use sequelizer_engine::admin::{Access, Activity, Applies, Job, Setting, Signal, Upkeep};
 use sequelizer_pg::admin::{idle_timeout_sql, signal_sql};
+use sequelizer_pg::health::CREATE_STATEMENTS_SQL;
 use sequelizer_pg::settings::setting_sql;
 
 use crate::db::{Connection, Target};
@@ -52,11 +54,17 @@ const EVERY: Duration = Duration::from_secs(2);
 /// How often the overview reads again while shown.
 const OVERVIEW_EVERY: Duration = Duration::from_secs(10);
 
+/// How often Health reads again while shown.
+const HEALTH_EVERY: Duration = Duration::from_secs(60);
+
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AdminEvent {
     /// Keep this action in the audit log.
     Audit { sql: Box<str>, outcome: Box<str> },
+    /// Open this statement in a new query tab, to read or plan it: Admin
+    /// never runs it.
+    OpenSql(Box<str>),
 }
 
 /// Admin's own connection.
@@ -81,6 +89,7 @@ enum Link {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Overview,
+    Health,
     Sessions,
     Maintenance,
     Settings,
@@ -91,6 +100,7 @@ impl Page {
     /// `SEQUELIZER_DEV_ADMIN`'s page: any other value is the overview.
     fn from_dev(value: Option<&str>) -> Self {
         match value {
+            Some("health") => Self::Health,
             Some("sessions") => Self::Sessions,
             Some("maintenance") => Self::Maintenance,
             Some("settings") => Self::Settings,
@@ -148,6 +158,8 @@ enum Action {
         name: Box<str>,
         value: Option<Box<str>>,
     },
+    /// Create the statement statistics in this database.
+    CreateStatementStats,
 }
 
 impl Action {
@@ -169,6 +181,7 @@ impl Action {
             } => idle_timeout_sql(&Self::applies(login, *everyone), database, *minutes),
             Self::Job(job) => job.sql.to_string(),
             Self::Setting { name, value } => setting_sql(name, value.as_deref()),
+            Self::CreateStatementStats => CREATE_STATEMENTS_SQL.to_owned(),
         }
     }
 }
@@ -208,8 +221,13 @@ pub(super) struct AdminView {
     read: Read,
     upkeep: Got<Upkeep>,
     settings: Got<Vec<Setting>>,
-    /// When the overview last read.
-    overview_at: Option<Instant>,
+    /// When the page that reads on its own clock (the overview, Health)
+    /// last read.
+    page_at: Option<Instant>,
+    health: Got<sequelizer_engine::health::Health>,
+    /// Health's span, and what it keeps on this Mac to measure it.
+    span: health::Span,
+    readings: health::Readings,
     /// The maintenance job running, if one is.
     running: Option<maintenance::Running>,
     /// What came of the last job when it wasn't plainly done (it failed,
@@ -270,7 +288,12 @@ impl AdminView {
             read: Read::Nothing,
             upkeep: Got::Nothing,
             settings: Got::Nothing,
-            overview_at: None,
+            page_at: None,
+            health: Got::Nothing,
+            span: health::Span::from_dev(
+                std::env::var("SEQUELIZER_DEV_ADMIN_SPAN").ok().as_deref(),
+            ),
+            readings: health::Readings::default(),
             running: None,
             job_note: None,
             ran: None,
@@ -334,18 +357,19 @@ impl AdminView {
         let upkeep = match page {
             Page::Overview => true,
             Page::Maintenance => self.running.is_none() || self.upkeep.ready().is_none(),
-            Page::Sessions | Page::Settings | Page::Access => false,
+            Page::Health | Page::Sessions | Page::Settings | Page::Access => false,
         }
         .then(|| connection.upkeep());
         let settings = (page == Page::Settings).then(|| connection.settings());
+        let health = (page == Page::Health).then(|| connection.health());
         let progress = self
             .running
             .as_ref()
             .and_then(|running| running.pid)
             .filter(|_| page == Page::Maintenance)
             .map(|pid| connection.progress(pid));
-        if page == Page::Overview {
-            self.overview_at = Some(Instant::now());
+        if matches!(page, Page::Overview | Page::Health) {
+            self.page_at = Some(Instant::now());
         }
         self.reading = Some(cx.spawn(async move |view, cx| {
             let activity = match activity {
@@ -357,6 +381,10 @@ impl AdminView {
                 None => None,
             };
             let settings = match settings {
+                Some(reading) => Some(reading.await),
+                None => None,
+            };
+            let health = match health {
                 Some(reading) => Some(reading.await),
                 None => None,
             };
@@ -381,6 +409,10 @@ impl AdminView {
                 }
                 if let Some(read) = settings {
                     view.settings = got(read, now);
+                }
+                if let Some(read) = health {
+                    view.health = got(read, now);
+                    view.keep_reading(cx);
                 }
                 if let Some(running) = &mut view.running {
                     running.progress = progress;
@@ -415,7 +447,7 @@ impl AdminView {
     /// and nothing open over the page.
     const fn wants_live(&self) -> bool {
         let page = match self.page {
-            Page::Sessions | Page::Overview => true,
+            Page::Sessions | Page::Overview | Page::Health => true,
             Page::Maintenance => self.running.is_some(),
             Page::Settings | Page::Access => false,
         };
@@ -453,12 +485,16 @@ impl AdminView {
     }
 
     /// Whether the page is due a read: the overview every ten seconds,
-    /// the rest on every tick.
+    /// Health every minute, the rest on every tick.
     fn due(&self) -> bool {
-        self.page != Page::Overview
-            || self
-                .overview_at
-                .is_none_or(|at| at.elapsed() >= OVERVIEW_EVERY)
+        let every = match self.page {
+            Page::Overview => OVERVIEW_EVERY,
+            Page::Health => HEALTH_EVERY,
+            Page::Sessions | Page::Maintenance | Page::Settings | Page::Access => {
+                return true;
+            }
+        };
+        self.page_at.is_none_or(|at| at.elapsed() >= every)
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -477,7 +513,7 @@ impl AdminView {
         self.page = page;
         // A read for the page left is dropped; this page reads now.
         self.reading = None;
-        self.overview_at = None;
+        self.page_at = None;
         self.refresh(cx);
         cx.notify();
     }
@@ -588,6 +624,7 @@ impl Render for AdminView {
         let palette = self.appearance.palette();
         let page = match self.page {
             Page::Overview => self.overview_page(palette, cx),
+            Page::Health => self.health_page(palette, cx),
             Page::Sessions => self.sessions_page(palette, cx),
             Page::Maintenance => self.maintenance_page(palette, cx),
             Page::Settings => self.settings_page(palette, cx),

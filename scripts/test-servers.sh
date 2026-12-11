@@ -54,6 +54,11 @@ for v in $versions; do
     docker exec -u 0 "$name" sh -c "chown postgres $data/server.crt $data/server.key && chmod 600 $data/server.key"
     docker exec "$name" psql -U postgres -qAt \
         -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()" >/dev/null
+    # Admin's Health reads pg_stat_statements, which loads only at start.
+    docker exec "$name" psql -U postgres -qAt \
+        -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" >/dev/null
+    docker restart "$name" >/dev/null
+    until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
     echo "$name: $(docker exec "$name" psql -U postgres -qAt -c 'SHOW server_version') on 127.0.0.1:55$v, ssl $(docker exec "$name" psql -U postgres -qAt -c 'SHOW ssl')"
 done
 

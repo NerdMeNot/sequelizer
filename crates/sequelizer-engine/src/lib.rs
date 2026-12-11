@@ -29,6 +29,7 @@ pub use privacy::{AiPrivacy, Personal, SAMPLE_ROWS};
 pub mod edit;
 pub mod export;
 pub mod filter;
+pub mod health;
 pub mod import;
 pub mod json;
 mod object;

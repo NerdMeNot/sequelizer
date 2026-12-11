@@ -485,7 +485,8 @@ impl AdminView {
     }
 
     /// `SEQUELIZER_DEV_ADMIN_RUN=<n>[!]` asks to run Maintenance's job n
-    /// (from 1); `set:<name>[=<value>][!]` asks to change a setting. A
+    /// (from 1); `set:<name>[=<value>][!]` asks to change a setting;
+    /// `create` asks to create the statement statistics (on Health). A
     /// trailing `!` presses the button too (with the database's name typed
     /// on production). False until what it needs has been read.
     pub(super) fn dev_run(
@@ -497,7 +498,12 @@ impl AdminView {
         let (spec, press) = spec
             .strip_suffix('!')
             .map_or((spec, false), |spec| (spec, true));
-        let action = if let Some(setting) = spec.strip_prefix("set:") {
+        let action = if spec == "create" {
+            if self.health.ready().is_none() {
+                return false;
+            }
+            Action::CreateStatementStats
+        } else if let Some(setting) = spec.strip_prefix("set:") {
             let Some(settings) = self.settings.ready() else {
                 return false;
             };

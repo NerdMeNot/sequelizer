@@ -36,6 +36,8 @@ pub(in crate::shell) struct Place {
     /// The saved connection the window is, if it is one.
     pub(in crate::shell) saved: Option<i64>,
     pub(in crate::shell) own: Own,
+    /// The server keeps reads by kind of process (`Capabilities::io_stats`).
+    pub(in crate::shell) io_stats: bool,
 }
 
 /// A login's password, where Admin finds it again: for its own

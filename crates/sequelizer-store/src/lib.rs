@@ -15,6 +15,7 @@ mod ai;
 mod catalog;
 mod connection_admin;
 mod connection_ai;
+mod health;
 mod schema;
 mod threads;
 

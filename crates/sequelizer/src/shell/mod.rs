@@ -1435,6 +1435,7 @@ impl Shell {
             target,
             saved: self.saved.as_ref().map(|saved| saved.id),
             own,
+            io_stats: connection.capabilities().io_stats,
         };
         let appearance = self.appearance;
         let view = cx.new(|cx| AdminView::new(place, appearance, cx));
@@ -1445,10 +1446,11 @@ impl Shell {
             cx.subscribe_in(
                 &view,
                 window,
-                |shell, _, event: &AdminEvent, _, cx| match event {
+                |shell, _, event: &AdminEvent, window, cx| match event {
                     AdminEvent::Audit { sql, outcome } => {
                         shell.audit(sql, outcome, sequelizer_engine::Surface::Admin, cx);
                     }
+                    AdminEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 },
             );
         self.new_tab("", window, cx);

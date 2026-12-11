@@ -124,25 +124,13 @@ fn known(vendor: &str) -> Option<ProviderInfo> {
 /// The first moment of this month and of the next, in UTC, and the next
 /// one's name: spend is counted from the first and resets on the second.
 pub(crate) fn month(now: SystemTime) -> (SystemTime, &'static str, &'static str) {
-    const NAMES: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let days = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() / 86_400);
-    // Howard Hinnant's civil_from_days, for days since 1970-01-01.
-    let z = i64::try_from(days).unwrap_or(0) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let (_, month, day) = units::civil(i64::try_from(days).unwrap_or(0));
     let first = days.saturating_sub(u64::try_from(day - 1).unwrap_or(0));
-    let index = usize::try_from(month - 1).unwrap_or(0);
-    let this = NAMES.get(index).copied().unwrap_or("");
-    let next = NAMES.get((index + 1) % 12).copied().unwrap_or("");
+    let this = units::month_name(month);
+    let next = units::month_name(month % 12 + 1);
     (UNIX_EPOCH + Duration::from_secs(first * 86_400), this, next)
 }
 

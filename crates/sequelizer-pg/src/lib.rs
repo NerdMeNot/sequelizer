@@ -24,6 +24,7 @@ pub mod discover;
 pub mod drafted;
 pub mod edit;
 mod explain;
+pub mod health;
 pub mod import;
 pub mod keyset;
 pub mod object;

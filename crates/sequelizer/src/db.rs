@@ -17,6 +17,7 @@ use sequelizer_engine::admin::{
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
+use sequelizer_engine::health::Health;
 use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
@@ -244,6 +245,12 @@ enum Request {
     },
     Settings {
         reply: oneshot::Sender<Result<Vec<Setting>, Error>>,
+    },
+    Health {
+        reply: oneshot::Sender<Result<Health, Error>>,
+    },
+    CreateStatementStats {
+        reply: oneshot::Sender<Result<(), Error>>,
     },
     ChangeSetting {
         name: Box<str>,
@@ -988,6 +995,17 @@ impl Connection {
         self.request(|reply| Request::Settings { reply })
     }
 
+    /// Everything Admin's Health shows.
+    pub fn health(&self) -> impl Future<Output = Result<Health, Error>> + 'static {
+        self.request(|reply| Request::Health { reply })
+    }
+
+    /// Creates the statement statistics in this database: an Admin
+    /// action, once confirmed.
+    pub fn create_statement_stats(&self) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.request(|reply| Request::CreateStatementStats { reply })
+    }
+
     /// Changes a server setting (`None`: back to its default) and reloads
     /// the configuration: an Admin action, once confirmed.
     pub fn change_setting(
@@ -1426,6 +1444,12 @@ async fn answer_admin(server: &Server, request: Request) {
         Request::Settings { reply } => {
             reply.send(server.settings().await).ok();
         }
+        Request::Health { reply } => {
+            reply.send(server.health().await).ok();
+        }
+        Request::CreateStatementStats { reply } => {
+            reply.send(server.create_statement_stats().await).ok();
+        }
         Request::ChangeSetting { name, value, reply } => {
             reply
                 .send(server.change_setting(&name, value.as_deref()).await)
@@ -1558,6 +1582,8 @@ impl Request {
                 | Self::RunWork { .. }
                 | Self::Progress { .. }
                 | Self::Settings { .. }
+                | Self::Health { .. }
+                | Self::CreateStatementStats { .. }
                 | Self::ChangeSetting { .. }
                 | Self::IdleTimeout { .. }
                 | Self::Signal { .. }

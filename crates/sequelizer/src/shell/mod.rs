@@ -2210,6 +2210,7 @@ impl Render for Shell {
         let palette = self.appearance.palette();
         let work = self.work_area(palette, cx);
         div()
+            .ui()
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &NewTab, window, cx| {
                 shell.new_tab("", window, cx);

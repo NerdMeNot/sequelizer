@@ -60,6 +60,7 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | `crates/sequelizer-sql` | SQL intelligence per dialect, no IO: lexer (whole text or line by line), statement splitting, completions from a `Catalog`. A dialect is data: one `Rules` value in `src/dialect/<dialect>.rs`, read by one shared lexer, splitter and completer. Add a dialect there, never as `if dialect == …` in shared code. |
 | `crates/sequelizer-ai` | The AI gateway over rig. Library: errors are its own `thiserror` enum. |
 | `crates/sequelizer-ai/examples/ask.rs` | Try a model from the terminal. |
+| `vendor/` | Upstream crates we patch (`gpui-pre-apple`: no font smoothing), wired in by `[patch.crates-io]`; each patch is in `vendor/PATCHES.md`. |
 
 New domain logic goes in a library crate under `crates/`, not in the app.
 Tests that use only the public API go in that crate's `tests/`.
@@ -125,7 +126,7 @@ Tests that use only the public API go in that crate's `tests/`.
 ### Design system
 - Type comes from `theme::ty` only: the `Type` trait (`.body()`, `.caption()`, `.mono()`, `.semibold()`, `.tabular()`) and its constants. No raw `text_size`, `.text_sm()`, `FontWeight::` or `font_family("…")` outside `theme/`; the `no_raw_type` test enforces it.
 - Sizes come from `theme::size`, colours from `Palette`, icons from `assets::Icon`. Icons are Phosphor's (MIT, notice in `assets/icons/`): a new one is the bold weight, plus the regular weight in `assets/icons/light/` if it goes on the rail; filled only for Run and Stop. Never draw one by hand or mix in another family.
-- Fonts: the system UI face for the interface; IBM Plex Mono (Regular, Italic, SemiBold, as static files: GPUI loads a variable font at its default weight only) for code and data. Numbers that change in place use tabular figures.
+- Fonts: Geist for the interface, Geist Mono for code and data (1.9.2, the release's static files, whole: GPUI loads a variable font at its default weight only). Set on each window's root with `.ui()`. Text is drawn without Core Graphics font smoothing (`vendor/PATCHES.md`). Numbers that change in place use tabular figures.
 - No layout shift: a state change never moves what is around it. Motion is rare: nothing animates continuously (idle CPU is budgeted).
 
 ### Resource efficiency

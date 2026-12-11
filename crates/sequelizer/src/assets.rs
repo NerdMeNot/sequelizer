@@ -106,16 +106,20 @@ impl Icon {
     }
 }
 
-/// `IBM Plex Mono` (OFL-1.1, `assets/fonts/IBMPlexMono-OFL.txt`), the
-/// static files: the weights and the italic the type table uses, whole,
-/// so data in any script the face covers draws in it.
-const FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+/// `Geist` and `Geist Mono` 1.9.2 (OFL-1.1, `assets/fonts/Geist-OFL.txt`),
+/// the release's static files: the weights and the italic the type table
+/// uses, whole, so data in any script the faces cover draws in them.
+const FONTS: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-Italic.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-SemiBold.ttf"),
 ];
 
-/// Registers the code font with the text system. Done once, at start.
+/// Registers the interface's and the code's faces with the text system.
+/// Done once, at start.
 pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system()
         .add_fonts(FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect())

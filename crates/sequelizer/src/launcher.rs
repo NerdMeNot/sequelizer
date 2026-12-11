@@ -493,6 +493,7 @@ impl Render for Launcher {
             }
         };
         div()
+            .ui()
             .track_focus(&self.focus)
             .size_full()
             .flex()

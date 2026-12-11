@@ -248,6 +248,7 @@ impl Render for Shortcuts {
             };
         let (left, right) = self.rows.split_at(self.rows.len().div_ceil(2));
         div()
+            .ui()
             .size_full()
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))

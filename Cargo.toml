@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-store"]
+# Patched upstream crates (vendor/PATCHES.md): built as dependencies, not linted or formatted as ours.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -121,3 +123,7 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 debug = false
+
+# GPUI's macOS text and Metal code with Sequelizer's patches: see vendor/PATCHES.md.
+[patch.crates-io]
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

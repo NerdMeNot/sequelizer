@@ -290,6 +290,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
         div()
+            .ui()
             .flex()
             .items_center()
             .gap(px(6.))

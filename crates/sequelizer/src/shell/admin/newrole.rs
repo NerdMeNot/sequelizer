@@ -484,6 +484,9 @@ impl AdminView {
                 plan,
                 problems.any(),
                 (may, needs),
+                (!may)
+                    .then(|| self.reconnect_button("admin-newrole-sibling", palette, cx))
+                    .flatten(),
                 palette,
                 cx,
             ))
@@ -505,6 +508,7 @@ impl AdminView {
         plan: &RolePlan,
         blocked: bool,
         (may, needs): (bool, Option<&str>),
+        reconnect: Option<AnyElement>,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
@@ -543,6 +547,7 @@ impl AdminView {
                         cx.write_to_clipboard(ClipboardItem::new_string(ticket.clone()));
                     }),
             )
+            .children(reconnect)
             .when(!may, |d| {
                 d.flex_wrap()
                     .child(div().w_full().small().text_color(rgb(palette.muted)).child(

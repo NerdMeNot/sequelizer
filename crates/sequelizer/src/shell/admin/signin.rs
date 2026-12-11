@@ -618,6 +618,24 @@ impl AdminView {
             .flatten()
     }
 
+    /// "Reconnect Admin as …" for the login `suggested_sibling` finds, on
+    /// any card where this login's limit shows.
+    pub(super) fn reconnect_button(
+        &self,
+        id: &'static str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.suggested_sibling().map(|(index, user)| {
+            Button::new(id, format!("Reconnect Admin as {user}"))
+                .kind(Kind::Secondary)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |view, _, _, cx| view.use_sibling(index, cx)))
+                .into_any_element()
+        })
+    }
+
     pub(super) fn signed_in_card(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let Link::Open { login, own, .. } = &self.link else {
             return self.not_signed_in_card(palette, cx);

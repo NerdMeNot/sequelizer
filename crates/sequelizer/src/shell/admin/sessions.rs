@@ -256,16 +256,7 @@ impl AdminView {
                             .render(palette)
                             .on_click(cx.listener(|view, _, _, cx| view.show(Page::Access, cx))),
                     )
-                    .children(self.suggested_sibling().map(|(index, user)| {
-                        Button::new(
-                            "admin-limited-sibling",
-                            format!("Reconnect Admin as {user}"),
-                        )
-                        .kind(Kind::Secondary)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(move |view, _, _, cx| view.use_sibling(index, cx)))
-                    }))
+                    .children(self.reconnect_button("admin-limited-sibling", palette, cx))
                     .child(
                         Button::new("admin-limited-sign-in", "Sign Admin in as another login…")
                             .kind(Kind::Quiet)
@@ -660,6 +651,24 @@ pub(super) fn note_card(
     ink: u32,
     palette: &Palette,
 ) -> AnyElement {
+    note_div(title, text, ink, palette).into_any_element()
+}
+
+/// A note with a way out under it, such as signing Admin in as a login
+/// saved for this server.
+pub(super) fn note_card_with(
+    title: &'static str,
+    text: String,
+    ink: u32,
+    action: Option<AnyElement>,
+    palette: &Palette,
+) -> AnyElement {
+    note_div(title, text, ink, palette)
+        .children(action.map(|action| div().flex().pt(px(S1)).child(action)))
+        .into_any_element()
+}
+
+fn note_div(title: &'static str, text: String, ink: u32, palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -673,7 +682,6 @@ pub(super) fn note_card(
         .border_color(rgb(ink))
         .child(div().body().semibold().child(title))
         .child(div().body().text_color(rgb(palette.muted)).child(text))
-        .into_any_element()
 }
 
 fn calm_card(activity: &Activity, stale: bool, palette: &Palette) -> AnyElement {

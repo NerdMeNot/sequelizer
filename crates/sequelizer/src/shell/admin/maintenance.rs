@@ -254,7 +254,9 @@ impl AdminView {
                 };
                 note_card(note.title, note.words.to_string(), ink, palette)
             }))
-            .children((closed > 0).then(|| self.closed_card(closed, upkeep.jobs.len(), palette)))
+            .children(
+                (closed > 0).then(|| self.closed_card(closed, upkeep.jobs.len(), palette, cx)),
+            )
             .child(if upkeep.jobs.is_empty() {
                 note_card(
                     "✓ Nothing needs maintenance by hand",
@@ -292,7 +294,13 @@ impl AdminView {
     }
 
     /// Said once over the jobs when this login may not run some of them.
-    fn closed_card(&self, closed: usize, all: usize, palette: &Palette) -> AnyElement {
+    fn closed_card(
+        &self,
+        closed: usize,
+        all: usize,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let login = self.login().unwrap_or("This login");
         let needs = self
             .access
@@ -304,7 +312,7 @@ impl AdminView {
         } else {
             format!("{closed} of these")
         };
-        note_card(
+        super::sessions::note_card_with(
             "Some jobs need more rights than this login has",
             format!(
                 "{login} may not run {which}: a table's owner or a login with the rights to \
@@ -315,6 +323,7 @@ impl AdminView {
                 })
             ),
             palette.warning,
+            self.reconnect_button("admin-maint-sibling", palette, cx),
             palette,
         )
     }

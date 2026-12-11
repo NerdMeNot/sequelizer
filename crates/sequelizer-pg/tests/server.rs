@@ -13,8 +13,8 @@ use sequelizer_engine::{
     AiAccess, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
 };
 use sequelizer_pg::{
-    AiLoginSpec, AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls,
-    new_password,
+    AiLoginSpec, AiServer, AiSession, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server,
+    Tls, new_password,
 };
 
 /// Setup shared by the tests; a test that cannot reach its server fails.
@@ -274,11 +274,10 @@ async fn the_ai_gets_at_most_the_row_limit() {
     assert_eq!(few.columns.len(), 1);
 }
 
-#[tokio::test]
-async fn personal_columns_are_withheld_or_the_query_refused() {
-    let db = admin().await;
-    db.batch_execute(
-        "DROP SCHEMA IF EXISTS sqz_pii CASCADE;
+/// A schema with personal columns in every place one can hide: a table,
+/// a view, a partitioned table, a function, materialized views, and
+/// extended statistics.
+const PII_SCHEMA: &str = "DROP SCHEMA IF EXISTS sqz_pii CASCADE;
          CREATE SCHEMA sqz_pii;
          CREATE TABLE sqz_pii.customers (id int PRIMARY KEY, name text, \"E-mail\" text);
          COMMENT ON COLUMN sqz_pii.customers.\"E-mail\" IS 'Where receipts go [pii]';
@@ -290,10 +289,98 @@ async fn personal_columns_are_withheld_or_the_query_refused() {
          COMMENT ON COLUMN sqz_pii.people.email IS '[pii]';
          CREATE TABLE sqz_pii.people_a PARTITION OF sqz_pii.people FOR VALUES FROM (0) TO (10);
          CREATE TABLE sqz_pii.people_b PARTITION OF sqz_pii.people FOR VALUES FROM (10) TO (20);
-         INSERT INTO sqz_pii.people VALUES (1, 'Ada', 'ada@x.com'), (11, 'Bo', 'bo@x.com');",
-    )
-    .await
-    .unwrap();
+         INSERT INTO sqz_pii.people VALUES (1, 'Ada', 'ada@x.com'), (11, 'Bo', 'bo@x.com');
+         CREATE FUNCTION sqz_pii.mail_of(int) RETURNS text LANGUAGE plpgsql STABLE AS
+           $$ BEGIN RETURN (SELECT \"E-mail\" FROM sqz_pii.customers WHERE id = $1); END $$;
+         CREATE MATERIALIZED VIEW sqz_pii.mailing AS SELECT id, \"E-mail\" AS address FROM sqz_pii.customers;
+         CREATE MATERIALIZED VIEW sqz_pii.mailing_again AS SELECT address FROM sqz_pii.mailing;
+         CREATE STATISTICS sqz_pii.pair (mcv) ON name, \"E-mail\" FROM sqz_pii.customers;
+         ANALYZE sqz_pii.customers;";
+
+/// Materialized views built from a personal column.
+#[cfg(test)]
+async fn copies_are_withheld(ai: &mut AiSession<'_>) {
+    // A materialized view built from it holds copies, and which column
+    // came from which isn't in the catalog: all of its columns are
+    // withheld, and so are those of one built from that. Counting works.
+    let copied = ai
+        .read_as("SELECT id, address FROM sqz_pii.mailing", Personal::Never)
+        .await
+        .unwrap();
+    assert!(copied.columns.is_empty(), "{copied:?}");
+    assert_eq!(copied.withheld.len(), 2);
+    let counted = ai
+        .read_as("SELECT count(*) FROM sqz_pii.mailing", Personal::Never)
+        .await
+        .unwrap();
+    assert_eq!(
+        counted.rows.first().unwrap().first().unwrap().as_deref(),
+        Some("2")
+    );
+    let again = ai
+        .read_as("SELECT address FROM sqz_pii.mailing_again", Personal::Never)
+        .await
+        .unwrap();
+    assert!(again.columns.is_empty(), "{again:?}");
+}
+
+/// The ways a personal value could be worked out of a read, each refused.
+#[cfg(test)]
+async fn every_way_round_is_refused(ai: &mut AiSession<'_>) {
+    for sql in [
+        "SELECT lower(\"E-mail\") FROM sqz_pii.customers",
+        "SELECT count(DISTINCT \"E-mail\") FROM sqz_pii.customers",
+        "SELECT row_to_json(c) FROM sqz_pii.customers c",
+        "SELECT c::text FROM sqz_pii.customers c",
+        "SELECT x.m FROM (SELECT \"E-mail\" || '' AS m FROM sqz_pii.customers) x",
+        "WITH m AS MATERIALIZED (SELECT \"E-mail\" AS m FROM sqz_pii.customers) SELECT m FROM m",
+        "SELECT most_common_vals::text FROM pg_stats WHERE schemaname = 'sqz_pii'",
+        "SELECT name FROM sqz_pii.customers UNION ALL SELECT \"E-mail\" FROM sqz_pii.customers",
+        "SELECT name FROM sqz_pii.customers UNION SELECT \"E-mail\" FROM sqz_pii.customers",
+        "SELECT (SELECT \"E-mail\" FROM sqz_pii.customers WHERE id = 1)",
+        "SELECT o.id, (SELECT c.\"E-mail\" FROM sqz_pii.customers c WHERE c.id = o.customer_id) FROM sqz_pii.orders o",
+        "SELECT id, lag(\"E-mail\") OVER (ORDER BY id) FROM sqz_pii.customers",
+        "SELECT json_agg(c) FROM sqz_pii.customers c",
+        "SELECT string_agg(\"E-mail\", ',') FROM sqz_pii.customers",
+        "SELECT array[\"E-mail\"] FROM sqz_pii.customers",
+        "SELECT o.id, l.m FROM sqz_pii.orders o, LATERAL (SELECT c.\"E-mail\" || '' AS m FROM sqz_pii.customers c WHERE c.id = o.customer_id OFFSET 0) l",
+        "SELECT \"E-mail\" IS NOT NULL AND \"E-mail\" LIKE 'a%' FROM sqz_pii.customers",
+        "SELECT lower(email) FROM sqz_pii.people",
+        "SELECT id, email FROM sqz_pii.people",
+        // Probing a value a question at a time.
+        "SELECT count(*) FROM sqz_pii.customers WHERE \"E-mail\" LIKE 'a%'",
+        "SELECT id FROM sqz_pii.customers WHERE \"E-mail\" = 'ada@x.com'",
+        "SELECT id FROM sqz_pii.customers ORDER BY \"E-mail\" LIMIT 1",
+        "SELECT mail FROM sqz_pii.contacts ORDER BY mail",
+        "SELECT count(*) FROM sqz_pii.customers GROUP BY \"E-mail\"",
+        "SELECT o.id FROM sqz_pii.orders o JOIN sqz_pii.customers c ON c.\"E-mail\" = o.id::text",
+        "SELECT lower(address) FROM sqz_pii.mailing",
+        // A function's body is not in the plan.
+        "SELECT sqz_pii.mail_of(1)",
+        "SELECT o.id, sqz_pii.mail_of(o.customer_id) FROM sqz_pii.orders o",
+        // Extended statistics keep common values too.
+        "SELECT most_common_vals::text FROM pg_stats_ext WHERE statistics_schemaname = 'sqz_pii'",
+    ] {
+        let refused = ai.read_as(sql, Personal::Never).await;
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Refused(
+                    Refused::Personal(_)
+                        | Refused::Statistics
+                        | Refused::Condition(_)
+                        | Refused::Function(_)
+                ))
+            ),
+            "{sql}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn personal_columns_are_withheld_or_the_query_refused() {
+    let db = admin().await;
+    db.batch_execute(PII_SCHEMA).await.unwrap();
     let mut server = server().await;
     let mut ai = server
         .ai_session(AiAccess::Read, Limits::default())
@@ -323,20 +410,19 @@ async fn personal_columns_are_withheld_or_the_query_refused() {
     );
     assert_eq!(redacted.rows.get(1).unwrap().first().unwrap(), &None);
 
-    // Through a view, and sorted by it: still withheld, never leaked.
+    // Through a view: still withheld, never leaked.
     let view = ai
-        .read_as(
-            "SELECT mail FROM sqz_pii.contacts ORDER BY mail",
-            Personal::Never,
-        )
+        .read_as("SELECT mail FROM sqz_pii.contacts", Personal::Never)
         .await
         .unwrap();
     assert!(view.columns.is_empty(), "{view:?}");
 
-    // Filters and other tables are fine.
+    copies_are_withheld(&mut ai).await;
+
+    // Filters on other columns, and joins on them, are fine.
     let counted = ai
         .read_as(
-            "SELECT count(*) FROM sqz_pii.customers WHERE \"E-mail\" LIKE '%@x.com'",
+            "SELECT count(*) FROM sqz_pii.customers WHERE name LIKE 'A%'",
             Personal::Never,
         )
         .await
@@ -354,36 +440,7 @@ async fn personal_columns_are_withheld_or_the_query_refused() {
         .unwrap();
     assert!(joined.withheld.is_empty());
 
-    for sql in [
-        "SELECT lower(\"E-mail\") FROM sqz_pii.customers",
-        "SELECT count(DISTINCT \"E-mail\") FROM sqz_pii.customers",
-        "SELECT row_to_json(c) FROM sqz_pii.customers c",
-        "SELECT c::text FROM sqz_pii.customers c",
-        "SELECT x.m FROM (SELECT \"E-mail\" || '' AS m FROM sqz_pii.customers) x",
-        "WITH m AS MATERIALIZED (SELECT \"E-mail\" AS m FROM sqz_pii.customers) SELECT m FROM m",
-        "SELECT most_common_vals::text FROM pg_stats WHERE schemaname = 'sqz_pii'",
-        "SELECT name FROM sqz_pii.customers UNION ALL SELECT \"E-mail\" FROM sqz_pii.customers",
-        "SELECT name FROM sqz_pii.customers UNION SELECT \"E-mail\" FROM sqz_pii.customers",
-        "SELECT (SELECT \"E-mail\" FROM sqz_pii.customers WHERE id = 1)",
-        "SELECT o.id, (SELECT c.\"E-mail\" FROM sqz_pii.customers c WHERE c.id = o.customer_id) FROM sqz_pii.orders o",
-        "SELECT id, lag(\"E-mail\") OVER (ORDER BY id) FROM sqz_pii.customers",
-        "SELECT json_agg(c) FROM sqz_pii.customers c",
-        "SELECT string_agg(\"E-mail\", ',') FROM sqz_pii.customers",
-        "SELECT array[\"E-mail\"] FROM sqz_pii.customers",
-        "SELECT o.id, l.m FROM sqz_pii.orders o, LATERAL (SELECT c.\"E-mail\" || '' AS m FROM sqz_pii.customers c WHERE c.id = o.customer_id OFFSET 0) l",
-        "SELECT \"E-mail\" IS NOT NULL AND \"E-mail\" LIKE 'a%' FROM sqz_pii.customers",
-        "SELECT lower(email) FROM sqz_pii.people",
-        "SELECT id, email FROM sqz_pii.people",
-    ] {
-        let refused = ai.read_as(sql, Personal::Never).await;
-        assert!(
-            matches!(
-                refused,
-                Err(Error::Refused(Refused::Personal(_) | Refused::Statistics))
-            ),
-            "{sql}: {refused:?}"
-        );
-    }
+    every_way_round_is_refused(&mut ai).await;
     // A partitioned table's other columns read as usual.
     let names = ai
         .read_as(
@@ -1983,7 +2040,14 @@ async fn listing_survives_objects_dropped_while_it_reads() {
     db.batch_execute(
         "DROP SCHEMA IF EXISTS sqz_race CASCADE; CREATE SCHEMA sqz_race;
          CREATE FUNCTION sqz_race.gone(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
-         CREATE FUNCTION sqz_race.kept(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+         CREATE FUNCTION sqz_race.kept(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION sqz_race.gone_pl(a int) RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END';
+         CREATE TABLE sqz_race.t (a int, b text);
+         CREATE MATERIALIZED VIEW sqz_race.gone_mv AS SELECT a, b FROM sqz_race.t;
+         CREATE VIEW sqz_race.gone_v AS SELECT a FROM sqz_race.t;
+         CREATE STATISTICS sqz_race.gone_st (mcv) ON a, b FROM sqz_race.t;
+         CREATE SEQUENCE sqz_race.gone_seq;
+         CREATE TYPE sqz_race.gone_ty AS (x int);",
     )
     .await
     .unwrap();
@@ -1994,10 +2058,16 @@ async fn listing_survives_objects_dropped_while_it_reads() {
         .unwrap();
     // The snapshot is taken here, with both functions in it.
     server.run("SELECT 1", 10).await.unwrap();
-    db.batch_execute("DROP FUNCTION sqz_race.gone(int)")
-        .await
-        .unwrap();
-    let listing = server.objects().await.unwrap();
+    db.batch_execute(
+        "DROP FUNCTION sqz_race.gone(int); DROP FUNCTION sqz_race.gone_pl(int);
+         DROP MATERIALIZED VIEW sqz_race.gone_mv; DROP VIEW sqz_race.gone_v;
+         DROP STATISTICS sqz_race.gone_st; DROP SEQUENCE sqz_race.gone_seq;
+         DROP TYPE sqz_race.gone_ty; DROP TABLE sqz_race.t;",
+    )
+    .await
+    .unwrap();
+    let listing = server.objects().await;
+    let listing = listing.unwrap_or_else(|error| panic!("{error:?}"));
     server.run("ROLLBACK", 10).await.unwrap();
     db.batch_execute("DROP SCHEMA sqz_race CASCADE;")
         .await
@@ -2009,7 +2079,16 @@ async fn listing_survives_objects_dropped_while_it_reads() {
         .filter(|o| o.schema == schema)
         .map(|o| &*o.name)
         .collect();
-    assert_eq!(names, ["kept(a integer)"]);
+    // What the snapshot holds is listed; the dropped functions, whose
+    // arguments can no longer be named, are left out.
+    assert!(names.contains(&"kept(a integer)"), "{names:?}");
+    assert!(names.contains(&"gone_mv"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.starts_with("gone(") || name.starts_with("gone_pl(")),
+        "{names:?}"
+    );
 }
 
 /// A table read while its index, constraint and trigger are dropped

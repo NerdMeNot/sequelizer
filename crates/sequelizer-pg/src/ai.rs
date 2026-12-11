@@ -26,8 +26,9 @@
 //!    when the connection's [`Personal`] setting says so. Which result
 //!    column came from which table column is the server's answer; a query
 //!    that works a personal column into anything else (an expression, a
-//!    join key, a whole row) is refused, as is reading `pg_statistic`,
-//!    whose common values can be personal. See [`crate::personal`].
+//!    whole row), or filters, joins, groups or sorts on one, is refused,
+//!    as is calling a function defined in the database or reading the
+//!    planner's statistics. See [`crate::personal`].
 //!
 //! Writes never go through here. A write the AI drafts runs in the person's
 //! own session after they approve it.
@@ -90,7 +91,15 @@ pub enum Refused {
     )]
     Personal(Box<str>),
     #[error(
-        "the query reads pg_statistic, whose common values can be personal, and this connection never sends personal columns"
+        "the query filters, joins, groups or sorts on {0}, which reveals its values a question at a time, and this connection never sends personal columns"
+    )]
+    Condition(Box<str>),
+    #[error(
+        "the query calls {0}(), a function defined in this database whose body could read personal columns, and this connection never sends them"
+    )]
+    Function(Box<str>),
+    #[error(
+        "the query reads planner statistics, whose common values can be personal, and this connection never sends personal columns"
     )]
     Statistics,
 }
@@ -221,13 +230,20 @@ async fn prepare(
     // were sent: once one fails the rest only say "transaction is
     // aborted", so the first error is the one that explains what went
     // wrong.
-    let (settings, plan, declared, columns, origins) = tokio::join!(
+    let (settings, plan, declared, columns, functions, origins) = tokio::join!(
         tx.batch_execute(&settings),
         tx.query_typed(&explain, &[]),
         tx.execute_typed(&declare, &[]),
         async {
             if guarded {
                 Some(tx.query_typed(personal::COLUMNS, &[]).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if guarded {
+                Some(tx.query_typed(personal::FUNCTIONS, &[]).await)
             } else {
                 None
             }
@@ -249,15 +265,16 @@ async fn prepare(
     if let Some(function) = plan.iter().find_map(|line| server_action(line)) {
         return Err(Refused::ServerAction(function.into()).into());
     }
-    let withheld = match (columns, origins) {
-        (Some(columns), Some(origins)) => {
+    let withheld = match (columns, functions, origins) {
+        (Some(columns), Some(functions), Some(origins)) => {
             let columns = personal::columns(&columns?);
+            let functions = personal::functions(&functions?);
             let origins: Vec<_> = origins?
                 .columns()
                 .iter()
                 .map(|column| column.table_oid().zip(column.column_id()))
                 .collect();
-            personal::withhold(&plan, &columns, &origins)?
+            personal::withhold(&plan, &columns, &functions, &origins)?
         }
         _ => Withheld::default(),
     };

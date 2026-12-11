@@ -10,13 +10,20 @@
 //! - a personal column worked into anything else that reaches the result
 //!   (an expression, an aggregate, a join key, a whole-row reference, a
 //!   subquery's output) is refused, since its value would leak through;
-//! - reading `pg_statistic` (and so `pg_stats`) is refused, since its
-//!   common values can be personal.
+//! - a personal column in a filter, a join or index condition, a sort or a
+//!   grouping is refused: none of them sends its value, but a model can
+//!   learn it a question at a time (`WHERE email LIKE 'a%'`);
+//! - calling a function defined in the database (not one an extension
+//!   brought) is refused, since a function's body is not in the plan and
+//!   can read anything;
+//! - reading `pg_statistic` or `pg_statistic_ext_data` (and so `pg_stats`
+//!   and `pg_stats_ext`) is refused, since their common values can be
+//!   personal.
 //!
-//! Filters and sort keys may use a personal column: they decide which rows
-//! come back, but never carry its value out. A function that reads a
-//! personal column inside its own body is not visible in the plan; the AI's
-//! own login, with SELECT on chosen schemas only, is the answer to that.
+//! A materialized view built from a personal column has every column
+//! counted as personal: it holds copies, without the comment. A table
+//! copied from one (`CREATE TABLE … AS`) can't be told apart; comment its
+//! columns too.
 
 use sequelizer_engine::Personal;
 use tokio_postgres::Row;
@@ -28,19 +35,58 @@ use crate::ai::{Refused, Rows};
 /// plan scans the partitions, never the commented parent. One catalog
 /// read; these catalogs are readable by every login.
 pub(crate) const COLUMNS: &str = "\
-WITH RECURSIVE pii (rel, name) AS ( \
+WITH RECURSIVE edges (parent, pname, child, cname) AS ( \
+SELECT i.inhparent, a.attname, i.inhrelid, a.attname \
+FROM pg_catalog.pg_inherits i \
+JOIN pg_catalog.pg_attribute a ON a.attrelid = i.inhparent AND a.attnum > 0 AND NOT a.attisdropped \
+UNION ALL \
+SELECT pa.attrelid, pa.attname, ma.attrelid, ma.attname \
+FROM pg_catalog.pg_depend d \
+JOIN pg_catalog.pg_attribute pa ON pa.attrelid = d.refobjid AND pa.attnum = d.refobjsubid \
+JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid \
+JOIN pg_catalog.pg_class m ON m.oid = r.ev_class AND m.relkind = 'm' \
+JOIN pg_catalog.pg_attribute ma ON ma.attrelid = m.oid AND ma.attnum > 0 AND NOT ma.attisdropped \
+WHERE d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass \
+AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjsubid > 0), \
+pii (rel, name) AS ( \
 SELECT a.attrelid, a.attname \
 FROM pg_catalog.pg_description d \
 JOIN pg_catalog.pg_attribute a ON a.attrelid = d.objoid AND a.attnum = d.objsubid \
 WHERE d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid > 0 \
 AND NOT a.attisdropped AND d.description ILIKE '%[pii]%' \
 UNION \
-SELECT i.inhrelid, pii.name FROM pii JOIN pg_catalog.pg_inherits i ON i.inhparent = pii.rel) \
+SELECT e.child, e.cname FROM pii JOIN edges e ON e.parent = pii.rel AND e.pname = pii.name) \
 SELECT n.nspname, c.relname, a.attname, a.attrelid, a.attnum \
 FROM pii \
 JOIN pg_catalog.pg_attribute a ON a.attrelid = pii.rel AND a.attname = pii.name AND NOT a.attisdropped \
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace";
+
+/// Functions defined in the database, by schema and name: not the
+/// system's, and not those an extension installed (vetted code that
+/// doesn't read the database's tables). Names only, one catalog read.
+pub(crate) const FUNCTIONS: &str = "\
+SELECT DISTINCT n.nspname, p.proname \
+FROM pg_catalog.pg_proc p \
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') \
+AND n.nspname NOT LIKE 'pg\\_%' \
+AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
+WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
+AND d.objid = p.oid AND d.deptype = 'e')";
+
+/// The rows of [`FUNCTIONS`], as `(schema, name)`. A row that does not
+/// read is skipped, as in [`columns`].
+pub(crate) fn functions(rows: &[Row]) -> Vec<(Box<str>, Box<str>)> {
+    rows.iter()
+        .filter_map(|row| {
+            Some((
+                row.try_get::<_, &str>(0).ok()?.into(),
+                row.try_get::<_, &str>(1).ok()?.into(),
+            ))
+        })
+        .collect()
+}
 
 /// One personal column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,19 +202,32 @@ fn keep<T>(values: Vec<T>, is_withheld: impl Fn(usize) -> bool) -> Box<[T]> {
 pub(crate) fn withhold(
     plan: &[Box<str>],
     personal: &[Column],
+    functions: &[(Box<str>, Box<str>)],
     origins: &[Option<(u32, i16)>],
 ) -> Result<Withheld, Refused> {
     if personal.is_empty() {
         return Ok(Withheld::default());
     }
+    // `pg_statistic_ext_data` too, by its prefix.
     if plan
         .iter()
         .any(|line| line.contains("pg_catalog.pg_statistic"))
     {
         return Err(Refused::Statistics);
     }
+    if let Some(function) = called(plan, functions) {
+        return Err(Refused::Function(function));
+    }
     let tokens = tokens(&scans(plan), personal);
     let mentioned = |text: &str| tokens.iter().find(|token| token.in_text(text));
+    // Conditions, keys and sorts: every labelled line but the outputs.
+    if let Some(token) = plan.iter().skip(1).find_map(|line| {
+        let (label, rest) = line.trim_start().split_once(": ")?;
+        (label != "Output" && !label.starts_with("->")).then_some(())?;
+        mentioned(rest)
+    }) {
+        return Err(Refused::Condition(shown(personal, token)));
+    }
     let bare = |token: &Token, item: &str| {
         !token.whole_row && token.text.iter().any(|t| *t == item.trim())
     };
@@ -243,10 +302,54 @@ fn top_output(plan: &[Box<str>]) -> Option<&str> {
         .find_map(|line| output(line))
 }
 
-fn refused(personal: &[Column], token: &Token) -> Refused {
-    let name = personal
+fn shown(personal: &[Column], token: &Token) -> Box<str> {
+    personal
         .get(token.column)
-        .map_or_else(|| "a personal column".into(), Column::shown);
+        .map_or_else(|| "a personal column".into(), Column::shown)
+}
+
+/// The first function of `functions` the plan calls, as `schema.name`:
+/// spelled `name(`, `schema.name(` (either quoted or not), or scanned
+/// (`Function Scan on schema.name`).
+fn called(plan: &[Box<str>], functions: &[(Box<str>, Box<str>)]) -> Option<Box<str>> {
+    functions.iter().find_map(|(schema, name)| {
+        let names = [spelled(name), format!("\"{}\"", name.replace('"', "\"\""))];
+        let hit = plan.iter().any(|line| {
+            names.iter().any(|spelling| {
+                line.match_indices(spelling.as_str()).any(|(at, _)| {
+                    let before = line.get(..at).and_then(|b| b.chars().next_back());
+                    let after = line.get(at + spelling.len()..).unwrap_or("");
+                    let starts = before.is_none_or(|c| !is_word(c) && c != '"');
+                    let scanned = line.contains("Function Scan on ")
+                        && line
+                            .get(..at)
+                            .is_some_and(|b| b.ends_with(&format!("{}.", spelled(schema))));
+                    starts && (after.starts_with('(') || scanned)
+                })
+            })
+        });
+        hit.then(|| format!("{schema}.{name}").into())
+    })
+}
+
+/// A name as the plan prints it: bare if it needs no quotes.
+fn spelled(name: &str) -> String {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '$');
+    if plain {
+        name.to_owned()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+fn refused(personal: &[Column], token: &Token) -> Refused {
+    let name = shown(personal, token);
     if token.whole_row {
         Refused::Personal(format!("a whole row holding {name}").into())
     } else {
@@ -481,7 +584,7 @@ mod tests {
             "Seq Scan on public.customers c  (cost=0.00..1.01 rows=1 width=68)",
             "  Output: c.id, c.email",
         ]);
-        let withheld = withhold(&lines, &email(), &[Some((100, 1)), Some((100, 3))]).unwrap();
+        let withheld = withhold(&lines, &email(), &[], &[Some((100, 1)), Some((100, 3))]).unwrap();
         assert_eq!(withheld.columns, vec![(1, Box::from("customers.email"))]);
         let read = rows(
             &["id", "email"],
@@ -503,7 +606,7 @@ mod tests {
             "Seq Scan on public.customers  (cost=0.00..1.01 rows=1 width=36)",
             "  Output: customers.email",
         ]);
-        let withheld = withhold(&lines, &email(), &[Some((900, 1))]).unwrap();
+        let withheld = withhold(&lines, &email(), &[], &[Some((900, 1))]).unwrap();
         assert_eq!(withheld.columns.len(), 1);
     }
 
@@ -528,7 +631,10 @@ mod tests {
                 lines[1],
                 "  ->  Seq Scan on public.customers c  (cost=0 rows=1 width=32)",
             ]);
-            assert!(withhold(&lines, &email(), &[None]).is_err(), "{lines:?}");
+            assert!(
+                withhold(&lines, &email(), &[], &[None]).is_err(),
+                "{lines:?}"
+            );
         }
     }
 
@@ -538,12 +644,12 @@ mod tests {
             "Seq Scan on public.customers  (cost=0.00..22.75 rows=850 width=64)",
             "  Output: lower(email), id",
         ]);
-        assert!(withhold(&lines, &email(), &[None, Some((100, 1))]).is_err());
+        assert!(withhold(&lines, &email(), &[], &[None, Some((100, 1))]).is_err());
         let plain = plan(&[
             "Seq Scan on public.customers  (cost=0.00..22.75 rows=850 width=64)",
             "  Output: id, email",
         ]);
-        let withheld = withhold(&plain, &email(), &[Some((100, 1)), Some((100, 3))]).unwrap();
+        let withheld = withhold(&plain, &email(), &[], &[Some((100, 1)), Some((100, 3))]).unwrap();
         assert_eq!(withheld.columns.len(), 1);
     }
 
@@ -556,13 +662,14 @@ mod tests {
             "        Output: c.email",
         ]);
         assert_eq!(
-            withhold(&lines, &email(), &[None]),
+            withhold(&lines, &email(), &[], &[None]),
             Err(Refused::Personal("customers.email".into()))
         );
     }
 
     #[test]
-    fn a_join_on_a_personal_column_passes_no_value() {
+    fn a_join_on_a_personal_column_is_refused() {
+        // It passes no value, but which rows match reveals them.
         let lines = plan(&[
             "Hash Join  (cost=1 rows=1 width=8)",
             "  Output: o.id",
@@ -574,7 +681,10 @@ mod tests {
             "        ->  Seq Scan on public.customers c  (cost=0 rows=1 width=32)",
             "              Output: c.email",
         ]);
-        assert_eq!(withhold(&lines, &email(), &[None]).unwrap().columns, []);
+        assert_eq!(
+            withhold(&lines, &email(), &[], &[None]),
+            Err(Refused::Condition("customers.email".into()))
+        );
     }
 
     #[test]
@@ -586,18 +696,22 @@ mod tests {
             "  ->  Seq Scan on public.customers customers_1  (cost=0 rows=1 width=32)",
             "        Output: customers_1.email",
         ]);
-        assert!(withhold(&lines, &email(), &[None]).is_err());
+        assert!(withhold(&lines, &email(), &[], &[None]).is_err());
     }
 
     #[test]
-    fn filters_and_sort_keys_may_use_a_personal_column() {
+    fn filters_joins_and_sort_keys_on_a_personal_column_are_refused() {
+        // Each reveals values a question at a time.
         let filtered = plan(&[
             "Aggregate  (cost=1 rows=1 width=8)",
             "  Output: count(*)",
             "  ->  Seq Scan on public.customers c  (cost=0 rows=1 width=0)",
-            "        Filter: (c.email ~~ '%@example.com'::text)",
+            "        Filter: (c.email ~~ 'a%'::text)",
         ]);
-        assert_eq!(withhold(&filtered, &email(), &[None]).unwrap().columns, []);
+        assert_eq!(
+            withhold(&filtered, &email(), &[], &[None]),
+            Err(Refused::Condition("customers.email".into()))
+        );
         let sorted = plan(&[
             "Sort  (cost=1 rows=1 width=36)",
             "  Output: c.id, c.email",
@@ -605,23 +719,76 @@ mod tests {
             "  ->  Seq Scan on public.customers c  (cost=0 rows=1 width=36)",
             "        Output: c.id, c.email",
         ]);
-        // One result column (id); email is only the sort key.
+        assert!(matches!(
+            withhold(&sorted, &email(), &[], &[Some((100, 1))]),
+            Err(Refused::Condition(_))
+        ));
+        let joined = plan(&[
+            "Hash Join  (cost=1 rows=1 width=8)",
+            "  Output: o.id",
+            "  Hash Cond: (o.contact = c.email)",
+            "  ->  Seq Scan on public.orders o  (cost=0 rows=1 width=40)",
+            "        Output: o.id, o.contact",
+            "  ->  Hash  (cost=1 rows=1 width=32)",
+            "        Output: c.email",
+            "        ->  Seq Scan on public.customers c  (cost=0 rows=1 width=32)",
+            "              Output: c.email",
+        ]);
+        assert!(matches!(
+            withhold(&joined, &email(), &[], &[None]),
+            Err(Refused::Condition(_))
+        ));
+        // A filter on another column is fine, the scan's full output too.
+        let other = plan(&[
+            "Seq Scan on public.customers c  (cost=0 rows=1 width=8)",
+            "  Output: c.id",
+            "  Filter: (c.id > 5)",
+        ]);
+        assert!(withhold(&other, &email(), &[], &[None]).is_ok());
+    }
+
+    #[test]
+    fn the_databases_own_functions_are_refused() {
+        let functions = [
+            ("public".into(), "contact_of".into()),
+            ("app".into(), "Mixed".into()),
+        ];
+        let called_plan = plan(&[
+            "Seq Scan on public.orders o  (cost=0 rows=1 width=32)",
+            "  Output: public.contact_of(o.customer_id)",
+        ]);
         assert_eq!(
-            withhold(&sorted, &email(), &[Some((100, 1))])
-                .unwrap()
-                .columns,
-            []
+            withhold(&called_plan, &email(), &functions, &[None]),
+            Err(Refused::Function("public.contact_of".into()))
         );
+        let bare = plan(&[
+            "Result  (cost=0 rows=1 width=32)",
+            "  Output: contact_of(1)",
+        ]);
+        assert!(withhold(&bare, &email(), &functions, &[None]).is_err());
+        let quoted = plan(&[
+            "Function Scan on app.\"Mixed\" m  (cost=0 rows=1 width=32)",
+            "  Output: m.x",
+        ]);
+        assert!(withhold(&quoted, &email(), &functions, &[None]).is_err());
+        // A longer name, or a column called the same, is not a call.
+        let lookalike = plan(&[
+            "Seq Scan on public.orders o  (cost=0 rows=1 width=32)",
+            "  Output: my_contact_of(o.id), o.contact_of",
+        ]);
+        assert!(withhold(&lookalike, &email(), &functions, &[None]).is_ok());
+        // Nothing personal in the database: functions are fine.
+        assert!(withhold(&called_plan, &[], &functions, &[None]).is_ok());
     }
 
     #[test]
     fn common_values_are_refused_when_anything_is_personal() {
         let lines = plan(&["Seq Scan on pg_catalog.pg_statistic s  (cost=0 rows=1 width=32)"]);
         assert_eq!(
-            withhold(&lines, &email(), &[None]),
+            withhold(&lines, &email(), &[], &[None]),
             Err(Refused::Statistics)
         );
-        assert!(withhold(&lines, &[], &[None]).is_ok());
+        assert!(withhold(&lines, &[], &[], &[None]).is_ok());
     }
 
     #[test]

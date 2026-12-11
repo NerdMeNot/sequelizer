@@ -1,71 +1,136 @@
-//! The results panel's History tab: what ran on this connection and
-//! database, newest first, read from Sequelizer's own file.
+//! The rail's History: what ran on this connection and database, newest
+//! first, read from Sequelizer's own file, with a search. A click shows
+//! the whole statement in a card over the editor ([`HistoryPreview`]),
+//! from which it is added to the end of the query tab, leaving what is
+//! there as it was, or opened in a tab of its own.
 
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    Task, Window, div, prelude::*, px, rgb, uniform_list,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions,
+    div, prelude::*, px, rgb, uniform_list,
 };
 use sequelizer_store::{Actor, HistoryEntry, Scope};
 
+use crate::assets::Icon;
+use crate::editor::{Source, SqlEditor};
+use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{S2, S3, S4};
-use crate::theme::ty::Type as _;
+use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::ty::{LH_CODE, Type as _};
 use crate::theme::{Appearance, Palette};
+use crate::ui::{Button, Kind, icon_button, popover_shadow, tip};
 use crate::units;
 
-/// Entries shown: history is for finding a recent statement again; older
+/// Entries listed: history is for finding a recent statement again; older
 /// ones are a search away.
 const LIMIT: u32 = 200;
-/// One entry's height: a line of code with room around it.
-const ROW: f32 = 32.;
+/// One entry's height: its first line over when, how long and how it ended.
+const ROW: f32 = 48.;
+/// The card's width, and the most lines of code it shows before scrolling.
+const CARD: f32 = 560.;
+const CARD_LINES: usize = 14;
 
-/// What the tab tells the shell.
+actions!(history_preview, [Close, Add, OpenNew]);
+
+const CONTEXT: &str = "HistoryPreview";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some(CONTEXT)),
+        KeyBinding::new("enter", Add, Some(CONTEXT)),
+        KeyBinding::new("cmd-enter", OpenNew, Some(CONTEXT)),
+    ]);
+}
+
+/// What the list tells the shell.
 pub enum HistoryEvent {
-    /// Open this statement in a new tab.
-    Open(Box<str>),
+    /// An entry was clicked: show it.
+    Picked,
+    /// The list was read (or couldn't be).
+    Listed,
 }
 
-pub struct History {
+pub struct HistoryList {
     appearance: Appearance,
+    /// The connection's label and database the list is for.
+    scope: Option<(Box<str>, Box<str>)>,
     entries: Vec<HistoryEntry>,
-    /// Every statement history holds for this scope, not only those shown.
+    /// Every statement history holds for this scope, not only those listed.
     total: Option<u64>,
+    search: Entity<TextField>,
+    /// The entry shown in the card, by id: it stays picked as the list is
+    /// read again.
+    picked: Option<i64>,
     loading: Option<Task<()>>,
+    /// How many times the list has been read.
+    reads: u32,
+    _search_events: Subscription,
 }
 
-impl EventEmitter<HistoryEvent> for History {}
+impl EventEmitter<HistoryEvent> for HistoryList {}
 
-impl History {
-    pub const fn new(appearance: Appearance) -> Self {
+impl HistoryList {
+    pub fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_placeholder("Search history")
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| {
+            if matches!(event, FieldEvent::Changed) {
+                list.reload(cx);
+            }
+        });
         Self {
             appearance,
+            scope: None,
             entries: Vec::new(),
             total: None,
+            search,
+            picked: None,
             loading: None,
+            reads: 0,
+            _search_events: events,
         }
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        self.search
+            .update(cx, |s, cx| s.set_appearance(appearance, cx));
         cx.notify();
     }
 
-    /// Reads history for this connection and database again.
+    /// Reads history for this connection and database.
     pub fn load(&mut self, connection: &str, database: &str, cx: &Context<Self>) {
+        let scope = (connection.into(), database.into());
+        if self.scope.as_ref() != Some(&scope) {
+            self.picked = None;
+        }
+        self.scope = Some(scope);
+        self.reload(cx);
+    }
+
+    /// Reads the list again, as the search has it.
+    pub fn reload(&mut self, cx: &Context<Self>) {
         // Copied into the job: the store's thread outlives this call.
-        let (connection, database): (Box<str>, Box<str>) = (connection.into(), database.into());
+        let Some((connection, database)) = self.scope.clone() else {
+            return;
+        };
+        let search: Box<str> = self.search.read(cx).text().trim().into();
         let asked = cx.global::<Local>().ask(move |store| {
             let scope = Scope {
                 connection: &connection,
                 database: &database,
             };
+            let search = Some(&*search).filter(|s| !s.is_empty());
             // A history that can't be read shows as empty, not as an error:
             // it is a convenience, and running statements doesn't need it.
             (
-                store.history(scope, None, LIMIT).unwrap_or_default(),
+                store.history(scope, search, LIMIT).unwrap_or_default(),
                 store.history_count(scope).ok(),
             )
         });
@@ -73,25 +138,52 @@ impl History {
             let Some((entries, total)) = asked.await else {
                 return;
             };
-            this.update(cx, |history, cx| {
-                history.entries = entries;
-                history.total = total;
-                history.loading = None;
+            this.update(cx, |list, cx| {
+                list.entries = entries;
+                list.total = total;
+                list.loading = None;
+                list.reads = list.reads.saturating_add(1);
+                cx.emit(HistoryEvent::Listed);
                 cx.notify();
             })
-            // The tab closed meanwhile.
+            // The window closed meanwhile.
             .ok();
         }));
     }
 
-    /// What the panel's header says: where the list comes from and how long
-    /// it is.
-    pub fn summary(&self, connection: &str) -> Option<String> {
-        let total = self.total?;
-        Some(format!(
-            "from Sequelizer's history · {} on {connection}",
-            units::count(total, "statement", "statements")
-        ))
+    /// How many times the list has been read.
+    pub const fn reads(&self) -> u32 {
+        self.reads
+    }
+
+    /// The entry the card shows, if it is still listed.
+    pub fn picked(&self) -> Option<&HistoryEntry> {
+        let id = self.picked?;
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    /// Shows entry `index` (from 0) in the card.
+    pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.select(index, cx) {
+            cx.emit(HistoryEvent::Picked);
+        }
+    }
+
+    /// Marks entry `index` picked without telling the shell; whether
+    /// there is one.
+    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        self.picked = Some(entry.id);
+        cx.notify();
+        true
+    }
+
+    /// The card closed: nothing is picked.
+    pub fn unpick(&mut self, cx: &mut Context<Self>) {
+        self.picked = None;
+        cx.notify();
     }
 
     fn rows(&self, range: Range<usize>, view: &Entity<Self>) -> Vec<gpui::AnyElement> {
@@ -104,131 +196,161 @@ impl History {
             .unwrap_or_default()
             .iter()
             .zip(range)
-            .map(|(entry, index)| row(entry, index, now, palette, view))
+            .map(|(entry, index)| {
+                let picked = self.picked == Some(entry.id);
+                row(entry, index, picked, now, palette, view)
+            })
             .collect()
     }
 }
 
-/// One statement: when, what, who, how long, and how it ended.
-fn row(
-    entry: &HistoryEntry,
-    index: usize,
-    now: u64,
-    palette: &Palette,
-    view: &Entity<History>,
-) -> gpui::AnyElement {
-    let first_line = entry
-        .sql
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
-    let more = entry.sql.trim().lines().nth(1).is_some();
-    // Shown text is owned by the element.
-    let shown = SharedString::from(if more {
-        format!("{} …", first_line.trim_end())
-    } else {
-        first_line.trim_end().to_owned()
-    });
+/// When, how long, and how it ended, in words: "3 min ago · 4 ms · 100 rows".
+fn facts(entry: &HistoryEntry, now: u64) -> (String, bool) {
     let when = u64::try_from(entry.ran_at).map_or_else(|_| String::new(), |at| units::ago(now, at));
     let took = units::duration(std::time::Duration::from_millis(u64::from(
         entry.duration_ms,
     )));
-    let (status, color) = match (&entry.error, entry.rows) {
-        (Some(_), _) => ("failed".to_owned(), palette.danger),
-        (None, Some(rows)) => (units::count(rows, "row", "rows"), palette.ok),
-        (None, None) => ("ok".to_owned(), palette.ok),
+    let (ended, failed) = match (&entry.error, entry.rows) {
+        (Some(_), _) => ("failed".to_owned(), true),
+        (None, Some(rows)) => (units::count(rows, "row", "rows"), false),
+        (None, None) => ("done".to_owned(), false),
     };
+    let by = match entry.actor {
+        Actor::Person => "",
+        Actor::Ai => " · by the assistant",
+    };
+    (format!("{when} · {took} · {ended}{by}"), failed)
+}
+
+/// The first line that is code, not a comment, for a row; a statement
+/// that is all comment shows its first line.
+pub fn first_code_line(sql: &str) -> String {
+    let lines = || sql.lines().map(str::trim).filter(|l| !l.is_empty());
+    let code = lines().find(|l| !l.starts_with("--"));
+    let line = code.or_else(|| lines().next()).unwrap_or("");
+    if lines().nth(1).is_some() {
+        format!("{line} …")
+    } else {
+        line.to_owned()
+    }
+}
+
+/// One statement: its first line of code over its facts.
+fn row(
+    entry: &HistoryEntry,
+    index: usize,
+    picked: bool,
+    now: u64,
+    palette: &Palette,
+    view: &Entity<HistoryList>,
+) -> gpui::AnyElement {
+    let (facts, failed) = facts(entry, now);
     // A handle on the view, for the click; cheap.
     let view = view.clone();
     div()
         .id(index)
+        .debug_selector(move || format!("history-{index}"))
         .h(px(ROW))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(S3))
         .flex()
-        .items_center()
-        .gap(px(S3))
-        .px(px(S4))
-        .border_b_1()
-        .border_color(rgb(palette.line))
+        .flex_col()
+        .justify_center()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.hover)))
+        .when(picked, |d| d.bg(rgb(palette.chip)))
+        .when(!picked, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
         .child(
             div()
-                .w(px(88.))
-                .flex_none()
                 .small()
-                .tabular()
-                .text_color(rgb(palette.muted))
-                .child(when),
-        )
-        .child(div().flex_1().min_w_0().truncate().mono().child(shown))
-        .child(
-            div()
-                .w(px(72.))
-                .flex_none()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(match entry.actor {
-                    Actor::Person => "",
-                    Actor::Ai => "assistant",
-                }),
-        )
-        .child(
-            div()
-                .w(px(72.))
-                .flex_none()
-                .flex()
-                .justify_end()
                 .mono()
-                .tabular()
-                .child(took),
+                .truncate()
+                .text_color(rgb(palette.tree_text))
+                .child(first_code_line(&entry.sql)),
         )
         .child(
             div()
-                .w(px(96.))
-                .flex_none()
-                .small()
+                .caption()
                 .tabular()
-                .text_color(rgb(color))
-                .child(status),
+                .truncate()
+                .text_color(rgb(if failed {
+                    palette.danger
+                } else {
+                    palette.muted
+                }))
+                .child(facts),
         )
         .on_click(move |_, _, cx: &mut App| {
-            view.update(cx, |history, cx| {
-                if let Some(entry) = history.entries.get(index) {
-                    cx.emit(HistoryEvent::Open(entry.sql.clone()));
-                }
-            });
+            view.update(cx, |list, cx| list.pick(index, cx));
         })
         .into_any_element()
 }
 
-impl Render for History {
+impl Render for HistoryList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
+        let searching = !self.search.read(cx).text().trim().is_empty();
         let base = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(palette.work))
-            .text_color(rgb(palette.work_text))
-            .body();
-        if self.entries.is_empty() {
-            return base.child(
+            .text_color(rgb(palette.tree_text))
+            .body()
+            .child(
                 div()
-                    .p(px(S4))
+                    .flex_none()
+                    .px(px(S3))
+                    .pt(px(S3))
+                    .pb(px(S2))
                     .flex()
-                    .flex_col()
-                    .gap(px(S2))
-                    .child(div().semibold().child(if self.loading.is_some() {
-                        "Reading history…"
-                    } else {
-                        "Nothing has run on this connection yet"
-                    }))
+                    .justify_between()
+                    .caption()
                     .child(
                         div()
-                            .small()
+                            .semibold()
                             .text_color(rgb(palette.muted))
-                            .child("Every statement you run is kept here, on this Mac only."),
-                    ),
+                            .child("HISTORY"),
+                    )
+                    .children(self.total.map(|total| {
+                        div()
+                            .tabular()
+                            .text_color(rgb(palette.muted))
+                            .child(units::count(total, "statement", "statements"))
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(S3))
+                    .pb(px(S2))
+                    // An entity handle is a cheap reference.
+                    .child(self.search.clone()),
+            );
+        if self.entries.is_empty() {
+            let (title, detail) = match (&self.scope, &self.loading) {
+                (None, _) => (
+                    "No connection",
+                    "History is kept per connection and database.",
+                ),
+                (Some(_), Some(_)) => ("Reading…", ""),
+                (Some(_), None) if searching => (
+                    "Nothing matches",
+                    "Search looks for every word, at the start of words in the SQL.",
+                ),
+                (Some(_), None) => (
+                    "Nothing has run yet",
+                    "Every statement you run is kept here, on this Mac only.",
+                ),
+            };
+            return base.child(
+                div()
+                    .px(px(S3))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S1))
+                    .child(div().semibold().child(title))
+                    .child(div().small().text_color(rgb(palette.muted)).child(detail)),
             );
         }
         let view = cx.entity();
@@ -241,8 +363,226 @@ impl Render for History {
     }
 }
 
+/// What the card tells the shell.
+pub enum PreviewEvent {
+    /// Add this statement to the end of the active query tab.
+    Add(Box<str>),
+    /// Open it in a tab of its own.
+    Open(Box<str>),
+    Closed,
+}
+
+/// The whole of one statement from history, read-only, over the editor:
+/// what it was, when, how long, how it ended, and where it can go.
+pub struct HistoryPreview {
+    appearance: Appearance,
+    focus: FocusHandle,
+    entry: Option<HistoryEntry>,
+    code: Entity<SqlEditor>,
+    /// The tab Add puts it in ("Query 3"), or none: Add opens a new one.
+    target: Option<SharedString>,
+}
+
+impl EventEmitter<PreviewEvent> for HistoryPreview {}
+
+impl Focusable for HistoryPreview {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        // A handle is a cheap reference to the focus id.
+        self.focus.clone()
+    }
+}
+
+impl HistoryPreview {
+    pub fn new(source: Source, appearance: Appearance, cx: &mut Context<Self>) -> Self {
+        let code = cx.new(|cx| {
+            let mut editor = SqlEditor::read_only("", cx);
+            editor.set_source(source, cx);
+            editor.set_appearance(appearance, cx);
+            editor
+        });
+        Self {
+            appearance,
+            focus: cx.focus_handle(),
+            entry: None,
+            code,
+            target: None,
+        }
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        self.code
+            .update(cx, |c, cx| c.set_appearance(appearance, cx));
+        cx.notify();
+    }
+
+    /// Shows `entry`, whose Add goes to `target` (a new tab when none).
+    pub fn show(
+        &mut self,
+        entry: HistoryEntry,
+        target: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.code.update(cx, |c, cx| {
+            c.replace_all(&entry.sql, cx);
+            // From its first line, not where the cursor was left.
+            c.go_to_line(0, cx);
+        });
+        self.entry = Some(entry);
+        self.target = target;
+        cx.notify();
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.entry.is_some()
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.entry.take().is_some() {
+            cx.emit(PreviewEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    pub fn add(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry.take() {
+            cx.emit(PreviewEvent::Add(entry.sql));
+            cx.notify();
+        }
+    }
+
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry.take() {
+            cx.emit(PreviewEvent::Open(entry.sql));
+            cx.notify();
+        }
+    }
+
+    /// The card's buttons: Add to the tab (or a new one), Open in a new
+    /// tab, Copy.
+    fn actions(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let add: SharedString = self.target.as_ref().map_or_else(
+            || "Add to a new tab".into(),
+            |name| format!("Add to {name}").into(),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(
+                Button::new("history-add", add)
+                    .kind(Kind::Secondary)
+                    .keys("↵")
+                    .render(palette)
+                    .on_click(cx.listener(|card, _, _, cx| card.add(cx))),
+            )
+            .when(self.target.is_some(), |d| {
+                d.child(
+                    Button::new("history-open", "Open in new tab")
+                        .kind(Kind::Quiet)
+                        .keys("⌘↵")
+                        .render(palette)
+                        .on_click(cx.listener(|card, _, _, cx| card.open(cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("history-copy", "Copy")
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .on_click(cx.listener(|card, _, _, cx| {
+                        if let Some(entry) = &card.entry {
+                            cx.write_to_clipboard(ClipboardItem::new_string(entry.sql.to_string()));
+                        }
+                    })),
+            )
+    }
+}
+
+impl Render for HistoryPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let Some(entry) = &self.entry else {
+            return div().id("history-preview");
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let (facts, failed) = facts(entry, now);
+        // Every line the editor draws, a last empty one included.
+        let lines = (entry.sql.matches('\n').count() + 1).clamp(1, CARD_LINES);
+        // A count of at most CARD_LINES: exact in f32.
+        let code_height = f32::from(u16::try_from(lines).unwrap_or(1)) * LH_CODE + 2. * S3;
+        div()
+            .id("history-preview")
+            .debug_selector(|| "history-preview".to_owned())
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|card, _: &Close, _, cx| card.close(cx)))
+            .on_action(cx.listener(|card, _: &Add, _, cx| card.add(cx)))
+            .on_action(cx.listener(|card, _: &OpenNew, _, cx| card.open(cx)))
+            .occlude()
+            .w(px(CARD))
+            .max_w_full()
+            .p(px(S4))
+            .flex()
+            .flex_col()
+            .gap(px(S3))
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.work))
+            .shadow(popover_shadow(palette))
+            .text_color(rgb(palette.work_text))
+            .body()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .small()
+                            .tabular()
+                            .truncate()
+                            .text_color(rgb(if failed {
+                                palette.danger
+                            } else {
+                                palette.muted
+                            }))
+                            .child(facts),
+                    )
+                    .child(
+                        icon_button("history-close", Icon::Close, palette.muted, palette)
+                            .tooltip(tip("Close", Some("esc"), self.appearance))
+                            .on_click(cx.listener(|card, _, _, cx| card.close(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(code_height))
+                    .py(px(S2))
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(rgb(palette.line))
+                    // An entity handle is a cheap reference.
+                    .child(self.code.clone()),
+            )
+            .children(entry.error.as_ref().map(|error| {
+                div()
+                    .small()
+                    .text_color(rgb(palette.danger))
+                    .child(error.to_string())
+            }))
+            .child(self.actions(palette, cx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::first_code_line;
     use crate::units::ago;
 
     #[test]
@@ -255,5 +595,16 @@ mod tests {
         assert_eq!(ago(now, now - 3 * 86_400), "3 days ago");
         // A clock that moved back reads as now, not as the future.
         assert_eq!(ago(now, now + 50), "just now");
+    }
+
+    #[test]
+    fn a_row_shows_code_before_comments() {
+        assert_eq!(
+            first_code_line("-- A scratch editor.\n\nSELECT 1;"),
+            "SELECT 1; …"
+        );
+        assert_eq!(first_code_line("SELECT 1"), "SELECT 1");
+        assert_eq!(first_code_line("-- only words"), "-- only words");
+        assert_eq!(first_code_line(""), "");
     }
 }

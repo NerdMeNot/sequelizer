@@ -314,6 +314,27 @@ impl SqlEditor {
         self.edit(cx, |editor| editor.type_text(text));
     }
 
+    /// Adds `text` after everything already written, a blank line
+    /// between, as one undoable edit, with the cursor at its end: nothing
+    /// that was there changes.
+    pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
+        let current = self.editor.text();
+        let end = current.len();
+        let gap = if current.trim().is_empty() || current.ends_with("\n\n") {
+            ""
+        } else if current.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        // The gap and the text typed as one edit.
+        let added = format!("{gap}{}", text.trim_end());
+        self.edit(cx, |editor| {
+            editor.set_selections(vec![Selection::new(end, end)]);
+            editor.type_text(&added);
+        });
+    }
+
     /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
     pub fn run_statement(&self, cx: &mut Context<Self>) {
         if let Some(range) = self.statement() {

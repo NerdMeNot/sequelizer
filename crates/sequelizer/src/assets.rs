@@ -3,17 +3,14 @@
 //! code font.
 //!
 //! The icons are Phosphor's (MIT, `assets/icons/Phosphor-MIT.txt`), one
-//! family drawn on a 256 grid. They are sized optically: the bold weight
-//! at 12 and 16 px gives a 1.1 to 1.5 px line, and at the rail's 20 px the
-//! regular weight keeps the same line (1.25 px). Run and Stop are filled.
+//! family drawn on a 256 grid, in the regular weight at every size: a
+//! line of 0.75 to 1.25 px, quiet beside the text. Run and Stop are filled.
 //! GPUI paints an SVG as a mask in the text colour, so each is drawn in
 //! white and coloured where it is used.
 
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, SharedString};
-
-use crate::theme::size::ICON_RAIL;
 
 /// One icon file, compiled in under the path views name it by.
 macro_rules! icon {
@@ -42,15 +39,8 @@ const ICONS: &[(&str, &str)] = &[
     icon!("alert.svg"),
     icon!("bookmark.svg"),
     icon!("sparkle.svg"),
-    icon!("light/database.svg"),
-    icon!("light/code.svg"),
-    icon!("light/sun.svg"),
-    icon!("light/moon.svg"),
-    icon!("light/sidebar.svg"),
-    icon!("light/bookmark.svg"),
-    icon!("light/sparkle.svg"),
     icon!("wrench.svg"),
-    icon!("light/wrench.svg"),
+    icon!("history.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -73,6 +63,8 @@ pub enum Icon {
     Sparkle,
     /// Admin: the server itself.
     Wrench,
+    /// The rail's History: statements run before.
+    History,
 }
 
 impl Icon {
@@ -94,25 +86,7 @@ impl Icon {
             Self::Bookmark => "icons/bookmark.svg",
             Self::Sparkle => "icons/sparkle.svg",
             Self::Wrench => "icons/wrench.svg",
-        }
-    }
-
-    /// The file to draw at `size`: from the rail's size up, the regular
-    /// weight where there is one, so the line stays as thin as at 16 px.
-    pub const fn path_at(self, size: f32) -> &'static str {
-        if size < ICON_RAIL {
-            return self.path();
-        }
-        match self {
-            Self::Database => "icons/light/database.svg",
-            Self::Code => "icons/light/code.svg",
-            Self::Sun => "icons/light/sun.svg",
-            Self::Moon => "icons/light/moon.svg",
-            Self::Sidebar => "icons/light/sidebar.svg",
-            Self::Bookmark => "icons/light/bookmark.svg",
-            Self::Sparkle => "icons/light/sparkle.svg",
-            Self::Wrench => "icons/light/wrench.svg",
-            other => other.path(),
+            Self::History => "icons/history.svg",
         }
     }
 }
@@ -180,11 +154,9 @@ mod tests {
             Icon::Bookmark,
             Icon::Sparkle,
             Icon::Wrench,
+            Icon::History,
         ];
-        let paths: std::collections::BTreeSet<_> = all
-            .iter()
-            .flat_map(|icon| [icon.path(), icon.path_at(ICON_RAIL)])
-            .collect();
+        let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");
         for path in paths {
             let bytes = Assets.load(path).unwrap().unwrap();

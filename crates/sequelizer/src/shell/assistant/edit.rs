@@ -25,7 +25,7 @@ use crate::settings::Page;
 use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, carved, icon, popover_shadow};
+use crate::ui::{Button, Kind, icon, popover_shadow};
 use crate::windows;
 
 /// The most lines of the diff shown before it scrolls.
@@ -461,7 +461,7 @@ impl Render for InlineEdit {
                     .flex()
                     .items_center()
                     .gap(px(S2))
-                    .child(carved(Icon::Sparkle, ICON_SMALL, palette.accent, palette))
+                    .child(icon(Icon::Sparkle, ICON_SMALL, palette.muted))
                     .child(div().flex_1().min_w_0().child(self.field.clone()))
                     .child(
                         div()

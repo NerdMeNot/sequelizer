@@ -377,6 +377,8 @@ impl Assistant {
         self.turns.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
+        // The conversation just left is listed under the starters.
+        self.load_recent(cx);
         cx.notify();
     }
 

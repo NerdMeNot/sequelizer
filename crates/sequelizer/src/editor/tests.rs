@@ -176,3 +176,27 @@ fn going_to_a_line_puts_it_at_the_top(cx: &mut TestAppContext) {
         line_height * 2.
     );
 }
+
+#[gpui::test]
+fn appending_keeps_what_is_written_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let (editor, _, cx) = bench("SELECT 1;", cx);
+    editor.update(cx, |editor, cx| editor.append("SELECT 2;\n", cx));
+    assert_eq!(text(&editor, cx), "SELECT 1;\n\nSELECT 2;");
+    editor.update(cx, |editor, cx| editor.append("SELECT 3;", cx));
+    assert_eq!(text(&editor, cx), "SELECT 1;\n\nSELECT 2;\n\nSELECT 3;");
+    // An editor ending in a line break gets one more, not two.
+    let (editor, _, cx) = bench("SELECT 1;\n", cx);
+    editor.update(cx, |editor, cx| editor.append("SELECT 2;", cx));
+    assert_eq!(text(&editor, cx), "SELECT 1;\n\nSELECT 2;");
+    cx.update(|window, cx| {
+        // A handle (a counted pointer): focusing needs `cx` mutably.
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&editor, cx), "SELECT 1;\n");
+    // An empty editor just takes it.
+    let (editor, _, cx) = bench("", cx);
+    editor.update(cx, |editor, cx| editor.append("SELECT 2;", cx));
+    assert_eq!(text(&editor, cx), "SELECT 2;");
+}

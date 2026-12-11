@@ -51,7 +51,7 @@ use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
-use history::{History, HistoryEvent};
+use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
 use object::{ObjectEvent, ObjectView};
 use overview::{OverviewEvent, OverviewView};
 use peek::{Body, PeekEvent, PeekView, Plan};
@@ -122,6 +122,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
     saved::bind_keys(cx);
+    history::bind_keys(cx);
     let chords = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ];
@@ -134,10 +135,18 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The rail's sections that have a list.
+/// The lists a connection fills as it opens: the explorer, Saved, History.
+type Lists<'a> = (
+    &'a Entity<Explorer>,
+    &'a Entity<SavedList>,
+    &'a Entity<HistoryList>,
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
     Explorer,
     Saved,
+    History,
 }
 
 /// The editor's share of the height above the results, at first and at
@@ -193,10 +202,12 @@ pub struct Shell {
     dragging: bool,
     /// The person's transaction on the window's connection.
     txn: Txn,
-    /// The History tab's list, shared by every query tab: history is the
-    /// connection's, not a tab's.
-    history: Entity<History>,
+    /// The rail's History list: the connection's, not a tab's.
+    history: Entity<HistoryList>,
     _history_events: Subscription,
+    /// One statement from History, whole, over the work area.
+    preview: Entity<HistoryPreview>,
+    _preview_events: Subscription,
     /// A peek at one cell, shared by every tab; `peeking` names the tab
     /// it was opened from.
     peek: Entity<PeekView>,
@@ -263,11 +274,11 @@ impl QueryTab {
         std::iter::once(&self.results).chain(self.more.iter().map(|(grid, _)| grid))
     }
 
-    /// The result the panel shows, or would show if it shows History.
+    /// The result the panel shows, or would show if it shows the plan.
     fn shown(&self) -> &Entity<ResultGrid> {
         match self.panel {
             Panel::Result(index) => self.grid(index).unwrap_or(&self.results),
-            Panel::History | Panel::Plan => &self.results,
+            Panel::Plan => &self.results,
         }
     }
 
@@ -455,7 +466,6 @@ impl ObjectTab {
 pub(super) enum Panel {
     /// The result of the run's statement at this index.
     Result(usize),
-    History,
     Plan,
 }
 
@@ -581,15 +591,9 @@ impl Shell {
             } => Some(target.clone()),
             Opening::Connect { .. } | Opening::Open { .. } => None,
         };
-        let (link, saved) = Self::link_of(opening, &explorer, &saved_sql, cx);
-        let history = cx.new(|_| History::new(appearance));
-        let history_events = cx.subscribe_in(
-            &history,
-            window,
-            |shell, _, event: &HistoryEvent, window, cx| match event {
-                HistoryEvent::Open(sql) => shell.new_tab(sql, window, cx),
-            },
-        );
+        let (history, history_events, preview, preview_events) =
+            Self::history_views(appearance, window, cx);
+        let (link, saved) = Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
         let (peek, peek_events) = Self::peek_view(appearance, window, cx);
         let assistant = cx.new(|cx| Assistant::new(appearance, window, cx));
         let assistant_events = cx.subscribe_in(
@@ -623,13 +627,16 @@ impl Shell {
             _peek_events: peek_events,
             history,
             _history_events: history_events,
+            preview,
+            _preview_events: preview_events,
             explorer,
             _explorer_events: explorer_events,
             // `SEQUELIZER_DEV_SIDE=saved` starts on the Saved list.
-            side: if std::env::var("SEQUELIZER_DEV_SIDE").as_deref() == Ok("saved") {
-                Side::Saved
-            } else {
-                Side::Explorer
+            // `SEQUELIZER_DEV_SIDE=history` starts on History.
+            side: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
+                Ok("saved") => Side::Saved,
+                Ok("history") => Side::History,
+                _ => Side::Explorer,
             },
             saved_sql,
             _saved_events: saved_events,
@@ -667,8 +674,7 @@ impl Shell {
     /// open; and the saved connection it is, if it is one.
     fn link_of(
         opening: Opening,
-        explorer: &Entity<Explorer>,
-        saved_sql: &Entity<SavedList>,
+        lists: Lists<'_>,
         cx: &mut Context<Self>,
     ) -> (Link, Option<SavedConnection>) {
         match opening {
@@ -688,7 +694,6 @@ impl Shell {
                 saved,
             ),
             Opening::Open { saved, connection } => {
-                let lists = (explorer, saved_sql);
                 Self::opened(&connection, &saved.name, Some(saved.id), lists, cx);
                 (
                     Link::Open {
@@ -849,7 +854,7 @@ impl Shell {
                 shell.finding = false;
                 shell.link = match opened {
                     Ok(connection) => {
-                        let lists = (&shell.explorer, &shell.saved_sql);
+                        let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
                         Self::opened(&connection, &label, saved, lists, cx);
                         // Open tables are read again from the new database.
                         for tab in &shell.tabs {
@@ -922,12 +927,13 @@ impl Shell {
         connection: &Connection,
         label: &str,
         saved: Option<i64>,
-        (explorer, saved_sql): (&Entity<Explorer>, &Entity<SavedList>),
+        (explorer, saved_sql, history): Lists<'_>,
         cx: &mut Context<Self>,
     ) {
         explorer.update(cx, |explorer, cx| explorer.load(connection, label, cx));
         let database = connection.database();
         saved_sql.update(cx, |list, cx| list.load(label, database, cx));
+        history.update(cx, |list, cx| list.load(label, database, cx));
         Self::load_catalog(connection, label, cx);
         if let Some(id) = saved {
             record_opened(id, connection, cx);
@@ -1632,6 +1638,110 @@ impl Shell {
         (finder, finder_events)
     }
 
+    /// The History list and its card, and what their clicks do.
+    fn history_views(
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<HistoryList>,
+        Subscription,
+        Entity<HistoryPreview>,
+        Subscription,
+    ) {
+        let list = cx.new(|cx| HistoryList::new(appearance, cx));
+        let preview = cx.new(|cx| HistoryPreview::new(sample::sample_source(), appearance, cx));
+        let list_events = cx.subscribe_in(
+            &list,
+            window,
+            |shell, list, event: &HistoryEvent, window, cx| match event {
+                HistoryEvent::Picked => shell.preview_picked(list, window, cx),
+                HistoryEvent::Listed => shell.dev_history(list, window, cx),
+            },
+        );
+        let preview_events = cx.subscribe_in(
+            &preview,
+            window,
+            |shell, _, event: &PreviewEvent, window, cx| {
+                shell.history.update(cx, HistoryList::unpick);
+                match event {
+                    PreviewEvent::Add(sql) => shell.add_to_query(sql, window, cx),
+                    PreviewEvent::Open(sql) => shell.new_tab(sql, window, cx),
+                    PreviewEvent::Closed => shell.show_tab(shell.active, window, cx),
+                }
+            },
+        );
+        (list, list_events, preview, preview_events)
+    }
+
+    /// Shows History's picked entry in the card, its Add aimed at the
+    /// active query tab.
+    fn preview_picked(
+        &self,
+        list: &Entity<HistoryList>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The card keeps its own copy: the list is read again as statements run.
+        let Some(entry) = list.read(cx).picked().cloned() else {
+            return;
+        };
+        let target = self
+            .active_tab()
+            .filter(|tab| tab.object.is_none())
+            .map(|tab| {
+                tab.title
+                    .clone()
+                    .unwrap_or_else(|| SharedString::from(format!("Query {}", tab.number)))
+            });
+        self.preview.update(cx, |card, cx| {
+            card.show(entry, target, cx);
+            card.focus_handle(cx).focus(window, cx);
+        });
+    }
+
+    /// Adds `sql` to the end of the active query tab, leaving what is
+    /// written there as it was; a new tab when the active one isn't a query.
+    fn add_to_query(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .active_tab()
+            .filter(|tab| tab.object.is_none())
+            .map(|tab| tab.editor.clone())
+        else {
+            self.new_tab(sql, window, cx);
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.append(sql, cx);
+            editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// `SEQUELIZER_DEV_HISTORY_PICK=<n>` shows the nth entry (from 1) once
+    /// History is read; `SEQUELIZER_DEV_HISTORY_PRESS=add|open` then
+    /// presses that button.
+    fn dev_history(&self, list: &Entity<HistoryList>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = std::env::var("SEQUELIZER_DEV_HISTORY_PICK")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return;
+        };
+        // Once, on the first read: later reads follow statements run.
+        if list.read(cx).reads() != 1
+            || !list.update(cx, |list, cx| list.select(n.saturating_sub(1), cx))
+        {
+            return;
+        }
+        self.preview_picked(list, window, cx);
+        match std::env::var("SEQUELIZER_DEV_HISTORY_PRESS").as_deref() {
+            Ok("add") => self.preview.update(cx, HistoryPreview::add),
+            Ok("open") => self.preview.update(cx, HistoryPreview::open),
+            _ => {}
+        }
+    }
+
     /// The Saved list, and what its clicks do.
     fn saved_view(
         appearance: Appearance,
@@ -2226,10 +2336,7 @@ impl Shell {
                 store.record(&ran).ok();
             });
             // The store's jobs run in order, so this reads the new entry.
-            if self
-                .active_tab()
-                .is_some_and(|tab| tab.panel == Panel::History)
-            {
+            if self.side == Side::History {
                 self.load_history(cx);
             }
         }
@@ -2669,6 +2776,8 @@ impl Shell {
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
+        self.preview
+            .update(cx, |p, cx| p.set_appearance(appearance, cx));
         self.saved_sql
             .update(cx, |s, cx| s.set_appearance(appearance, cx));
         self.explorer
@@ -2750,7 +2859,27 @@ impl Shell {
             ),
             None => row
                 .when(self.list_open, |row| row.child(self.list(palette)))
-                .child(work),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .child(work)
+                        .when(self.preview.read(cx).is_shown(), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    // Below the tabs, so the one Add goes to shows.
+                                    .top(px(size::TABS + size::S2))
+                                    .left(px(size::S3))
+                                    .right(px(size::S3))
+                                    // Entity handles are cheap references.
+                                    .child(self.preview.clone()),
+                            )
+                        }),
+                ),
         };
         // Entity handles are cheap references.
         row.when(self.dock == Dock::Assistant, |row| {
@@ -2774,16 +2903,19 @@ impl Shell {
             self.side = side;
             self.list_open = true;
         }
+        if side == Side::History && self.list_open {
+            self.load_history(cx);
+        }
+        if !(self.side == Side::History && self.list_open) {
+            self.preview.update(cx, HistoryPreview::close);
+        }
         cx.notify();
     }
 
-    /// Shows the active tab's results or the connection's history.
+    /// Shows one of the active tab's results, or its plan.
     fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.panel = panel;
-        }
-        if panel == Panel::History {
-            self.load_history(cx);
         }
         cx.notify();
     }

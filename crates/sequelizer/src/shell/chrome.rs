@@ -22,9 +22,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{
-    Button, Kind, badge, button_shadow, carved, dot, icon, icon_button, keys_chip, tip,
-};
+use crate::ui::{Button, Kind, badge, button_shadow, dot, icon, icon_button, keys_chip, tip};
 use crate::units;
 
 /// A tab is no wider than this; its title is cut to fit.
@@ -70,12 +68,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.hover_side)))
             .tooltip(tip("Connections", Some("⇧⌘O"), self.appearance))
-            .child(carved(
-                Icon::Database,
-                ICON,
-                marked.unwrap_or(palette.accent),
-                palette,
-            ))
+            .child(icon(Icon::Database, ICON, marked.unwrap_or(palette.accent)))
             .child(match name {
                 Some(name) => div().body().semibold().child(name),
                 None => div()
@@ -263,6 +256,23 @@ impl Shell {
                     shell.show_side(Side::Saved, window, cx);
                 })),
             )
+            .child(
+                section(
+                    "rail-history",
+                    Icon::History,
+                    "History",
+                    work && self.side == Side::History,
+                    palette,
+                )
+                .tooltip(tip(
+                    "History: every statement run here",
+                    None,
+                    self.appearance,
+                ))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.show_side(Side::History, window, cx);
+                })),
+            )
             .when(self.has_admin(), |rail| {
                 rail.child(
                     section(
@@ -310,6 +320,7 @@ impl Shell {
             .map(|d| match self.side {
                 Side::Explorer => d.child(self.explorer.clone()),
                 Side::Saved => d.child(self.saved_sql.clone()),
+                Side::History => d.child(self.history.clone()),
             })
     }
 
@@ -390,11 +401,10 @@ impl Shell {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(self.panel_head(tab, palette, cx))
+                            .child(Self::panel_head(tab, palette, cx))
                             .child(div().flex_1().min_h_0().map(|d| match tab.panel {
                                 // Entity handles are cheap references.
                                 Panel::Result(_) => d.child(tab.shown().clone()),
-                                Panel::History => d.child(self.history.clone()),
                                 Panel::Plan => d.child(tab.plan.clone()),
                             })),
                     ),
@@ -529,7 +539,7 @@ impl Shell {
                 .items_center()
                 .gap(px(6.))
                 .text_color(rgb(palette.muted))
-                .child(carved(Icon::Alert, ICON, palette.staging, palette))
+                .child(icon(Icon::Alert, ICON, palette.staging))
                 .child("Not connected. Completion uses a sample catalog until you connect."),
         };
         div()
@@ -586,8 +596,8 @@ impl Shell {
             }))
     }
 
-    /// The person's transaction: Begin while there is none; while one is
-    /// open, how long and how much, with Commit and Roll back.
+    /// The person's transaction, once they typed BEGIN: how long and how
+    /// much, with Commit and Roll back. Nothing while there is none.
     fn transaction_marker(
         &self,
         running: bool,
@@ -596,18 +606,7 @@ impl Shell {
     ) -> Option<Div> {
         self.link.connection()?;
         let state = self.txn.state();
-        let Some((words, warns)) = self.txn.words(std::time::Instant::now()) else {
-            return Some(
-                div().child(
-                    Button::new("begin", "Begin")
-                        .kind(Kind::Quiet)
-                        .small()
-                        .disabled(running)
-                        .render(palette)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.run_own("BEGIN", cx))),
-                ),
-            );
-        };
+        let (words, warns) = self.txn.words(std::time::Instant::now())?;
         let failed = state == sequelizer_engine::Transaction::Failed;
         // A tinted pill: amber while open, its words red once it has sat
         // idle too long, all red once it failed.
@@ -671,7 +670,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(S3))
-                .child(carved(which, ICON, palette.muted, palette))
+                .child(icon(which, ICON, palette.muted))
                 .child(text)
         };
         div()
@@ -701,14 +700,8 @@ impl Shell {
             ))
     }
 
-    /// The panel's tabs: a Result per statement, Plan once asked for, and
-    /// History while connected.
-    fn panel_tabs(
-        tab: &QueryTab,
-        connected: bool,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    /// The panel's tabs: a Result per statement, and Plan once asked for.
+    fn panel_tabs(tab: &QueryTab, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let running = tab.running.is_some();
         let several = tab.batch.is_several();
         let result_tabs = (0..tab.batch.len().max(1)).map(|index| {
@@ -734,34 +727,11 @@ impl Shell {
                     cx,
                 ))
             })
-            .when(connected, |d| {
-                d.child(panel_tab(
-                    Panel::History,
-                    if tab.panel == Panel::History {
-                        "History · this connection".into()
-                    } else {
-                        "History".into()
-                    },
-                    true,
-                    tab.panel,
-                    palette,
-                    cx,
-                ))
-            })
     }
 
-    /// The results panel's header: Result and History on the left, what
-    /// the result or the history holds on the right.
-    fn panel_head(
-        &self,
-        tab: &QueryTab,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let connected = match &self.link {
-            Link::Open { label, .. } => Some(&**label),
-            _ => None,
-        };
+    /// The results panel's header: the results and the plan on the left,
+    /// what the result holds on the right.
+    fn panel_head(tab: &QueryTab, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let shown = tab.shown().read(cx).summary();
         let (countable, counting) = shown
             .as_ref()
@@ -776,10 +746,6 @@ impl Shell {
                 .map(|(text, failed)| (Some(text), failed))
                 .or_else(|| shown.map(|s| (Some(s.text), s.failed)))
                 .unwrap_or((None, false)),
-            Panel::History => (
-                connected.and_then(|label| self.history.read(cx).summary(label)),
-                false,
-            ),
             // The plan says what it found in its own facts row.
             Panel::Plan => (None, false),
         };
@@ -795,7 +761,7 @@ impl Shell {
             .bg(rgb(palette.work))
             .border_b_1()
             .border_color(rgb(palette.line))
-            .child(Self::panel_tabs(tab, connected.is_some(), palette, cx))
+            .child(Self::panel_tabs(tab, palette, cx))
             .child(div().flex_1())
             .children(summary.map(|text| {
                 div()
@@ -967,8 +933,9 @@ impl Shell {
     }
 }
 
-/// What a tab is, before its title: a query's icon, coloured while it
-/// runs or after it failed; a table's kind mark, as in the explorer.
+/// What a tab is, before its title: a query's icon, quiet, in the accent
+/// while it runs and with a small red dot after it failed; a table's kind
+/// mark, as in the explorer.
 fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
     if tab.object.is_some() {
         return div()
@@ -982,12 +949,25 @@ fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
     let failed = tab.last.is_some_and(|last| last.failed) && !running;
     let ink = if running {
         palette.accent
-    } else if failed {
-        palette.danger
     } else {
         palette.muted
     };
-    icon(Icon::Code, ICON_SMALL, ink).into_any_element()
+    div()
+        .relative()
+        .flex_none()
+        .child(icon(Icon::Code, ICON_SMALL, ink))
+        .when(failed, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .right(px(-3.))
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(rgb(palette.danger)),
+            )
+        })
+        .into_any_element()
 }
 
 /// A thin upright rule between status bar facts.
@@ -1027,11 +1007,11 @@ fn section(
             d.bg(rgb(palette.work)).shadow(button_shadow(palette))
         })
         .when(!active, |d| d.hover(move |s| s.bg(rgb(hover))))
-        .child(if active {
-            div().child(icon(which, ICON_RAIL, ink))
-        } else {
-            carved(which, ICON_RAIL, palette.carve_ink, palette)
-        })
+        .child(icon(
+            which,
+            ICON_RAIL,
+            if active { ink } else { palette.rail_ink },
+        ))
         .child(label)
 }
 
@@ -1053,7 +1033,6 @@ fn panel_tab(
             "result-tab".into(),
             u64::try_from(index).unwrap_or(u64::MAX),
         ),
-        Panel::History => "history-tab".into(),
         Panel::Plan => "plan-tab".into(),
     };
     div()

@@ -20,8 +20,8 @@ use crate::settings::Page;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, S4, TABS};
 use crate::theme::ty::Type;
-use crate::ui::{Button, Kind, carved, icon, icon_button, tip};
-use crate::windows;
+use crate::ui::{Button, Kind, icon, icon_button, tip};
+use crate::{units, windows};
 use sequelizer_pg::Limits;
 
 /// The panel's width: room for a sentence and a short query side by side
@@ -30,6 +30,9 @@ pub const DOCK: f32 = 380.;
 
 /// The longest a tray item is shown; the whole of it is sent.
 const CHIP_CHARS: usize = 44;
+
+/// Earlier conversations listed under the starters.
+const EARLIER: usize = 5;
 
 impl Render for Assistant {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -88,7 +91,7 @@ impl Assistant {
             .gap(px(S2))
             .border_b_1()
             .border_color(rgb(palette.border))
-            .child(carved(Icon::Sparkle, ICON, palette.accent, palette))
+            .child(icon(Icon::Sparkle, ICON, palette.muted))
             .child(
                 div()
                     .flex_1()
@@ -273,6 +276,63 @@ impl Assistant {
                             .child(format!("Noticed from memory · {table}")),
                     )
                     .child(div().small().child(note.to_owned()))
+            }))
+            .child(self.earlier(palette, cx))
+    }
+
+    /// Conversations kept on this database, newest first, to go back to
+    /// one; the thread tab lists them all.
+    fn earlier(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let recent = self.recent();
+        div()
+            .mt(px(S4))
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .when(!recent.is_empty(), |list| {
+                list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .caption()
+                                .text_color(rgb(palette.muted))
+                                .child("Earlier conversations"),
+                        )
+                        .child(
+                            Button::new("assistant-all", "All")
+                                .kind(Kind::Quiet)
+                                .small()
+                                .render(palette)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(AssistantEvent::Expand);
+                                })),
+                        ),
+                )
+            })
+            .children(recent.iter().take(EARLIER).map(|thread| {
+                let id = thread.id;
+                let when = thread
+                    .started_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or_else(|_| String::new(), |at| units::ago(now, at.as_secs()));
+                div()
+                    .id(("earlier", usize::try_from(id).unwrap_or(usize::MAX)))
+                    .px(px(S2))
+                    .py(px(S1))
+                    .rounded(px(RADIUS))
+                    .hover(|row| row.bg(rgb(palette.hover)))
+                    .cursor_pointer()
+                    .child(div().small().truncate().child(thread.title.to_string()))
+                    .child(div().caption().text_color(rgb(palette.muted)).child(when))
+                    .on_click(cx.listener(move |assistant, _, _, cx| {
+                        assistant.open_thread(id, cx);
+                    }))
             }))
     }
 
@@ -925,7 +985,7 @@ pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
         .map_or_else(String::new, |cost| format!(" · ${cost:.3}"));
     format!(
         "From {ran} · {model} · {} tokens{cost}",
-        crate::units::compact(tokens)
+        units::compact(tokens)
     )
 }
 

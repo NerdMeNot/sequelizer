@@ -24,7 +24,7 @@ use crate::local::Local;
 use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, caption, carved, dot};
+use crate::ui::{Button, Kind, caption, dot, icon};
 use crate::units;
 use crate::windows::{self, Opening};
 
@@ -661,7 +661,7 @@ impl Launcher {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(palette.hover_side)))
                         .medium()
-                        .child(carved(Icon::Plus, ICON, palette.muted, palette))
+                        .child(icon(Icon::Plus, ICON, palette.muted))
                         .child("New connection")
                         .on_click(cx.listener(|launcher, _, window, cx| {
                             launcher.show(Ask::New(None), window, cx);
@@ -935,7 +935,7 @@ impl Launcher {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(palette.hover)))
                 .on_click(cx.listener(move |launcher, _, _, cx| launcher.pick_up_at(index, cx)))
-                .child(carved(Icon::Code, ICON, palette.muted, palette))
+                .child(icon(Icon::Code, ICON, palette.muted))
                 .child(
                     div()
                         .flex_1()
@@ -998,7 +998,7 @@ impl Launcher {
                         .items_center()
                         .gap(px(6.))
                         .when(id == "first-new", |d| {
-                            d.child(carved(Icon::Plus, ICON, palette.work_text, palette))
+                            d.child(icon(Icon::Plus, ICON, palette.work_text))
                         })
                         .child(div().semibold().child(title)),
                 )

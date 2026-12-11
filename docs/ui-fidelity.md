@@ -25,7 +25,7 @@ Boards: the storyboard canvas, `project/*.dc.html`.
 - [x] Tabs: an icon per kind, the active tab semibold on the work surface, close
       on hover only.
 - [x] Rail: every item labelled, the list toggle labelled ⌘B. Each section brings its own list (SQL the explorer, Saved its list, Admin its pages), as the Nav board's PANEL_OF says. The assistant isn't a section: its switch is the title bar's Assist, at the right end, beside Go to object, since its dock opens on the right.
-- [x] History tab lists this connection's runs from the history store.
+- [x] History is the rail's own list (changed 2026-12-12, at the person's ask; it was a tab of the results panel): this connection's runs from the history store, searchable, each its first line of code over when, how long and how it ended. A click shows the whole statement, highlighted, in a card over the editor, with Add to Query N (↵: appended after what is written, a blank line between, one undo), Open in new tab (⌘↵) and Copy.
 - [x] Several statements (V_EdMulti): ⌘⇧↵ runs every statement, or every one
       in the selection; ⌘↵ still runs the one at the cursor. Each gets a tab in
       the results header ("Result 1 · 5 rows", "Result 3 · 0 changed"), the
@@ -44,7 +44,7 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       but not pickable until M7. Differs from the board, which shows ⌘K as the
       assistant editing the selected query: that is M7's, and lands here as
       the Ask line.
-- [x] Transaction mode (V_EdTxn): Begin in the toolbar; once one is open, an
+- [x] Transaction mode (V_EdTxn): no Begin button (removed 2026-12-12: people type BEGIN, COMMIT and ROLLBACK); once one is open, an
       amber pill "In a transaction · 3 statements · 4 min" with Commit and
       Roll back. Idle five minutes, its words turn red: "idle 6 min, holding
       its locks". A failed one is red, "Transaction failed: roll back to go
@@ -452,6 +452,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - "Looking at" is the active tab: its SQL (the first 4,000 characters, struck through and marked "not sent" where the connection doesn't send query text), the last error, or the table or screen it shows. Each item can be taken out of a question.
 - It knows where the person is: the tray carries the table, SQL or error, and in Admin a Screen line, the page and what its last read counted (connections, chains of waits, jobs suggested, settings worth a look, areas this login lacks), counts and names only. It refreshes when the page changes or a read lands.
 - It sends the person elsewhere when the question belongs there: the brief lists Sequelizer's screens (a query tab, the overview, Saved, a table, Admin's pages where the connection has Admin), and an answer links to one as `[Open …](sequelizer:<id>)`. The link is drawn as a button in the app's own words ("Open Sessions and locks"); the person presses it or not. A table must be in the catalog; any other link stays words. It never acts on the page it opens.
+- Under the starters, the five newest earlier conversations on this database, and All (the thread tab's full list): + starts a new one without losing them.
 - Starters follow the tray: an error, a table, SQL, the database, or Admin's page (Sessions: "Is anything blocked right now?", and so on). "Explain this error" is also a button on the error itself, which asks the assistant.
 - The trace shows each catalog look and each statement the AI ran, with its outcome; notes from the database's memory that went with the question show first, as "memory", and the source line says "From memory, …". With a table on screen, the empty panel shows the newest note about it ("Noticed from memory"). Writing notes is Table Memory's (M8). The link to a History panel is not built.
 - SQL in an answer is a draft: Open in editor puts it in a new tab, Copy copies it; the assistant never runs it. At draft-writes, an INSERT, UPDATE, DELETE or MERGE is drawn as the approval card instead (see below).

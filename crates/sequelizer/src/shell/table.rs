@@ -256,6 +256,13 @@ pub(super) struct Opened<'a> {
 }
 
 impl TableView {
+    /// The table's schema and name.
+    pub(super) fn names(&self) -> (&str, &str) {
+        (&self.schema, &self.name)
+    }
+}
+
+impl TableView {
     pub(super) fn new(opened: Opened<'_>, window: &Window, cx: &mut Context<Self>) -> Self {
         let Opened {
             schema,

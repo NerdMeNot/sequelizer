@@ -445,3 +445,15 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - The AI login page connects only when opened, and closes the connection when you leave.
 - "Copy for your DBA" copies the SCRAM verifier, never the password, wrapped in `BEGIN` and an advisory lock: the DBA's run then gives the login the password this Mac keeps, and two runs at once can't race. The board copied plain SQL with a placeholder password.
 - The board's password field is gone: the app makes 64 random characters and keeps them in the Keychain; the shown SQL and the audit log carry `'…'`.
+
+## The assistant (M7c)
+
+- It is a dock on the right of the work window, 380 px, opened by ⌘I, the rail's Assist, or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette; the board's inline ⌘K edit in the editor is not built.
+- "Looking at" is the active tab: its SQL (the first 4,000 characters, struck through and marked "not sent" where the connection doesn't send query text), the last error, or the table or screen it shows. Each item can be taken out of a question.
+- Starters follow the tray: an error, a table, SQL, or the database. "Explain this error" in the editor is a starter here, not a button on the error.
+- The trace shows each catalog look and each statement the AI ran, with its outcome; the board's "Noticed from memory" waits for Table Memory (M8), and the link to the History panel for M7d.
+- SQL in an answer is a draft: Open in editor puts it in a new tab, Copy copies it; the assistant never runs it. The board's Apply is M7d's (approving drafted writes).
+- The footer says who reads run as ("your login" or the AI's own login), the model, and the limits ("Read-only · 30 s · 50 rows"), or why it only writes SQL (suggest only, or no rows sent).
+- Reads need both the access level (Read or Draft writes) and rows allowed by privacy; otherwise the model is offered only the catalog tools.
+- Personal columns: a bare one in the result is withheld (or redacted); one inside an expression, or anywhere under a node that renames columns (a subquery, CTE, set operation, a partitioned table's Append), refuses the query. Filters and joins on them are allowed, which leaves probing through filters possible; functions that read them are invisible to the plan. The AI's own login, with column grants, is the answer to both.
+- Markdown in answers: emphasis is dropped, `code` is set off, fenced SQL becomes a draft block. Nothing else is drawn.

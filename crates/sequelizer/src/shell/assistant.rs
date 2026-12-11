@@ -1,0 +1,961 @@
+//! The assistant beside every screen: it reads and explains, and never
+//! changes the database.
+//!
+//! A question goes out with the "Looking at" tray (what the person is on,
+//! cut to what the connection's privacy allows), the tables it seems to
+//! need from the catalog, and the rules. The model may look tables up in
+//! the catalog, and, where the connection's AI access and privacy allow,
+//! run reads and plans through the AI's own connection: a read-only session
+//! with limits, personal columns withheld, every statement in the audit log.
+//! Anything that would change data comes back as SQL for the person.
+//!
+//! The turn loop runs here, on the UI thread, awaiting work it hands to the
+//! IO thread (the model's steps, the reads) and to the store (setup, audit,
+//! spend). The conversation travels to the IO thread for each step and back.
+
+mod view;
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use gpui::{
+    AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
+    WeakEntity, Window,
+};
+use sequelizer_ai::{Call, Conversation, Gateway, Spend, Tool, Trouble};
+use sequelizer_context::{Brief, Budget, Catalog, Reads, ToolSpec};
+use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
+use sequelizer_pg::Limits;
+use sequelizer_store::{
+    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, SavedConnection, Scope,
+};
+
+use crate::ai::{self, Key};
+use crate::ai_reader::{AiReader, Login};
+use crate::db::{Credentials, Target};
+use crate::field::{FieldEvent, TextField};
+use crate::io::Io;
+use crate::local::Local;
+use crate::theme::Appearance;
+use crate::windows;
+
+/// The most steps one answer may take: a look or two in the catalog, a
+/// few queries, and the answer. More means the model is going in circles.
+const MAX_STEPS: usize = 8;
+
+/// The job whose model answers.
+const JOB: &str = "answers";
+
+/// What the panel tells the shell.
+pub enum AssistantEvent {
+    /// The person asked this: the shell fills the tray, then asks.
+    Ask(Box<str>),
+    /// Open this SQL in a new tab.
+    OpenSql(Box<str>),
+    /// Hide the panel.
+    Close,
+}
+
+/// One item of the "Looking at" tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    pub label: &'static str,
+    pub text: Box<str>,
+    /// Query text: sent only where the connection's privacy allows it.
+    pub sql: bool,
+}
+
+/// The connection the window is on, as the assistant needs it.
+pub struct Place {
+    pub label: Box<str>,
+    pub database: Box<str>,
+    /// The engine and its version: "PostgreSQL 16.4".
+    pub engine: Box<str>,
+    pub environment: Option<Environment>,
+    /// The saved connection, if it is one: its AI settings and Keychain
+    /// items are kept under its id.
+    pub saved: Option<SavedConnection>,
+}
+
+impl Place {
+    /// The environment the rules follow. Unknown counts as production:
+    /// the strictest defaults.
+    fn environment(&self) -> Environment {
+        self.environment.unwrap_or(Environment::Production)
+    }
+}
+
+/// What this connection lets the assistant do, and which model answers:
+/// read from the store when the panel opens and before each question.
+#[derive(Debug, Clone)]
+pub(super) struct Rules {
+    /// `vendor/model`, or `None` when no model is set up for answers.
+    model: Option<Box<str>>,
+    key: KeyFrom,
+    address: Option<Box<str>>,
+    access: AiAccess,
+    privacy: AiPrivacy,
+    login: Option<AiLogin>,
+    /// The month's spend has reached the limit set in Settings.
+    over_limit: Option<f64>,
+}
+
+impl Rules {
+    /// What the AI's reads may cost here, if it may run any: reads need
+    /// both the access level and rows to be sent.
+    fn reads(&self) -> Option<Reads> {
+        let limits = Limits::default();
+        (matches!(self.access, AiAccess::Read | AiAccess::DraftWrites)
+            && self.privacy.sample_rows > 0)
+            .then(|| Reads {
+                rows: u32::from(self.privacy.sample_rows),
+                timeout_secs: limits.statement_timeout.as_secs(),
+                withholds_personal: self.privacy.personal != Personal::Sent,
+            })
+    }
+}
+
+/// What the model did on its way to an answer, as the panel shows it.
+#[derive(Debug, Clone)]
+pub(super) enum Trace {
+    /// A look in the catalog.
+    Looked { tool: &'static str, what: Box<str> },
+    /// A statement it ran (or tried to): the SQL and what happened.
+    Ran {
+        sql: Box<str>,
+        said: Box<str>,
+        ok: bool,
+        plan: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum State {
+    Working(&'static str),
+    Done,
+    /// Ended early, and why.
+    Stopped(Box<str>),
+    Failed {
+        trouble: Trouble,
+        /// It can be put right in Settings › AI.
+        settings: bool,
+    },
+}
+
+/// One question and its answer.
+#[derive(Debug, Clone)]
+pub(super) struct Turn {
+    question: Box<str>,
+    trace: Vec<Trace>,
+    answer: String,
+    state: State,
+    spend: Spend,
+    model: Box<str>,
+}
+
+impl Turn {
+    fn new(question: &str) -> Self {
+        Self {
+            question: question.into(),
+            trace: Vec::new(),
+            answer: String::new(),
+            state: State::Working("Reading the settings…"),
+            spend: Spend::default(),
+            model: Box::default(),
+        }
+    }
+}
+
+pub struct Assistant {
+    appearance: Appearance,
+    place: Option<Place>,
+    /// The connection's catalog: the brief and the catalog tools read it.
+    catalog: Arc<Catalog>,
+    tray: Vec<Chip>,
+    /// Labels of tray items the person took out; kept while the tray
+    /// shows the same thing.
+    removed: Vec<&'static str>,
+    rules: Option<Rules>,
+    composer: Entity<TextField>,
+    turns: Vec<Turn>,
+    /// The conversation so far. `None` while a step has it on the IO thread.
+    conversation: Option<Conversation>,
+    reader: Option<AiReader>,
+    answering: Option<Task<()>>,
+    loading: Option<Task<()>>,
+    scroll: gpui::ScrollHandle,
+    _events: Subscription,
+}
+
+impl EventEmitter<AssistantEvent> for Assistant {}
+
+impl Assistant {
+    pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_placeholder("Ask about this database…")
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe_in(
+            &composer,
+            window,
+            |assistant, _, event: &FieldEvent, _, cx| {
+                if matches!(event, FieldEvent::Submit) && assistant.answering.is_none() {
+                    let question: Box<str> = assistant.composer.read(cx).text().trim().into();
+                    if !question.is_empty() {
+                        assistant
+                            .composer
+                            .update(cx, |field, cx| field.set_text("", cx));
+                        cx.emit(AssistantEvent::Ask(question));
+                    }
+                }
+            },
+        );
+        Self {
+            appearance,
+            place: None,
+            catalog: Arc::default(),
+            tray: Vec::new(),
+            removed: Vec::new(),
+            rules: None,
+            composer,
+            turns: Vec::new(),
+            conversation: Some(Conversation::new()),
+            reader: None,
+            answering: None,
+            loading: None,
+            scroll: gpui::ScrollHandle::new(),
+            _events: events,
+        }
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        self.composer
+            .update(cx, |field, cx| field.set_appearance(appearance, cx));
+        cx.notify();
+    }
+
+    /// The window's connection, when it opens or changes database: what
+    /// was asked about the old one no longer applies.
+    pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.place = Some(place);
+        self.catalog = Arc::default();
+        self.forget(cx);
+    }
+
+    pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
+        self.catalog = catalog;
+        cx.notify();
+    }
+
+    /// What the person is looking at now.
+    pub fn set_tray(&mut self, tray: Vec<Chip>, cx: &mut Context<Self>) {
+        if tray != self.tray {
+            self.removed
+                .retain(|label| tray.iter().any(|chip| chip.label == *label));
+            self.tray = tray;
+            cx.notify();
+        }
+    }
+
+    /// Starts a new conversation: the turns go, and so does the AI's
+    /// connection, so a changed login is used from the next question.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.answering = None;
+        self.turns.clear();
+        self.conversation = Some(Conversation::new());
+        self.reader = None;
+        cx.notify();
+    }
+
+    /// Reads this connection's rules and model, for the footer.
+    pub fn refresh(&mut self, cx: &Context<Self>) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let reading = read_rules(place, cx);
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let rules = reading.await;
+            this.update(cx, |assistant, cx| {
+                assistant.rules = rules;
+                assistant.loading = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Where typing goes: the composer.
+    pub fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        use gpui::Focusable as _;
+        self.composer.read(cx).focus_handle(cx)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.answering.is_some()
+    }
+
+    /// Asks `question`. `false` when it can't be asked now: no connection,
+    /// or another answer still coming.
+    pub fn ask(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
+        let Some(place) = &self.place else {
+            return false;
+        };
+        if self.answering.is_some() || self.conversation.is_none() {
+            return false;
+        }
+        self.turns.push(Turn::new(question));
+        let reading = read_rules(place, cx);
+        // Owned by the task, which outlives this call.
+        let question: Box<str> = question.into();
+        self.answering = Some(cx.spawn(async move |this, cx| {
+            let rules = reading.await;
+            answer(&this, rules, &question, cx).await;
+            this.update(cx, |assistant, cx| {
+                assistant.answering = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+        true
+    }
+
+    /// The tray as sent: without what the person removed, and without
+    /// query text where the connection doesn't send it.
+    fn sent_tray(&self, rules: &Rules) -> Vec<(&'static str, &str)> {
+        self.tray
+            .iter()
+            .filter(|chip| !self.removed.contains(&chip.label))
+            .filter(|chip| !chip.sql || rules.privacy.query_text)
+            .map(|chip| (chip.label, &*chip.text))
+            .collect()
+    }
+
+    fn turn_mut(&mut self) -> Option<&mut Turn> {
+        self.turns.last_mut()
+    }
+
+    fn update_turn(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Turn)) {
+        if let Some(turn) = self.turn_mut() {
+            change(turn);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+}
+
+/// Reads the rules for `place` from the store.
+fn read_rules(
+    place: &Place,
+    cx: &Context<Assistant>,
+) -> impl Future<Output = Option<Rules>> + use<> {
+    let environment = place.environment();
+    let saved = place
+        .saved
+        .as_ref()
+        .map(|saved| (saved.id, saved.ai_access));
+    cx.global::<Local>().ask(move |store| {
+        let model = store.ai_job_model(JOB).ok().flatten();
+        let providers = store.ai_providers().unwrap_or_default();
+        let provider = model.as_deref().and_then(|model| {
+            let (vendor, _) = model.split_once('/')?;
+            providers.into_iter().find(|p| &*p.vendor == vendor)
+        });
+        let (since, ..) = crate::settings::month(SystemTime::now());
+        let limit = store.ai_limit_usd().ok().flatten();
+        let spent = store
+            .ai_spend_since(since)
+            .map_or(0., |spend| spend.total_usd());
+        let (access, ai) = match saved {
+            Some((id, access)) => (
+                access,
+                store
+                    .connection_ai(id, environment)
+                    .unwrap_or_else(|_| ConnectionAi::default_for(environment)),
+            ),
+            None => (
+                AiAccess::default_for(environment),
+                ConnectionAi::default_for(environment),
+            ),
+        };
+        Rules {
+            model: provider.as_ref().and(model),
+            key: provider.as_ref().map_or(KeyFrom::None, |p| p.key_from),
+            address: provider.and_then(|p| p.address),
+            access,
+            privacy: ai.privacy,
+            login: ai.login,
+            over_limit: limit.filter(|limit| spent >= *limit),
+        }
+    })
+}
+
+/// Everything one answer needs from the view, taken once at its start.
+struct Asked {
+    preamble: Arc<str>,
+    tools: Arc<[Tool]>,
+    reads: Option<Reads>,
+    catalog: Arc<Catalog>,
+    model: Box<str>,
+    vendor: &'static str,
+    key: KeyFrom,
+    address: Option<Box<str>>,
+    rules: Rules,
+    /// Scope of the audit log entries: the connection and database.
+    label: Box<str>,
+    database: Box<str>,
+}
+
+fn fail(trouble: Trouble, settings: bool) -> State {
+    State::Failed { trouble, settings }
+}
+
+fn trouble(said: &str, fix: &str) -> Trouble {
+    Trouble {
+        said: said.into(),
+        fix: fix.into(),
+    }
+}
+
+/// Answers the newest turn: the whole loop.
+async fn answer(
+    this: &WeakEntity<Assistant>,
+    rules: Option<Rules>,
+    question: &str,
+    cx: &mut AsyncApp,
+) {
+    let prepared = this.update(cx, |assistant, cx| {
+        assistant.rules.clone_from(&rules);
+        let prepared = prepare(assistant, rules, question);
+        if let Err(state) = &prepared {
+            assistant.update_turn(cx, |turn| turn.state = state.clone());
+        }
+        prepared
+    });
+    let Ok(Ok(asked)) = prepared else {
+        return;
+    };
+    set_state(this, cx, State::Working("Thinking…"));
+    let connecting = cx.update(|cx| {
+        ai::connect(
+            cx.global::<Io>(),
+            &asked.model,
+            Key::from_kept(asked.key),
+            asked.address.clone(),
+        )
+    });
+    let gateway = match connecting.await {
+        Ok(gateway) => gateway,
+        Err(trouble) => {
+            set_state(this, cx, fail(trouble, true));
+            return;
+        }
+    };
+    let ended = steps(this, &asked, &gateway, question, cx).await;
+    let spend = this
+        .update(cx, |assistant, cx| {
+            let spend = assistant
+                .turn_mut()
+                .map_or_else(Spend::default, |turn| turn.spend);
+            assistant.update_turn(cx, |turn| turn.state = ended);
+            spend
+        })
+        .unwrap_or_default();
+    // What it cost, against the month's limit. Unrecorded, the limit would
+    // undercount; the answer stands either way.
+    let model = asked.model;
+    cx.update(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            store
+                .ai_used(&AiUse {
+                    at: SystemTime::now(),
+                    job: JOB,
+                    model: &model,
+                    tokens_in: spend.input_tokens,
+                    tokens_out: spend.output_tokens,
+                    cost_usd: spend.cost_usd,
+                })
+                .ok()
+        })
+    })
+    .await;
+}
+
+/// Checks the rules and gathers what the loop needs. An `Err` is the
+/// state the turn ends in.
+fn prepare(
+    assistant: &mut Assistant,
+    rules: Option<Rules>,
+    question: &str,
+) -> Result<Asked, State> {
+    let rules =
+        rules.ok_or_else(|| fail(trouble("Sequelizer's own file couldn't be read", ""), false))?;
+    let Some(model) = rules.model.clone() else {
+        return Err(fail(
+            trouble(
+                "No model answers questions yet",
+                "Set up a provider and pick a model for answers in Settings › AI.",
+            ),
+            true,
+        ));
+    };
+    if let Some(limit) = rules.over_limit {
+        return Err(fail(
+            trouble(
+                &format!("This month's limit of ${limit:.2} is reached"),
+                "Raise or remove the limit in Settings › AI to ask more this month.",
+            ),
+            true,
+        ));
+    }
+    let vendor = ai::vendor_of(&model).ok_or_else(|| {
+        fail(
+            trouble("Unknown provider", "Pick another model in Settings › AI."),
+            true,
+        )
+    })?;
+    if let Some(turn) = assistant.turn_mut() {
+        // The turn shows the model; the store records it.
+        turn.model.clone_from(&model);
+    }
+    let place = assistant
+        .place
+        .as_ref()
+        .ok_or_else(|| fail(trouble("Not connected", ""), false))?;
+    let reads = rules.reads();
+    let tools = sequelizer_context::tools(reads.is_some())
+        .iter()
+        .map(|spec: &ToolSpec| Tool::new(spec.name, spec.description, spec.arguments))
+        .collect::<Result<Arc<[Tool]>, _>>()
+        .map_err(|error| fail(trouble(&error.to_string(), ""), false))?;
+    let tray = assistant.sent_tray(&rules);
+    let brief = Brief {
+        engine: &place.engine,
+        database: &place.database,
+        environment: place.environment.map(Environment::display_name),
+        reads,
+        looking_at: &tray,
+    };
+    let preamble: Arc<str> = brief
+        .preamble(&assistant.catalog, question, Budget::default())
+        .into();
+    if let Some(conversation) = &mut assistant.conversation {
+        conversation.ask(question);
+    }
+    Ok(Asked {
+        preamble,
+        tools,
+        reads,
+        catalog: Arc::clone(&assistant.catalog),
+        model,
+        vendor,
+        key: rules.key,
+        address: rules.address.clone(),
+        label: place.label.clone(),
+        database: place.database.clone(),
+        rules,
+    })
+}
+
+fn set_state(this: &WeakEntity<Assistant>, cx: &mut AsyncApp, state: State) {
+    this.update(cx, |assistant, cx| {
+        assistant.update_turn(cx, |turn| turn.state = state);
+    })
+    .ok();
+}
+
+/// Steps until the model answers in words, runs out of steps, or fails.
+/// Returns the state the turn ends in.
+async fn steps(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    gateway: &Arc<Gateway>,
+    question: &str,
+    cx: &mut AsyncApp,
+) -> State {
+    for _ in 0..MAX_STEPS {
+        let Ok(Some(conversation)) = this.update(cx, |assistant, _| assistant.conversation.take())
+        else {
+            return State::Stopped("Stopped".into());
+        };
+        let stepping = cx.update(|cx| {
+            ai::step(
+                cx.global::<Io>(),
+                gateway,
+                asked.vendor,
+                conversation,
+                Arc::clone(&asked.preamble),
+                Arc::clone(&asked.tools),
+            )
+        });
+        let (conversation, stepped) = stepping.await;
+        let stepped = match stepped {
+            Ok(stepped) => stepped,
+            Err(trouble) => {
+                // The question is left without a reply: the next one
+                // starts afresh rather than send a broken conversation.
+                this.update(cx, |assistant, _| {
+                    assistant.conversation = Some(Conversation::new());
+                })
+                .ok();
+                return fail(trouble, false);
+            }
+        };
+        let calls = stepped.calls;
+        let text = stepped.text;
+        let spend = stepped.spend;
+        let kept = this.update(cx, |assistant, cx| {
+            assistant.conversation = conversation;
+            assistant.update_turn(cx, |turn| {
+                turn.spend = turn.spend.plus(spend);
+                if !text.trim().is_empty() {
+                    if !turn.answer.is_empty() {
+                        turn.answer.push_str("\n\n");
+                    }
+                    turn.answer.push_str(text.trim());
+                }
+                if !calls.is_empty() {
+                    turn.state = State::Working("Looking things up…");
+                }
+            });
+        });
+        if kept.is_err() {
+            return State::Stopped("Closed".into());
+        }
+        if calls.is_empty() {
+            return State::Done;
+        }
+        let mut answers = Vec::with_capacity(calls.len());
+        for call in calls {
+            let outcome = run_tool(this, asked, &call, question, cx).await;
+            answers.push((call, outcome));
+        }
+        this.update(cx, |assistant, _| {
+            if let Some(conversation) = &mut assistant.conversation {
+                conversation.answer(answers);
+            }
+        })
+        .ok();
+    }
+    // The last step's tools went unanswered: start afresh next time.
+    this.update(cx, |assistant, _| {
+        assistant.conversation = Some(Conversation::new());
+    })
+    .ok();
+    State::Stopped(
+        format!("Stopped after {MAX_STEPS} steps without an answer. Ask again, more narrowly.")
+            .into(),
+    )
+}
+
+/// Runs one call: the catalog's tools here, the database's through the
+/// AI's connection. The answer goes back to the model; the trace shows it.
+async fn run_tool(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    call: &Call,
+    question: &str,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    let name = call.name();
+    let looked = |tool: &'static str, what: &str| Trace::Looked {
+        tool,
+        what: what.into(),
+    };
+    let (trace, outcome) = match name {
+        "describe_table" => {
+            let table = call.text("table").unwrap_or_default();
+            (
+                looked("describe_table", table),
+                sequelizer_context::describe(&asked.catalog, table),
+            )
+        }
+        "find_tables" => {
+            let words = call.text("words").unwrap_or_default();
+            (
+                looked("find_tables", words),
+                Ok(sequelizer_context::find(&asked.catalog, words)),
+            )
+        }
+        "run_query" | "explain" if asked.reads.is_some() => {
+            let Some(sql) = call.text("sql") else {
+                return Err("Give the query as `sql`.".to_owned());
+            };
+            let plan = name == "explain";
+            set_state(
+                this,
+                cx,
+                State::Working(if plan {
+                    "Planning a query…"
+                } else {
+                    "Running a query…"
+                }),
+            );
+            let outcome = database_tool(this, asked, sql, plan, question, cx).await;
+            let said: Box<str> = match &outcome {
+                Ok((said, _)) => said.as_str().into(),
+                Err(error) => error.as_str().into(),
+            };
+            (
+                Trace::Ran {
+                    sql: sql.into(),
+                    said,
+                    ok: outcome.is_ok(),
+                    plan,
+                },
+                outcome.map(|(_, text)| text),
+            )
+        }
+        "run_query" | "explain" => (
+            looked("refused", name),
+            Err(
+                "This connection doesn't let you run queries. Write the SQL for the person to run."
+                    .to_owned(),
+            ),
+        ),
+        other => (
+            looked("unknown", other),
+            Err(format!("There is no tool called {other}.")),
+        ),
+    };
+    this.update(cx, |assistant, cx| {
+        assistant.update_turn(cx, |turn| turn.trace.push(trace));
+    })
+    .ok();
+    outcome
+}
+
+/// A read or a plan through the AI's connection, opened on first use, and
+/// its audit entry. Returns a short line for the trace and the text for
+/// the model.
+async fn database_tool(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    sql: &str,
+    plan: bool,
+    question: &str,
+    cx: &mut AsyncApp,
+) -> Result<(String, String), String> {
+    open_reader(this, asked, cx).await?;
+    let access = asked.rules.access;
+    let personal = asked.rules.privacy.personal;
+    let rows = asked.reads.map_or(0, |reads| reads.rows);
+    let started = std::time::Instant::now();
+    let result = if plan {
+        let planning = this
+            .update(cx, |assistant, _| {
+                assistant
+                    .reader
+                    .as_ref()
+                    .map(|reader| reader.explain(sql, access))
+            })
+            .ok()
+            .flatten();
+        match planning {
+            Some(planning) => planning
+                .await
+                .map(|lines| ("planned".to_owned(), lines.join("\n")))
+                .map_err(|error| error.to_string()),
+            None => Err("The AI's connection closed.".to_owned()),
+        }
+    } else {
+        let reading = this
+            .update(cx, |assistant, _| {
+                assistant.reader.as_ref().map(|reader| {
+                    reader.read(sql, access, Limits::default().with_rows(rows), personal)
+                })
+            })
+            .ok()
+            .flatten();
+        match reading {
+            Some(reading) => reading
+                .await
+                .map(|read| {
+                    let shown = format!(
+                        "{} row{}{}{}",
+                        read.rows.len(),
+                        if read.rows.len() == 1 { "" } else { "s" },
+                        if read.more { "+" } else { "" },
+                        if read.withheld.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · withheld {}", read.withheld.join(", "))
+                        },
+                    );
+                    let text = sequelizer_context::result_text(
+                        &read.columns,
+                        &read.rows,
+                        read.more,
+                        &read.withheld,
+                    );
+                    (shown, text)
+                })
+                .map_err(|error| error.to_string()),
+            None => Err("The AI's connection closed.".to_owned()),
+        }
+    };
+    let took = started.elapsed();
+    let outcome: Box<str> = match &result {
+        Ok((said, _)) => format!("ok, {said} in {} ms", took.as_millis()).into(),
+        Err(error) => format!("refused or failed: {error}").into(),
+    };
+    // Every statement the AI runs goes to the audit log. A plan is
+    // recorded as the EXPLAIN it was.
+    let audited: Box<str> = if plan {
+        format!("EXPLAIN {sql}").into()
+    } else {
+        sql.into()
+    };
+    let (label, database, question): (Box<str>, Box<str>, Box<str>) =
+        (asked.label.clone(), asked.database.clone(), question.into());
+    cx.update(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            store
+                .audit(&Audit {
+                    scope: Scope {
+                        connection: &label,
+                        database: &database,
+                    },
+                    actor: Actor::Ai,
+                    surface: sequelizer_engine::Surface::Work,
+                    sql: &audited,
+                    question: Some(&question),
+                    approved_by: None,
+                    outcome: &outcome,
+                })
+                .ok()
+        })
+    })
+    .await;
+    result.map(|(said, text)| (format!("{said} · {} ms", took.as_millis()), text))
+}
+
+/// Opens the AI's connection if it isn't open: as the AI's own login where
+/// one is set up, otherwise as the person, read-only.
+async fn open_reader(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let needed = this
+        .update(cx, |assistant, cx| {
+            if assistant.reader.is_some() {
+                return None;
+            }
+            let place = assistant.place.as_ref()?;
+            Some(match &place.saved {
+                Some(saved) => {
+                    let login = match &asked.rules.login {
+                        Some(login) => Login::Own {
+                            role: login.role.clone(),
+                            id: saved.id,
+                        },
+                        None => Login::Person(Credentials::saved(saved.id)),
+                    };
+                    Ok((
+                        windows::with_trusted_hosts(windows::target_of(saved), cx),
+                        login,
+                    ))
+                }
+                None => match super::dev_target() {
+                    Some((target, password)) => Ok((
+                        windows::with_trusted_hosts(target, cx),
+                        Login::Person(Credentials::password(password)),
+                    )),
+                    None => Err("No connection to read through.".to_owned()),
+                },
+            })
+        })
+        .ok()
+        .flatten();
+    let Some(needed) = needed else {
+        return Ok(());
+    };
+    let (target, login) = needed?;
+    let own = matches!(login, Login::Own { .. });
+    let target: Target = target.await;
+    let opening = cx.update(|cx| AiReader::open(cx.global::<Io>(), target, login));
+    let reader = opening.await.map_err(|error| {
+        if own {
+            format!("The AI's own login couldn't connect: {error}")
+        } else {
+            format!("Couldn't connect: {error}")
+        }
+    })?;
+    this.update(cx, |assistant, _| assistant.reader = Some(reader))
+        .map_err(|_| "Closed".to_owned())
+}
+
+/// The questions offered before anything is asked, from what the person
+/// is looking at.
+fn starters(tray: &[Chip]) -> Vec<SharedString> {
+    let has = |label: &str| tray.iter().find(|chip| chip.label == label);
+    if has("Error").is_some() {
+        return vec!["Explain this error".into(), "How do I fix it?".into()];
+    }
+    if let Some(table) = has("Table") {
+        return vec![
+            format!("What is in {}?", table.text).into(),
+            format!("Which tables refer to {}?", table.text).into(),
+            format!("Show a few typical rows of {}", table.text).into(),
+        ];
+    }
+    if has("SQL").is_some() {
+        return vec![
+            "Explain this query".into(),
+            "Will it use an index?".into(),
+            "How could it be faster?".into(),
+        ];
+    }
+    vec![
+        "What are the biggest tables?".into(),
+        "Which tables have no primary key?".into(),
+        "How are the main tables related?".into(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_need_the_access_and_rows() {
+        let rules = |access, rows| Rules {
+            model: None,
+            key: KeyFrom::None,
+            address: None,
+            access,
+            privacy: AiPrivacy {
+                sample_rows: rows,
+                ..AiPrivacy::default_for(Environment::Local)
+            },
+            login: None,
+            over_limit: None,
+        };
+        assert!(rules(AiAccess::Read, 50).reads().is_some());
+        assert!(rules(AiAccess::DraftWrites, 50).reads().is_some());
+        assert!(rules(AiAccess::SuggestOnly, 50).reads().is_none());
+        assert!(rules(AiAccess::Read, 0).reads().is_none());
+        assert_eq!(rules(AiAccess::Read, 50).reads().map(|r| r.rows), Some(50));
+    }
+
+    #[test]
+    fn starters_follow_what_is_on_screen() {
+        let chip = |label, text: &str| Chip {
+            label,
+            text: text.into(),
+            sql: false,
+        };
+        assert_eq!(starters(&[chip("Error", "x")])[0], "Explain this error");
+        assert!(starters(&[chip("Table", "sales.orders")])[0].contains("sales.orders"));
+        assert_eq!(
+            starters(&[chip("SQL", "select 1")])[0],
+            "Explain this query"
+        );
+        assert_eq!(starters(&[]).len(), 3);
+    }
+}

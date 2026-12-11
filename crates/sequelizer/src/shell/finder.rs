@@ -26,14 +26,15 @@ use sequelizer_store::{HistoryEntry, Pin, Scope};
 
 use super::explorer::{Explorer, letter, mark};
 use super::saved::{SavedList, first_line};
+use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shortcuts;
-use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{keys_chip, popover_shadow};
+use crate::ui::{icon, keys_chip, popover_shadow};
 use crate::units;
 
 actions!(finder, [Up, Down, Pick, PickBeside, Close]);
@@ -110,6 +111,8 @@ pub(super) enum FinderEvent {
     OpenSaved(i64),
     /// Open this statement from history in a new tab.
     Recall(Box<str>),
+    /// Ask the assistant this (or open it, when nothing was typed).
+    Ask(Box<str>),
     Closed,
 }
 
@@ -129,7 +132,7 @@ pub(super) enum Line {
     Command(usize),
     /// A statement from history, by its index in what was recalled.
     Recall(usize),
-    /// Ask the assistant what was typed: shown, not yet pickable.
+    /// Ask the assistant what was typed.
     Ask,
     /// Saved SQL, by its index in the Saved list.
     Saved(usize),
@@ -144,6 +147,7 @@ impl Line {
                 | Self::Command(_)
                 | Self::Recall(_)
                 | Self::Saved(_)
+                | Self::Ask
         )
     }
 }
@@ -448,6 +452,7 @@ impl Finder {
         };
         match line {
             Line::Command(index) => return cx.emit(FinderEvent::Command(*index)),
+            Line::Ask => return cx.emit(FinderEvent::Ask(self.query(cx).into())),
             Line::Recall(index) => {
                 if let Some(entry) = self.recalled.entries.get(*index) {
                     // The tab's own copy of the statement.
@@ -629,32 +634,16 @@ impl Finder {
                     )
                     .into_any_element()
             }
-            Line::Ask => div()
-                .h(px(ROW))
-                .mx(px(S1))
-                .px(px(S2))
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .text_color(rgb(palette.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(if query.is_empty() {
-                            "Ask the assistant".to_owned()
-                        } else {
-                            format!("Ask the assistant: “{query}”")
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .caption()
-                        .child("comes with the assistant"),
-                )
-                .into_any_element(),
+            Line::Ask => {
+                let text = if query.is_empty() {
+                    "Ask the assistant".to_owned()
+                } else {
+                    format!("Ask the assistant: “{query}”")
+                };
+                self.plain_row(index, &text, &[], false, palette, cx)
+                    .child(icon(Icon::Sparkle, ICON_SMALL, palette.accent))
+                    .into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }

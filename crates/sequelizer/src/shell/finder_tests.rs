@@ -402,8 +402,8 @@ fn commands_typed_match_by_name_best_first_then_objects() {
 }
 
 #[test]
-fn the_assistant_line_cannot_be_picked_yet() {
-    assert!(!Line::Ask.pickable());
+fn the_assistant_line_can_be_picked() {
+    assert!(Line::Ask.pickable());
     assert!(Line::Command(0).pickable());
     assert!(Line::Recall(0).pickable());
 }

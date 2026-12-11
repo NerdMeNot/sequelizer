@@ -123,7 +123,7 @@ fn known(vendor: &str) -> Option<ProviderInfo> {
 
 /// The first moment of this month and of the next, in UTC, and the next
 /// one's name: spend is counted from the first and resets on the second.
-fn month(now: SystemTime) -> (SystemTime, &'static str, &'static str) {
+pub(crate) fn month(now: SystemTime) -> (SystemTime, &'static str, &'static str) {
     const NAMES: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

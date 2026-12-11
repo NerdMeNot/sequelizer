@@ -41,12 +41,14 @@ const ICONS: &[(&str, &str)] = &[
     icon!("check.svg"),
     icon!("alert.svg"),
     icon!("bookmark.svg"),
+    icon!("sparkle.svg"),
     icon!("light/database.svg"),
     icon!("light/code.svg"),
     icon!("light/sun.svg"),
     icon!("light/moon.svg"),
     icon!("light/sidebar.svg"),
     icon!("light/bookmark.svg"),
+    icon!("light/sparkle.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -66,6 +68,7 @@ pub enum Icon {
     Check,
     Alert,
     Bookmark,
+    Sparkle,
 }
 
 impl Icon {
@@ -85,6 +88,7 @@ impl Icon {
             Self::Check => "icons/check.svg",
             Self::Alert => "icons/alert.svg",
             Self::Bookmark => "icons/bookmark.svg",
+            Self::Sparkle => "icons/sparkle.svg",
         }
     }
 
@@ -101,6 +105,7 @@ impl Icon {
             Self::Moon => "icons/light/moon.svg",
             Self::Sidebar => "icons/light/sidebar.svg",
             Self::Bookmark => "icons/light/bookmark.svg",
+            Self::Sparkle => "icons/light/sparkle.svg",
             other => other.path(),
         }
     }
@@ -167,6 +172,7 @@ mod tests {
             Icon::Check,
             Icon::Alert,
             Icon::Bookmark,
+            Icon::Sparkle,
         ];
         let paths: std::collections::BTreeSet<_> = all
             .iter()

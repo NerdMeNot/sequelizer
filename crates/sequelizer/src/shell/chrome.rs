@@ -9,7 +9,9 @@ use gpui::{
     div, prelude::*, px, relative, rgb, rgba,
 };
 
-use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, Side, ToggleList};
+use super::{
+    Dock, LastRun, Link, NewTab, Panel, QueryTab, Shell, Side, ToggleAssistant, ToggleList,
+};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::launcher::Ask;
@@ -204,6 +206,19 @@ impl Shell {
                 )
                 .tooltip(tip("Saved SQL", Some("⌘S saves"), self.appearance))
                 .on_click(cx.listener(|shell, _, _, cx| shell.show_side(Side::Saved, cx))),
+            )
+            .child(
+                section(
+                    "rail-assist",
+                    Icon::Sparkle,
+                    "Assist",
+                    self.dock == Dock::Assistant,
+                    palette,
+                )
+                .tooltip(tip("The assistant", Some("⌘I"), self.appearance))
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(Box::new(ToggleAssistant), cx);
+                })),
             )
             .child(div().flex_1())
             .child(

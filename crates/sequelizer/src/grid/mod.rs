@@ -476,6 +476,17 @@ impl Focusable for ResultGrid {
 }
 
 impl ResultGrid {
+    /// The server's error, when the last statement failed: what the
+    /// assistant is asked to explain.
+    pub fn error_message(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed { failure, .. } => Some(&failure.message),
+            _ => None,
+        }
+    }
+}
+
+impl ResultGrid {
     pub fn new(cx: &Context<Self>) -> Self {
         Self {
             state: State::Empty,

@@ -676,7 +676,9 @@ pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Erro
 
 /// The password to try, and the Keychain account to store it under once
 /// the server accepts it. The Keychain is read on the blocking pool.
-async fn read_password(password: Password) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
+pub(crate) async fn read_password(
+    password: Password,
+) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
     Ok(match password {
         Password::None => (None, None),
         Password::Given(password) => (Some(password), None),
@@ -694,7 +696,7 @@ async fn read_password(password: Password) -> Result<(Option<Box<str>>, Option<B
 
 /// The key file's passphrase, when the route signs in with a key file;
 /// otherwise the Keychain is not asked.
-async fn read_passphrase(
+pub(crate) async fn read_passphrase(
     target: &Target,
     passphrase: Password,
 ) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
@@ -717,7 +719,7 @@ async fn remember(account: Box<str>, secret: Box<str>) -> Result<(), Error> {
         .map_err(|error| Error::Unexpected(error.to_string().into()))
 }
 
-fn options<'a>(
+pub(crate) fn options<'a>(
     target: &'a Target,
     password: Option<&'a str>,
     passphrase: Option<&'a str>,
@@ -742,7 +744,7 @@ fn options<'a>(
 
 /// Opens a `Server`, reading or storing the password as `password` says.
 /// Runs on the IO thread; the Keychain is touched on its blocking pool.
-async fn connect(target: &Target, credentials: Credentials) -> Result<Server, Error> {
+pub(crate) async fn connect(target: &Target, credentials: Credentials) -> Result<Server, Error> {
     let (password, remember_password) = read_password(credentials.password).await?;
     let (passphrase, remember_passphrase) = read_passphrase(target, credentials.passphrase).await?;
     let server =

@@ -39,6 +39,10 @@ fn sections() -> [Section; 6] {
                 ("Go to a table, view, column…", Box::new(shell::GoToObject)),
                 ("Commands…", Box::new(shell::Commands)),
                 ("Show or hide the list", Box::new(shell::ToggleList)),
+                (
+                    "Show or hide the assistant",
+                    Box::new(shell::ToggleAssistant),
+                ),
             ],
         ),
         (
@@ -121,6 +125,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),
         ("Show or hide the list", Box::new(shell::ToggleList)),
+        (
+            "Show or hide the assistant",
+            Box::new(shell::ToggleAssistant),
+        ),
         ("Switch light or dark", Box::new(shell::ToggleAppearance)),
         ("Next tab", Box::new(shell::NextTab)),
         ("Previous tab", Box::new(shell::PreviousTab)),

@@ -3,6 +3,7 @@
 //! status bar. The assistant dock and the bottom panel's other views come
 //! with their screens.
 
+mod assistant;
 mod batch;
 mod chrome;
 mod explorer;
@@ -42,6 +43,7 @@ use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
+use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
@@ -78,9 +80,17 @@ actions!(
         SaveSql,
         SaveSqlAs,
         ShowSaved,
-        ShowOverview
+        ShowOverview,
+        ToggleAssistant
     ]
 );
+
+/// What the window shows on its right, beside the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Hidden,
+    Assistant,
+}
 
 /// Cmd-1 to Cmd-9: show the tab at this index (Cmd-9 the last).
 #[derive(Debug, Clone, PartialEq, Eq, Action)]
@@ -97,6 +107,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleList, None),
+        KeyBinding::new("cmd-i", ToggleAssistant, None),
         KeyBinding::new("cmd-p", GoToObject, None),
         KeyBinding::new("cmd-k", Commands, None),
         KeyBinding::new("cmd-s", SaveSql, None),
@@ -175,6 +186,10 @@ pub struct Shell {
     peek: Entity<PeekView>,
     peeking: Option<u32>,
     _peek_events: Subscription,
+    /// The assistant beside the work, while the dock shows it.
+    assistant: Entity<Assistant>,
+    dock: Dock,
+    _assistant_events: Subscription,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -528,7 +543,29 @@ impl Shell {
             },
         );
         let (peek, peek_events) = Self::peek_view(appearance, window, cx);
+        let assistant = cx.new(|cx| Assistant::new(appearance, window, cx));
+        let assistant_events = cx.subscribe_in(
+            &assistant,
+            window,
+            |shell, _, event: &AssistantEvent, window, cx| match event {
+                AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
+                AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                AssistantEvent::Close => {
+                    shell.dock = Dock::Hidden;
+                    let active = shell.active;
+                    shell.show_tab(active, window, cx);
+                }
+            },
+        );
         let mut shell = Self {
+            assistant,
+            // `SEQUELIZER_DEV_ASSIST=1` starts with the assistant open.
+            dock: if std::env::var_os("SEQUELIZER_DEV_ASSIST").is_some() {
+                Dock::Assistant
+            } else {
+                Dock::Hidden
+            },
+            _assistant_events: assistant_events,
             peek,
             peeking: None,
             _peek_events: peek_events,
@@ -567,6 +604,7 @@ impl Shell {
         };
         Self::ask_before_closing(window, cx);
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
+        shell.place_assistant(cx);
         shell
     }
 
@@ -635,7 +673,10 @@ impl Shell {
                 EditorEvent::Explain(range, how) => {
                     shell.explain(number, &editor, range.clone(), *how, cx);
                 }
-                EditorEvent::Edited => shell.keep_if_preview(number, cx),
+                EditorEvent::Edited => {
+                    shell.keep_if_preview(number, cx);
+                    shell.refresh_tray(cx);
+                }
             },
         );
         let finished = watch_grid(number, 0, &results, window, cx);
@@ -676,6 +717,7 @@ impl Shell {
             None => tab.editor.read(cx).focus_handle(cx).focus(window, cx),
         }
         self.active = index;
+        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -772,6 +814,7 @@ impl Shell {
                         }
                     }
                 };
+                shell.place_assistant(cx);
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
                 cx.notify();
             })
@@ -867,6 +910,10 @@ impl Shell {
                     shell.explorer.update(cx, |explorer, cx| {
                         explorer.set_catalog(Arc::clone(&catalog), cx);
                     });
+                    shell.assistant.update(cx, |assistant, cx| {
+                        assistant.set_catalog(Arc::clone(&catalog), cx);
+                    });
+                    shell.dev_ask(cx);
                     // ⌘P, if open, can find columns now.
                     shell.finder.update(cx, Finder::refresh);
                     shell.source = Source {
@@ -1317,6 +1364,14 @@ impl Shell {
                 FinderEvent::Recall(sql) => {
                     shell.finding = false;
                     shell.new_tab(sql, window, cx);
+                }
+                FinderEvent::Ask(question) => {
+                    shell.finding = false;
+                    if question.is_empty() {
+                        shell.open_assistant(window, cx);
+                    } else {
+                        shell.ask_assistant(question, window, cx);
+                    }
                 }
                 FinderEvent::Closed => {
                     shell.finding = false;
@@ -1940,6 +1995,8 @@ impl Shell {
         if owner == Some(number) {
             self.start_next(number, Some(window), cx);
         }
+        // An error, or its end, shows in the assistant's tray.
+        self.refresh_tray(cx);
     }
 
     /// A statement left the session in `state`.
@@ -2058,6 +2115,124 @@ impl Shell {
 
     // ---- Appearance and layout ----
 
+    // ---- The assistant ----
+
+    /// Tells the assistant which connection the window is on.
+    fn place_assistant(&self, cx: &mut Context<Self>) {
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        let place = Place {
+            // The assistant's own copies: it outlives none of them, but
+            // reads them in its tasks.
+            label: label.clone(),
+            database: connection.database().into(),
+            engine: format!(
+                "{} {}",
+                connection.capabilities().dialect.display_name(),
+                connection.version()
+            )
+            .into(),
+            environment: self.environment,
+            saved: self.saved.clone(),
+        };
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.set_place(place, cx);
+            assistant.refresh(cx);
+        });
+    }
+
+    /// What the active tab shows, for the assistant's tray.
+    fn looking_at(&self, cx: &App) -> Vec<Chip> {
+        let Some(tab) = self.active_tab() else {
+            return Vec::new();
+        };
+        let chip = |label, text: &str, sql| Chip {
+            label,
+            text: text.into(),
+            sql,
+        };
+        if let Some(object) = &tab.object {
+            return vec![match &object.view {
+                Shown::Table(view) => {
+                    let (schema, name) = view.read(cx).names();
+                    chip("Table", &format!("{schema}.{name}"), false)
+                }
+                Shown::Overview(_) => chip("Screen", "Database overview", false),
+                Shown::Other(_) => chip(
+                    "Object",
+                    tab.title.as_ref().map_or("", |title| title.as_ref()),
+                    false,
+                ),
+            }];
+        }
+        // The head of the text only: the tray is for a query, not a whole
+        // migration script, and this runs on every edit while it is open.
+        let sql = tab.editor.read(cx).slice(0..16_384);
+        let sql = sql.trim();
+        let mut chips = Vec::new();
+        if !sql.is_empty() {
+            let end = sql
+                .char_indices()
+                .nth(4_000)
+                .map_or(sql.len(), |(at, _)| at);
+            chips.push(chip("SQL", sql.get(..end).unwrap_or(sql), true));
+        }
+        if let Some(message) = tab.shown().read(cx).error_message() {
+            chips.push(chip("Error", message, false));
+        }
+        chips
+    }
+
+    /// Gives the assistant what the active tab shows now, while it is open.
+    fn refresh_tray(&self, cx: &mut Context<Self>) {
+        if self.dock == Dock::Assistant {
+            let tray = self.looking_at(cx);
+            self.assistant
+                .update(cx, |assistant, cx| assistant.set_tray(tray, cx));
+        }
+    }
+
+    fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock = Dock::Assistant;
+        self.refresh_tray(cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.refresh(cx));
+        self.assistant.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock == Dock::Assistant {
+            self.dock = Dock::Hidden;
+            let active = self.active;
+            self.show_tab(active, window, cx);
+        } else {
+            self.open_assistant(window, cx);
+        }
+    }
+
+    /// Asks the assistant `question` about what the active tab shows.
+    fn ask_assistant(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant(window, cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.ask(question, cx));
+    }
+
+    /// `SEQUELIZER_DEV_ASK=<question>`: asks once the catalog is read.
+    fn dev_ask(&mut self, cx: &mut Context<Self>) {
+        let Ok(question) = std::env::var("SEQUELIZER_DEV_ASK") else {
+            return;
+        };
+        if self.assistant.read(cx).busy() {
+            return;
+        }
+        self.dock = Dock::Assistant;
+        self.refresh_tray(cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.ask(&question, cx));
+    }
+
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
         self.appearance = self.appearance.toggled();
         let appearance = self.appearance;
@@ -2083,6 +2258,8 @@ impl Shell {
             .update(cx, |f, cx| f.set_appearance(appearance, cx));
         self.peek
             .update(cx, |p, cx| p.set_appearance(appearance, cx));
+        self.assistant
+            .update(cx, |a, cx| a.set_appearance(appearance, cx));
         cx.notify();
     }
 
@@ -2266,6 +2443,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
                 shell.open_overview(window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
+                shell.toggle_assistant(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
@@ -2296,7 +2476,11 @@ impl Render for Shell {
                     .min_h_0()
                     .child(self.rail(palette, cx))
                     .when(self.list_open, |row| row.child(self.list(palette)))
-                    .child(work),
+                    .child(work)
+                    // Entity handles are cheap references.
+                    .when(self.dock == Dock::Assistant, |row| {
+                        row.child(self.assistant.clone())
+                    }),
             )
             .child(self.status_bar(palette, cx))
             .child(self.peek.clone())

@@ -1,0 +1,571 @@
+//! How the assistant panel draws: one anatomy on every screen. Header and
+//! promise, the "Looking at" tray, the turns (or questions to start from),
+//! then the scope, the composer and the read-only limits.
+
+use std::ops::Range;
+
+use gpui::{
+    ClipboardItem, Context, Div, HighlightStyle, IntoElement, ParentElement, Render, SharedString,
+    Styled, StyledText, Window, div, prelude::*, px, rgb,
+};
+use sequelizer_context::Part;
+
+use super::{Assistant, AssistantEvent, Chip, Rules, State, Trace, Turn, starters};
+use crate::assets::Icon;
+use crate::settings::Page;
+use crate::theme::Palette;
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, S4, TABS};
+use crate::theme::ty::Type;
+use crate::ui::{Button, Kind, carved, icon, icon_button, tip};
+use crate::windows;
+
+/// The panel's width: room for a sentence and a short query side by side
+/// with the work, never more than a third of a laptop's window.
+pub const DOCK: f32 = 380.;
+
+/// The longest a tray item is shown; the whole of it is sent.
+const CHIP_CHARS: usize = 44;
+
+impl Render for Assistant {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let body = if self.turns.is_empty() {
+            self.starters(palette, cx)
+        } else {
+            div().flex().flex_col().gap(px(S4)).children(
+                self.turns
+                    .iter()
+                    .enumerate()
+                    .map(|(index, turn)| turn_view(index, turn, palette, cx)),
+            )
+        };
+        div()
+            .w(px(DOCK))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.dock))
+            .text_color(rgb(palette.dock_text))
+            .border_l_1()
+            .border_color(rgb(palette.border))
+            .body()
+            .child(self.header(palette, cx))
+            .child(self.tray_view(palette, cx))
+            .child(
+                div()
+                    .id("assistant-turns")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(S3))
+                    .py(px(S3))
+                    .child(body),
+            )
+            .child(self.footer(palette))
+    }
+}
+
+impl Assistant {
+    fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .h(px(TABS + S2))
+            .flex_none()
+            .px(px(S3))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(carved(Icon::Sparkle, ICON, palette.accent, palette))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().semibold().child("Assistant"))
+                    .child(
+                        div()
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .truncate()
+                            .child("Reads and explains. Never changes your database."),
+                    ),
+            )
+            .child(
+                icon_button("assistant-new", Icon::Plus, palette.muted, palette)
+                    .tooltip(tip("New conversation", None, self.appearance))
+                    .on_click(cx.listener(|assistant, _, _, cx| assistant.forget(cx))),
+            )
+            .child(
+                icon_button("assistant-close", Icon::Close, palette.muted, palette)
+                    .tooltip(tip("Hide the assistant", None, self.appearance))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Close))),
+            )
+    }
+
+    /// What the person is looking at: sent with the question, each item
+    /// removable. Query text the connection never sends is shown as not sent.
+    fn tray_view(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let query_text = self
+            .rules
+            .as_ref()
+            .is_none_or(|rules| rules.privacy.query_text);
+        let shown: Vec<&Chip> = self
+            .tray
+            .iter()
+            .filter(|chip| !self.removed.contains(&chip.label))
+            .collect();
+        div()
+            .flex_none()
+            .px(px(S3))
+            .py(px(S2))
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child("Looking at · sent with your question"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(S1))
+                    .when(shown.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .small()
+                                .text_color(rgb(palette.muted))
+                                .child("The catalog only"),
+                        )
+                    })
+                    .children(shown.into_iter().map(|chip| {
+                        let sent = !chip.sql || query_text;
+                        let label = chip.label;
+                        div()
+                            .id(label)
+                            .max_w_full()
+                            .h(px(22.))
+                            .pl(px(S2))
+                            .pr(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(S1))
+                            .rounded(px(RADIUS_SMALL))
+                            .bg(rgb(palette.chip))
+                            .small()
+                            .child(div().text_color(rgb(palette.muted)).child(label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(chip.sql, Type::mono)
+                                    .when(!sent, |d| {
+                                        d.line_through().text_color(rgb(palette.muted))
+                                    })
+                                    .child(short(&chip.text)),
+                            )
+                            .when(!sent, |d| {
+                                d.child(
+                                    div()
+                                        .caption()
+                                        .text_color(rgb(palette.muted))
+                                        .child("not sent"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id((label, 1_usize))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(RADIUS_SMALL))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(palette.hover)))
+                                    .child(icon(Icon::Close, ICON_SMALL, palette.muted))
+                                    .on_click(cx.listener(move |assistant, _, _, cx| {
+                                        assistant.removed.push(label);
+                                        cx.notify();
+                                    })),
+                            )
+                    })),
+            )
+    }
+
+    /// Before anything is asked: questions that fit this screen.
+    fn starters(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child("Good questions on this screen"),
+            )
+            .children(
+                starters(&self.tray)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, question)| {
+                        let asked = question.clone();
+                        div()
+                            .id(("starter", index))
+                            .px(px(S3))
+                            .py(px(S2))
+                            .rounded(px(RADIUS))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .bg(rgb(palette.work))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette.hover)))
+                            .child(question)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AssistantEvent::Ask(asked.as_ref().into()));
+                            }))
+                    }),
+            )
+    }
+
+    fn footer(&self, palette: &Palette) -> Div {
+        let scope = self.place.as_ref().map_or("", |place| &*place.label);
+        let model = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.model.as_deref())
+            .map_or("No model set up", |model| {
+                model.split_once('/').map_or(model, |(_, name)| name)
+            });
+        // Who the AI's reads run as: its own login, or the person's.
+        let as_who = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.login.as_ref())
+            .map_or("your login", |login| &*login.role);
+        div()
+            .flex_none()
+            .px(px(S3))
+            .py(px(S2))
+            .flex()
+            .flex_col()
+            .gap(px(S1 + 2.))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(px(S2))
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(div().truncate().child(format!("{scope} · as {as_who}")))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(SharedString::from(model.to_owned())),
+                    ),
+            )
+            .child(self.composer.clone())
+            .child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(promise(self.rules.as_ref())),
+            )
+    }
+}
+
+/// The footer's line on what the assistant may do here.
+fn promise(rules: Option<&Rules>) -> String {
+    let Some(rules) = rules else {
+        return "Read-only. Anything that changes data comes back as SQL for you.".to_owned();
+    };
+    match rules.reads() {
+        Some(reads) => format!(
+            "Read-only · {} s · {} rows. Anything that changes data comes back as SQL for you.",
+            reads.timeout_secs, reads.rows
+        ),
+        None if rules.privacy.sample_rows == 0 => {
+            "Rows are never sent from this connection, so it only writes SQL; you run it."
+                .to_owned()
+        }
+        None => {
+            "Suggest only: it writes SQL; you run it. Change it in Settings › AI access.".to_owned()
+        }
+    }
+}
+
+fn short(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(CHIP_CHARS) {
+        Some((at, _)) => format!("{}…", flat.get(..at).unwrap_or_default()),
+        None => flat,
+    }
+}
+
+fn turn_view(index: usize, turn: &Turn, palette: &Palette, cx: &Context<Assistant>) -> Div {
+    let queries = turn
+        .trace
+        .iter()
+        .filter(|trace| matches!(trace, Trace::Ran { .. }))
+        .count();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .child(
+            div()
+                .self_end()
+                .max_w(px(300.))
+                .px(px(S3))
+                .py(px(S1 + 2.))
+                .rounded(px(RADIUS))
+                .bg(rgb(palette.chip))
+                .child(turn.question.to_string()),
+        )
+        .when(!turn.trace.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(turn.trace.iter().map(|trace| trace_row(trace, palette))),
+            )
+        })
+        .children(
+            sequelizer_context::parts(&turn.answer)
+                .into_iter()
+                .enumerate()
+                .map(|(part, piece)| match piece {
+                    Part::Text(text) => div().child(prose(text, palette)),
+                    Part::Sql(sql) => sql_block((index, part), sql, palette, cx),
+                }),
+        )
+        .child(state_view(turn, queries, palette, cx))
+}
+
+/// An answer's words: markdown's marks taken out, and what was in
+/// backticks (a table, a column) set off as code.
+fn prose(text: &str, palette: &Palette) -> StyledText {
+    let (plain, code) = marked(text);
+    let code_style = HighlightStyle {
+        color: Some(rgb(palette.accent).into()),
+        background_color: Some(rgb(palette.chip).into()),
+        ..HighlightStyle::default()
+    };
+    StyledText::new(plain).with_highlights(code.into_iter().map(|range| (range, code_style)))
+}
+
+/// `text` without its emphasis marks and backticks, and the byte ranges
+/// of the result that were inside backticks.
+fn marked(text: &str) -> (String, Vec<Range<usize>>) {
+    let text = text.replace("**", "");
+    let (plain, code, open) = text.split('`').enumerate().fold(
+        (String::with_capacity(text.len()), Vec::new(), None),
+        |(mut plain, mut code, _), (index, piece)| {
+            let start = plain.len();
+            plain.push_str(piece);
+            if index % 2 == 1 {
+                code.push(start..plain.len());
+            }
+            (plain, code, Some(index))
+        },
+    );
+    // An unclosed backtick leaves the last piece as it was written.
+    if open.is_some_and(|last| last % 2 == 1) {
+        return (text, Vec::new());
+    }
+    (plain, code)
+}
+
+fn trace_row(trace: &Trace, palette: &Palette) -> Div {
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(px(S1 + 2.))
+        .small()
+        .text_color(rgb(palette.muted));
+    match trace {
+        Trace::Looked { tool, what } => row
+            .child(icon(Icon::Database, ICON_SMALL, palette.muted))
+            .child(div().flex_none().mono().child(*tool))
+            .child(div().min_w_0().truncate().child(what.to_string())),
+        Trace::Ran {
+            sql,
+            said,
+            ok,
+            plan,
+        } => row
+            .child(icon(
+                if *ok { Icon::Check } else { Icon::Alert },
+                ICON_SMALL,
+                if *ok { palette.ok } else { palette.danger },
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .mono()
+                    .child(if *plan { "explain" } else { "run_query" }),
+            )
+            .child(div().min_w_0().flex_1().truncate().mono().child(short(sql)))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(140.))
+                    .truncate()
+                    .child(said.to_string()),
+            ),
+    }
+}
+
+/// SQL the model wrote for the person: never run by the assistant.
+fn sql_block(id: (usize, usize), sql: &str, palette: &Palette, cx: &Context<Assistant>) -> Div {
+    let (open, copy): (Box<str>, String) = (sql.into(), sql.to_owned());
+    let ids = (id.0 * 1_000 + id.1, id.0 * 1_000 + id.1 + 500);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work))
+        .child(
+            div()
+                .px(px(S2))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .child(
+                    div()
+                        .flex_1()
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child("SQL · draft, not run"),
+                )
+                .child(
+                    Button::new(("open-sql", ids.0), "Open in editor")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(AssistantEvent::OpenSql(open.clone()));
+                        })),
+                )
+                .child(
+                    Button::new(("copy-sql", ids.1), "Copy")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .py(px(S2))
+                .small()
+                .mono()
+                .child(sql.to_owned()),
+        )
+}
+
+fn state_view(turn: &Turn, queries: usize, palette: &Palette, cx: &Context<Assistant>) -> Div {
+    let quiet = div().caption().text_color(rgb(palette.muted));
+    match &turn.state {
+        State::Working(doing) => quiet.child(*doing),
+        State::Stopped(why) => quiet.child(why.to_string()),
+        State::Done => quiet.child(source_line(turn, queries)),
+        State::Failed { trouble, settings } => div()
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .p(px(S2))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(rgb(palette.danger))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
+                    .child(div().semibold().child(trouble.said.to_string())),
+            )
+            .when(!trouble.fix.is_empty(), |d| {
+                d.child(div().small().child(trouble.fix.to_string()))
+            })
+            .when(*settings, |d| {
+                d.child(
+                    div().flex().child(
+                        Button::new("assistant-settings", "Open Settings › AI")
+                            .small()
+                            .render(palette)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.defer(|cx| windows::show_settings(Page::Overview, cx).detach());
+                            })),
+                    ),
+                )
+            }),
+    }
+}
+
+/// Where the answer came from and what it cost.
+fn source_line(turn: &Turn, queries: usize) -> String {
+    let model = turn
+        .model
+        .split_once('/')
+        .map_or(&*turn.model, |(_, name)| name);
+    let ran = match queries {
+        0 => "the catalog".to_owned(),
+        1 => "the catalog and 1 query".to_owned(),
+        n => format!("the catalog and {n} queries"),
+    };
+    let tokens = turn
+        .spend
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(turn.spend.output_tokens.unwrap_or(0));
+    let cost = turn
+        .spend
+        .cost_usd
+        .map_or_else(String::new, |cost| format!(" · ${cost:.3}"));
+    format!(
+        "From {ran} · {model} · {} tokens{cost}",
+        crate::units::compact(tokens)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chips_are_cut_and_flattened() {
+        assert_eq!(short("select *\n  from t"), "select * from t");
+    }
+
+    #[test]
+    fn backticks_become_code() {
+        let (plain, code) = marked("read of `public.orders`, by **status**");
+        assert_eq!(plain, "read of public.orders, by status");
+        assert_eq!(code, vec![Range { start: 8, end: 21 }]);
+        // An unclosed one is left as written.
+        assert_eq!(marked("a `b").0, "a `b");
+        assert_eq!(marked("a `b").1, Vec::<Range<usize>>::new());
+        assert_eq!(short(&"x".repeat(60)).chars().count(), CHIP_CHARS + 1);
+    }
+}

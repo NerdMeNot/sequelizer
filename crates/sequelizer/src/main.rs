@@ -1,6 +1,7 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
 mod ai;
+mod ai_reader;
 mod assets;
 mod checks;
 mod connections;

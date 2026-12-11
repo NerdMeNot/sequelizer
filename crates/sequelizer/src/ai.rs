@@ -4,9 +4,12 @@
 //! never kept in a view.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
-use sequelizer_ai::{Checked, Credential, Gateway, ModelRef, Route, Trouble};
+use sequelizer_ai::{
+    Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble, Turn,
+};
 use sequelizer_store::KeyFrom;
 
 use crate::io::Io;
@@ -110,6 +113,83 @@ pub fn check(
     async move {
         task.await
             .unwrap_or_else(|_| Err(trouble("The check was stopped", "")))
+    }
+}
+
+/// The longest one step of an answer may take: a slow model writing a long
+/// reply, not a stuck one.
+const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The most a reply may run to: the assistant answers briefly.
+const STEP_TOKENS: u64 = 1_500;
+
+/// The vendor's own name for `model` (`vendor/model`), as rig's catalog
+/// spells it: the Keychain is asked under that name.
+pub fn vendor_of(model: &str) -> Option<&'static str> {
+    let (vendor, _) = model.split_once('/')?;
+    sequelizer_ai::providers()
+        .map(sequelizer_ai::ProviderInfo::vendor)
+        .find(|known| *known == vendor)
+}
+
+/// Connects the model `model` (`vendor/model`), reading its key on the IO
+/// thread. Nothing is sent until a step.
+pub fn connect(
+    io: &Io,
+    model: &str,
+    key: Key,
+    address: Option<Box<str>>,
+) -> impl Future<Output = Result<Arc<Gateway>, Trouble>> + use<> {
+    let vendor = vendor_of(model);
+    let model = ModelRef::parse(model);
+    let task = io.spawn(async move {
+        let vendor = vendor
+            .ok_or_else(|| trouble("Unknown provider", "Pick another model in Settings › AI."))?;
+        let route = Route::Catalog(model.map_err(|error| error.trouble(vendor))?);
+        let credential = credential(vendor, key).await?;
+        Gateway::connect_at(&route, credential, address.as_deref())
+            .map(Arc::new)
+            .map_err(|error| error.trouble(vendor))
+    });
+    async move {
+        task.await
+            .unwrap_or_else(|_| Err(trouble("Connecting was stopped", "")))
+    }
+}
+
+/// Sends `conversation` once and hands it back with what the model said.
+/// The conversation travels to the IO thread and back: no copy of it is
+/// kept while the step runs.
+pub fn step(
+    io: &Io,
+    gateway: &Arc<Gateway>,
+    vendor: &'static str,
+    conversation: Conversation,
+    preamble: Arc<str>,
+    tools: Arc<[Tool]>,
+) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
+    let gateway = Arc::clone(gateway);
+    let task = io.spawn(async move {
+        let mut conversation = conversation;
+        let turn = Turn {
+            preamble: &preamble,
+            tools: &tools,
+            max_tokens: STEP_TOKENS,
+        };
+        let stepped = match tokio::time::timeout(STEP_TIMEOUT, gateway.step(&mut conversation, turn)).await {
+            Ok(stepped) => stepped.map_err(|error| error.trouble(vendor)),
+            Err(_) => Err(trouble(
+                format!("No answer in {} s", STEP_TIMEOUT.as_secs()),
+                "The model didn't answer in time. Ask again, or pick a faster model in Settings › AI.",
+            )),
+        };
+        (conversation, stepped)
+    });
+    async move {
+        match task.await {
+            Ok((conversation, stepped)) => (Some(conversation), stepped),
+            Err(_) => (None, Err(trouble("The answer was stopped", ""))),
+        }
     }
 }
 

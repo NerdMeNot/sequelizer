@@ -29,7 +29,9 @@ pub mod filter;
 pub mod import;
 pub mod json;
 mod object;
+pub mod overview;
 pub mod plan;
+pub mod profile;
 pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,

@@ -620,7 +620,7 @@ impl Server {
     /// Runs a read the app makes on its own. Inside a transaction (the
     /// person's, or the one an open result holds) it goes in a savepoint
     /// sent with it, so if it fails only the savepoint is undone.
-    async fn read(&self, sql: &str) -> Result<Vec<SimpleQueryMessage>> {
+    pub(crate) async fn read(&self, sql: &str) -> Result<Vec<SimpleQueryMessage>> {
         if !self.in_transaction && self.open.is_none() {
             return Ok(self.client.simple_query(sql).await?);
         }

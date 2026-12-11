@@ -4024,3 +4024,198 @@ async fn explains_without_running_and_runs_only_to_roll_back() {
         .await
         .unwrap();
 }
+
+/// The overview reads what a database holds without failing on what the
+/// login may not see, the statement statistics' state, or the person's
+/// transaction; a profile reads only `pg_stats`.
+#[tokio::test]
+async fn the_overview_and_a_profile_read_statistics_only() {
+    use sequelizer_engine::overview::{Busy, Standby};
+    use sequelizer_engine::profile::Spread;
+    let admin = admin().await;
+    // One at a time: a database is never made or dropped in a transaction.
+    for sql in [
+        "DROP DATABASE IF EXISTS sqz_overview WITH (FORCE)",
+        "DROP ROLE IF EXISTS sqz_overview_ro",
+        "CREATE ROLE sqz_overview_ro LOGIN PASSWORD 'sqz'",
+        "CREATE DATABASE sqz_overview",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+    let db = admin_of("sqz_overview").await;
+    db.batch_execute(
+        "CREATE SCHEMA shop;
+         CREATE TABLE shop.orders (id int PRIMARY KEY, status text NOT NULL, cents int,
+                                   placed timestamptz, note text);
+         INSERT INTO shop.orders
+           SELECT g, (ARRAY['paid', 'paid', 'pending', 'canceled'])[1 + g % 4], g * 10,
+                  timestamptz '2026-01-01' + g * interval '1 hour',
+                  CASE WHEN g % 2 = 0 THEN 'note ' || g END
+           FROM generate_series(1, 2000) g;
+         CREATE INDEX orders_cents_idx ON shop.orders (cents);
+         CREATE TABLE shop.events (at date NOT NULL, kind text) PARTITION BY RANGE (at);
+         CREATE TABLE shop.events_2025 PARTITION OF shop.events
+           FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE TABLE shop.events_2026 PARTITION OF shop.events
+           FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         INSERT INTO shop.events SELECT date '2025-06-01' + g, 'k' FROM generate_series(1, 400) g;
+         ANALYZE shop.orders; ANALYZE shop.events;
+         GRANT USAGE ON SCHEMA shop TO sqz_overview_ro;
+         GRANT SELECT (status) ON shop.orders TO sqz_overview_ro;",
+    )
+    .await
+    .unwrap();
+    // Installed, but not loaded at server start: unreadable, not a failure.
+    let installed = db
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+        .await
+        .is_ok();
+
+    let mut server = Server::connect(&options_for("sqz_overview")).await.unwrap();
+    let overview = server.overview().await.unwrap();
+    assert_eq!(&*overview.database, "sqz_overview");
+    assert_eq!(&*overview.user, "postgres");
+    assert!(overview.bytes > 0);
+    assert_eq!(overview.tables, 2, "a partitioned table counts once");
+    assert_eq!(overview.schemas, 1);
+    assert_eq!(&*overview.by_schema[0].name, "shop");
+    let names: Vec<&str> = overview.largest.iter().map(|t| &*t.name).collect();
+    assert!(
+        names.contains(&"orders") && names.contains(&"events"),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&"events_2025"),
+        "partitions are their table's"
+    );
+    let events = overview
+        .largest
+        .iter()
+        .find(|t| &*t.name == "events")
+        .unwrap();
+    assert!(events.bytes > 0);
+    assert_eq!(events.rows, Some(400));
+    assert!(overview.sessions.total >= 1 && overview.sessions.max >= overview.sessions.total);
+    assert!(overview.sessions.idle_in_transaction.is_some());
+    assert!(overview.blocking.is_some());
+    assert!(overview.oldest_xid.is_some_and(|x| x.freeze_max_age > 0));
+    assert!(overview.next_xid.is_some());
+    assert!(
+        overview
+            .cache
+            .as_ref()
+            .is_some_and(|c| !c.buffers.is_empty())
+    );
+    assert_eq!(overview.standby, Standby::Alone);
+    if installed {
+        assert!(
+            matches!(overview.busy, Busy::Unreadable(_) | Busy::Measured { .. }),
+            "{:?}",
+            overview.busy
+        );
+    } else {
+        assert_eq!(overview.busy, Busy::NotInstalled);
+    }
+
+    // Inside the person's transaction, the transaction survives it.
+    server.run("BEGIN", 10).await.unwrap();
+    server
+        .run("CREATE TABLE shop.mine (id int)", 10)
+        .await
+        .unwrap();
+    server.overview().await.unwrap();
+    server.profile("shop", "orders").await.unwrap();
+    server
+        .run("INSERT INTO shop.mine VALUES (1)", 10)
+        .await
+        .unwrap();
+    server.run("ROLLBACK", 10).await.unwrap();
+
+    // A session others wait on.
+    let holder = admin_of("sqz_overview").await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE shop.orders IN ACCESS EXCLUSIVE MODE;")
+        .await
+        .unwrap();
+    let waiter = admin_of("sqz_overview").await;
+    let waiting = tokio::spawn(async move {
+        waiter
+            .batch_execute("SELECT count(*) FROM shop.orders")
+            .await
+            .ok();
+    });
+    let mut seen = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Never waits behind the lock: the locked table's size is the
+        // catalog's estimate meanwhile.
+        let overview = tokio::time::timeout(Duration::from_secs(5), server.overview())
+            .await
+            .expect("the overview doesn't wait on a locked table")
+            .unwrap();
+        let orders = overview
+            .largest
+            .iter()
+            .find(|t| &*t.name == "orders")
+            .unwrap();
+        assert!(orders.locked);
+        assert!(orders.bytes > 0);
+        if let Some(blocker) = overview.blocking.unwrap_or_default().into_iter().next() {
+            seen = Some(blocker);
+            break;
+        }
+    }
+    let blocker = seen.expect("the waiting session is seen");
+    assert_eq!(blocker.waiting, 1);
+    assert_eq!(&*blocker.state, "idle in transaction");
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    waiting.await.unwrap();
+
+    // A profile: commonest values, numbers, times, and text's ends.
+    let profile = server.profile("shop", "orders").await.unwrap();
+    let column = |name: &str| profile.columns.iter().find(|c| &*c.name == name).unwrap();
+    let status = column("status");
+    assert_eq!(status.common.len(), 3);
+    assert_eq!(&*status.common[0].0, "paid");
+    assert!((status.common_share() - 1.0).abs() < 0.01);
+    assert!(matches!(&column("cents").spread, Spread::Numbers(b) if b.len() > 10));
+    assert!(matches!(&column("placed").spread, Spread::Times(b) if b.len() > 10));
+    assert!(matches!(&column("note").spread, Spread::Ordered { .. }));
+    assert!((column("note").null_fraction - 0.5).abs() < 0.05);
+    assert!(column("id").width == 4);
+    // A partitioned table's statistics are its partitions' together.
+    let events = server.profile("shop", "events").await.unwrap();
+    assert!(matches!(&events.columns[0].spread, Spread::Times(b) if !b.is_empty()));
+    assert!(
+        server
+            .profile("shop", "missing")
+            .await
+            .unwrap()
+            .columns
+            .is_empty()
+    );
+
+    // A login that may read one column, and not others' sessions.
+    let limited = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_overview_ro", "sqz_overview")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let overview = limited.overview().await.unwrap();
+    assert_eq!(overview.sessions.idle_in_transaction, None);
+    assert_eq!(overview.blocking, None);
+    let profile = limited.profile("shop", "orders").await.unwrap();
+    let names: Vec<&str> = profile.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["status"]);
+
+    drop((server, limited, db, holder));
+    for sql in [
+        "DROP DATABASE sqz_overview WITH (FORCE)",
+        "DROP ROLE sqz_overview_ro",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+}

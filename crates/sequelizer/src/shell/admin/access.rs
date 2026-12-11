@@ -63,6 +63,7 @@ impl AdminView {
             .child(item(Page::Sessions, "Sessions and locks", false))
             .child(item(Page::Maintenance, "Maintenance", false))
             .child(item(Page::Settings, "Server settings", false))
+            .child(item(Page::Roles, "Roles and access", false))
             .child(item(Page::Access, "This login's access", limited))
     }
 

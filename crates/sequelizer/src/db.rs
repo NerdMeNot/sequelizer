@@ -21,6 +21,7 @@ use sequelizer_engine::health::Health;
 use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
+use sequelizer_engine::roles::{Reach, Roles, RowSecurity, Who};
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
     ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
@@ -31,6 +32,7 @@ pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::import::{
     Imported, Progress, Rejected, Report, may_hold, type_for, words_for,
 };
+use sequelizer_pg::roles::RolePlan;
 
 /// The batches a reader thread sends, as the driver takes them.
 struct Queue(mpsc::Receiver<crate::delimited::Batch>);
@@ -251,6 +253,31 @@ enum Request {
     },
     CreateStatementStats {
         reply: oneshot::Sender<Result<(), Error>>,
+    },
+    Roles {
+        reply: oneshot::Sender<Result<Roles, Error>>,
+    },
+    WhoCanSee {
+        schema: Box<str>,
+        table: Box<str>,
+        reply: oneshot::Sender<Result<Option<Who>, Error>>,
+    },
+    RowSecurity {
+        reply: oneshot::Sender<Result<RowSecurity, Error>>,
+    },
+    Reach {
+        role: Option<Box<str>>,
+        reply: oneshot::Sender<Result<Reach, Error>>,
+    },
+    CreateRole {
+        plan: Box<RolePlan>,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
+    CountAs {
+        role: Box<str>,
+        schema: Box<str>,
+        table: Box<str>,
+        reply: oneshot::Sender<Result<u64, Error>>,
     },
     ChangeSetting {
         name: Box<str>,
@@ -1006,6 +1033,62 @@ impl Connection {
         self.request(|reply| Request::CreateStatementStats { reply })
     }
 
+    /// Every role, for Admin's Roles and access.
+    pub fn roles(&self) -> impl Future<Output = Result<Roles, Error>> + 'static {
+        self.request(|reply| Request::Roles { reply })
+    }
+
+    /// Who can read `schema.table`, column by column (`None`: no such
+    /// table).
+    pub fn who_can_see(
+        &self,
+        schema: Box<str>,
+        table: Box<str>,
+    ) -> impl Future<Output = Result<Option<Who>, Error>> + 'static {
+        self.request(move |reply| Request::WhoCanSee {
+            schema,
+            table,
+            reply,
+        })
+    }
+
+    /// The tables with row security on, and their policies.
+    pub fn row_security(&self) -> impl Future<Output = Result<RowSecurity, Error>> + 'static {
+        self.request(|reply| Request::RowSecurity { reply })
+    }
+
+    /// What `role` may read (`None`: through `PUBLIC` alone).
+    pub fn reach(
+        &self,
+        role: Option<Box<str>>,
+    ) -> impl Future<Output = Result<Reach, Error>> + 'static {
+        self.request(move |reply| Request::Reach { role, reply })
+    }
+
+    /// Creates a role: an Admin action, once confirmed.
+    pub fn create_role(
+        &self,
+        plan: Box<RolePlan>,
+    ) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.request(move |reply| Request::CreateRole { plan, reply })
+    }
+
+    /// Counts the rows of `schema.table` that `role` sees: run as it,
+    /// read-only, rolled back.
+    pub fn count_as(
+        &self,
+        role: Box<str>,
+        schema: Box<str>,
+        table: Box<str>,
+    ) -> impl Future<Output = Result<u64, Error>> + 'static {
+        self.request(move |reply| Request::CountAs {
+            role,
+            schema,
+            table,
+            reply,
+        })
+    }
+
     /// Changes a server setting (`None`: back to its default) and reloads
     /// the configuration: an Admin action, once confirmed.
     pub fn change_setting(
@@ -1421,7 +1504,7 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
 /// Answers one request. A reply nobody waits for any more (the view went
 /// away) is fine to drop.
 /// The Admin surface's requests.
-async fn answer_admin(server: &Server, request: Request) {
+async fn answer_admin(server: &mut Server, request: Request) {
     match request {
         Request::Activity { reply } => {
             reply.send(server.activity().await).ok();
@@ -1449,6 +1532,35 @@ async fn answer_admin(server: &Server, request: Request) {
         }
         Request::CreateStatementStats { reply } => {
             reply.send(server.create_statement_stats().await).ok();
+        }
+        Request::Roles { reply } => {
+            reply.send(server.roles().await).ok();
+        }
+        Request::WhoCanSee {
+            schema,
+            table,
+            reply,
+        } => {
+            reply.send(server.who_can_see(&schema, &table).await).ok();
+        }
+        Request::RowSecurity { reply } => {
+            reply.send(server.row_security().await).ok();
+        }
+        Request::Reach { role, reply } => {
+            reply.send(server.reach(role.as_deref()).await).ok();
+        }
+        Request::CreateRole { plan, reply } => {
+            reply.send(server.create_role(&plan).await).ok();
+        }
+        Request::CountAs {
+            role,
+            schema,
+            table,
+            reply,
+        } => {
+            reply
+                .send(server.count_as(&role, &schema, &table).await)
+                .ok();
         }
         Request::ChangeSetting { name, value, reply } => {
             reply
@@ -1584,6 +1696,12 @@ impl Request {
                 | Self::Settings { .. }
                 | Self::Health { .. }
                 | Self::CreateStatementStats { .. }
+                | Self::Roles { .. }
+                | Self::WhoCanSee { .. }
+                | Self::RowSecurity { .. }
+                | Self::Reach { .. }
+                | Self::CreateRole { .. }
+                | Self::CountAs { .. }
                 | Self::ChangeSetting { .. }
                 | Self::IdleTimeout { .. }
                 | Self::Signal { .. }

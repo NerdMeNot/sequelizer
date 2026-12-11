@@ -50,6 +50,10 @@ impl AdminView {
                 Got::Ready(_, at) => Some(*at),
                 Got::Nothing | Got::Failed(_) => None,
             },
+            (Page::Roles, ..) => match &self.roles.got {
+                Got::Ready(_, at) => Some(*at),
+                Got::Nothing | Got::Failed(_) => None,
+            },
             _ => None,
         };
         let at = read_at
@@ -70,6 +74,9 @@ impl AdminView {
             ),
             (Link::Open { .. }, false, Page::Sessions) => "Reading the sessions…".to_owned(),
             (Link::Open { .. }, false, _) => "Reading…".to_owned(),
+            (Link::Open { .. }, true, Page::Roles) => {
+                format!("Read when this page opened, and after each change{at}")
+            }
             (Link::Open { .. }, true, Page::Settings) => {
                 format!("Read when this page opened{at}")
             }
@@ -124,6 +131,7 @@ impl AdminView {
                         Page::Sessions => "Sessions and locks",
                         Page::Maintenance => "Maintenance",
                         Page::Settings => "Server settings",
+                        Page::Roles => "Roles and access",
                         Page::Access => "This login's access",
                     }))
                     .child(

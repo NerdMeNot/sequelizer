@@ -62,7 +62,8 @@ impl AdminView {
             Action::Signal { .. }
             | Action::Timeout { .. }
             | Action::Job(_)
-            | Action::CreateStatementStats => None,
+            | Action::CreateStatementStats
+            | Action::CreateRole(_) => None,
         };
         let value_events = value.as_ref().map(|field| {
             cx.subscribe_in(field, window, |view, field, event, _, cx| match event {
@@ -168,6 +169,14 @@ impl AdminView {
                 self.start_job(job, cx);
                 return;
             }
+            Action::CreateRole(plan) => {
+                let creating = connection.create_role(Box::clone(plan));
+                cx.spawn(async move |view, cx| {
+                    let result = creating.await.map(|()| Done::Changed);
+                    view.update(cx, |view, cx| view.finished(&action, sql, result, cx))
+                        .ok();
+                })
+            }
             Action::CreateStatementStats => {
                 let creating = connection.create_statement_stats();
                 cx.spawn(async move |view, cx| {
@@ -242,6 +251,9 @@ impl AdminView {
                             Some(value) => format!("{name} is now {value}."),
                             None => format!("{name} is back to its default."),
                         },
+                        (Action::CreateRole(plan), _) => {
+                            format!("Role {} is created.", plan.name())
+                        }
                         (Action::CreateStatementStats, _) => {
                             "The statement statistics are created: they count from now.".to_owned()
                         }
@@ -253,13 +265,17 @@ impl AdminView {
                     .into(),
                 );
                 self.confirm = None;
-                self.refresh(cx);
+                if matches!(action, Action::CreateRole(_)) {
+                    self.role_created(cx);
+                } else {
+                    self.refresh(cx);
+                }
             }
             Err(error) => {
                 let words = if error.sql_state() == Some("42501") {
                     let area = match action {
                         Action::Signal { .. } => AreaKey::EndSession,
-                        Action::Timeout { .. } => AreaKey::Roles,
+                        Action::Timeout { .. } | Action::CreateRole(_) => AreaKey::Roles,
                         Action::Job(_) => AreaKey::Maintenance,
                         Action::Setting { .. } | Action::CreateStatementStats => AreaKey::Settings,
                     };
@@ -318,6 +334,10 @@ impl AdminView {
             Action::CreateStatementStats => (
                 format!("Create the statement statistics{on_production}?"),
                 Self::create_stats_body(palette),
+            ),
+            Action::CreateRole(plan) => (
+                format!("Create this role{on_production}?"),
+                Self::create_role_body(plan, palette),
             ),
         }
     }
@@ -501,6 +521,7 @@ impl AdminView {
             (_, true) => "Sending…".to_owned(),
             (Action::Job(_), false) => "Run".to_owned(),
             (Action::CreateStatementStats, false) => "Create".to_owned(),
+            (Action::CreateRole(_), false) => "Create role".to_owned(),
             (Action::Setting { value: Some(_), .. }, false) => "Set and reload".to_owned(),
             (Action::Setting { value: None, .. }, false) => "Reset and reload".to_owned(),
             (

@@ -52,10 +52,10 @@ impl<'a> AiLoginSpec<'a> {
 
 /// One statement of a plan: what runs, and what a person sees.
 #[derive(Clone, PartialEq, Eq)]
-struct Statement {
-    run: Box<str>,
+pub(crate) struct Statement {
+    pub(crate) run: Box<str>,
     /// Set when `run` holds a password verifier.
-    shown: Option<Box<str>>,
+    pub(crate) shown: Option<Box<str>>,
 }
 
 /// The SQL that creates or updates the AI's login.
@@ -397,7 +397,7 @@ pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn quote_literal(text: &str) -> String {
+pub(crate) fn quote_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 

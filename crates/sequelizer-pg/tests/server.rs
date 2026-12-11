@@ -5203,3 +5203,262 @@ async fn health_reads_the_statements_once_created_and_hides_others_text() {
         admin.batch_execute(sql).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn roles_who_can_see_row_security_and_a_new_role() {
+    // Roles are the server's, shared by every test: these are named apart.
+    let roles = [
+        "sqz_roles_new",
+        "sqz_roles_admin",
+        "sqz_roles_reader",
+        "sqz_roles_support",
+        "sqz_roles_group",
+        "sqz_roles_pii",
+    ];
+    let admin = admin().await;
+    admin
+        .batch_execute("DROP DATABASE IF EXISTS sqz_roles WITH (FORCE)")
+        .await
+        .unwrap();
+    for role in roles {
+        admin
+            .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
+            .await
+            .unwrap();
+    }
+    admin
+        .batch_execute(
+            "CREATE ROLE sqz_roles_group NOLOGIN;
+             CREATE ROLE sqz_roles_pii NOLOGIN;
+             CREATE ROLE sqz_roles_reader LOGIN IN ROLE sqz_roles_group;
+             COMMENT ON ROLE sqz_roles_reader IS 'BI tool';
+             CREATE ROLE sqz_roles_support LOGIN IN ROLE sqz_roles_pii;
+             CREATE ROLE sqz_roles_admin LOGIN CREATEROLE PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    admin
+        .batch_execute("CREATE DATABASE sqz_roles")
+        .await
+        .unwrap();
+    let db = admin_of("sqz_roles").await;
+    db.batch_execute(
+        "CREATE TABLE cards (id int PRIMARY KEY, holder text, exp text, brand text);
+         COMMENT ON COLUMN cards.holder IS 'Cardholder name [pii]';
+         COMMENT ON COLUMN cards.exp IS '[pii]';
+         INSERT INTO cards SELECT g, 'h', 'e', 'b' FROM generate_series(1, 4) g;
+         GRANT SELECT (id, brand) ON cards TO sqz_roles_group;
+         GRANT SELECT ON cards TO sqz_roles_pii;
+         ALTER TABLE cards ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY recent ON cards FOR SELECT TO sqz_roles_pii USING (id > 2);",
+    )
+    .await
+    .unwrap();
+    let mut server = Server::connect(&options_for("sqz_roles")).await.unwrap();
+
+    roles_and_who_can_see(&server).await;
+    row_security_and_counts(&mut server).await;
+    a_new_role(&mut server, &db).await;
+    grantable_by_version(&admin).await;
+
+    drop((server, db));
+    admin
+        .batch_execute("DROP DATABASE sqz_roles WITH (FORCE)")
+        .await
+        .unwrap();
+    for role in roles {
+        admin
+            .batch_execute(&format!("DROP ROLE {role}"))
+            .await
+            .unwrap();
+    }
+}
+
+/// The roles listed, and who can read each column of a personal table.
+#[cfg(test)]
+async fn roles_and_who_can_see(server: &Server) {
+    let all = server.roles().await.unwrap();
+    let find = |name: &str| all.roles.iter().find(|r| &*r.name == name).unwrap();
+    let support = find("sqz_roles_support");
+    assert!(support.login);
+    assert_eq!(&*support.member_of, [Box::from("sqz_roles_pii")]);
+    assert_eq!(support.personal, 2);
+    assert_eq!(find("sqz_roles_reader").personal, 0);
+    assert_eq!(find("sqz_roles_reader").about(), "BI tool");
+    assert_eq!(find("sqz_roles_group").about(), "group of 1 role");
+    assert!(all.builtin > 5, "the pg_* roles are counted, not listed");
+    assert!(all.roles.iter().all(|r| !r.name.starts_with("pg_")));
+    assert!(
+        all.personal_tables
+            .iter()
+            .any(|t| &*t.table == "cards" && t.columns == 2)
+    );
+    assert!(all.grantable.iter().any(|g| &**g == "sqz_roles_group"));
+
+    let who = server
+        .who_can_see("public", "cards")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(who.row_security);
+    assert_eq!(
+        who.columns,
+        [
+            ("id".into(), false),
+            ("holder".into(), true),
+            ("exp".into(), true),
+            ("brand".into(), false)
+        ]
+    );
+    let row = |login: &str| who.logins.iter().find(|w| &*w.login == login).unwrap();
+    assert_eq!(row("sqz_roles_support").can, [true; 4]);
+    assert_eq!(&*row("sqz_roles_support").via, [Box::from("sqz_roles_pii")]);
+    assert_eq!(
+        &*row("sqz_roles_support").personal_via,
+        [Box::from("sqz_roles_pii")]
+    );
+    // Its grant names no personal column: it gives none.
+    assert_eq!(row("sqz_roles_reader").personal_via.len(), 0);
+    assert_eq!(row("sqz_roles_reader").can, [true, false, false, true]);
+    assert_eq!(
+        &*row("sqz_roles_reader").via,
+        [Box::from("sqz_roles_group")]
+    );
+    assert_eq!(&*row("postgres").via, [Box::from("superuser")]);
+    let personal: Vec<&str> = who.reading_personal().iter().map(|w| &*w.login).collect();
+    assert!(personal.contains(&"sqz_roles_support"));
+    assert!(!personal.contains(&"sqz_roles_reader"));
+    assert!(
+        server
+            .who_can_see("public", "nope")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The policies, and the rows a role sees, counted as it and rolled back.
+#[cfg(test)]
+async fn row_security_and_counts(server: &mut Server) {
+    let rls = server.row_security().await.unwrap();
+    let cards = rls.tables.iter().find(|t| &*t.table == "cards").unwrap();
+    assert_eq!(cards.policies.len(), 1);
+    let policy = &cards.policies[0];
+    assert_eq!(
+        (&*policy.name, &*policy.command, policy.permissive),
+        ("recent", "SELECT", true)
+    );
+    assert_eq!(&*policy.roles, [Box::from("sqz_roles_pii")]);
+    assert_eq!(policy.using.as_deref(), Some("(id > 2)"));
+    assert!(rls.bypass.iter().any(|r| &**r == "postgres"));
+    assert!(rls.settable.iter().any(|r| &**r == "sqz_roles_pii"));
+
+    // Counted as the role: the policy shows it two of four; a role no
+    // policy names sees none.
+    assert_eq!(
+        server
+            .count_as("sqz_roles_pii", "public", "cards")
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        server
+            .count_as("sqz_roles_group", "public", "cards")
+            .await
+            .unwrap(),
+        0
+    );
+    // Rolled back: the connection is itself again.
+    let me = server.reach(None).await.unwrap();
+    assert_eq!(me.personal, 0, "PUBLIC reads no personal column");
+    let reach = server.reach(Some("sqz_roles_pii")).await.unwrap();
+    assert!(reach.tables >= 1 && reach.personal == 2, "{reach:?}");
+}
+
+/// A role made as planned in one transaction, or not at all.
+#[cfg(test)]
+async fn a_new_role(server: &mut Server, db: &tokio_postgres::Client) {
+    use sequelizer_engine::roles::NewRole;
+    use sequelizer_pg::roles::plan_role;
+
+    let plan = plan_role(&NewRole {
+        name: "sqz_roles_new".into(),
+        login: true,
+        password: Some("pw-1234".into()),
+        valid_until: Some("2099-01-01".into()),
+        member_of: Some("sqz_roles_group".into()),
+        connection_limit: Some(3),
+        statement_timeout_s: Some(60),
+        read_only: true,
+    });
+    server.create_role(&plan).await.unwrap();
+    let made = db
+        .query_one(
+            "SELECT r.rolconnlimit, pg_catalog.pg_has_role('sqz_roles_new', 'sqz_roles_group', 'MEMBER'),
+                    r.rolconfig::text[]
+             FROM pg_catalog.pg_roles r WHERE r.rolname = 'sqz_roles_new'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.get::<_, i32>(0), 3);
+    assert!(made.get::<_, bool>(1));
+    let config: Vec<String> = made.get(2);
+    assert!(
+        config.contains(&"statement_timeout=60s".to_owned()),
+        "{config:?}"
+    );
+    assert!(config.contains(&"default_transaction_read_only=on".to_owned()));
+    // The verifier is the password's: the new login signs in with it.
+    let new = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_roles_new", "sqz_roles")
+            .with_port(setup::port())
+            .with_password("pw-1234")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    drop(new);
+    // A grant that fails leaves no half-made role.
+    let broken = plan_role(&NewRole {
+        name: "sqz_roles_broken".into(),
+        member_of: Some("sqz_roles_missing".into()),
+        ..NewRole::default()
+    });
+    assert!(server.create_role(&broken).await.is_err());
+    let left = db
+        .query_one(
+            "SELECT pg_catalog.count(*) FROM pg_catalog.pg_roles WHERE rolname = 'sqz_roles_broken'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(left.get::<_, i64>(0), 0);
+}
+
+/// The groups a CREATEROLE login is offered, by the server's version.
+#[cfg(test)]
+async fn grantable_by_version(admin: &tokio_postgres::Client) {
+    // A CREATEROLE login may grant any group before 16; from 16 only
+    // those it holds WITH ADMIN OPTION.
+    let creator_options =
+        sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_roles_admin", "sqz_roles")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off);
+    let creator = Server::connect(&creator_options).await.unwrap();
+    let sixteen = creator.version() >= Version::new(16, 0);
+    let offered = |roles: &sequelizer_engine::roles::Roles| {
+        roles.grantable.iter().any(|g| &**g == "sqz_roles_group")
+    };
+    assert_eq!(offered(&creator.roles().await.unwrap()), !sixteen);
+    if sixteen {
+        admin
+            .batch_execute("GRANT sqz_roles_group TO sqz_roles_admin WITH ADMIN OPTION")
+            .await
+            .unwrap();
+        assert!(offered(&creator.roles().await.unwrap()));
+    }
+    drop(creator);
+}

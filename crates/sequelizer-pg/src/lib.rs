@@ -33,6 +33,7 @@ mod overview;
 mod personal;
 mod problem;
 pub mod results;
+pub mod roles;
 pub mod settings;
 mod ssh;
 pub mod table;

@@ -486,7 +486,9 @@ impl AdminView {
 
     /// `SEQUELIZER_DEV_ADMIN_RUN=<n>[!]` asks to run Maintenance's job n
     /// (from 1); `set:<name>[=<value>][!]` asks to change a setting;
-    /// `create` asks to create the statement statistics (on Health). A
+    /// `create` asks to create the statement statistics (on Health);
+    /// `role:<name>[:<group>]` fills New role and asks to create it;
+    /// `count:<role>` counts the first secured table's rows as it. A
     /// trailing `!` presses the button too (with the database's name typed
     /// on production). False until what it needs has been read.
     pub(super) fn dev_run(
@@ -498,6 +500,18 @@ impl AdminView {
         let (spec, press) = spec
             .strip_suffix('!')
             .map_or((spec, false), |spec| (spec, true));
+        if let Some(role) = spec.strip_prefix("role:") {
+            if !self.dev_new_role(role, window, cx) {
+                return false;
+            }
+            if press {
+                self.run(cx);
+            }
+            return true;
+        }
+        if let Some(role) = spec.strip_prefix("count:") {
+            return self.dev_count(role, cx);
+        }
         let action = if spec == "create" {
             if self.health.ready().is_none() {
                 return false;

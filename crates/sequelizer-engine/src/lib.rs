@@ -36,6 +36,7 @@ mod object;
 pub mod overview;
 pub mod plan;
 pub mod profile;
+pub mod roles;
 pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,

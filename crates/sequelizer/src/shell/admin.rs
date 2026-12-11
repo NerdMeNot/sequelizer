@@ -26,6 +26,8 @@ mod confirm;
 mod health;
 mod home;
 mod maintenance;
+mod newrole;
+mod roles;
 mod server;
 mod sessions;
 mod signin;
@@ -93,6 +95,7 @@ enum Page {
     Sessions,
     Maintenance,
     Settings,
+    Roles,
     Access,
 }
 
@@ -104,6 +107,7 @@ impl Page {
             Some("sessions") => Self::Sessions,
             Some("maintenance") => Self::Maintenance,
             Some("settings") => Self::Settings,
+            Some("roles" | "who" | "newrole" | "rls") => Self::Roles,
             Some("access") => Self::Access,
             _ => Self::Overview,
         }
@@ -160,6 +164,8 @@ enum Action {
     },
     /// Create the statement statistics in this database.
     CreateStatementStats,
+    /// Create a role, as planned on New role.
+    CreateRole(Box<sequelizer_pg::roles::RolePlan>),
 }
 
 impl Action {
@@ -182,6 +188,7 @@ impl Action {
             Self::Job(job) => job.sql.to_string(),
             Self::Setting { name, value } => setting_sql(name, value.as_deref()),
             Self::CreateStatementStats => CREATE_STATEMENTS_SQL.to_owned(),
+            Self::CreateRole(plan) => plan.shown(),
         }
     }
 }
@@ -228,6 +235,8 @@ pub(super) struct AdminView {
     /// Health's span, and what it keeps on this Mac to measure it.
     span: health::Span,
     readings: health::Readings,
+    /// Roles and access: its views, reads and the new role's form.
+    roles: roles::RolesPage,
     /// The maintenance job running, if one is.
     running: Option<maintenance::Running>,
     /// What came of the last job when it wasn't plainly done (it failed,
@@ -294,6 +303,7 @@ impl AdminView {
                 std::env::var("SEQUELIZER_DEV_ADMIN_SPAN").ok().as_deref(),
             ),
             readings: health::Readings::default(),
+            roles: roles::RolesPage::default(),
             running: None,
             job_note: None,
             ran: None,
@@ -350,6 +360,13 @@ impl AdminView {
             return;
         }
         let page = self.page;
+        if page == Page::Roles {
+            // Read on opening and after a change, never on a clock.
+            if self.roles_unread() {
+                self.read_roles(cx);
+            }
+            return;
+        }
         let activity =
             matches!(page, Page::Overview | Page::Sessions).then(|| connection.activity());
         // While a job runs, Maintenance reads only its progress every two
@@ -357,7 +374,7 @@ impl AdminView {
         let upkeep = match page {
             Page::Overview => true,
             Page::Maintenance => self.running.is_none() || self.upkeep.ready().is_none(),
-            Page::Health | Page::Sessions | Page::Settings | Page::Access => false,
+            Page::Health | Page::Sessions | Page::Settings | Page::Roles | Page::Access => false,
         }
         .then(|| connection.upkeep());
         let settings = (page == Page::Settings).then(|| connection.settings());
@@ -449,7 +466,7 @@ impl AdminView {
         let page = match self.page {
             Page::Sessions | Page::Overview | Page::Health => true,
             Page::Maintenance => self.running.is_some(),
-            Page::Settings | Page::Access => false,
+            Page::Settings | Page::Roles | Page::Access => false,
         };
         page && !self.paused && !self.hovering && self.confirm.is_none() && self.sign_in.is_none()
     }
@@ -490,7 +507,7 @@ impl AdminView {
         let every = match self.page {
             Page::Overview => OVERVIEW_EVERY,
             Page::Health => HEALTH_EVERY,
-            Page::Sessions | Page::Maintenance | Page::Settings | Page::Access => {
+            Page::Sessions | Page::Maintenance | Page::Settings | Page::Roles | Page::Access => {
                 return true;
             }
         };
@@ -620,6 +637,9 @@ impl Render for AdminView {
         {
             self.dev_run = Some(spec);
         }
+        if self.page == Page::Roles {
+            self.ready_roles_fields(window, cx);
+        }
         self.keep_live(cx);
         let palette = self.appearance.palette();
         let page = match self.page {
@@ -628,6 +648,7 @@ impl Render for AdminView {
             Page::Sessions => self.sessions_page(palette, cx),
             Page::Maintenance => self.maintenance_page(palette, cx),
             Page::Settings => self.settings_page(palette, cx),
+            Page::Roles => self.roles_page(palette, cx),
             Page::Access => self.access_page(palette, cx),
         };
         div()

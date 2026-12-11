@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::{
-    Dock, LastRun, Link, NewTab, Panel, QueryTab, Shell, ShowAdmin, Side, ToggleAssistant,
+    Dock, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, Side, ToggleAssistant,
     ToggleList,
 };
 use crate::assets::Icon;
@@ -563,6 +563,21 @@ impl Shell {
             )
             .child(note.small().truncate())
             .children(self.transaction_marker(running, palette, cx))
+            .when(connected, |bar| {
+                // ⌘S, for those who don't know it: saves under the tab's
+                // name, asking for one the first time.
+                bar.child(
+                    Button::new("save-sql", "Save")
+                        .kind(Kind::Quiet)
+                        .icon(Icon::Bookmark)
+                        .keys("⌘S")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(SaveSql), cx);
+                        })),
+                )
+            })
             .when(matches!(self.link, Link::Failed { .. }), |bar| {
                 bar.child(
                     Button::new("reconnect", "Reconnect")

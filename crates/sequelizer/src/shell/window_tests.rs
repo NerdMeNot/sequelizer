@@ -183,3 +183,82 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
     ))
     .unwrap();
 }
+
+/// The assistant's "Looking at" follows the tab: a table opened from the
+/// explorer, then the Overview. Both set the tab's screen after the tab
+/// is shown, and the tray once read before that, showing the last tab's.
+#[gpui::test]
+fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
+    const TRAY: &str = "sqz_window_tray";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {TRAY} WITH (FORCE)"),
+        format!("CREATE DATABASE {TRAY}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, TRAY);
+    wait(setup.run("CREATE TABLE public.orders (id int PRIMARY KEY)", 1)).unwrap();
+    drop(setup);
+    let local = Local::start(None).unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+    let mut target = target();
+    target.database = TRAY.into();
+    let opening = Opening::Connect {
+        target,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "dev".into(),
+        saved: None,
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection", |cx| {
+        shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    let tray = |cx: &VisualTestContext| -> Vec<(String, String)> {
+        shell.read_with(cx, |s, cx| {
+            s.assistant
+                .read(cx)
+                .tray()
+                .iter()
+                .map(|chip| (chip.label.to_owned(), chip.text.to_string()))
+                .collect()
+        })
+    };
+    cx.dispatch_action(super::ToggleAssistant);
+    cx.run_until_parked();
+    assert_eq!(
+        tray(cx).first().map(|(label, _)| label.as_str()),
+        Some("SQL")
+    );
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_object(
+            "public",
+            "orders",
+            sequelizer_engine::ObjectKind::Table,
+            true,
+            true,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(tray(cx), [("Table".to_owned(), "public.orders".to_owned())]);
+
+    cx.dispatch_action(ShowOverview);
+    cx.run_until_parked();
+    assert_eq!(
+        tray(cx),
+        [("Screen".to_owned(), "Database overview".to_owned())]
+    );
+
+    cx.update(|window, _| window.remove_window());
+    drop(shell);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {TRAY} WITH (FORCE)"), 1)).unwrap();
+}

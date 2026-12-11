@@ -140,6 +140,33 @@ fn table_memory_is_per_table_and_can_be_forgotten() {
     );
 }
 
+#[test]
+fn a_databases_memory_reads_back_in_order_and_only_its_own() {
+    let store = Store::open_in_memory().unwrap();
+    let payments = Name::new("billing", "payments");
+    let orders = Name::new("public", "orders");
+    store
+        .remember(PROD, &payments, "amount is in cents")
+        .unwrap();
+    store.remember(DEV, &orders, "not this database").unwrap();
+    store
+        .remember(PROD, &orders, "status 9 means lost")
+        .unwrap();
+    let memory = store.memory(PROD).unwrap();
+    assert_eq!(
+        memory
+            .iter()
+            .map(|n| (&*n.table.table, &*n.note))
+            .collect::<Vec<_>>(),
+        [
+            ("payments", "amount is in cents"),
+            ("orders", "status 9 means lost")
+        ]
+    );
+    assert!(store.forget(memory[0].id).unwrap());
+    assert_eq!(store.memory(PROD).unwrap().len(), 1);
+}
+
 fn catalog() -> Catalog {
     Catalog::new(vec![
         Table::new(

@@ -19,6 +19,17 @@ mod schema;
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
 
+/// The most notes [`Store::memory`] returns for one database.
+pub const MEMORY_NOTES: u32 = 500;
+
+/// One note about a table, as [`Store::memory`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub id: i64,
+    pub table: Name,
+    pub note: Box<str>,
+}
+
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -389,6 +400,33 @@ impl Store {
         notes
             .map(|n| Ok(n?.into_boxed_str()))
             .collect::<Result<_>>()
+    }
+
+    /// The notes about every table of `scope`, oldest first: what the
+    /// assistant may be told. At most [`MEMORY_NOTES`], the newest kept.
+    pub fn memory(&self, scope: Scope<'_>) -> Result<Vec<Note>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, schema, tbl, note FROM (
+                 SELECT id, schema, tbl, note FROM memory
+                 WHERE connection = ?1 AND database = ?2
+                 ORDER BY id DESC LIMIT ?3)
+             ORDER BY id",
+        )?;
+        let notes = statement.query_map(
+            params![scope.connection, scope.database, MEMORY_NOTES],
+            |r| {
+                Ok(Note {
+                    id: r.get(0)?,
+                    table: Name {
+                        database: None,
+                        schema: r.get::<_, String>(1)?.into(),
+                        table: r.get::<_, String>(2)?.into(),
+                    },
+                    note: r.get::<_, String>(3)?.into(),
+                })
+            },
+        )?;
+        notes.map(|n| Ok(n?)).collect()
     }
 
     /// Forgets one note.

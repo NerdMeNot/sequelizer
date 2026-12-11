@@ -25,11 +25,11 @@ use gpui::{
     WeakEntity, Window,
 };
 use sequelizer_ai::{Call, Conversation, Gateway, Spend, Tool, Trouble};
-use sequelizer_context::{Brief, Budget, Catalog, Reads, ToolSpec};
+use sequelizer_context::{Brief, Budget, Catalog, Name, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
-    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, SavedConnection, Scope,
+    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, Note, SavedConnection, Scope,
 };
 
 use crate::ai::{self, Key};
@@ -101,6 +101,8 @@ pub(super) struct Rules {
     login: Option<AiLogin>,
     /// The month's spend has reached the limit set in Settings.
     over_limit: Option<f64>,
+    /// Notes people confirmed about this database's tables.
+    memory: Arc<[Note]>,
 }
 
 impl Rules {
@@ -121,6 +123,8 @@ impl Rules {
 /// What the model did on its way to an answer, as the panel shows it.
 #[derive(Debug, Clone)]
 pub(super) enum Trace {
+    /// A note from the database's memory that went with the question.
+    Remembered { table: Box<str>, note: Box<str> },
     /// A look in the catalog.
     Looked { tool: &'static str, what: Box<str> },
     /// A statement it ran (or tried to): the SQL and what happened.
@@ -295,6 +299,12 @@ impl Assistant {
         self.composer.read(cx).focus_handle(cx)
     }
 
+    /// What the tray holds now.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn tray(&self) -> &[Chip] {
+        &self.tray
+    }
+
     /// The window's connection, once it is open.
     pub const fn place(&self) -> Option<&Place> {
         self.place.as_ref()
@@ -366,7 +376,15 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
         .saved
         .as_ref()
         .map(|saved| (saved.id, saved.ai_access));
+    // Owned by the store's job.
+    let (label, database) = (place.label.clone(), place.database.clone());
     cx.global::<Local>().ask(move |store| {
+        let memory = store
+            .memory(Scope {
+                connection: &label,
+                database: &database,
+            })
+            .unwrap_or_default();
         let model = store.ai_job_model(JOB).ok().flatten();
         let providers = store.ai_providers().unwrap_or_default();
         let provider = model.as_deref().and_then(|model| {
@@ -398,6 +416,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             privacy: ai.privacy,
             login: ai.login,
             over_limit: limit.filter(|limit| spent >= *limit),
+            memory: memory.into(),
         }
     })
 }
@@ -544,20 +563,34 @@ fn prepare(
         .collect::<Result<Arc<[Tool]>, _>>()
         .map_err(|error| fail(trouble(&error.to_string(), ""), false))?;
     let tray = assistant.sent_tray(&rules);
+    let memory: Vec<(&Name, &str)> = rules
+        .memory
+        .iter()
+        .map(|note| (&note.table, &*note.note))
+        .collect();
     let brief = Brief {
         engine: &place.engine,
         database: &place.database,
         environment: place.environment.map(Environment::display_name),
         reads,
         looking_at: &tray,
+        memory: &memory,
     };
-    let preamble: Arc<str> = brief
-        .preamble(&assistant.catalog, question, Budget::default())
-        .into();
+    let (preamble, noticed) =
+        brief.preamble_noticing(&assistant.catalog, question, Budget::default());
+    let preamble: Arc<str> = preamble.into();
+    let remembered: Vec<Trace> = noticed
+        .iter()
+        .filter_map(|at| rules.memory.get(*at))
+        .map(|note| Trace::Remembered {
+            table: note.table.table.clone(),
+            note: note.note.clone(),
+        })
+        .collect();
     if let Some(conversation) = &mut assistant.conversation {
         conversation.ask(question);
     }
-    Ok(Asked {
+    let asked = Asked {
         preamble,
         tools,
         reads,
@@ -569,7 +602,12 @@ fn prepare(
         label: place.label.clone(),
         database: place.database.clone(),
         rules,
-    })
+    };
+    // What memory said goes first in the trace: it was known before asking.
+    if let Some(turn) = assistant.turn_mut() {
+        turn.trace.extend(remembered);
+    }
+    Ok(asked)
 }
 
 fn set_state(this: &WeakEntity<Assistant>, cx: &mut AsyncApp, state: State) {
@@ -962,6 +1000,7 @@ mod tests {
             },
             login: None,
             over_limit: None,
+            memory: Arc::default(),
         };
         assert!(rules(AiAccess::Read, 50).reads().is_some());
         assert!(rules(AiAccess::DraftWrites, 50).reads().is_some());

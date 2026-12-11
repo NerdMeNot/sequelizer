@@ -234,6 +234,40 @@ impl Assistant {
                             }))
                     }),
             )
+            .children(self.noticed().map(|(table, note)| {
+                div()
+                    .mt(px(S2))
+                    .p(px(S3))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S1))
+                    .rounded(px(RADIUS))
+                    .bg(rgb(palette.chip))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S1))
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
+                            .child(format!("Noticed from memory · {table}")),
+                    )
+                    .child(div().small().child(note.to_owned()))
+            }))
+    }
+
+    /// The newest note about the table on screen, if memory has one.
+    fn noticed(&self) -> Option<(&str, &str)> {
+        let shown = self.tray.iter().find(|chip| chip.label == "Table")?;
+        let (schema, table) = shown.text.split_once('.')?;
+        self.rules
+            .as_ref()?
+            .memory
+            .iter()
+            .rev()
+            .find(|note| &*note.table.schema == schema && &*note.table.table == table)
+            .map(|note| (&*note.table.table, &*note.note))
     }
 
     fn footer(&self, palette: &Palette) -> Div {
@@ -395,6 +429,10 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
         .small()
         .text_color(rgb(palette.muted));
     match trace {
+        Trace::Remembered { table, note } => row
+            .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
+            .child(div().flex_none().mono().child("memory"))
+            .child(div().min_w_0().truncate().child(format!("{table}: {note}"))),
         Trace::Looked { tool, what } => row
             .child(icon(Icon::Database, ICON_SMALL, palette.muted))
             .child(div().flex_none().mono().child(*tool))
@@ -529,10 +567,19 @@ fn source_line(turn: &Turn, queries: usize) -> String {
         .model
         .split_once('/')
         .map_or(&*turn.model, |(_, name)| name);
+    let memory = if turn
+        .trace
+        .iter()
+        .any(|trace| matches!(trace, Trace::Remembered { .. }))
+    {
+        "memory, "
+    } else {
+        ""
+    };
     let ran = match queries {
-        0 => "the catalog".to_owned(),
-        1 => "the catalog and 1 query".to_owned(),
-        n => format!("the catalog and {n} queries"),
+        0 => format!("{memory}the catalog"),
+        1 => format!("{memory}the catalog and 1 query"),
+        n => format!("{memory}the catalog and {n} queries"),
     };
     let tokens = turn
         .spend

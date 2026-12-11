@@ -1062,6 +1062,8 @@ impl Shell {
                 editor.run_statement(cx);
             }
         });
+        // The tab shows the object only now.
+        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -1301,6 +1303,7 @@ impl Shell {
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
+        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -2148,9 +2151,38 @@ impl Shell {
             environment: self.environment,
             saved: self.saved.clone(),
         };
+        Self::dev_remember(&place, cx);
+        self.refresh_tray(cx);
         self.assistant.update(cx, |assistant, cx| {
             assistant.set_place(place, cx);
             assistant.refresh(cx);
+        });
+    }
+
+    /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` keeps a note in the
+    /// database's memory, until Memory has screens of its own. The store's
+    /// jobs run in order, so the assistant reads it straight after.
+    fn dev_remember(place: &Place, cx: &App) {
+        let Ok(given) = std::env::var("SEQUELIZER_DEV_REMEMBER") else {
+            return;
+        };
+        let Some((table, note)) = given.split_once(':') else {
+            return;
+        };
+        let Some((schema, table)) = table.split_once('.') else {
+            return;
+        };
+        let name = sequelizer_context::Name::new(schema, table);
+        // Owned by the store's job.
+        let (label, database, note) =
+            (place.label.clone(), place.database.clone(), note.to_owned());
+        cx.global::<Local>().send(move |store| {
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            // Only a development aid: a failed write shows as no note.
+            store.remember(scope, &name, &note).ok();
         });
     }
 

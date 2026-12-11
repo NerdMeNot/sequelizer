@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use crate::card::Card;
-use crate::{Budget, Catalog, Selection, Table, select};
+use crate::{Budget, Catalog, Name, Selection, Table, select};
 
 /// A tool the assistant may call: its name, what it does, and its text
 /// arguments with what each is for.
@@ -81,6 +81,9 @@ pub struct Brief<'a> {
     /// The "Looking at" tray: what the person is looking at, as label and
     /// text, already cut to what the connection's privacy allows.
     pub looking_at: &'a [(&'a str, &'a str)],
+    /// Notes people confirmed about tables (Sequelizer's table memory).
+    /// Those about the tables chosen go with them.
+    pub memory: &'a [(&'a Name, &'a str)],
 }
 
 impl Brief<'_> {
@@ -88,8 +91,48 @@ impl Brief<'_> {
     /// tables `question` seems to need from `catalog`, within `budget`.
     #[must_use]
     pub fn preamble(&self, catalog: &Catalog, question: &str, budget: Budget) -> String {
+        self.preamble_noticing(catalog, question, budget).0
+    }
+
+    /// As [`Self::preamble`], with which of [`Self::memory`]'s notes went
+    /// in, by their place in it.
+    #[must_use]
+    pub fn preamble_noticing(
+        &self,
+        catalog: &Catalog,
+        question: &str,
+        budget: Budget,
+    ) -> (String, Vec<usize>) {
         let selection = select(catalog, question, budget);
-        self.write(catalog, &selection)
+        (self.write(catalog, &selection), self.noticed(&selection))
+    }
+
+    /// The notes about the chosen tables, by their place in the memory.
+    fn noticed(&self, selection: &Selection<'_>) -> Vec<usize> {
+        self.memory
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| {
+                selection
+                    .tables
+                    .iter()
+                    .any(|table| table.name.schema == name.schema && table.name.table == name.table)
+            })
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// The notes about the chosen tables, as lines for the model.
+    fn write_memory(&self, text: &mut String, selection: &Selection<'_>) -> std::fmt::Result {
+        let noticed = self.noticed(selection);
+        if noticed.is_empty() {
+            return Ok(());
+        }
+        text.push_str("\nNoted in this database's memory (confirmed by people; trust it over guesses, and say when you used it):\n");
+        for (name, note) in noticed.iter().filter_map(|at| self.memory.get(*at)) {
+            writeln!(text, "- {}.{}: {note}", name.schema, name.table)?;
+        }
+        Ok(())
     }
 
     /// The system preamble for editing one statement in the SQL editor:
@@ -139,7 +182,7 @@ impl Brief<'_> {
             text.push_str("\nTables that may matter (from the catalog):\n");
             text.push_str(&selection.text);
         }
-        Ok(())
+        self.write_memory(text, selection)
     }
 
     fn write(&self, catalog: &Catalog, selection: &Selection<'_>) -> String {
@@ -207,7 +250,7 @@ impl Brief<'_> {
                 "\n{rest} other tables are not shown; find them with find_tables."
             )?;
         }
-        Ok(())
+        self.write_memory(text, selection)
     }
 }
 
@@ -381,6 +424,7 @@ mod tests {
             environment: None,
             reads: None,
             looking_at: &[],
+            memory: &[],
         };
         let text = brief.edit_preamble(
             &Catalog::default(),
@@ -428,6 +472,7 @@ mod tests {
                 withholds_personal: true,
             }),
             looking_at: &tray,
+            memory: &[],
         };
         let text = brief.preamble(&catalog(), "orders total", Budget::default());
         assert!(text.contains("\"shop\" (production)"));
@@ -443,6 +488,30 @@ mod tests {
         .preamble(&catalog(), "x", Budget::default());
         assert!(suggest.contains("cannot run queries"));
         assert!(!suggest.contains("run_query"));
+    }
+
+    #[test]
+    fn memory_goes_with_the_tables_chosen_and_says_which() {
+        let (orders, elsewhere) = (Name::new("sales", "orders"), Name::new("hr", "staff"));
+        let memory = [
+            (&elsewhere, "salaries are yearly"),
+            (&orders, "status 9 means lost"),
+        ];
+        let brief = Brief {
+            engine: "PostgreSQL 16",
+            database: "shop",
+            environment: None,
+            reads: None,
+            looking_at: &[],
+            memory: &memory,
+        };
+        let (text, noticed) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
+        assert_eq!(noticed, [1]);
+        assert!(
+            text.contains("- sales.orders: status 9 means lost"),
+            "{text}"
+        );
+        assert!(!text.contains("salaries"));
     }
 
     #[test]

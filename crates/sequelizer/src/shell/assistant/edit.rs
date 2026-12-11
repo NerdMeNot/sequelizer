@@ -263,6 +263,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, bool)> {
         looking_at: &[],
         memory: &memory,
         drafts_writes: false,
+        admin: false,
     };
     let preamble = brief
         .edit_preamble(
@@ -374,13 +375,13 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
     let parts = sequelizer_context::parts(text);
     let sql = parts.iter().find_map(|part| match part {
         Part::Sql(sql) => Some(*sql),
-        Part::Text(_) => None,
+        Part::Text(_) | Part::Go(_) => None,
     });
     let note = parts
         .iter()
         .filter_map(|part| match part {
             Part::Text(words) => Some(words.trim()),
-            Part::Sql(_) => None,
+            Part::Sql(_) | Part::Go(_) => None,
         })
         .filter(|words| !words.is_empty())
         .collect::<Vec<_>>()

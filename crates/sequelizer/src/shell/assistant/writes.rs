@@ -90,6 +90,25 @@ impl Assistant {
         }
     }
 
+    /// `SEQUELIZER_DEV_GO=1`: once an answer is in, presses the button of
+    /// its first link to a place, as the person would.
+    pub(super) fn dev_go(&self, cx: &mut Context<Self>) {
+        if std::env::var("SEQUELIZER_DEV_GO").is_err() {
+            return;
+        }
+        let going = self.turns.last().and_then(|shown| {
+            sequelizer_context::parts(&shown.answer)
+                .into_iter()
+                .find_map(|part| match part {
+                    sequelizer_context::Part::Go(place) => self.going(place),
+                    sequelizer_context::Part::Sql(_) | sequelizer_context::Part::Text(_) => None,
+                })
+        });
+        if let Some(going) = going {
+            cx.emit(super::AssistantEvent::Go(going));
+        }
+    }
+
     /// `SEQUELIZER_DEV_WRITE=try|run|try,run`: once an answer is in,
     /// presses Try it, Approve and run, or both in turn, on its first
     /// drafted write. Run touches the database: use a scratch one.
@@ -107,7 +126,9 @@ impl Assistant {
                     sequelizer_context::Part::Sql(sql) if self.awaits_approval(sql) => {
                         Some((at, Box::<str>::from(sql)))
                     }
-                    sequelizer_context::Part::Sql(_) | sequelizer_context::Part::Text(_) => None,
+                    sequelizer_context::Part::Sql(_)
+                    | sequelizer_context::Part::Text(_)
+                    | sequelizer_context::Part::Go(_) => None,
                 })
         });
         let Some((part, sql)) = found else {

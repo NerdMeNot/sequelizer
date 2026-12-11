@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 
 use crate::card::Card;
+use crate::place::{Place, write_places};
 use crate::{Budget, Catalog, Name, Selection, Table, select};
 
 /// A tool the assistant may call: its name, what it does, and its text
@@ -99,6 +100,8 @@ pub struct Brief<'a> {
     /// The person may approve writes the AI drafts (INSERT, UPDATE,
     /// DELETE), each one, to run.
     pub drafts_writes: bool,
+    /// The connection has Admin's pages to send the person to.
+    pub admin: bool,
 }
 
 impl Brief<'_> {
@@ -251,6 +254,7 @@ impl Brief<'_> {
             "- Look up tables you are not shown with find_tables and describe_table rather than guessing names.\n\
              - Answer briefly, in plain words. The person sees every query you ran, so don't repeat it unless asked. Put SQL meant for them in ```sql blocks.\n",
         );
+        write_places(text, self.admin)?;
         if !self.looking_at.is_empty() {
             text.push_str("\nThe person is looking at:\n");
             for (label, value) in self.looking_at {
@@ -395,11 +399,13 @@ fn cut(value: &str) -> String {
     }
 }
 
-/// One piece of an answer: words, or SQL written for the person.
+/// One piece of an answer: words, SQL written for the person, or a place
+/// in Sequelizer the answer sends them to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part<'a> {
     Text(&'a str),
     Sql(&'a str),
+    Go(Place<'a>),
 }
 
 /// An answer split at its fenced code blocks. A `` ```sql `` block (or one
@@ -409,10 +415,7 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
     let mut parts = Vec::new();
     let mut rest = answer;
     while let Some(open) = rest.find("```") {
-        let before = rest.get(..open).unwrap_or_default().trim();
-        if !before.is_empty() {
-            parts.push(Part::Text(before));
-        }
+        words(rest.get(..open).unwrap_or_default(), &mut parts);
         let after_fence = rest.get(open + 3..).unwrap_or_default();
         let (language, body) = after_fence.split_once('\n').unwrap_or((after_fence, ""));
         let (code, next) = body.split_once("```").unwrap_or((body, ""));
@@ -427,11 +430,40 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
         }
         rest = next;
     }
-    let tail = rest.trim();
-    if !tail.is_empty() {
-        parts.push(Part::Text(tail));
-    }
+    words(rest, &mut parts);
     parts
+}
+
+/// Words, split at each link to a place: `[Open it](sequelizer:admin/sessions)`
+/// becomes a `Go`. A link to anything else keeps only its words.
+fn words<'a>(text: &'a str, parts: &mut Vec<Part<'a>>) {
+    const LINK: &str = "](sequelizer:";
+    let mut rest = text;
+    while let Some(middle) = rest.find(LINK) {
+        let label_at = rest.get(..middle).and_then(|head| head.rfind('['));
+        let target_at = middle + 2;
+        let end = rest
+            .get(target_at..)
+            .and_then(|tail| tail.find(')'))
+            .map(|close| target_at + close);
+        let (Some(label_at), Some(end)) = (label_at, end) else {
+            break;
+        };
+        push_text(rest.get(..label_at).unwrap_or_default(), parts);
+        match rest.get(target_at..end).and_then(Place::parse) {
+            Some(place) => parts.push(Part::Go(place)),
+            None => push_text(rest.get(label_at + 1..middle).unwrap_or_default(), parts),
+        }
+        rest = rest.get(end + 1..).unwrap_or_default();
+    }
+    push_text(rest, parts);
+}
+
+fn push_text<'a>(text: &'a str, parts: &mut Vec<Part<'a>>) {
+    let text = text.trim();
+    if !text.is_empty() {
+        parts.push(Part::Text(text));
+    }
 }
 
 #[cfg(test)]
@@ -446,6 +478,7 @@ mod tests {
             looking_at: &[],
             memory: &[],
             drafts_writes: false,
+            admin: false,
         };
         let text = brief.edit_preamble(
             &Catalog::default(),
@@ -495,6 +528,7 @@ mod tests {
             looking_at: &tray,
             memory: &[],
             drafts_writes: false,
+            admin: false,
         };
         let text = brief.preamble(&catalog(), "orders total", Budget::default());
         assert!(text.contains("\"shop\" (production)"));
@@ -535,6 +569,7 @@ mod tests {
             looking_at: &[],
             memory: &memory,
             drafts_writes: false,
+            admin: false,
         };
         let (text, noticed) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
         assert_eq!(noticed, [1]);
@@ -607,5 +642,51 @@ mod tests {
             ]
         );
         assert_eq!(parts("plain"), vec![Part::Text("plain")]);
+    }
+
+    #[test]
+    fn links_to_places_become_buttons_and_others_stay_words() {
+        let answer = "Something holds a lock.\n[Open Sessions and locks](sequelizer:admin/sessions)\nOr [see this](https://example.com) and [Run it](sequelizer:admin/end-all).";
+        assert_eq!(
+            parts(answer),
+            vec![
+                Part::Text("Something holds a lock."),
+                Part::Go(Place::Admin(crate::AdminPage::Sessions)),
+                Part::Text("Or [see this](https://example.com) and"),
+                Part::Text("Run it"),
+                Part::Text("."),
+            ]
+        );
+        // A link left open is only words.
+        assert_eq!(
+            parts("See [it](sequelizer:query"),
+            vec![Part::Text("See [it](sequelizer:query")]
+        );
+    }
+
+    #[test]
+    fn the_brief_lists_admin_pages_only_where_there_is_admin() {
+        let brief = Brief {
+            engine: "PostgreSQL 17",
+            database: "shop",
+            environment: None,
+            reads: None,
+            looking_at: &[],
+            memory: &[],
+            drafts_writes: false,
+            admin: true,
+        };
+        let with = brief.preamble(&catalog(), "x", Budget::default());
+        assert!(with.contains("sequelizer:<id>"));
+        assert!(with.contains("admin/sessions"));
+        let without = Brief {
+            admin: false,
+            ..brief
+        }
+        .preamble(&catalog(), "x", Budget::default());
+        assert!(!without.contains("admin/sessions"));
+        // Editing a statement is about the statement alone.
+        let edit = brief.edit_preamble(&catalog(), "SELECT 1", "x", Budget::default());
+        assert!(!edit.contains("sequelizer:"));
     }
 }

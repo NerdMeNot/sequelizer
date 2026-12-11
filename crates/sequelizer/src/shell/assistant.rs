@@ -28,7 +28,7 @@ use gpui::{
     WeakEntity, Window,
 };
 use sequelizer_ai::{Call, Conversation, Gateway, Spend, Tool, Trouble};
-use sequelizer_context::{Brief, Budget, Catalog, Name, Reads, ToolSpec};
+use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Name, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
@@ -61,6 +61,19 @@ pub enum AssistantEvent {
     Close,
     /// Show the thread as a tab.
     Expand,
+    /// Go where an answer's link leads: the person pressed its button.
+    Go(Going),
+}
+
+/// A place an answer's link leads to, checked against this window: owned,
+/// to travel in an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Going {
+    Query,
+    Overview,
+    Saved,
+    Table { schema: Box<str>, table: Box<str> },
+    Admin(AdminPage),
 }
 
 /// One item of the "Looking at" tray.
@@ -401,6 +414,40 @@ impl Assistant {
         self.place.as_ref()
     }
 
+    /// Where a link in an answer leads, when it leads somewhere in this
+    /// window: a table only if the catalog has it (one, by that name),
+    /// Admin's pages only where the connection has Admin.
+    pub(super) fn going(&self, place: sequelizer_context::Place<'_>) -> Option<Going> {
+        use sequelizer_context::Place as To;
+        match place {
+            To::Query => Some(Going::Query),
+            To::Overview => Some(Going::Overview),
+            To::Saved => Some(Going::Saved),
+            To::Admin(page) => self
+                .place
+                .as_ref()
+                .is_some_and(|place| place.connection.capabilities().has_admin())
+                .then_some(Going::Admin(page)),
+            To::Table(name) => {
+                let (schema, table) = match name.rsplit_once('.') {
+                    Some((schema, table)) => (Some(schema.trim_matches('"')), table),
+                    None => (None, name),
+                };
+                let table = table.trim_matches('"');
+                let mut found = self.catalog.tables().iter().filter(|t| {
+                    t.name.table.eq_ignore_ascii_case(table)
+                        && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))
+                });
+                let one = found.next()?;
+                found.next().is_none().then(|| Going::Table {
+                    // The names travel to the shell in the event.
+                    schema: Box::clone(&one.name.schema),
+                    table: Box::clone(&one.name.table),
+                })
+            }
+        }
+    }
+
     pub fn catalog(&self) -> Arc<Catalog> {
         Arc::clone(&self.catalog)
     }
@@ -438,6 +485,7 @@ impl Assistant {
             this.update(cx, |assistant, cx| {
                 assistant.answering = None;
                 assistant.dev_write(cx);
+                assistant.dev_go(cx);
                 cx.notify();
             })
             .ok();
@@ -726,6 +774,7 @@ fn prepare(
         looking_at: &tray,
         memory: &memory,
         drafts_writes: rules.access == AiAccess::DraftWrites,
+        admin: place.connection.capabilities().has_admin(),
     };
     let (preamble, noticed) =
         brief.preamble_noticing(&assistant.catalog, question, Budget::default());
@@ -1203,6 +1252,9 @@ fn starters(tray: &[Chip]) -> Vec<SharedString> {
     if has("Error").is_some() {
         return vec!["Explain this error".into(), "How do I fix it?".into()];
     }
+    if let Some(admin) = has("Screen").filter(|chip| chip.text.starts_with("Admin › ")) {
+        return admin_starters(&admin.text);
+    }
     if let Some(table) = has("Table") {
         return vec![
             format!("What is in {}?", table.text).into(),
@@ -1222,6 +1274,56 @@ fn starters(tray: &[Chip]) -> Vec<SharedString> {
         "Which tables have no primary key?".into(),
         "How are the main tables related?".into(),
     ]
+}
+
+/// Good questions on one of Admin's pages, from the tray's
+/// "Admin › <page>…".
+fn admin_starters(text: &str) -> Vec<SharedString> {
+    let page = text.strip_prefix("Admin › ").unwrap_or(text);
+    let three: [&str; 3] = if page.starts_with("Sessions") {
+        [
+            "Is anything blocked right now?",
+            "Which session has been open longest, and is that a problem?",
+            "How do I stop idle transactions holding locks?",
+        ]
+    } else if page.starts_with("Health") {
+        [
+            "Where does the database spend most of its time?",
+            "Which tables most need a vacuum?",
+            "Is any replica falling behind?",
+        ]
+    } else if page.starts_with("Maintenance") {
+        [
+            "Which job should I run first, and why?",
+            "What will a vacuum lock while it runs?",
+            "Why isn't autovacuum keeping up?",
+        ]
+    } else if page.starts_with("Server settings") {
+        [
+            "Which settings are worth changing here?",
+            "What does work_mem do, and what should it be?",
+            "Which changes need a restart?",
+        ]
+    } else if page.starts_with("Roles") {
+        [
+            "Who can read personal data?",
+            "Which logins can do more than read?",
+            "How do I give someone read-only access?",
+        ]
+    } else if page.starts_with("This login") {
+        [
+            "What can't this login do here?",
+            "What is the smallest grant for what I need?",
+            "Why can't I end other sessions?",
+        ]
+    } else {
+        [
+            "What needs attention first?",
+            "Is the server healthy?",
+            "What changed since yesterday?",
+        ]
+    };
+    three.into_iter().map(SharedString::from).collect()
 }
 
 #[cfg(test)]
@@ -1264,5 +1366,13 @@ mod tests {
             "Explain this query"
         );
         assert_eq!(starters(&[]).len(), 3);
+        assert_eq!(
+            starters(&[chip("Screen", "Admin › Sessions and locks: 3 of 100")])[0],
+            "Is anything blocked right now?"
+        );
+        assert_eq!(
+            starters(&[chip("Screen", "Admin › Overview")])[0],
+            "What needs attention first?"
+        );
     }
 }

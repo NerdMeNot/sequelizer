@@ -68,6 +68,10 @@ pub(super) enum AdminEvent {
     /// Open this statement in a new query tab, to read or plan it: Admin
     /// never runs it.
     OpenSql(Box<str>),
+    /// Another page is shown: what the assistant is told changes.
+    Moved,
+    /// A page's read came in: its counts, which the assistant is told.
+    Read,
 }
 
 /// Admin's own connection.
@@ -445,6 +449,7 @@ impl AdminView {
                     running.progress = progress;
                 }
                 view.reading = None;
+                cx.emit(AdminEvent::Read);
                 cx.notify();
             })
             .ok();
@@ -538,11 +543,33 @@ impl AdminView {
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        cx.emit(AdminEvent::Moved);
         // A read for the page left is dropped; this page reads now.
         self.reading = None;
         self.page_at = None;
         self.refresh(cx);
         cx.notify();
+    }
+
+    /// Shows one of Admin's pages: where an answer's link lands.
+    pub(super) fn show_page(
+        &mut self,
+        page: sequelizer_context::AdminPage,
+        cx: &mut Context<Self>,
+    ) {
+        use sequelizer_context::AdminPage as A;
+        let page = match page {
+            A::Overview => Page::Overview,
+            A::Health => Page::Health,
+            A::Sessions => Page::Sessions,
+            A::Maintenance => Page::Maintenance,
+            A::Settings => Page::Settings,
+            A::Roles => Page::Roles,
+            A::Access => Page::Access,
+        };
+        if self.page != page {
+            self.show(page, cx);
+        }
     }
 
     /// Shows Sessions and locks: where a Work screen's link lands.

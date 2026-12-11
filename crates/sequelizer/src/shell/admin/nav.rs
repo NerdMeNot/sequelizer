@@ -141,4 +141,62 @@ impl AdminView {
             Page::Overview | Page::Health | Page::Roles => None,
         }
     }
+
+    /// Where the person is in Admin, for the assistant: the page and what
+    /// was counted on it. Counts and names only, never a query's text or
+    /// a value from a row, whatever the connection's AI privacy.
+    pub(in crate::shell) fn where_text(&self) -> String {
+        let title = PAGES
+            .iter()
+            .find(|(page, _)| *page == self.page)
+            .map_or("Admin", |(_, name)| *name);
+        let counted = match self.page {
+            Page::Sessions | Page::Overview => match &self.read {
+                Read::Ready { activity, .. } => Some(format!(
+                    "{} of {} connections in use, {} busy or in a transaction, {} chains of waits{}",
+                    activity.total,
+                    activity.max,
+                    activity.sessions.len(),
+                    activity.chains().len(),
+                    if activity.sees_all {
+                        ""
+                    } else {
+                        "; this login can't see other logins' queries or waits"
+                    }
+                )),
+                Read::Nothing | Read::Failed(_) => None,
+            },
+            Page::Maintenance => self.upkeep.ready().map(|upkeep| {
+                let running = self.running.as_ref().map_or(String::new(), |running| {
+                    format!("; running: {}", running.job.title)
+                });
+                format!("{} jobs suggested{running}", upkeep.jobs.len())
+            }),
+            Page::Settings => self.settings.ready().map(|settings| {
+                let worth = settings.iter().filter(|s| s.why.is_some()).count();
+                format!("{worth} settings worth a look, of {}", settings.len())
+            }),
+            Page::Access => self.access.as_ref().map(|access| {
+                let closed: Vec<&str> = access
+                    .areas
+                    .iter()
+                    .filter(|area| area.needs.is_some())
+                    .map(|area| area.key.name())
+                    .collect();
+                if closed.is_empty() {
+                    format!("{} may do everything here", access.login)
+                } else {
+                    format!("{} is limited in: {}", access.login, closed.join(", "))
+                }
+            }),
+            Page::Health | Page::Roles => None,
+        };
+        let login = self
+            .login()
+            .map_or(String::new(), |login| format!(" (signed in as {login})"));
+        match counted {
+            Some(counted) => format!("Admin › {title}{login}: {counted}"),
+            None => format!("Admin › {title}{login}"),
+        }
+    }
 }

@@ -22,6 +22,8 @@ pub use brief::{
 };
 mod changes;
 pub use changes::{Change, changes};
+mod place;
+pub use place::{AdminPage, Place};
 mod rank;
 
 use std::fmt;

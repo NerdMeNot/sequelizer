@@ -12,7 +12,9 @@ use sequelizer_context::Part;
 use sequelizer_engine::AiAccess;
 
 use super::writes::{WriteStage, rows_said};
-use super::{Assistant, AssistantEvent, Chip, Decision, Rules, State, Trace, Turn, starters};
+use super::{
+    Assistant, AssistantEvent, Chip, Decision, Going, Rules, State, Trace, Turn, starters,
+};
 use crate::assets::Icon;
 use crate::settings::Page;
 use crate::theme::Palette;
@@ -437,6 +439,11 @@ pub(super) fn turn_view(
                         write_card(assistant, this, (index, part), sql, palette)
                     }
                     Part::Sql(sql) => sql_block(this, (index, part), sql, palette),
+                    // A link that leads nowhere here shows nothing.
+                    Part::Go(place) => match assistant.going(place) {
+                        Some(going) => go_button(this, (index, part), going, &place, palette),
+                        None => div(),
+                    },
                 }),
         )
         .child(state_view(turn, queries, palette))
@@ -511,6 +518,30 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
 }
 
 /// SQL the model wrote for the person: never run by the assistant.
+/// An answer's link: a button the person may press to go there. Its
+/// words are the app's, never the model's.
+fn go_button(
+    this: &WeakEntity<Assistant>,
+    id: (usize, usize),
+    going: Going,
+    place: &sequelizer_context::Place<'_>,
+    palette: &Palette,
+) -> Div {
+    let this = WeakEntity::clone(this);
+    div().flex().child(
+        Button::new(("go", id.0 * 1_000 + id.1), place.button())
+            .kind(Kind::Secondary)
+            .small()
+            .render(palette)
+            .on_click(move |_, _, cx| {
+                // Each press sends its own copy of where to go.
+                let going = going.clone();
+                this.update(cx, |_, cx| cx.emit(AssistantEvent::Go(going)))
+                    .ok();
+            }),
+    )
+}
+
 fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),

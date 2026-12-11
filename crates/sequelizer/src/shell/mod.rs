@@ -599,6 +599,7 @@ impl Shell {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
                 AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 AssistantEvent::Expand => shell.open_thread_tab(window, cx),
+                AssistantEvent::Go(going) => shell.go(going, window, cx),
                 AssistantEvent::Close => {
                     shell.dock = Dock::Hidden;
                     let active = shell.active;
@@ -1463,12 +1464,35 @@ impl Shell {
                     }
                     // Opened in Work: a new tab leaves Admin.
                     AdminEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                    AdminEvent::Moved | AdminEvent::Read => shell.refresh_tray(cx),
                 },
             );
         Some(AdminHold {
             view,
             _events: events,
         })
+    }
+
+    /// Goes where an answer's link leads, once the person pressed it.
+    fn go(&mut self, going: &assistant::Going, window: &mut Window, cx: &mut Context<Self>) {
+        match going {
+            assistant::Going::Query => self.new_tab("", window, cx),
+            assistant::Going::Overview => self.open_overview(window, cx),
+            assistant::Going::Saved => {
+                self.side = Side::Saved;
+                self.list_open = true;
+                self.show_tab(self.active, window, cx);
+            }
+            assistant::Going::Table { schema, table } => {
+                self.open_object(schema, table, ObjectKind::Table, true, true, window, cx);
+            }
+            assistant::Going::Admin(page) => {
+                self.open_admin(false, window, cx);
+                if let Some(admin) = &self.admin {
+                    admin.view.update(cx, |view, cx| view.show_page(*page, cx));
+                }
+            }
+        }
     }
 
     /// Shows the assistant's thread as a tab (its tab if open), in place of
@@ -2405,6 +2429,13 @@ impl Shell {
 
     /// What the active tab shows, for the assistant's tray.
     fn looking_at(&self, cx: &App) -> Vec<Chip> {
+        if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
+            return vec![Chip {
+                label: "Screen",
+                text: admin.view.read(cx).where_text().into(),
+                sql: false,
+            }];
+        }
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
@@ -2467,8 +2498,14 @@ impl Shell {
     fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dock == Dock::Assistant {
             self.dock = Dock::Hidden;
-            let active = self.active;
-            self.show_tab(active, window, cx);
+            // Back to what was in front: Admin stays Admin.
+            match self.admin.as_ref().filter(|_| self.admin_shown()) {
+                Some(admin) => {
+                    admin.view.read(cx).focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                None => self.show_tab(self.active, window, cx),
+            }
         } else {
             self.open_assistant(window, cx);
         }

@@ -7,6 +7,7 @@ mod admin;
 mod assistant;
 mod batch;
 mod chrome;
+mod conversations;
 mod explorer;
 mod filters;
 mod finder;
@@ -49,6 +50,7 @@ use assistant::edit::{EditEvent, InlineEdit};
 use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
+use conversations::{ConversationEvent, ConversationList};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
@@ -148,6 +150,7 @@ pub(super) enum Side {
     Explorer,
     Saved,
     History,
+    Conversations,
 }
 
 /// The editor's share of the height above the results, at first and at
@@ -206,6 +209,8 @@ pub struct Shell {
     /// The rail's History list: the connection's, not a tab's.
     history: Entity<HistoryList>,
     _history_events: Subscription,
+    conversations: Entity<ConversationList>,
+    _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
     preview: Entity<HistoryPreview>,
     _preview_events: Subscription,
@@ -606,23 +611,8 @@ impl Shell {
             Self::history_views(appearance, window, cx);
         let (link, saved) = Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
         let (peek, peek_events) = Self::peek_view(appearance, window, cx);
-        let assistant = cx.new(|cx| Assistant::new(appearance, window, cx));
-        let assistant_events = cx.subscribe_in(
-            &assistant,
-            window,
-            |shell, _, event: &AssistantEvent, window, cx| match event {
-                AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
-                AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
-                AssistantEvent::ApplySql(sql) => shell.apply_sql(sql, window, cx),
-                AssistantEvent::Expand => shell.open_thread_tab(window, cx),
-                AssistantEvent::Go(going) => shell.go(going, window, cx),
-                AssistantEvent::Close => {
-                    shell.dock = Dock::Hidden;
-                    let active = shell.active;
-                    shell.show_tab(active, window, cx);
-                }
-            },
-        );
+        let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
+        let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
         let mut shell = Self {
             editing: None,
             dev_edit: None,
@@ -639,6 +629,8 @@ impl Shell {
             _peek_events: peek_events,
             history,
             _history_events: history_events,
+            conversations,
+            _conversation_events: conversation_events,
             preview,
             _preview_events: preview_events,
             explorer,
@@ -648,6 +640,7 @@ impl Shell {
             side: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
                 Ok("saved") => Side::Saved,
                 Ok("history") => Side::History,
+                Ok("conversations") => Side::Conversations,
                 _ => Side::Explorer,
             },
             saved_sql,
@@ -891,6 +884,10 @@ impl Shell {
                     }
                 };
                 shell.place_assistant(cx);
+                // The list shown reads this connection's conversations.
+                if shell.side == Side::Conversations && shell.list_open {
+                    shell.load_conversations(cx);
+                }
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
                 cx.notify();
             })
@@ -1650,6 +1647,87 @@ impl Shell {
             },
         );
         (finder, finder_events)
+    }
+
+    /// The assistant's panel, and what its events do.
+    fn assistant_view(
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Assistant>, Subscription) {
+        let assistant = cx.new(|cx| Assistant::new(appearance, window, cx));
+        let assistant_events = cx.subscribe_in(
+            &assistant,
+            window,
+            |shell, _, event: &AssistantEvent, window, cx| match event {
+                AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
+                AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                AssistantEvent::ApplySql(sql) => shell.apply_sql(sql, window, cx),
+                AssistantEvent::Expand => shell.open_thread_tab(window, cx),
+                AssistantEvent::Kept => shell.conversations_changed(cx),
+                AssistantEvent::AllConversations => {
+                    if !(shell.side == Side::Conversations && shell.list_open) {
+                        shell.show_side(Side::Conversations, window, cx);
+                    }
+                }
+                AssistantEvent::Go(going) => shell.go(going, window, cx),
+                AssistantEvent::Close => {
+                    shell.dock = Dock::Hidden;
+                    let active = shell.active;
+                    shell.show_tab(active, window, cx);
+                }
+            },
+        );
+        (assistant, assistant_events)
+    }
+
+    /// The Conversations list, and what its clicks do: a conversation
+    /// opens in the assistant; one forgotten while shown is left.
+    fn conversation_view(
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ConversationList>, Subscription) {
+        let list = cx.new(|cx| ConversationList::new(appearance, cx));
+        let events = cx.subscribe_in(
+            &list,
+            window,
+            |shell, _, event: &ConversationEvent, window, cx| match event {
+                ConversationEvent::Open(id) => {
+                    let id = *id;
+                    if shell.dock != Dock::Assistant {
+                        shell.open_assistant(window, cx);
+                    }
+                    shell
+                        .assistant
+                        .update(cx, |assistant, cx| assistant.open_thread(id, cx));
+                }
+                ConversationEvent::Forgot(id) => {
+                    let id = *id;
+                    shell.assistant.update(cx, |assistant, cx| {
+                        if assistant.thread() == Some(id) {
+                            assistant.forget(cx);
+                        } else {
+                            assistant.reload_recent(cx);
+                        }
+                    });
+                }
+            },
+        );
+        (list, events)
+    }
+
+    /// A conversation was kept or changed: the list, if shown, reads it
+    /// again, and marks the one the assistant shows.
+    fn conversations_changed(&self, cx: &mut Context<Self>) {
+        let shown = self.assistant.read(cx).thread();
+        let open = self.side == Side::Conversations && self.list_open;
+        self.conversations.update(cx, |list, cx| {
+            list.set_shown(shown, cx);
+            if open {
+                list.reload(cx);
+            }
+        });
     }
 
     /// The History list and its card, and what their clicks do.
@@ -2881,6 +2959,8 @@ impl Shell {
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
+        self.conversations
+            .update(cx, |c, cx| c.set_appearance(appearance, cx));
         self.preview
             .update(cx, |p, cx| p.set_appearance(appearance, cx));
         self.saved_sql
@@ -3011,6 +3091,9 @@ impl Shell {
         if side == Side::History && self.list_open {
             self.load_history(cx);
         }
+        if side == Side::Conversations && self.list_open {
+            self.load_conversations(cx);
+        }
         if !(self.side == Side::History && self.list_open) {
             self.preview.update(cx, HistoryPreview::close);
         }
@@ -3023,6 +3106,21 @@ impl Shell {
             tab.panel = panel;
         }
         cx.notify();
+    }
+
+    /// Reads the open connection's conversations again.
+    fn load_conversations(&self, cx: &mut Context<Self>) {
+        if let Link::Open {
+            label, connection, ..
+        } = &self.link
+        {
+            let database = connection.database();
+            let shown = self.assistant.read(cx).thread();
+            self.conversations.update(cx, |list, cx| {
+                list.set_shown(shown, cx);
+                list.load(label, database, cx);
+            });
+        }
     }
 
     /// Reads the open connection's history again.

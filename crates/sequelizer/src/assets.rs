@@ -41,6 +41,7 @@ const ICONS: &[(&str, &str)] = &[
     icon!("sparkle.svg"),
     icon!("wrench.svg"),
     icon!("history.svg"),
+    icon!("chats.svg"),
     icon!("trash.svg"),
 ];
 
@@ -68,6 +69,8 @@ pub enum Icon {
     History,
     /// Delete one thing from a list.
     Trash,
+    /// The rail's Conversations with the assistant.
+    Chats,
 }
 
 impl Icon {
@@ -90,6 +93,7 @@ impl Icon {
             Self::Sparkle => "icons/sparkle.svg",
             Self::Wrench => "icons/wrench.svg",
             Self::History => "icons/history.svg",
+            Self::Chats => "icons/chats.svg",
             Self::Trash => "icons/trash.svg",
         }
     }
@@ -160,6 +164,7 @@ mod tests {
             Icon::Wrench,
             Icon::History,
             Icon::Trash,
+            Icon::Chats,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

@@ -65,6 +65,11 @@ pub enum AssistantEvent {
     Expand,
     /// Go where an answer's link leads: the person pressed its button.
     Go(Going),
+    /// The conversation shown changed: one was reopened or started, or
+    /// a turn was kept in it.
+    Kept,
+    /// Show every conversation: the rail's list.
+    AllConversations,
 }
 
 /// A place an answer's link leads to, checked against this window: owned,
@@ -396,7 +401,13 @@ impl Assistant {
         self.reader = None;
         // The conversation just left is listed under the starters.
         self.load_recent(cx);
+        cx.emit(AssistantEvent::Kept);
         cx.notify();
+    }
+
+    /// Reads the earlier conversations again: one was forgotten elsewhere.
+    pub fn reload_recent(&mut self, cx: &Context<Self>) {
+        self.load_recent(cx);
     }
 
     /// Reads this connection's rules and model, for the footer.
@@ -503,6 +514,7 @@ impl Assistant {
             }
             this.update(cx, |assistant, cx| {
                 assistant.answering = None;
+                cx.emit(AssistantEvent::Kept);
                 assistant.dev_write(cx);
                 assistant.dev_go(cx);
                 assistant.dev_apply(cx);

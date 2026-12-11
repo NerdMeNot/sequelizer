@@ -310,7 +310,7 @@ impl Assistant {
                                 .small()
                                 .render(palette)
                                 .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(AssistantEvent::Expand);
+                                    cx.emit(AssistantEvent::AllConversations);
                                 })),
                         ),
                 )

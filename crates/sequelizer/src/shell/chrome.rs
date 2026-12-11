@@ -243,35 +243,31 @@ impl Shell {
                     shell.show_side(Side::Explorer, window, cx);
                 })),
             )
-            .child(
-                section(
-                    "rail-saved",
-                    Icon::Bookmark,
-                    "Saved",
-                    work && self.side == Side::Saved,
-                    palette,
-                )
-                .tooltip(tip("Saved SQL", Some("⌘S saves"), self.appearance))
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.show_side(Side::Saved, window, cx);
-                })),
-            )
-            .child(
-                section(
-                    "rail-history",
-                    Icon::History,
-                    "History",
-                    work && self.side == Side::History,
-                    palette,
-                )
-                .tooltip(tip(
-                    "History: every statement run here",
-                    None,
-                    self.appearance,
-                ))
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.show_side(Side::History, window, cx);
-                })),
+            .children(
+                [
+                    (Side::Saved, "rail-saved", Icon::Bookmark, "Saved"),
+                    (Side::History, "rail-history", Icon::History, "History"),
+                    (
+                        Side::Conversations,
+                        "rail-conversations",
+                        Icon::Chats,
+                        "Chats",
+                    ),
+                ]
+                .map(|(side, id, which, label)| {
+                    let (said, keys) = match side {
+                        Side::Saved => ("Saved SQL", Some("⌘S saves")),
+                        Side::History => ("History: every statement run here", None),
+                        Side::Conversations | Side::Explorer => {
+                            ("Conversations with the assistant", Some("⌘I asks"))
+                        }
+                    };
+                    section(id, which, label, work && self.side == side, palette)
+                        .tooltip(tip(said, keys, self.appearance))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.show_side(side, window, cx);
+                        }))
+                }),
             )
             .when(self.has_admin(), |rail| {
                 rail.child(
@@ -321,6 +317,7 @@ impl Shell {
                 Side::Explorer => d.child(self.explorer.clone()),
                 Side::Saved => d.child(self.saved_sql.clone()),
                 Side::History => d.child(self.history.clone()),
+                Side::Conversations => d.child(self.conversations.clone()),
             })
     }
 

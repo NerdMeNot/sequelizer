@@ -5,8 +5,6 @@
 //!
 //! It draws the panel's own `Assistant`: asking here asks there.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement,
     Render, ScrollHandle, Styled, Subscription, Window, div, prelude::*, px, rgb,
@@ -18,7 +16,7 @@ use super::writes::WriteStage;
 use super::{Assistant, Rules, Trace};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
-use crate::theme::size::{RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{S1, S2, S3, S4};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind};
@@ -129,7 +127,7 @@ impl ThreadView {
             )
     }
 
-    fn facts(assistant: &Assistant, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn facts(assistant: &Assistant, palette: &Palette) -> Div {
         let rules = assistant.rules.as_ref();
         let place = assistant.place.as_ref();
         let model = rules
@@ -173,84 +171,12 @@ impl ThreadView {
             .child(fact(
                 "Where this goes",
                 if assistant.thread().is_some() {
-                    "Kept on this Mac in Sequelizer's own file: the questions, the statements the AI ran and its answers, never the rows it saw. Reopen it from Recent threads."
+                    "Kept on this Mac in Sequelizer's own file: the questions, the statements the AI ran and its answers, never the rows it saw. Reopen it from Conversations on the rail."
                 } else {
                     "Kept on this Mac once its first answer comes."
                 }
                 .to_owned(),
             ))
-            .child(Self::recent(assistant, palette, cx))
-    }
-
-    fn recent(assistant: &Assistant, palette: &Palette, cx: &Context<Self>) -> Div {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let shown = assistant.thread();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S1))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child("Recent threads"),
-                    )
-                    .child(
-                        Button::new("thread-new", "New thread")
-                            .kind(Kind::Quiet)
-                            .icon(Icon::Plus)
-                            .small()
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.assistant.update(cx, Assistant::forget);
-                            })),
-                    ),
-            )
-            .when(assistant.recent().is_empty(), |list| {
-                list.child(
-                    div()
-                        .small()
-                        .text_color(rgb(palette.muted))
-                        .child("None yet on this database."),
-                )
-            })
-            .children(assistant.recent().iter().map(|thread| {
-                let id = thread.id;
-                let when = thread
-                    .started_at
-                    .duration_since(UNIX_EPOCH)
-                    .map_or_else(|_| String::new(), |at| units::ago(now, at.as_secs()));
-                let questions = match thread.turns {
-                    1 => "1 question".to_owned(),
-                    n => format!("{n} questions"),
-                };
-                div()
-                    .id(("recent-thread", usize::try_from(id).unwrap_or(usize::MAX)))
-                    .px(px(S2))
-                    .py(px(S1))
-                    .rounded(px(RADIUS))
-                    .when(shown == Some(id), |row| row.bg(rgb(palette.chip)))
-                    .hover(|row| row.bg(rgb(palette.hover)))
-                    .cursor_pointer()
-                    .child(div().small().truncate().child(thread.title.to_string()))
-                    .child(
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(format!("{questions} · {when}")),
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.assistant
-                            .update(cx, |assistant, cx| assistant.open_thread(id, cx));
-                    }))
-            }))
     }
 }
 
@@ -413,6 +339,6 @@ impl Render for ThreadView {
                             ),
                     ),
             )
-            .child(Self::facts(assistant, palette, cx))
+            .child(Self::facts(assistant, palette))
     }
 }

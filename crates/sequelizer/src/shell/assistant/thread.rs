@@ -1,7 +1,7 @@
 //! The assistant's threads on disk: each finished turn is kept in
 //! Sequelizer's own file (its question, the steps the AI took and its
 //! answer, never the rows it saw), so a thread can be read again, from the
-//! thread tab's Recent threads, and continued.
+//! rail's Conversations or the assistant's earlier ones, and continued.
 
 use std::future::Future;
 use std::time::SystemTime;
@@ -104,7 +104,7 @@ impl Assistant {
     }
 
     /// The thread on disk the panel shows, once its first turn is kept.
-    pub(super) const fn thread(&self) -> Option<i64> {
+    pub const fn thread(&self) -> Option<i64> {
         self.thread
     }
 
@@ -223,6 +223,7 @@ impl Assistant {
         self.thread = Some(thread);
         self.recent_task = None;
         self.scroll.scroll_to_bottom();
+        cx.emit(super::AssistantEvent::Kept);
         cx.notify();
     }
 }

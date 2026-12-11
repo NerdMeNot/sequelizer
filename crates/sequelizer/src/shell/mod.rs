@@ -13,6 +13,7 @@ mod object;
 mod peek;
 mod sample;
 mod table;
+mod txn;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +44,7 @@ use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use table::{TableEvent, TableView};
+use txn::Txn;
 
 pub use explorer::bind_keys as bind_explorer_keys;
 pub use filters::bind_keys as bind_filter_keys;
@@ -132,6 +134,8 @@ pub struct Shell {
     list_open: bool,
     /// While the divider between editor and results is held.
     dragging: bool,
+    /// The person's transaction on the window's connection.
+    txn: Txn,
     /// The History tab's list, shared by every query tab: history is the
     /// connection's, not a tab's.
     history: Entity<History>,
@@ -163,7 +167,7 @@ pub(super) struct QueryTab {
     batch: Batch,
     /// The statement running now and where it starts in the editor, so a
     /// finished run can be recorded and its error shown in place.
-    running: Option<(Box<str>, usize)>,
+    running: Option<(Box<str>, Option<usize>)>,
     last: Option<LastRun>,
     /// The editor's share of the height, the results below.
     split: f32,
@@ -520,7 +524,9 @@ impl Shell {
             saved,
             list_open: true,
             dragging: false,
+            txn: Txn::default(),
         };
+        Self::ask_before_closing(window, cx);
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
         shell
     }
@@ -630,7 +636,7 @@ impl Shell {
             return;
         }
         if self.tabs.len() == 1 {
-            window.remove_window();
+            self.close_window(window, cx);
             return;
         }
         let tab = self.tabs.remove(index);
@@ -692,6 +698,8 @@ impl Shell {
                     _ => return,
                 };
                 shell.cursor_owner = None;
+                // A new connection: whatever was open on the old one ended.
+                shell.txn.ended();
                 // ⌘P's results point into the old database's listing.
                 shell.finding = false;
                 shell.link = match opened {
@@ -1372,7 +1380,7 @@ impl Shell {
                 // Copied: the editor's text is borrowed from `cx`, which
                 // running needs, and history keeps the statement as it ran.
                 sql: editor.slice(range.clone()).into(),
-                offset: range.start,
+                offset: Some(range.start),
                 start: editor.place(range.start),
             })
             .collect();
@@ -1464,7 +1472,7 @@ impl Shell {
         {
             tab.panel = Panel::Result(0);
         }
-        if let Some(at) = error.and_then(|(_, at)| *at) {
+        if let (Some(offset), Some(at)) = (offset, error.and_then(|(_, at)| *at)) {
             tab.editor
                 .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
         }
@@ -1501,8 +1509,120 @@ impl Shell {
                 self.load_history(cx);
             }
         }
+        // Asked before the next statement is sent: the connection answers
+        // in order, so this is the session as this statement left it.
+        if let Some(connection) = self.link.connection() {
+            let asking = connection.transaction();
+            cx.spawn(async move |shell, cx| {
+                // A connection gone says so on its next statement.
+                if let Ok(state) = asking.await {
+                    shell
+                        .update(cx, |shell, cx| shell.transaction_is(state, cx))
+                        .ok();
+                }
+            })
+            .detach();
+        }
         if owner == Some(number) {
             self.start_next(number, Some(window), cx);
+        }
+    }
+
+    /// A statement left the session in `state`.
+    fn transaction_is(&mut self, state: sequelizer_engine::Transaction, cx: &mut Context<Self>) {
+        if self.txn.ran(state, std::time::Instant::now()) {
+            // Its age is written in minutes: redrawn once a minute while
+            // it is open, and not at all once it ends (the task drops).
+            self.txn.tick = Some(cx.spawn(async move |shell, cx| {
+                loop {
+                    cx.background_executor().timer(txn::TICK).await;
+                    if shell.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Runs `sql`, which the window wrote (BEGIN, COMMIT, ROLLBACK), in the
+    /// active tab as if typed there, so it is recorded like any other.
+    fn run_own(&mut self, sql: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let number = tab.number;
+        if self.link.connection().is_none() || tab.running.is_some() {
+            return;
+        }
+        if let Some(owner) = self.cursor_owner.filter(|owner| *owner != number)
+            && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
+        {
+            for grid in other.grids() {
+                grid.update(cx, ResultGrid::release);
+            }
+        }
+        self.cursor_owner = Some(number);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.more.clear();
+        tab.batch = Batch::new(vec![Queued {
+            sql: sql.into(),
+            offset: None,
+            start: (1, 1),
+        }]);
+        self.start_next(number, None, cx);
+    }
+
+    /// The close button asks first while a transaction is open.
+    fn ask_before_closing(window: &Window, cx: &Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |shell, cx| shell.may_close(window, cx))
+                // The window's view is gone: nothing to keep it for.
+                .unwrap_or(true)
+        });
+    }
+
+    /// Whether the window may close now. With a transaction open it asks
+    /// first, and closes itself if the person agrees.
+    fn may_close(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.txn.let_go || !self.txn.state().is_open() {
+            return true;
+        }
+        let label = match &self.link {
+            Link::Open { label, .. } => label.to_string(),
+            _ => return true,
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("A transaction is open on {label}"),
+            Some(
+                "Closing the window rolls it back: what it changed is undone, \
+                 and the locks it holds are let go.",
+            ),
+            &["Roll Back and Close", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |shell, cx| {
+            if answer.await == Ok(0) {
+                shell
+                    .update_in(cx, |shell, window, _| {
+                        shell.txn.let_go = true;
+                        window.remove_window();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// Closes the window, asking first while a transaction is open.
+    fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(window, cx) {
+            window.remove_window();
         }
     }
 
@@ -1657,6 +1777,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
                 shell.go_to_object("", window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &crate::CloseWindow, window, cx| {
+                shell.close_window(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Commands, window, cx| {
                 shell.find("", Mode::Commands, window, cx);

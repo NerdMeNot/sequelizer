@@ -18,6 +18,8 @@
 use std::fmt;
 
 mod check;
+pub use session::Transaction;
+mod session;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
 mod objects;
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};

@@ -444,6 +444,7 @@ impl Shell {
                     })),
             )
             .child(note.small().truncate())
+            .children(self.transaction_marker(running, palette, cx))
             .when(matches!(self.link, Link::Failed { .. }), |bar| {
                 bar.child(
                     Button::new("reconnect", "Reconnect")
@@ -460,6 +461,79 @@ impl Shell {
                     .text_color(rgb(palette.muted))
                     .child(context)
             }))
+    }
+
+    /// The person's transaction: Begin while there is none; while one is
+    /// open, how long and how much, with Commit and Roll back.
+    fn transaction_marker(
+        &self,
+        running: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        self.link.connection()?;
+        let state = self.txn.state();
+        let Some((words, warns)) = self.txn.words(std::time::Instant::now()) else {
+            return Some(
+                div().child(
+                    Button::new("begin", "Begin")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .disabled(running)
+                        .render(palette)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.run_own("BEGIN", cx))),
+                ),
+            );
+        };
+        let failed = state == sequelizer_engine::Transaction::Failed;
+        // A tinted pill: amber while open, its words red once it has sat
+        // idle too long, all red once it failed.
+        let (ground, ink) = match (failed, warns) {
+            (true, _) => (palette.removed, palette.danger),
+            (false, true) => (palette.pending, palette.danger),
+            (false, false) => (palette.pending, palette.warning),
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .px(px(S2))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SMALL))
+                        .bg(rgb(ground))
+                        .small()
+                        .tabular()
+                        .text_color(rgb(ink))
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(ink)).flex_none())
+                        .child(div().truncate().child(words)),
+                )
+                .when(!failed, |d| {
+                    d.child(
+                        Button::new("commit", "Commit")
+                            .kind(Kind::Secondary)
+                            .small()
+                            .disabled(running)
+                            .render(palette)
+                            .on_click(cx.listener(|shell, _, _, cx| shell.run_own("COMMIT", cx))),
+                    )
+                })
+                .child(
+                    Button::new("rollback", "Roll back")
+                        .kind(Kind::Secondary)
+                        .small()
+                        .disabled(running)
+                        .render(palette)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.run_own("ROLLBACK", cx))),
+                ),
+        )
     }
 
     /// Over an empty editor: what the tab is for and how to begin. It

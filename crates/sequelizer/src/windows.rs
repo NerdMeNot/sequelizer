@@ -93,8 +93,17 @@ fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) 
             width: px(min.0),
             height: px(min.1),
         }),
+        // Shown, but not given the keyboard, when in the background.
+        focus: !in_background(),
         ..WindowOptions::default()
     }
+}
+
+/// `SEQUELIZER_DEV_BACKGROUND=1`: open windows behind whatever the person
+/// is using, without taking the keyboard, for screenshots taken while
+/// they work. For development, never in normal use.
+pub fn in_background() -> bool {
+    std::env::var_os("SEQUELIZER_DEV_BACKGROUND").is_some()
 }
 
 /// Starts keeping track of windows: one that closes leaves the registry,

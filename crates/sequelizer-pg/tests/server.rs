@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use sequelizer_context::Name;
-use sequelizer_engine::{AiAccess, ConnectProblem, Level, ObjectKind, Step, Version};
+use sequelizer_engine::{AiAccess, ConnectProblem, Level, ObjectKind, Step, Transaction, Version};
 use sequelizer_pg::{
     AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
 };
@@ -3898,4 +3898,31 @@ async fn grid_pages_cut_large_values_on_the_server_and_keep_the_rest() {
     db.batch_execute("DROP SCHEMA sqz_cut CASCADE")
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn knows_when_the_persons_transaction_is_open_or_failed() {
+    let mut server = server().await;
+    assert_eq!(server.transaction(), Transaction::Idle);
+    server.run("BEGIN", 10).await.unwrap();
+    assert_eq!(server.transaction(), Transaction::Open);
+    // A query read through our cursor keeps their transaction as it was.
+    server.run("SELECT 1", 10).await.unwrap();
+    server.close_rows().await.unwrap();
+    assert_eq!(server.transaction(), Transaction::Open);
+    // A query that fails through the cursor rolls back to our savepoint.
+    assert!(server.run("SELECT 1 / 0", 10).await.is_err());
+    assert_eq!(server.transaction(), Transaction::Open);
+    // A statement of theirs that fails fails their transaction.
+    assert!(server.run("SET search_path = 1 / 0", 10).await.is_err());
+    assert!(server.run("LOCK TABLE no_such_table", 10).await.is_err());
+    assert_eq!(server.transaction(), Transaction::Failed);
+    // Queries are refused until it ends, and that is still known.
+    assert!(server.run("SELECT 1", 10).await.is_err());
+    assert_eq!(server.transaction(), Transaction::Failed);
+    server.run("ROLLBACK", 10).await.unwrap();
+    assert_eq!(server.transaction(), Transaction::Idle);
+    // Outside a transaction, a failure leaves nothing open.
+    assert!(server.run("LOCK TABLE no_such_table", 10).await.is_err());
+    assert_eq!(server.transaction(), Transaction::Idle);
 }

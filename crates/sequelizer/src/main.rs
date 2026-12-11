@@ -127,7 +127,9 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             })?;
         }
     }
-    cx.activate(true);
+    if !windows::in_background() {
+        cx.activate(true);
+    }
     Ok(())
 }
 

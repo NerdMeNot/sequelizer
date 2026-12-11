@@ -44,6 +44,17 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       but not pickable until M7. Differs from the board, which shows ⌘K as the
       assistant editing the selected query: that is M7's, and lands here as
       the Ask line.
+- [x] Transaction mode (V_EdTxn): Begin in the toolbar; once one is open, an
+      amber pill "In a transaction · 3 statements · 4 min" with Commit and
+      Roll back. Idle five minutes, its words turn red: "idle 6 min, holding
+      its locks". A failed one is red, "Transaction failed: roll back to go
+      on", with Roll back only. The state is the driver's, read after every
+      statement (no round trip); the session is the window's, so every tab
+      shows it. Closing the window (button, ⌘⇧W or its last tab) with one
+      open asks first; closing another tab doesn't end it, so doesn't ask.
+      Differs from the board: its age is written to the minute and redrawn
+      once a minute (nothing ticks by the second), and "holds row locks on
+      orders" is not named (that needs a pg_locks read; Admin's).
 
 ## Explorer (Nav, ExplorerStates, ExplorerRules, ExplorerPanels, UXExplorer)
 

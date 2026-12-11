@@ -326,6 +326,13 @@ impl Server {
             }),
             Err(_) => None,
         };
+        // The check itself is refused in a failed transaction.
+        if let Err(error) = &checked
+            && error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION)
+        {
+            self.in_transaction = true;
+            self.failed = true;
+        }
         let Some(inside) = inside else {
             // The check failed (Stop landed on it) after the rest was sent
             // and ran: undo our transaction or savepoint, going by what the
@@ -344,6 +351,9 @@ impl Server {
             ));
         };
         self.in_transaction = inside;
+        if !inside {
+            self.failed = false;
+        }
         let open = if inside {
             Open::TheirTransaction
         } else {
@@ -523,7 +533,17 @@ impl Server {
             self.client.simple_query(sql),
             self.client.simple_query(INSIDE)
         );
-        self.in_transaction = probe.map_or(true, |messages| inside_of(&messages));
+        match probe {
+            Ok(messages) => {
+                self.in_transaction = inside_of(&messages);
+                self.failed = false;
+            }
+            Err(error) => {
+                // Refused only in a transaction; failed, if that is why.
+                self.in_transaction = true;
+                self.failed |= error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION);
+            }
+        }
         let messages = messages?;
         let described = messages.iter().find_map(|m| match m {
             SimpleQueryMessage::RowDescription(columns) => Some(columns),

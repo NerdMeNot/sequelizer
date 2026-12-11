@@ -16,7 +16,7 @@ use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
-    Script, SshKey, TableDetails, Version,
+    Script, SshKey, TableDetails, Transaction, Version,
 };
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
@@ -193,6 +193,9 @@ enum Request {
     },
     Count {
         reply: oneshot::Sender<Result<u64, Error>>,
+    },
+    Transaction {
+        reply: oneshot::Sender<Result<Transaction, Error>>,
     },
     Close {
         reply: oneshot::Sender<Result<(), Error>>,
@@ -752,6 +755,12 @@ impl Connection {
         })
     }
 
+    /// The person's transaction as of their last statement. No round trip:
+    /// the connection's task knows it.
+    pub fn transaction(&self) -> impl Future<Output = Result<Transaction, Error>> + 'static {
+        self.request(|reply| Request::Transaction { reply })
+    }
+
     /// Counts the open result's rows; the server runs the query to its end.
     pub fn count(&self) -> impl Future<Output = Result<u64, Error>> + 'static {
         self.request(|reply| Request::Count { reply })
@@ -1079,6 +1088,9 @@ async fn answer(server: &mut Server, request: Request) {
             reply,
         } => {
             reply.send(server.fetch(start, count, columns).await).ok();
+        }
+        Request::Transaction { reply } => {
+            reply.send(Ok(server.transaction())).ok();
         }
         Request::Count { reply } => {
             reply.send(server.count_rows().await).ok();

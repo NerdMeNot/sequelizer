@@ -294,6 +294,9 @@ pub struct Server {
     /// of their last statement: reads the app makes on its own then go in
     /// a savepoint, so their failure never aborts the person's work.
     in_transaction: bool,
+    /// A statement in the person's transaction failed: the server takes
+    /// nothing but its end.
+    failed: bool,
     /// Drives the socket. Kept so the task is owned, not dropped by
     /// accident; it ends by itself when `client` is dropped.
     driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
@@ -320,9 +323,20 @@ impl Server {
             dialer: opened.dialer,
             open: None,
             in_transaction: false,
+            failed: false,
             driver: opened.driver,
             version: opened.version,
         })
+    }
+
+    /// The person's transaction, as of their last statement.
+    #[must_use]
+    pub const fn transaction(&self) -> sequelizer_engine::Transaction {
+        match (self.in_transaction, self.failed) {
+            (false, _) => sequelizer_engine::Transaction::Idle,
+            (true, false) => sequelizer_engine::Transaction::Open,
+            (true, true) => sequelizer_engine::Transaction::Failed,
+        }
     }
 
     /// A handle that stops whatever this connection is running, from any

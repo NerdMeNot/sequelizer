@@ -12,8 +12,9 @@ use crate::units;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Queued {
     pub(super) sql: Box<str>,
-    /// Where it starts in the editor's text, to show its error in place.
-    pub(super) offset: usize,
+    /// Where it starts in the editor's text, to show its error in place;
+    /// `None` for one the window runs itself (COMMIT from the toolbar).
+    pub(super) offset: Option<usize>,
     /// Its first line and column in the editor.
     pub(super) start: Start,
 }
@@ -143,7 +144,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, sql)| Queued {
                     sql: (*sql).into(),
-                    offset: i * 20,
+                    offset: Some(i * 20),
                     start: (i + 1, 1),
                 })
                 .collect(),
@@ -166,7 +167,7 @@ mod tests {
         assert_eq!(batch.current(), 0);
         batch.ended(ran(Some(5), true, false));
         assert_eq!(batch.current(), 1);
-        assert_eq!(batch.next().map(|q| q.offset), Some(20));
+        assert_eq!(batch.next().map(|q| q.offset), Some(Some(20)));
     }
 
     #[test]
@@ -212,7 +213,7 @@ mod tests {
     fn one_statement_has_no_tabs_or_words_of_its_own() {
         let mut batch = Batch::new(vec![Queued {
             sql: "select 1".into(),
-            offset: 0,
+            offset: Some(0),
             start: (1, 1),
         }]);
         batch.next();

@@ -43,6 +43,7 @@ fn sections() -> [Section; 6] {
                     "Show or hide the assistant",
                     Box::new(shell::ToggleAssistant),
                 ),
+                ("Admin: sessions and locks", Box::new(shell::ShowAdmin)),
             ],
         ),
         (
@@ -129,6 +130,7 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Save it under a new name", Box::new(shell::SaveSqlAs)),
         ("Show saved SQL", Box::new(shell::ShowSaved)),
         ("Database overview", Box::new(shell::ShowOverview)),
+        ("Admin: sessions and locks", Box::new(shell::ShowAdmin)),
         ("New query tab", Box::new(shell::NewTab)),
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),

@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+pub mod admin;
 mod check;
 pub use session::Transaction;
 mod session;

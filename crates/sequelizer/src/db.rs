@@ -11,6 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
+use sequelizer_engine::admin::{Activity, Signal};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
@@ -98,6 +99,7 @@ pub struct ImportPlan {
     pub create: bool,
     pub key: Vec<Box<str>>,
 }
+use sequelizer_pg::admin::Signalled;
 pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
@@ -217,6 +219,14 @@ enum Request {
     },
     Overview {
         reply: oneshot::Sender<Result<Overview, Error>>,
+    },
+    Activity {
+        reply: oneshot::Sender<Result<Activity, Error>>,
+    },
+    Signal {
+        pid: i32,
+        signal: Signal,
+        reply: oneshot::Sender<Result<Signalled, Error>>,
     },
     Profile {
         schema: Box<str>,
@@ -884,6 +894,22 @@ impl Connection {
         self.request(|reply| Request::Overview { reply })
     }
 
+    /// The sessions on the database and what they wait on: one round
+    /// trip, statistics only.
+    pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
+        self.request(|reply| Request::Activity { reply })
+    }
+
+    /// Cancels session `pid`'s statement or ends it: an Admin action, run
+    /// on Admin's own connection once the person confirmed it.
+    pub fn signal(
+        &self,
+        pid: i32,
+        signal: Signal,
+    ) -> impl Future<Output = Result<Signalled, Error>> + 'static {
+        self.request(move |reply| Request::Signal { pid, signal, reply })
+    }
+
     /// What the statistics say of each column of `schema.table`: one
     /// round trip, no table rows read.
     pub fn profile(
@@ -1301,6 +1327,12 @@ async fn answer(server: &mut Server, request: Request) {
         }
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
+        }
+        Request::Activity { reply } => {
+            reply.send(server.activity().await).ok();
+        }
+        Request::Signal { pid, signal, reply } => {
+            reply.send(server.signal(pid, signal).await).ok();
         }
         Request::Profile {
             schema,

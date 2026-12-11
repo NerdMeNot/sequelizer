@@ -93,6 +93,9 @@ pub enum ExplorerEvent {
     Database(Box<str>),
     /// Show this database's Overview.
     Overview,
+    /// Show Admin (only from `SEQUELIZER_DEV_ADMIN`: the list offers no
+    /// Admin action).
+    Admin,
     /// `SEQUELIZER_DEV_FIND`: open ⌘P with this typed, for screenshots.
     Find(Box<str>),
 }
@@ -429,6 +432,10 @@ impl Explorer {
         // SEQUELIZER_DEV_OVERVIEW=1: the database's Overview.
         if std::env::var_os("SEQUELIZER_DEV_OVERVIEW").is_some() {
             cx.emit(ExplorerEvent::Overview);
+        }
+        // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
+        if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {
+            cx.emit(ExplorerEvent::Admin);
         }
         // SEQUELIZER_DEV_FIND=<text>: ⌘P with that typed.
         if let Ok(text) = std::env::var("SEQUELIZER_DEV_FIND") {

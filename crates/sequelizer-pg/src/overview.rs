@@ -413,7 +413,7 @@ impl Server {
 }
 
 /// Seconds as a duration; nothing for none, a negative or not a number.
-fn seconds(value: Option<f64>) -> Option<Duration> {
+pub(crate) fn seconds(value: Option<f64>) -> Option<Duration> {
     value.and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 

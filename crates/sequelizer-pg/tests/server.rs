@@ -4665,3 +4665,189 @@ async fn a_timed_plan_runs_read_only_and_keeps_the_personal_checks() {
         .await
         .unwrap();
 }
+
+/// Polls `activity` until `ready` says so, for up to five seconds.
+#[cfg(test)]
+async fn activity_until(
+    server: &Server,
+    ready: impl Fn(&sequelizer_engine::admin::Activity) -> bool,
+) -> sequelizer_engine::admin::Activity {
+    for _ in 0..50 {
+        let activity = server.activity().await.unwrap();
+        if ready(&activity) {
+            return activity;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the sessions never reached the state the test waits for");
+}
+
+/// A login without `pg_read_all_stats` or `pg_signal_backend` sees the
+/// sessions but not what they run, and the server refuses its signal.
+#[cfg(test)]
+async fn a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid: i32) {
+    use sequelizer_engine::admin::{Signal, State};
+
+    let nobody = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_admin_nobody", "postgres")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let limited = nobody.activity().await.unwrap();
+    assert!(!limited.sees_all);
+    assert_eq!(&*limited.login, "sqz_admin_nobody");
+    assert_eq!(limited.rights, sequelizer_engine::admin::Rights::Own);
+    let hidden = limited.session(holder_pid).unwrap();
+    assert_eq!(hidden.state, State::Hidden);
+    assert_eq!(hidden.query, None);
+    assert!(!hidden.may_signal);
+    let refused = nobody
+        .signal(holder_pid, Signal::Terminate)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
+}
+
+#[tokio::test]
+async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended() {
+    use sequelizer_engine::admin::{Signal, State};
+    use sequelizer_pg::admin::Signalled;
+
+    let setup = admin().await;
+    setup
+        .batch_execute(
+            "DROP TABLE IF EXISTS sqz_admin_lock;
+             CREATE TABLE sqz_admin_lock (id int PRIMARY KEY, status text);
+             INSERT INTO sqz_admin_lock VALUES (1, 'new');
+             DROP ROLE IF EXISTS sqz_admin_nobody;
+             CREATE ROLE sqz_admin_nobody LOGIN PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    // A dashboard leaves its transaction open after an UPDATE.
+    let holder = admin().await;
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    holder
+        .batch_execute(
+            "SET application_name = 'sqz_dashboard';
+             BEGIN; UPDATE sqz_admin_lock SET status = 'on_hold' WHERE id = 1;",
+        )
+        .await
+        .unwrap();
+    // Checkout waits on the same row.
+    let waiter = admin().await;
+    waiter
+        .batch_execute("SET application_name = 'sqz_checkout'")
+        .await
+        .unwrap();
+    let waiter_pid: i32 = waiter
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let waiting = tokio::spawn(async move {
+        waiter
+            .execute(
+                "UPDATE sqz_admin_lock SET status = 'paid' WHERE id = 1",
+                &[],
+            )
+            .await
+    });
+
+    let server = server().await;
+    let activity = activity_until(&server, |activity| {
+        activity
+            .session(waiter_pid)
+            .is_some_and(|session| session.blocked_by.contains(&holder_pid))
+    })
+    .await;
+    assert!(activity.sees_all);
+    assert_eq!(activity.rights, sequelizer_engine::admin::Rights::Superuser);
+    assert!(activity.max >= activity.total && activity.total >= 2);
+    let held = activity.session(holder_pid).unwrap();
+    assert_eq!(held.state, State::IdleInTransaction);
+    assert_eq!(&*held.application, "sqz_dashboard");
+    assert!(
+        held.query.as_deref().unwrap().contains("on_hold"),
+        "{held:?}"
+    );
+    assert!(held.transaction_for.is_some());
+    assert!(held.may_signal);
+    assert!(!held.cancel_helps());
+    let waits = activity.session(waiter_pid).unwrap();
+    assert_eq!(waits.state, State::Active);
+    assert!(waits.waiting.as_deref().unwrap().starts_with("Lock"));
+    let chain = activity
+        .chains()
+        .into_iter()
+        .find(|chain| chain.head == holder_pid)
+        .unwrap();
+    assert_eq!(chain.waiters, vec![(waiter_pid, 1)]);
+
+    a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid).await;
+
+    // Ending the holder rolls its UPDATE back and lets checkout through.
+    assert_eq!(
+        server.signal(holder_pid, Signal::Terminate).await.unwrap(),
+        Signalled::Sent
+    );
+    assert_eq!(waiting.await.unwrap().unwrap(), 1);
+    let status: String = setup
+        .query_one("SELECT status FROM sqz_admin_lock WHERE id = 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(status, "paid");
+    activity_until(&server, |activity| activity.session(holder_pid).is_none()).await;
+    assert_eq!(
+        server.signal(holder_pid, Signal::Terminate).await.unwrap(),
+        Signalled::Gone
+    );
+    setup
+        .batch_execute("DROP TABLE sqz_admin_lock; DROP ROLE sqz_admin_nobody;")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_stops_a_running_statement_and_keeps_the_session() {
+    use sequelizer_engine::admin::Signal;
+    use sequelizer_pg::admin::Signalled;
+
+    let sleeper = admin().await;
+    let pid: i32 = sleeper
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let sleeper = std::sync::Arc::new(sleeper);
+    let running = {
+        let sleeper = std::sync::Arc::clone(&sleeper);
+        tokio::spawn(async move { sleeper.batch_execute("SELECT pg_sleep(30)").await })
+    };
+    let server = server().await;
+    activity_until(&server, |activity| {
+        activity
+            .session(pid)
+            .is_some_and(sequelizer_engine::admin::Session::cancel_helps)
+    })
+    .await;
+    assert_eq!(
+        server.signal(pid, Signal::Cancel).await.unwrap(),
+        Signalled::Sent
+    );
+    let error = running.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+    );
+    // Still connected.
+    sleeper.batch_execute("SELECT 1").await.unwrap();
+}

@@ -10,8 +10,8 @@ use gpui::{
 };
 
 use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, Shell, Side, ToggleAssistant,
-    ToggleList,
+    Dock, EditWithAi, LastRun, Link, NewTab, ObjectTab, Panel, QueryTab, Shell, ShowAdmin, Side,
+    ToggleAssistant, ToggleList,
 };
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
@@ -221,6 +221,25 @@ impl Shell {
                     window.dispatch_action(Box::new(ToggleAssistant), cx);
                 })),
             )
+            .when(self.has_admin(), |rail| {
+                rail.child(
+                    section(
+                        "rail-admin",
+                        Icon::Wrench,
+                        "Admin",
+                        self.admin_shown(),
+                        palette,
+                    )
+                    .tooltip(tip(
+                        "Admin: sessions, locks and the server itself",
+                        Some("⇧⌘A"),
+                        self.appearance,
+                    ))
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(ShowAdmin), cx);
+                    })),
+                )
+            })
             .child(div().flex_1())
             .child(
                 section("rail-look", look, look_label, false, palette)
@@ -349,6 +368,7 @@ impl Shell {
         let appearance = self.appearance;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let here = index == self.active;
+            let admin = tab.object.as_ref().is_some_and(ObjectTab::is_admin);
             let group = SharedString::from(format!("tab-{}", tab.number));
             let hover = palette.hover_side;
             div()
@@ -382,6 +402,7 @@ impl Shell {
                     d.text_color(rgb(palette.muted))
                         .hover(move |s| s.bg(rgb(hover)))
                 })
+                .when(admin, |d| admin_tint(d, here, palette))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_tab(index, window, cx);
                 }))
@@ -908,6 +929,9 @@ impl Shell {
 /// What a tab is, before its title: a query's icon, coloured while it
 /// runs or after it failed; a table's kind mark, as in the explorer.
 fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
+    if tab.object.as_ref().is_some_and(ObjectTab::is_admin) {
+        return icon(Icon::Wrench, ICON_SMALL, palette.warning).into_any_element();
+    }
     if tab.object.is_some() {
         return div()
             .size(px(9.))
@@ -926,6 +950,24 @@ fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
         palette.muted
     };
     icon(Icon::Code, ICON_SMALL, ink).into_any_element()
+}
+
+/// Admin's tabs are tinted, and their edge is the warning's colour, so a
+/// screenshot says which surface it was.
+fn admin_tint(tab: Stateful<Div>, here: bool, palette: &Palette) -> Stateful<Div> {
+    if here {
+        tab.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(rgb(palette.warning)),
+        )
+    } else {
+        tab.bg(rgb(palette.chip))
+    }
 }
 
 /// A thin upright rule between status bar facts.

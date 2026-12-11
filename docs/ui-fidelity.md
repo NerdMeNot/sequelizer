@@ -475,3 +475,15 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - explain_analyze asks first, in the turn, as the board shows: Allow once, Allow for this thread, Deny. Denied, nothing runs and the model is told to plan instead. The timed run keeps the read's checks, personal columns included (timing a filter on one would tell its values), and only its plan comes back. Its audit entry carries who allowed it.
 - The board's "Open SQL in editor · Save as question · Pin chart" row: Open in editor is on each SQL block; saving and pinning wait for Questions and dashboards.
 
+
+## Admin: sessions and locks (A1, 7a Activity)
+
+- Admin is a rail section (wrench, ⇧⌘A) that opens a tab titled "Admin · Sessions", tinted when behind and edged in the warning colour when in front, with a wrench as its mark. The board's Work/Admin switch and Admin's own rail come with the next Admin screens; there is one Admin screen so far.
+- Admin runs on a connection of its own, as the window's login. The board's separate DBA login for Admin ("Reconnect Admin as srini_rw") is not built. A window opened from a URL without saving can't open Admin, and says so.
+- The board's "Checked 14:06:22" is "Read just now" (or "over 10 s ago"): the app has no local-time formatting, and adding it would mean a time-zone dependency.
+- The `pg_blocking_pids(…) = {…}` line lists only the sessions waiting on the head directly, which is what the call returns; sessions queued behind them show deeper in the tree. Postgres queues row-lock waiters behind each other, so a chain is often a tree, not the board's flat list.
+- "Prevent: draft a timeout for admin_dashboard" waits for Server settings (next Admin step).
+- On production, ending or cancelling asks for the database's name, as the A1 board's rule says. The 7a board's confirm has no name field.
+- A login without `pg_read_all_stats` gets "?" for the figures it can't know, not zeros. Postgres also hides other logins' state and kind of session, so a background worker that has a login (the logical replication launcher) is listed as a hidden session: nothing the login can read tells them apart.
+- Sessions also have quiet Cancel… and End… buttons on every row this login may signal, not only on a chain's head.
+- The Work Overview's blocking line opens Sessions; it never ends anything itself.

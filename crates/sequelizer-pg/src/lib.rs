@@ -13,6 +13,7 @@
 //! Everything here is `async` on tokio: call it from a background task,
 //! inside a tokio runtime, never from the UI thread.
 
+pub mod admin;
 pub mod ai;
 pub mod ai_login;
 mod catalog;

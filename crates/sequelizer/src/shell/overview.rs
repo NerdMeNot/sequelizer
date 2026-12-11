@@ -7,7 +7,7 @@
 //! a day comes from readings this Mac kept before (at most hourly), and
 //! what changed from the catalogs it compared: both from the local store.
 //! The screen offers no Admin action: it says what needs attention and
-//! opens the table or statement concerned.
+//! opens the table or statement concerned, or Admin's screen for it.
 
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +36,8 @@ pub(super) enum OverviewEvent {
     OpenTable { schema: Box<str>, name: Box<str> },
     /// Open this text in a new query tab.
     OpenSql(String),
+    /// Open Admin's Sessions and locks, where a blocker can be ended.
+    OpenSessions,
 }
 
 enum Read {
@@ -1075,7 +1077,7 @@ fn blocking(o: &Overview, level: Level, index: usize) -> Line {
             )
         }),
         source: "pg_stat_activity · pg_locks",
-        open: None,
+        open: Some(OverviewEvent::OpenSessions),
     }
 }
 
@@ -1404,8 +1406,9 @@ mod tests {
             "pid 4121 has been idle in transaction for 6 min; the others wait on its locks."
         );
         assert_eq!(
-            s.signals[0].open, None,
-            "ending a session is an Admin action"
+            s.signals[0].open,
+            Some(OverviewEvent::OpenSessions),
+            "ending a session is an Admin action: the line opens Admin, never ends it here"
         );
         assert_eq!(
             s.signals[2].open,
@@ -1519,10 +1522,14 @@ mod tests {
             schema: schema.into(),
             name: name.into(),
         };
-        // The blocking session (signal 0) opens nothing: that's Admin's.
+        // The blocking session (signal 0) opens Admin's Sessions.
         assert_eq!(
             events.read_with(cx, |e, _| e.clone()),
-            [table("public", "orders"), table("public", "order_events")]
+            [
+                table("public", "orders"),
+                OverviewEvent::OpenSessions,
+                table("public", "order_events")
+            ]
         );
     }
 }

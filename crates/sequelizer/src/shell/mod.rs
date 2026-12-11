@@ -2150,6 +2150,7 @@ impl Shell {
             .into(),
             environment: self.environment,
             saved: self.saved.clone(),
+            connection: Connection::clone(connection),
         };
         Self::dev_remember(&place, cx);
         self.refresh_tray(cx);

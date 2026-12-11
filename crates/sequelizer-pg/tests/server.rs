@@ -4494,3 +4494,122 @@ async fn profiles_read_statistics(server: &Server) {
     let missing = server.profile("shop", "missing").await.unwrap();
     assert!(missing.columns.is_empty(), "{:?}", missing.columns);
 }
+
+/// The statuses of `sqz_drafted`, in id order.
+#[cfg(test)]
+async fn drafted_status(db: &tokio_postgres::Client) -> String {
+    db.query_one(
+        "SELECT string_agg(status, ',' ORDER BY id) FROM public.sqz_drafted",
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+#[tokio::test]
+async fn a_drafted_write_runs_only_as_rows_and_only_at_draft_writes() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP TABLE IF EXISTS public.sqz_drafted;
+         DROP TABLE IF EXISTS public.sqz_drafted_made;
+         DROP FUNCTION IF EXISTS public.sqz_drafted_fn();
+         CREATE TABLE public.sqz_drafted (id int PRIMARY KEY, status text);
+         INSERT INTO public.sqz_drafted VALUES (1, 'paid'), (2, 'paid');
+         CREATE FUNCTION public.sqz_drafted_fn() RETURNS text LANGUAGE plpgsql
+           AS $$ BEGIN EXECUTE 'CREATE TABLE public.sqz_drafted_made ()'; RETURN 'x'; END $$;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let update = "UPDATE public.sqz_drafted SET status = 'refunded' WHERE id = 1;";
+
+    // Below draft-writes, nothing, not even a plan.
+    for access in [AiAccess::SuggestOnly, AiAccess::Read] {
+        assert!(matches!(
+            server.check_write(update, access).await,
+            Err(Error::Refused(Refused::WritesNotAllowed))
+        ));
+    }
+
+    let access = AiAccess::DraftWrites;
+    let write = server.check_write(update, access).await.unwrap();
+    assert_eq!(
+        (&*write.operation, &*write.table),
+        ("Update", "public.sqz_drafted")
+    );
+    let tried = server
+        .try_write(update, access, Limits::default())
+        .await
+        .unwrap();
+    assert_eq!(tried.rows, 1);
+    assert_eq!(
+        drafted_status(&db).await,
+        "paid,paid",
+        "a trial run is rolled back"
+    );
+
+    for refused in [
+        "DROP TABLE public.sqz_drafted",
+        "ALTER TABLE public.sqz_drafted ADD COLUMN x int",
+        "TRUNCATE public.sqz_drafted",
+        "VACUUM public.sqz_drafted",
+        "GRANT SELECT ON public.sqz_drafted TO PUBLIC",
+        "SELECT * FROM public.sqz_drafted",
+        "CREATE TABLE public.sqz_drafted_made AS SELECT 1",
+        "UPDATE public.sqz_drafted SET status = 'x'; DROP TABLE public.sqz_drafted",
+        "WITH d AS (DELETE FROM public.sqz_drafted RETURNING *) SELECT * FROM d",
+        "UPDATE public.sqz_drafted SET status = public.sqz_drafted_fn()",
+        "UPDATE public.sqz_drafted SET status = pg_terminate_backend(0)::text",
+    ] {
+        let tried = server
+            .approved_write(refused, access, Limits::default())
+            .await;
+        assert!(tried.is_err(), "ran: {refused}");
+    }
+    let made = db
+        .query_one("SELECT to_regclass('public.sqz_drafted_made') IS NULL", &[])
+        .await
+        .unwrap();
+    assert!(made.get::<_, bool>(0), "no table was made");
+    assert_eq!(drafted_status(&db).await, "paid,paid");
+
+    // Not inside the person's own transaction.
+    server.run("BEGIN", 10).await.unwrap();
+    assert!(matches!(
+        server
+            .approved_write(update, access, Limits::default())
+            .await,
+        Err(Error::Refused(Refused::InTransaction))
+    ));
+    server.run("ROLLBACK", 10).await.unwrap();
+
+    let committed = server
+        .approved_write(update, access, Limits::default())
+        .await
+        .unwrap();
+    assert_eq!(committed.rows, 1);
+    assert_eq!(drafted_status(&db).await, "refunded,paid");
+
+    // A lock held elsewhere stops it at the lock timeout, not forever.
+    let holder = admin().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE public.sqz_drafted IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let limits = Limits {
+        lock_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    assert!(
+        server
+            .approved_write("DELETE FROM public.sqz_drafted", access, limits)
+            .await
+            .is_err()
+    );
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(drafted_status(&db).await, "refunded,paid");
+    db.batch_execute("DROP TABLE public.sqz_drafted; DROP FUNCTION public.sqz_drafted_fn();")
+        .await
+        .unwrap();
+}

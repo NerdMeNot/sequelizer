@@ -15,6 +15,7 @@
 
 pub mod edit;
 mod view;
+pub(super) mod writes;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ use sequelizer_store::{
 
 use crate::ai::{self, Key};
 use crate::ai_reader::{AiReader, Login};
-use crate::db::{Credentials, Target};
+use crate::db::{Connection, Credentials, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -78,6 +79,9 @@ pub struct Place {
     /// The saved connection, if it is one: its AI settings and Keychain
     /// items are kept under its id.
     pub saved: Option<SavedConnection>,
+    /// The window's own session: drafted writes the person approves run
+    /// in it, as them.
+    pub connection: Connection,
 }
 
 impl Place {
@@ -152,23 +156,31 @@ pub(super) enum State {
 /// One question and its answer.
 #[derive(Debug, Clone)]
 pub(super) struct Turn {
+    /// Told apart from turns asked after the panel was cleared, for a
+    /// drafted write that finishes after it.
+    id: u64,
     question: Box<str>,
     trace: Vec<Trace>,
     answer: String,
     state: State,
     spend: Spend,
     model: Box<str>,
+    /// The drafted writes in the answer that the person acted on, by the
+    /// answer part they are.
+    writes: Vec<(usize, writes::WriteStage)>,
 }
 
 impl Turn {
-    fn new(question: &str) -> Self {
+    fn new(id: u64, question: &str) -> Self {
         Self {
+            id,
             question: question.into(),
             trace: Vec::new(),
             answer: String::new(),
             state: State::Working("Reading the settings…"),
             spend: Spend::default(),
             model: Box::default(),
+            writes: Vec::new(),
         }
     }
 }
@@ -189,6 +201,11 @@ pub struct Assistant {
     conversation: Option<Conversation>,
     reader: Option<AiReader>,
     answering: Option<Task<()>>,
+    /// A drafted write being tried or run: one at a time. Kept when the
+    /// panel is cleared, so the write ends and is audited.
+    writing: Option<Task<()>>,
+    /// Turns asked so far: the next one's id.
+    asked: u64,
     loading: Option<Task<()>>,
     scroll: gpui::ScrollHandle,
     _events: Subscription,
@@ -230,6 +247,8 @@ impl Assistant {
             conversation: Some(Conversation::new()),
             reader: None,
             answering: None,
+            writing: None,
+            asked: 0,
             loading: None,
             scroll: gpui::ScrollHandle::new(),
             _events: events,
@@ -327,7 +346,8 @@ impl Assistant {
         if self.answering.is_some() || self.conversation.is_none() {
             return false;
         }
-        self.turns.push(Turn::new(question));
+        self.asked += 1;
+        self.turns.push(Turn::new(self.asked, question));
         let reading = read_rules(place, cx);
         // Owned by the task, which outlives this call.
         let question: Box<str> = question.into();
@@ -336,6 +356,7 @@ impl Assistant {
             answer(&this, rules, &question, cx).await;
             this.update(cx, |assistant, cx| {
                 assistant.answering = None;
+                assistant.dev_write(cx);
                 cx.notify();
             })
             .ok();
@@ -367,6 +388,17 @@ impl Assistant {
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
+}
+
+/// `SEQUELIZER_DEV_AI_ACCESS=<suggest|read|draft-writes>`: the AI access of
+/// an unsaved connection (`SEQUELIZER_DEV_PG`), which has no settings to
+/// keep it in. Never on production, which is raised only with its name
+/// typed, in Settings.
+fn dev_access(environment: Environment) -> Option<AiAccess> {
+    (environment != Environment::Production)
+        .then(|| std::env::var("SEQUELIZER_DEV_AI_ACCESS").ok())
+        .flatten()
+        .and_then(|key| AiAccess::from_key(&key))
 }
 
 /// Reads the rules for `place` from the store.
@@ -404,7 +436,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
                     .unwrap_or_else(|_| ConnectionAi::default_for(environment)),
             ),
             None => (
-                AiAccess::default_for(environment),
+                dev_access(environment).unwrap_or_else(|| AiAccess::default_for(environment)),
                 ConnectionAi::default_for(environment),
             ),
         };
@@ -575,6 +607,7 @@ fn prepare(
         reads,
         looking_at: &tray,
         memory: &memory,
+        drafts_writes: rules.access == AiAccess::DraftWrites,
     };
     let (preamble, noticed) =
         brief.preamble_noticing(&assistant.catalog, question, Budget::default());

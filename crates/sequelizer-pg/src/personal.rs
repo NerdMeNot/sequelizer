@@ -311,7 +311,7 @@ fn shown(personal: &[Column], token: &Token) -> Box<str> {
 /// The first function of `functions` the plan calls, as `schema.name`:
 /// spelled `name(`, `schema.name(` (either quoted or not), or scanned
 /// (`Function Scan on schema.name`).
-fn called(plan: &[Box<str>], functions: &[(Box<str>, Box<str>)]) -> Option<Box<str>> {
+pub(crate) fn called(plan: &[Box<str>], functions: &[(Box<str>, Box<str>)]) -> Option<Box<str>> {
     functions.iter().find_map(|(schema, name)| {
         let names = [spelled(name), format!("\"{}\"", name.replace('"', "\"\""))];
         let hit = plan.iter().any(|line| {

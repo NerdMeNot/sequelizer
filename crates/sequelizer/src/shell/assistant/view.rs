@@ -9,7 +9,9 @@ use gpui::{
     Styled, StyledText, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
+use sequelizer_engine::AiAccess;
 
+use super::writes::{WriteStage, rows_said};
 use super::{Assistant, AssistantEvent, Chip, Rules, State, Trace, Turn, starters};
 use crate::assets::Icon;
 use crate::settings::Page;
@@ -36,7 +38,7 @@ impl Render for Assistant {
                 self.turns
                     .iter()
                     .enumerate()
-                    .map(|(index, turn)| turn_view(index, turn, palette, cx)),
+                    .map(|(index, turn)| turn_view(self, index, turn, palette, cx)),
             )
         };
         div()
@@ -69,6 +71,10 @@ impl Render for Assistant {
 
 impl Assistant {
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let drafts = self
+            .rules
+            .as_ref()
+            .is_some_and(|rules| rules.access == AiAccess::DraftWrites);
         div()
             .h(px(TABS + S2))
             .flex_none()
@@ -91,7 +97,11 @@ impl Assistant {
                             .caption()
                             .text_color(rgb(palette.muted))
                             .truncate()
-                            .child("Reads and explains. Never changes your database."),
+                            .child(if drafts {
+                                "Reads and explains. Writes wait for you."
+                            } else {
+                                "Reads and explains. Never changes your database."
+                            }),
                     ),
             )
             .child(
@@ -324,6 +334,10 @@ fn promise(rules: Option<&Rules>) -> String {
         return "Read-only. Anything that changes data comes back as SQL for you.".to_owned();
     };
     match rules.reads() {
+        Some(reads) if rules.access == AiAccess::DraftWrites => format!(
+            "Reads · {} s · {} rows. A write it drafts waits for your approval, each one.",
+            reads.timeout_secs, reads.rows
+        ),
         Some(reads) => format!(
             "Read-only · {} s · {} rows. Anything that changes data comes back as SQL for you.",
             reads.timeout_secs, reads.rows
@@ -346,7 +360,13 @@ fn short(text: &str) -> String {
     }
 }
 
-fn turn_view(index: usize, turn: &Turn, palette: &Palette, cx: &Context<Assistant>) -> Div {
+fn turn_view(
+    assistant: &Assistant,
+    index: usize,
+    turn: &Turn,
+    palette: &Palette,
+    cx: &Context<Assistant>,
+) -> Div {
     let queries = turn
         .trace
         .iter()
@@ -381,6 +401,9 @@ fn turn_view(index: usize, turn: &Turn, palette: &Palette, cx: &Context<Assistan
                 .enumerate()
                 .map(|(part, piece)| match piece {
                     Part::Text(text) => div().child(prose(text, palette)),
+                    Part::Sql(sql) if assistant.awaits_approval(sql) => {
+                        write_card(assistant, (index, part), sql, palette, cx)
+                    }
                     Part::Sql(sql) => sql_block((index, part), sql, palette, cx),
                 }),
         )
@@ -519,6 +542,155 @@ fn sql_block(id: (usize, usize), sql: &str, palette: &Palette, cx: &Context<Assi
                 .mono()
                 .child(sql.to_owned()),
         )
+}
+
+/// A write the AI drafted, waiting for the person: try it, approve it,
+/// open it in the editor, or discard it.
+fn write_card(
+    assistant: &Assistant,
+    (turn, part): (usize, usize),
+    sql: &str,
+    palette: &Palette,
+    cx: &Context<Assistant>,
+) -> Div {
+    let stage = assistant.write_stage(turn, part);
+    let open = stage.is_none_or(WriteStage::open);
+    let busy = assistant.writing.is_some();
+    let may_try = assistant.may_try();
+    let (said, colour) = write_said(stage, may_try, palette);
+    let buttons = write_buttons((turn, part), sql, open, busy, may_try, palette, cx);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(if open { palette.warning } else { palette.border }))
+        .bg(rgb(palette.work))
+        .child(
+            div()
+                .px(px(S2))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                .child("A write the AI drafted · each one waits for you"),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .py(px(S2))
+                .small()
+                .mono()
+                .child(sql.to_owned()),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .pb(px(S2))
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .child(div().small().text_color(rgb(colour)).child(said))
+                .child(buttons)
+                .child(
+                    div()
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child("Runs as you, in this window's session. Goes to the audit log with your question, the SQL, your login and the result."),
+                ),
+        )
+}
+
+/// The card's buttons: Approve and run, Try it, Open in editor, Discard.
+fn write_buttons(
+    (turn, part): (usize, usize),
+    sql: &str,
+    open: bool,
+    busy: bool,
+    may_try: bool,
+    palette: &Palette,
+    cx: &Context<Assistant>,
+) -> Div {
+    let id = turn * 1_000 + part;
+    // Each button's listener keeps its own copy of the statement.
+    let (tried, approved, opened) = (sql.to_owned(), sql.to_owned(), Box::<str>::from(sql));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S1))
+        .when(open, |row| {
+            row.child(
+                Button::new(("approve-write", id), "Approve and run")
+                    .kind(Kind::Primary)
+                    .small()
+                    .disabled(busy)
+                    .render(palette)
+                    .on_click(cx.listener(move |assistant, _, _, cx| {
+                        assistant.run_write(turn, part, &approved, true, cx);
+                    })),
+            )
+            .when(may_try, |row| {
+                row.child(
+                    Button::new(("try-write", id), "Try it")
+                        .kind(Kind::Secondary)
+                        .small()
+                        .disabled(busy)
+                        .render(palette)
+                        .on_click(cx.listener(move |assistant, _, _, cx| {
+                            assistant.run_write(turn, part, &tried, false, cx);
+                        })),
+                )
+            })
+        })
+        .child(
+            Button::new(("open-write", id), "Open in editor")
+                .kind(Kind::Quiet)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(AssistantEvent::OpenSql(opened.clone()));
+                })),
+        )
+        .when(open, |row| {
+            row.child(
+                Button::new(("discard-write", id), "Discard")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .disabled(busy)
+                    .render(palette)
+                    .on_click(cx.listener(move |assistant, _, _, cx| {
+                        assistant.discard_write(turn, part, cx);
+                    })),
+            )
+        })
+}
+
+/// What the card says of where its write has got to, and in what colour.
+fn write_said(stage: Option<&WriteStage>, may_try: bool, palette: &Palette) -> (String, u32) {
+    match stage {
+        None if may_try => (
+            "Nothing has run. Try it first: it runs and is rolled back.".to_owned(),
+            palette.muted,
+        ),
+        None => (
+            "Nothing has run. On production there is no trial run; the server checks it before it runs.".to_owned(),
+            palette.muted,
+        ),
+        Some(WriteStage::Trying) => ("Trying it, to roll back…".to_owned(), palette.muted),
+        Some(WriteStage::Tried { rows }) => (
+            format!("Trial run, rolled back: {} would change.", rows_said(*rows)),
+            palette.work_text,
+        ),
+        Some(WriteStage::Running) => ("Running…".to_owned(), palette.muted),
+        Some(WriteStage::Ran { rows }) => (format!("Ran: {} changed.", rows_said(*rows)), palette.ok),
+        Some(WriteStage::Discarded) => ("Discarded. Nothing ran.".to_owned(), palette.muted),
+        Some(WriteStage::Failed(why)) => (format!("Not run: {why}"), palette.danger),
+    }
 }
 
 fn state_view(turn: &Turn, queries: usize, palette: &Palette, cx: &Context<Assistant>) -> Div {

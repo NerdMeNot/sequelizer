@@ -102,6 +102,20 @@ pub enum Refused {
         "the query reads planner statistics, whose common values can be personal, and this connection never sends personal columns"
     )]
     Statistics,
+    #[error(
+        "this connection's AI access does not let the AI draft writes to run; it can suggest SQL for you to run"
+    )]
+    WritesNotAllowed,
+    #[error(
+        "only one INSERT, UPDATE, DELETE or MERGE can be approved to run; anything else the AI drafts is yours to copy and run"
+    )]
+    NotAWrite,
+    #[error(
+        "the write calls {0}(), a function defined in this database whose body could change more than rows; run it yourself if you mean to"
+    )]
+    WriteFunction(Box<str>),
+    #[error("your session has a transaction open: commit or roll it back first")]
+    InTransaction,
 }
 
 /// What a read returned, as the server's text. At most [`Limits::rows`].
@@ -379,7 +393,7 @@ const SERVER_ACTION_PREFIXES: &[&str] = &[
 /// The first call in a plan line to a function that acts on the server.
 /// Only names followed by `(` count, so a column called `dblink_url` does
 /// not.
-fn server_action(line: &str) -> Option<&str> {
+pub(crate) fn server_action(line: &str) -> Option<&str> {
     line.match_indices(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .scan(0, |start, (end, separator)| {
             let word = line.get(*start..end);

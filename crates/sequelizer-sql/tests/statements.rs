@@ -51,3 +51,26 @@ fn the_statement_at_the_cursor() {
     );
     assert_eq!(statement_at(PG, "  ", 1), None);
 }
+
+#[test]
+fn a_statement_that_changes_rows_is_told_from_one_that_reads() {
+    use sequelizer_sql::{Dialect, changes_rows};
+    for writes in [
+        "UPDATE orders SET status = 'x'",
+        "-- refund\ninsert into t values (1)",
+        "/* gone */ DELETE FROM t",
+        "WITH d AS (SELECT 1) UPDATE t SET a = 1",
+        "MERGE INTO t USING s ON true WHEN MATCHED THEN DELETE",
+    ] {
+        assert!(changes_rows(Dialect::Postgres, writes), "{writes}");
+    }
+    for reads in [
+        "SELECT 'update' FROM t",
+        "select delete_me from t",
+        "-- update\nSELECT 1",
+        "DROP TABLE t",
+        "",
+    ] {
+        assert!(!changes_rows(Dialect::Postgres, reads), "{reads}");
+    }
+}

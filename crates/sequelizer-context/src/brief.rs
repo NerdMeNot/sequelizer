@@ -84,6 +84,9 @@ pub struct Brief<'a> {
     /// Notes people confirmed about tables (Sequelizer's table memory).
     /// Those about the tables chosen go with them.
     pub memory: &'a [(&'a Name, &'a str)],
+    /// The person may approve writes the AI drafts (INSERT, UPDATE,
+    /// DELETE), each one, to run.
+    pub drafts_writes: bool,
 }
 
 impl Brief<'_> {
@@ -208,10 +211,14 @@ impl Brief<'_> {
             Some(environment) => writeln!(text, " ({environment}).")?,
             None => writeln!(text, ".")?,
         }
-        text.push_str(
+        text.push_str(if self.drafts_writes {
             "\nRules:\n\
-             - You never change the database. Anything that would (INSERT, UPDATE, DELETE, DDL, GRANT) you write as SQL in a ```sql block for the person to run themselves, and say it has not run.\n",
-        );
+             - You never change the database yourself. A change to rows (INSERT, UPDATE, DELETE) you may draft as one statement in its own ```sql block: the person can try it and approve it to run, and nothing runs until they do. Keep it to the rows asked about, with a WHERE that names them.\n\
+             - Schema changes, GRANTs and server settings are never run from here: write them as SQL for the person to run themselves, and say so.\n"
+        } else {
+            "\nRules:\n\
+             - You never change the database. Anything that would (INSERT, UPDATE, DELETE, DDL, GRANT) you write as SQL in a ```sql block for the person to run themselves, and say it has not run.\n"
+        });
         match self.reads {
             Some(reads) => {
                 writeln!(
@@ -425,6 +432,7 @@ mod tests {
             reads: None,
             looking_at: &[],
             memory: &[],
+            drafts_writes: false,
         };
         let text = brief.edit_preamble(
             &Catalog::default(),
@@ -473,6 +481,7 @@ mod tests {
             }),
             looking_at: &tray,
             memory: &[],
+            drafts_writes: false,
         };
         let text = brief.preamble(&catalog(), "orders total", Budget::default());
         assert!(text.contains("\"shop\" (production)"));
@@ -487,6 +496,14 @@ mod tests {
         }
         .preamble(&catalog(), "x", Budget::default());
         assert!(suggest.contains("cannot run queries"));
+        let drafting = Brief {
+            drafts_writes: true,
+            ..brief
+        }
+        .preamble(&catalog(), "x", Budget::default());
+        assert!(drafting.contains("approve it to run"));
+        assert!(drafting.contains("Schema changes, GRANTs"));
+        assert!(text.contains("run themselves"));
         assert!(!suggest.contains("run_query"));
     }
 
@@ -504,6 +521,7 @@ mod tests {
             reads: None,
             looking_at: &[],
             memory: &memory,
+            drafts_writes: false,
         };
         let (text, noticed) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
         assert_eq!(noticed, [1]);

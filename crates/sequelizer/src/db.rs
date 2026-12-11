@@ -18,9 +18,10 @@ use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::{
-    Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
-    Script, SshKey, TableDetails, Transaction, Version,
+    AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
+    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
 };
+pub use sequelizer_pg::Wrote;
 pub use sequelizer_pg::discover::LocalServer;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::import::{
@@ -313,6 +314,12 @@ enum Request {
     ApplyEdits {
         statements: Vec<Statement>,
         reply: oneshot::Sender<Result<Applied, Error>>,
+    },
+    DraftedWrite {
+        sql: Box<str>,
+        access: AiAccess,
+        commit: bool,
+        reply: oneshot::Sender<Result<Wrote, Error>>,
     },
 }
 
@@ -1139,6 +1146,26 @@ impl Connection {
         self.request(move |reply| Request::ApplyEdits { statements, reply })
     }
 
+    /// A write the AI drafted, checked by the server and run in this
+    /// session: rolled back as a trial, or committed once a person
+    /// approved it (`commit`). Refused unless `access` is draft-writes,
+    /// inside the person's own transaction, or for anything but rows.
+    pub fn drafted_write(
+        &self,
+        sql: &str,
+        access: AiAccess,
+        commit: bool,
+    ) -> impl Future<Output = Result<Wrote, Error>> + 'static {
+        // The statement crosses to the IO thread, so it is copied once.
+        let sql = Box::from(sql);
+        self.request(move |reply| Request::DraftedWrite {
+            sql,
+            access,
+            commit,
+            reply,
+        })
+    }
+
     /// The row a foreign key points to: `columns` (name and type) holding
     /// `values` in `schema.table`.
     pub fn referenced_row(
@@ -1206,6 +1233,21 @@ impl Connection {
             requests.send(request).await.map_err(|_| gone())?;
             answer.await.map_err(|_| gone())?
         }
+    }
+}
+
+/// A drafted write, tried (rolled back) or, once approved, committed.
+async fn drafted_write(
+    server: &mut Server,
+    sql: &str,
+    access: AiAccess,
+    commit: bool,
+) -> Result<Wrote, Error> {
+    let limits = sequelizer_pg::Limits::default();
+    if commit {
+        server.approved_write(sql, access, limits).await
+    } else {
+        server.try_write(sql, access, limits).await
     }
 }
 
@@ -1365,6 +1407,16 @@ async fn answer_table(server: &mut Server, request: Request) {
         }
         Request::ApplyEdits { statements, reply } => {
             reply.send(server.apply_edits(&statements).await).ok();
+        }
+        Request::DraftedWrite {
+            sql,
+            access,
+            commit,
+            reply,
+        } => {
+            reply
+                .send(drafted_write(server, &sql, access, commit).await)
+                .ok();
         }
         Request::CountTable { table, reply } => {
             reply.send(server.count_table(&table.query()).await).ok();

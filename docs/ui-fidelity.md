@@ -448,12 +448,21 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 ## The assistant (M7c)
 
-- It is a dock on the right of the work window, 380 px, opened by ⌘I, the rail's Assist, or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette; the board's inline ⌘K edit in the editor is not built.
+- It is a dock on the right of the work window, 380 px, opened by ⌘I, the rail's Assist, or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette, so the board's inline ⌘K edit is ⇧⌘I (and the toolbar's Edit).
 - "Looking at" is the active tab: its SQL (the first 4,000 characters, struck through and marked "not sent" where the connection doesn't send query text), the last error, or the table or screen it shows. Each item can be taken out of a question.
-- Starters follow the tray: an error, a table, SQL, or the database. "Explain this error" in the editor is a starter here, not a button on the error.
-- The trace shows each catalog look and each statement the AI ran, with its outcome; the board's "Noticed from memory" waits for Table Memory (M8), and the link to the History panel for M7d.
-- SQL in an answer is a draft: Open in editor puts it in a new tab, Copy copies it; the assistant never runs it. The board's Apply is M7d's (approving drafted writes).
+- Starters follow the tray: an error, a table, SQL, or the database. "Explain this error" is also a button on the error itself, which asks the assistant.
+- The trace shows each catalog look and each statement the AI ran, with its outcome; notes from the database's memory that went with the question show first, as "memory", and the source line says "From memory, …". With a table on screen, the empty panel shows the newest note about it ("Noticed from memory"). Writing notes is Table Memory's (M8). The link to a History panel is not built.
+- SQL in an answer is a draft: Open in editor puts it in a new tab, Copy copies it; the assistant never runs it. At draft-writes, an INSERT, UPDATE, DELETE or MERGE is drawn as the approval card instead (see below).
 - The footer says who reads run as ("your login" or the AI's own login), the model, and the limits ("Read-only · 30 s · 50 rows"), or why it only writes SQL (suggest only, or no rows sent).
 - Reads need both the access level (Read or Draft writes) and rows allowed by privacy; otherwise the model is offered only the catalog tools.
-- Personal columns: a bare one in the result is withheld (or redacted); one inside an expression, or anywhere under a node that renames columns (a subquery, CTE, set operation, a partitioned table's Append), refuses the query. Filters and joins on them are allowed, which leaves probing through filters possible; functions that read them are invisible to the plan. The AI's own login, with column grants, is the answer to both.
+- Personal columns: a bare one in the result is withheld (or redacted); one inside an expression, or anywhere under a node that renames columns (a subquery, CTE, set operation, a partitioned table's Append), refuses the query. Filtering, joining, grouping or sorting on one is refused too (it would reveal values a question at a time), as is calling a function defined in the database (its body is invisible to the plan) and reading planner statistics. A materialized view built from a personal column has all its columns counted personal.
 - Markdown in answers: emphasis is dropped, `code` is set off, fenced SQL becomes a draft block. Nothing else is drawn.
+
+## Inline edit and drafted writes (M7d)
+
+- The inline edit is ⇧⌘I, not the board's ⌘K (the command palette). It floats over the foot of the editor pane rather than pushing the text down, so nothing moves. It rewrites only the statement under the cursor, shows a line diff, and applies as one undoable edit; Apply is refused if the statement changed meanwhile. Nothing runs. The model sees the statement and the catalog, and only where the connection sends query text.
+- Drafted writes follow the AiAccess board's approval panel, inside the assistant's answer: the SQL, Try it (run and rolled back: "1 row would change"), Approve and run, Open in editor, Discard. The board's before-and-after rows of a trial are not shown, only the count: showing the rows would need the statement rewritten with RETURNING, which is reading SQL, not the server. On production there is no Try it, as the board says; the plan and estimate are not shown yet.
+- Approve has no ⌘↵: in the panel, ↵ belongs to the composer.
+- The board's "Also refused" note (a schema change the AI suggested) is not separate: a schema change is drawn as a plain draft, and the brief tells the model it is the person's to run.
+- The AskThread window (a full-page thread, its history, "Allow once" for explain_analyze) is not built.
+

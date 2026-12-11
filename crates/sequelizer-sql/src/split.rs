@@ -116,3 +116,22 @@ pub(crate) fn chunk_at(dialect: Dialect, text: &str, offset: usize) -> Range<usi
         .cloned()
         .unwrap_or(0..text.len())
 }
+
+/// Whether `statement` looks like it changes rows: it starts with INSERT,
+/// UPDATE, DELETE or MERGE, or is a WITH holding one. Comments and strings
+/// are skipped. A hint for what to offer, never a safety check: the server
+/// decides what a statement is before anything runs.
+#[must_use]
+pub fn changes_rows(dialect: Dialect, statement: &str) -> bool {
+    const VERBS: [&str; 4] = ["insert", "update", "delete", "merge"];
+    let mut keywords = tokens(dialect, statement)
+        .filter(|token| token.kind == TokenKind::Keyword)
+        .filter_map(|token| statement.get(token.range));
+    match keywords.next() {
+        Some(first) if first.eq_ignore_ascii_case("with") => {
+            keywords.any(|word| VERBS.iter().any(|verb| word.eq_ignore_ascii_case(verb)))
+        }
+        Some(first) => VERBS.iter().any(|verb| first.eq_ignore_ascii_case(verb)),
+        None => false,
+    }
+}

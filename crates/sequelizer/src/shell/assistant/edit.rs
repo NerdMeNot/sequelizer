@@ -262,6 +262,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, bool)> {
         reads: None,
         looking_at: &[],
         memory: &memory,
+        drafts_writes: false,
     };
     let preamble = brief
         .edit_preamble(

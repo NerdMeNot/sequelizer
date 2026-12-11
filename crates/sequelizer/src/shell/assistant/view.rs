@@ -398,6 +398,15 @@ impl Assistant {
             )
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
+            .children(self.too_long.map(|chars| {
+                div()
+                    .caption()
+                    .text_color(rgb(palette.danger))
+                    .child(format!(
+                        "{chars} characters is too long to send (up to {}). Put long SQL in a query tab: the assistant sees it there.",
+                        super::QUESTION_CHARS
+                    ))
+            }))
             .child(self.composer.clone())
             .child(
                 div()

@@ -49,6 +49,14 @@ use crate::windows;
 /// few queries, and the answer. More means the model is going in circles.
 const MAX_STEPS: usize = 8;
 
+/// The questions (with their steps and answers) sent again with each new
+/// one: a long conversation sends its recent part.
+const SENT_QUESTIONS: usize = 12;
+
+/// The longest question sent: past it, long SQL belongs in a query tab,
+/// which the assistant sees (cut to `LOOKING_AT_CHARS`) in Looking at.
+const QUESTION_CHARS: usize = 8_000;
+
 /// The job whose model answers.
 const JOB: &str = "answers";
 
@@ -324,6 +332,9 @@ pub struct Assistant {
     /// panel is cleared, so the write ends and is audited.
     writing: Option<Task<()>>,
     /// The database's name typed to run a drafted write on production.
+    /// A question too long to send, by its length in characters: it
+    /// stays in the composer until it is cut down.
+    too_long: Option<usize>,
     /// Kept with the subscription that redraws the card as it is typed.
     confirm: Option<(Entity<TextField>, Subscription)>,
     /// Turns asked so far: the next one's id.
@@ -356,9 +367,18 @@ impl Assistant {
             &composer,
             window,
             |assistant, _, event: &FieldEvent, _, cx| {
+                if matches!(event, FieldEvent::Changed) && assistant.too_long.is_some() {
+                    assistant.too_long = None;
+                    cx.notify();
+                }
                 if matches!(event, FieldEvent::Submit) {
                     let question: Box<str> = assistant.composer.read(cx).text().trim().into();
-                    if !question.is_empty() {
+                    let chars = question.chars().count();
+                    if chars > QUESTION_CHARS {
+                        // Kept in the composer, to be cut down.
+                        assistant.too_long = Some(chars);
+                        cx.notify();
+                    } else if !question.is_empty() {
                         assistant
                             .composer
                             .update(cx, |field, cx| field.set_text("", cx));
@@ -384,6 +404,7 @@ impl Assistant {
             answering: None,
             writing: None,
             confirm: None,
+            too_long: None,
             asked: 0,
             thread: None,
             recent: Vec::new(),
@@ -1051,6 +1072,7 @@ fn prepare(
         })
         .collect();
     if let Some(conversation) = &mut assistant.conversation {
+        conversation.keep_last(SENT_QUESTIONS.saturating_sub(1));
         conversation.ask(question);
     }
     let asked = Asked {

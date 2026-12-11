@@ -100,6 +100,8 @@ pub struct Turn<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct Conversation {
     history: Vec<Arc<Message>>,
+    /// Where each question starts in `history`.
+    questions: Vec<usize>,
 }
 
 impl Conversation {
@@ -110,7 +112,27 @@ impl Conversation {
 
     /// The person's question.
     pub fn ask(&mut self, question: &str) {
+        self.questions.push(self.history.len());
         self.history.push(Arc::new(Message::user(question)));
+    }
+
+    /// Keeps only the last `questions` questions, with their steps and
+    /// answers: a long conversation sends its recent part, not all of it.
+    pub fn keep_last(&mut self, questions: usize) {
+        let Some(from) = self.questions.len().checked_sub(questions).map(|at| {
+            self.questions
+                .get(at)
+                .copied()
+                .unwrap_or(self.history.len())
+        }) else {
+            return;
+        };
+        self.history.drain(..from);
+        self.questions = self
+            .questions
+            .iter()
+            .filter_map(|at| at.checked_sub(from))
+            .collect();
     }
 
     /// A question asked and answered before, as a thread kept on disk
@@ -118,6 +140,7 @@ impl Conversation {
     /// steps in between are not sent again; the answer says what they
     /// found.
     pub fn answered(&mut self, question: &str, answer: &str) {
+        self.questions.push(self.history.len());
         self.history.push(Arc::new(Message::user(question)));
         self.history.push(Arc::new(Message::assistant(answer)));
     }
@@ -225,6 +248,24 @@ impl Spend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_conversation_keeps_its_last_questions() {
+        let mut conversation = Conversation::new();
+        conversation.answered("one?", "1");
+        conversation.answered("two?", "2");
+        conversation.ask("three?");
+        assert_eq!(conversation.len(), 5);
+        conversation.keep_last(5);
+        assert_eq!(conversation.len(), 5, "fewer than the limit: all kept");
+        conversation.keep_last(2);
+        assert_eq!(conversation.len(), 3, "two? and its answer, then three?");
+        conversation.ask("four?");
+        conversation.keep_last(1);
+        assert_eq!(conversation.len(), 1);
+        conversation.keep_last(0);
+        assert!(conversation.is_empty());
+    }
+
     use rig_core::message::{CallId, ToolFunction};
 
     use super::*;

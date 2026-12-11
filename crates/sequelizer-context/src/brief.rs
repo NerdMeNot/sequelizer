@@ -81,6 +81,10 @@ pub struct Reads {
     pub withholds_personal: bool,
 }
 
+/// The most of each thing the person is looking at that goes with a
+/// question: a long statement or page is cut there, and the model told.
+pub const LOOKING_AT_CHARS: usize = 4_000;
+
 /// Everything the brief is written from.
 #[derive(Debug, Clone, Copy)]
 pub struct Brief<'a> {
@@ -277,7 +281,14 @@ impl Brief<'_> {
         if !self.looking_at.is_empty() {
             text.push_str("\nThe person is looking at:\n");
             for (label, value) in self.looking_at {
-                writeln!(text, "- {label}: {value}")?;
+                match value.char_indices().nth(LOOKING_AT_CHARS) {
+                    Some((at, _)) => writeln!(
+                        text,
+                        "- {label} (only its first {LOOKING_AT_CHARS} characters; the rest wasn't sent): {}…",
+                        value.get(..at).unwrap_or_default()
+                    )?,
+                    None => writeln!(text, "- {label}: {value}")?,
+                }
             }
         }
         if let Some(why) = self.unread {
@@ -541,6 +552,27 @@ mod tests {
                 vec![Column::new("id", "bigint")],
             ),
         ])
+    }
+
+    #[test]
+    fn a_long_tray_is_cut_and_says_so() {
+        let long = "x".repeat(LOOKING_AT_CHARS + 10);
+        let tray = [("Editor", long.as_str())];
+        let brief = Brief {
+            engine: "PostgreSQL 16",
+            database: "shop",
+            environment: None,
+            reads: None,
+            looking_at: &tray,
+            memory: &[],
+            drafts_writes: false,
+            admin: false,
+            unread: None,
+        };
+        let text = brief.preamble(&catalog(), "orders", Budget::default());
+        assert!(text.contains("the rest wasn't sent"));
+        assert!(!text.contains(&long));
+        assert!(text.contains(&"x".repeat(LOOKING_AT_CHARS)));
     }
 
     #[test]

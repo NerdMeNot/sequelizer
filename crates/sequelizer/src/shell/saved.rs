@@ -42,11 +42,15 @@ pub enum SavedEvent {
         id: i64,
         name: SharedString,
     },
+    /// Saving as `name` failed, for `reason`; the SQL is still in its tab.
+    SaveFailed {
+        name: SharedString,
+        reason: SharedString,
+    },
     /// Saved SQL `id` was forgotten: a tab holding it holds plain text now.
     Forgot(i64),
-    /// `SEQUELIZER_DEV_SAVE=<name>`: save the active tab as `name` once the
-    /// list is read (`?` opens the naming box), for screenshots.
-    DevSave(Box<str>),
+    /// The list was read (or couldn't be).
+    Listed,
 }
 
 pub struct SavedList {
@@ -117,9 +121,7 @@ impl SavedList {
                 list.unavailable = entries.is_none();
                 list.entries = entries.unwrap_or_default();
                 list.loading = None;
-                if let Ok(name) = std::env::var("SEQUELIZER_DEV_SAVE") {
-                    cx.emit(SavedEvent::DevSave(name.into()));
-                }
+                cx.emit(SavedEvent::Listed);
                 cx.notify();
             })
             // The window closed meanwhile.
@@ -129,8 +131,12 @@ impl SavedList {
     }
 
     /// Saves `sql` as `name` for tab `number`, then reads the list again.
-    pub fn save(&mut self, number: u32, name: &str, sql: &str, cx: &Context<Self>) {
+    pub fn save(&mut self, number: u32, name: &str, sql: &str, cx: &mut Context<Self>) {
         let Some((connection, database)) = self.scope.clone() else {
+            cx.emit(SavedEvent::SaveFailed {
+                name: SharedString::from(name.to_owned()),
+                reason: "No connection is open in this window.".into(),
+            });
             return;
         };
         // Copied into the job: the store's thread outlives this call.
@@ -141,26 +147,34 @@ impl SavedList {
                 connection: &connection,
                 database: &database,
             };
-            let id = store.save_sql(scope, &name_owned, &sql).ok()?;
-            Some((id, store.saved_sql(scope).unwrap_or_default()))
+            let id = store
+                .save_sql(scope, &name_owned, &sql)
+                .map_err(|error| SharedString::from(error.to_string()))?;
+            Ok((id, store.saved_sql(scope).unwrap_or_default()))
         });
         self.saving = Some(cx.spawn(async move |this, cx| {
-            let Some(Some((id, entries))) = asked.await else {
-                return;
-            };
+            let answer = asked.await.unwrap_or_else(|| {
+                Err("Sequelizer couldn’t open its own file on this Mac.".into())
+            });
             this.update(cx, |list, cx| {
-                list.entries = entries;
                 list.saving = None;
-                cx.emit(SavedEvent::Saved { number, id, name });
+                match answer {
+                    Ok((id, entries)) => {
+                        list.entries = entries;
+                        cx.emit(SavedEvent::Saved { number, id, name });
+                    }
+                    Err(reason) => cx.emit(SavedEvent::SaveFailed { name, reason }),
+                }
                 cx.notify();
             })
+            // The window closed meanwhile: nobody to tell.
             .ok();
         }));
     }
 
     /// Deletes a saved statement.
     /// Asks before forgetting saved SQL `id`: nothing brings it back.
-    fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = self.get(id) else {
             return;
         };
@@ -328,7 +342,7 @@ impl Render for SavedList {
             let (title, detail) = match (&self.scope, &self.loading) {
                 _ if self.unavailable => (
                     "Saving is off",
-                    "Sequelizer couldn't open its own file on this Mac, so nothing can be saved.",
+                    "Sequelizer couldn’t open its own file on this Mac, so nothing can be saved.",
                 ),
                 (None, _) => (
                     "No connection",
@@ -487,8 +501,9 @@ mod tests {
         match event {
             SavedEvent::Open(id) => format!("open {id}"),
             SavedEvent::Forgot(id) => format!("forgot {id}"),
+            SavedEvent::SaveFailed { name, reason } => format!("failed {name}: {reason}"),
             SavedEvent::Saved { number, id, name } => format!("saved {number} {id} {name}"),
-            SavedEvent::DevSave(name) => format!("dev {name}"),
+            SavedEvent::Listed => "listed".to_owned(),
         }
     }
 
@@ -564,6 +579,44 @@ mod tests {
         list.update(cx, |list, cx| list.load("dev", "shop", cx));
         settle(cx, |cx| list.read_with(cx, |l, _| l.loading.is_none()));
         assert_eq!(names(&list, cx), ["stuck orders"]);
+    }
+
+    #[gpui::test]
+    fn a_save_that_fails_says_why(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // A file that can't be opened: every save fails.
+        cx.update(|cx| cx.set_global(Local::start(Some("/dev/null/nope.db".into())).unwrap()));
+        let (list, cx) = cx.add_window_view(|_, _| SavedList::new(Appearance::default()));
+        let events = cx.new(|_| Vec::<String>::new());
+        cx.update(|_, cx| {
+            // The handle the subscription keeps, to note each event.
+            let notes = events.clone();
+            cx.subscribe(&list, move |_, event: &SavedEvent, cx| {
+                notes.update(cx, |notes, _| notes.push(noted(event)));
+            })
+            .detach();
+        });
+
+        // Before any connection: nowhere to save to.
+        list.update(cx, |list, cx| list.save(1, "stuck orders", "SELECT 1", cx));
+        assert_eq!(
+            events.read_with(cx, |e, _| e.clone()),
+            ["failed stuck orders: No connection is open in this window."]
+        );
+
+        list.update(cx, |list, cx| list.load("dev", "shop", cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.loading.is_none()));
+        assert!(list.read_with(cx, |l, _| l.unavailable));
+        list.update(cx, |list, cx| list.save(1, "stuck orders", "SELECT 1", cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.saving.is_none()));
+        assert_eq!(
+            events.read_with(cx, |e, _| e.last().cloned()),
+            Some(
+                "failed stuck orders: Sequelizer couldn’t open its own file on this Mac."
+                    .to_owned()
+            )
+        );
+        assert_eq!(names(&list, cx).len(), 0);
     }
 
     #[gpui::test]

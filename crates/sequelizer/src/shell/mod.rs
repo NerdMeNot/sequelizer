@@ -1222,14 +1222,19 @@ impl Shell {
             window,
             |shell, list, event: &SavedEvent, window, cx| match event {
                 SavedEvent::Open(id) => shell.open_saved(*id, list, window, cx),
-                SavedEvent::DevSave(name) => {
-                    if &**name == "?" {
-                        shell.save_sql(true, window, cx);
-                    } else if let Some(tab) = shell.active_tab() {
-                        let (number, sql): (u32, Box<str>) =
-                            (tab.number, tab.editor.read(cx).slice(0..usize::MAX).into());
-                        list.update(cx, |list, cx| list.save(number, name, &sql, cx));
-                    }
+                SavedEvent::Listed => shell.dev_saved(list, window, cx),
+                SavedEvent::SaveFailed { name, reason } => {
+                    let detail = format!("{reason}\n\nThe SQL is still in its tab.");
+                    let answer = window.prompt(
+                        gpui::PromptLevel::Critical,
+                        &format!("Couldn\u{2019}t save \u{201c}{name}\u{201d}"),
+                        Some(&detail),
+                        // As the Mac writes it; GPUI's own "ok" reads "Ok".
+                        &[gpui::PromptButton::Ok("OK".into())],
+                        cx,
+                    );
+                    // Only an OK to wait for.
+                    cx.background_spawn(answer).detach();
                 }
                 SavedEvent::Forgot(id) => {
                     for tab in shell.tabs.iter_mut().filter(|t| t.saved == Some(*id)) {
@@ -1247,6 +1252,30 @@ impl Shell {
             },
         );
         (list, events)
+    }
+
+    /// For screenshots, once the Saved list is read:
+    /// `SEQUELIZER_DEV_SAVE=<name>` saves the active tab as `name` (`?`
+    /// opens the naming box); `SEQUELIZER_DEV_FORGET=1` asks to forget the
+    /// newest. For development, never in normal use.
+    fn dev_saved(&mut self, list: &Entity<SavedList>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::env::var_os("SEQUELIZER_DEV_FORGET").is_some() {
+            let newest = list.read(cx).entries().first().map(|s| s.id);
+            if let Some(id) = newest {
+                list.update(cx, |list, cx| list.ask_forget(id, window, cx));
+            }
+        }
+        let Ok(name) = std::env::var("SEQUELIZER_DEV_SAVE") else {
+            return;
+        };
+        if name == "?" {
+            self.save_sql(true, window, cx);
+        } else if let Some(tab) = self.active_tab() {
+            // Copied: the editor is read while the list is changed.
+            let (number, sql): (u32, Box<str>) =
+                (tab.number, tab.editor.read(cx).slice(0..usize::MAX).into());
+            list.update(cx, |list, cx| list.save(number, &name, &sql, cx));
+        }
     }
 
     /// Shows the tab holding saved SQL `id`, or opens it in a new one.

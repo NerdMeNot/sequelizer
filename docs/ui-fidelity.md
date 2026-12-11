@@ -380,6 +380,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] The Saved section lists them newest first: name, how long ago, and the first line in mono. A click opens it in a new tab, or shows the tab that already holds it; × on hover forgets it once confirmed (a tab holding it keeps its text, and its next ⌘S asks for a name).
 - [x] ⌘P finds them by name; ⌘K has Save, Save As and Show saved SQL; File › Save and Save As…; View › Saved SQL.
 - [x] Empty, reading, no connection and "saving is off" (the file couldn't be opened) each say so.
+- [x] A save that fails says so in an alert, with the reason, and that the SQL is still in its tab. Checked by screenshot, as is the Forget confirmation.
 - [x] Light and dark checked by screenshot; clicking a row, × with Cancel and with Forget, and the naming box are driven by clicks and keys in GPUI's test window.
 - Differences from the boards:
   - No folders or tags yet, and no sharing: it is a flat list per database. Folders come with the Questions library (5b).

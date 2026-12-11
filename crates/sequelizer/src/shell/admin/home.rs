@@ -147,22 +147,24 @@ impl AdminView {
                             .body()
                             .text_color(rgb(palette.muted))
                             .child(item.why.clone()),
+                    )
+                    // The SQL under its reason, as wide as the text: the
+                    // row fits however narrow the page is.
+                    .child(
+                        div()
+                            .mt(px(S1))
+                            .max_w_full()
+                            .p(px(S1))
+                            .px(px(S2))
+                            .rounded(px(RADIUS))
+                            .bg(rgb(palette.stripe))
+                            .mono()
+                            .truncate()
+                            .child(item.sql.clone()),
                     ),
             )
             .child(
-                div().w(px(360.)).flex_none().child(
-                    div()
-                        .p(px(S1))
-                        .px(px(S2))
-                        .rounded(px(RADIUS))
-                        .bg(rgb(palette.stripe))
-                        .mono()
-                        .truncate()
-                        .child(item.sql.clone()),
-                ),
-            )
-            .child(
-                div().w(px(150.)).flex_none().flex().justify_end().child(
+                div().flex_none().flex().justify_end().child(
                     Button::new(SharedString::from(format!("todo-{index}")), item.go)
                         .kind(Kind::Secondary)
                         .small()

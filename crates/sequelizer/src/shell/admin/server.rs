@@ -223,12 +223,9 @@ impl AdminView {
             .text_color(rgb(palette.muted))
             .border_b_1()
             .border_color(rgb(palette.border))
-            .child(div().w(px(NAME)).child("Setting"))
-            .child(div().w(px(VALUE)).child("Now"))
-            .child(div().w(px(VALUE)).child("Default"))
-            .child(div().w(px(EFFECT)).child("Takes effect"))
-            .child(div().flex_1().child("Why"))
-            .child(div().w(px(ACTIONS)));
+            .child(div().flex_1().min_w_0().child("Setting"))
+            .child(div().w(px(EFFECT)).flex_none().child("Takes effect"))
+            .child(div().w(px(ACTIONS)).flex_none());
         crate::shell::table::card(palette)
             .debug_selector(|| "admin-settings".to_owned())
             .flex()
@@ -243,46 +240,23 @@ impl AdminView {
             .into_any_element()
     }
 
+    /// One setting: its name, values, when it takes effect and what can
+    /// be done, then why it is worth a look (or what it does) on a line
+    /// of its own, as wide as the card, so it reads at any width.
     fn setting_row(index: usize, setting: &Setting, palette: &Palette, cx: &Context<Self>) -> Div {
         let worth = setting.why.is_some();
-        div()
-            .px(px(S4))
-            .py(px(S2))
+        let line = div()
             .flex()
             .items_start()
             .gap(px(S3))
-            .when(index > 0, |d| {
-                d.border_t_1().border_color(rgb(palette.line))
-            })
             .child(
                 div()
-                    .w(px(NAME))
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .mono()
+                    .truncate()
                     .when(worth, crate::theme::ty::Type::semibold)
                     .child(setting.name.to_string()),
-            )
-            .child(
-                div()
-                    .w(px(VALUE))
-                    .flex_none()
-                    .mono()
-                    .when(setting.changed, |d| d.text_color(rgb(palette.accent)))
-                    .child(setting.value.to_string())
-                    .children(setting.pending.then(|| {
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.warning))
-                            .child("changed; waits for a restart")
-                    })),
-            )
-            .child(
-                div()
-                    .w(px(VALUE))
-                    .flex_none()
-                    .mono()
-                    .text_color(rgb(palette.muted))
-                    .child(setting.default.to_string()),
             )
             .child(
                 div()
@@ -291,10 +265,20 @@ impl AdminView {
                     .flex()
                     .child(effect_chip(setting.effect, palette)),
             )
+            .child(Self::setting_actions(index, setting, palette, cx));
+        div()
+            .px(px(S4))
+            .py(px(S2))
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .when(index > 0, |d| {
+                d.border_t_1().border_color(rgb(palette.line))
+            })
+            .child(line)
+            .child(Self::values(setting, palette))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .body()
                     .text_color(rgb(if worth {
                         palette.work_text
@@ -309,7 +293,42 @@ impl AdminView {
                             .to_owned(),
                     ),
             )
-            .child(Self::setting_actions(index, setting, palette, cx))
+    }
+
+    /// Now and the default, on a line under the name: the name keeps the
+    /// row's width however narrow the page is.
+    fn values(setting: &Setting, palette: &Palette) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(S3))
+            .small()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S1))
+                    .child(div().text_color(rgb(palette.muted)).child("Now"))
+                    .child(
+                        div()
+                            .mono()
+                            .when(setting.changed, |d| d.text_color(rgb(palette.accent)))
+                            .child(setting.value.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S1))
+                    .text_color(rgb(palette.muted))
+                    .child("Default")
+                    .child(div().mono().child(setting.default.to_string())),
+            )
+            .children(setting.pending.then(|| {
+                div()
+                    .text_color(rgb(palette.warning))
+                    .child("changed; waits for a restart")
+            }))
     }
 
     /// Change… for a setting this login may change without a restart;
@@ -467,8 +486,6 @@ impl AdminView {
     }
 }
 
-const NAME: f32 = 260.;
-const VALUE: f32 = 110.;
 const EFFECT: f32 = 100.;
 const ACTIONS: f32 = 150.;
 

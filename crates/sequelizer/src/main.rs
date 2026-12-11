@@ -22,8 +22,7 @@ mod windows;
 use std::io::Write as _;
 
 use gpui::{
-    AnyWindowHandle, App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType,
-    Window, actions,
+    App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window, actions,
 };
 
 use crate::launcher::Ask;
@@ -89,8 +88,13 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     grid::bind_keys(cx);
     bind_app(cx);
     cx.set_menus(menus());
+    if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
+        // SEQUELIZER_BENCH_START: the first window reports the time to its
+        // first frame, then quits. For the start-up baseline only.
+        cx.set_global(windows::Bench(launched));
+    }
 
-    let first = if let Some((target, password)) = shell::dev_target() {
+    if let Some((target, password)) = shell::dev_target() {
         // SEQUELIZER_DEV_PG: straight to a work window on that server.
         let label = format!(
             "{}@{}:{}/{}",
@@ -102,40 +106,14 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             label: label.into(),
             saved: None,
         };
-        let opening = windows::open_work(opening, cx);
-        cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
+        windows::open_work(opening, cx).detach();
     } else {
-        let opening = windows::show_launcher(dev_ask(), cx);
-        cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
-    };
+        windows::show_launcher(dev_ask(), cx).detach();
+    }
     // SEQUELIZER_DEV_SHORTCUTS: Help › Keyboard Shortcuts at start, for
     // screenshots.
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
         windows::show_shortcuts(cx).detach();
-    }
-    if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
-        // SEQUELIZER_BENCH_START: report the time to the first frame, then
-        // quit. For the start-up baseline, never in normal use.
-        cx.spawn(async move |cx| {
-            let Some(first) = first.await else { return };
-            // A window gone before its first frame has nothing to time.
-            first
-                .update(cx, |_, window, _| {
-                    window.on_next_frame(move |_, cx| {
-                        let report = format!(
-                            "start: first frame {} ms after launch\n",
-                            launched.elapsed().as_millis()
-                        );
-                        std::io::stdout().write_all(report.as_bytes()).ok();
-                        cx.quit();
-                    });
-                })
-                .ok();
-        })
-        .detach();
-    } else {
-        // Kept until the window opens: dropping it would cancel the window.
-        first.detach();
     }
     if !windows::in_background() {
         cx.activate(true);

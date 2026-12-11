@@ -158,7 +158,10 @@ fn new_window<V: Render>(
     keep: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
     cx: &mut App,
 ) -> Task<Option<WindowHandle<V>>> {
-    let opening = cx.open_window(options, build);
+    let opening = cx.open_window(options, move |window, cx| {
+        time_first_frame(window, cx);
+        build(window, cx)
+    });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
             cx.update(|cx| keep(handle, cx));
@@ -169,6 +172,29 @@ fn new_window<V: Render>(
             None
         }
     })
+}
+
+/// When the app started, kept while the start-up baseline times the first
+/// window (`SEQUELIZER_BENCH_START`).
+pub struct Bench(pub std::time::Instant);
+
+impl gpui::Global for Bench {}
+
+/// The baseline's first window: reports when its first frame starts, then
+/// quits. Asked for as it is built, before any frame is drawn.
+fn time_first_frame(window: &gpui::Window, cx: &mut App) {
+    if !cx.has_global::<Bench>() {
+        return;
+    }
+    let Bench(launched) = cx.remove_global::<Bench>();
+    window.on_next_frame(move |_, cx| {
+        let report = format!(
+            "start: first frame {} ms after launch\n",
+            launched.elapsed().as_millis()
+        );
+        std::io::Write::write_all(&mut std::io::stdout(), report.as_bytes()).ok();
+        cx.quit();
+    });
 }
 
 /// Help › Keyboard Shortcuts: brings its window forward, or opens it.

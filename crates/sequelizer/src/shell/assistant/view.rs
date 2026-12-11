@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use gpui::{
     ClipboardItem, Context, Div, HighlightStyle, IntoElement, ParentElement, Render, SharedString,
-    Styled, StyledText, Window, div, prelude::*, px, rgb,
+    Styled, StyledText, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
 use sequelizer_engine::AiAccess;
@@ -34,12 +34,13 @@ impl Render for Assistant {
         let body = if self.turns.is_empty() {
             self.starters(palette, cx)
         } else {
-            div().flex().flex_col().gap(px(S4)).children(
-                self.turns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, turn)| turn_view(self, index, turn, palette, cx)),
-            )
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S4))
+                .children(self.turns.iter().enumerate().map(|(index, turn)| {
+                    turn_view(self, &cx.entity().downgrade(), index, turn, palette, false)
+                }))
         };
         div()
             .w(px(DOCK))
@@ -100,9 +101,14 @@ impl Assistant {
                             .child(if drafts {
                                 "Reads and explains. Writes wait for you."
                             } else {
-                                "Reads and explains. Never changes your database."
+                                "Reads and explains. Never writes."
                             }),
                     ),
+            )
+            .child(
+                icon_button("assistant-expand", Icon::Sidebar, palette.muted, palette)
+                    .tooltip(tip("Open the thread as a tab", None, self.appearance))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Expand))),
             )
             .child(
                 icon_button("assistant-new", Icon::Plus, palette.muted, palette)
@@ -360,12 +366,14 @@ fn short(text: &str) -> String {
     }
 }
 
-fn turn_view(
+/// One question and its answer, drawn by the panel and by the thread tab.
+pub(super) fn turn_view(
     assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
     index: usize,
     turn: &Turn,
     palette: &Palette,
-    cx: &Context<Assistant>,
+    wide: bool,
 ) -> Div {
     let queries = turn
         .trace
@@ -392,7 +400,28 @@ fn turn_view(
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .children(turn.trace.iter().map(|trace| trace_row(trace, palette))),
+                    .children(turn.trace.iter().map(|trace| {
+                        let row = trace_row(trace, palette);
+                        match trace {
+                            // The thread tab shows each statement whole.
+                            Trace::Ran { sql, .. } if wide => {
+                                div().flex().flex_col().gap(px(2.)).child(row).child(
+                                    div()
+                                        .ml(px(S4))
+                                        .px(px(S2))
+                                        .py(px(S1))
+                                        .rounded(px(RADIUS_SMALL))
+                                        .bg(rgb(palette.work))
+                                        .border_1()
+                                        .border_color(rgb(palette.border))
+                                        .small()
+                                        .mono()
+                                        .child(sql.to_string()),
+                                )
+                            }
+                            _ => row,
+                        }
+                    })),
             )
         })
         .children(
@@ -402,12 +431,12 @@ fn turn_view(
                 .map(|(part, piece)| match piece {
                     Part::Text(text) => div().child(prose(text, palette)),
                     Part::Sql(sql) if assistant.awaits_approval(sql) => {
-                        write_card(assistant, (index, part), sql, palette, cx)
+                        write_card(assistant, this, (index, part), sql, palette)
                     }
-                    Part::Sql(sql) => sql_block((index, part), sql, palette, cx),
+                    Part::Sql(sql) => sql_block(this, (index, part), sql, palette),
                 }),
         )
-        .child(state_view(turn, queries, palette, cx))
+        .child(state_view(turn, queries, palette))
 }
 
 /// An answer's words: markdown's marks taken out, and what was in
@@ -489,7 +518,13 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
 }
 
 /// SQL the model wrote for the person: never run by the assistant.
-fn sql_block(id: (usize, usize), sql: &str, palette: &Palette, cx: &Context<Assistant>) -> Div {
+fn sql_block(
+    this: &WeakEntity<Assistant>,
+    id: (usize, usize),
+    sql: &str,
+    palette: &Palette,
+) -> Div {
+    let this = WeakEntity::clone(this);
     let (open, copy): (Box<str>, String) = (sql.into(), sql.to_owned());
     let ids = (id.0 * 1_000 + id.1, id.0 * 1_000 + id.1 + 500);
     div()
@@ -520,9 +555,11 @@ fn sql_block(id: (usize, usize), sql: &str, palette: &Palette, cx: &Context<Assi
                         .kind(Kind::Quiet)
                         .small()
                         .render(palette)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(AssistantEvent::OpenSql(open.clone()));
-                        })),
+                        .on_click(move |_, _, cx| {
+                            let open = open.clone();
+                            this.update(cx, |_, cx| cx.emit(AssistantEvent::OpenSql(open)))
+                                .ok();
+                        }),
                 )
                 .child(
                     Button::new(("copy-sql", ids.1), "Copy")
@@ -548,17 +585,17 @@ fn sql_block(id: (usize, usize), sql: &str, palette: &Palette, cx: &Context<Assi
 /// open it in the editor, or discard it.
 fn write_card(
     assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
     (turn, part): (usize, usize),
     sql: &str,
     palette: &Palette,
-    cx: &Context<Assistant>,
 ) -> Div {
     let stage = assistant.write_stage(turn, part);
     let open = stage.is_none_or(WriteStage::open);
     let busy = assistant.writing.is_some();
     let may_try = assistant.may_try();
     let (said, colour) = write_said(stage, may_try, palette);
-    let buttons = write_buttons((turn, part), sql, open, busy, may_try, palette, cx);
+    let buttons = write_buttons(this, (turn, part), sql, open, busy, may_try, palette);
     div()
         .flex()
         .flex_col()
@@ -608,17 +645,24 @@ fn write_card(
 
 /// The card's buttons: Approve and run, Try it, Open in editor, Discard.
 fn write_buttons(
+    this: &WeakEntity<Assistant>,
     (turn, part): (usize, usize),
     sql: &str,
     open: bool,
     busy: bool,
     may_try: bool,
     palette: &Palette,
-    cx: &Context<Assistant>,
 ) -> Div {
+    let (on_approve, on_try, on_open, on_discard) = (
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+    );
     let id = turn * 1_000 + part;
     // Each button's listener keeps its own copy of the statement.
-    let (tried, approved, opened) = (sql.to_owned(), sql.to_owned(), Box::<str>::from(sql));
+    let (sql_tried, sql_approved, sql_opened) =
+        (sql.to_owned(), sql.to_owned(), Box::<str>::from(sql));
     div()
         .flex()
         .items_center()
@@ -630,9 +674,13 @@ fn write_buttons(
                     .small()
                     .disabled(busy)
                     .render(palette)
-                    .on_click(cx.listener(move |assistant, _, _, cx| {
-                        assistant.run_write(turn, part, &approved, true, cx);
-                    })),
+                    .on_click(move |_, _, cx| {
+                        on_approve
+                            .update(cx, |assistant, cx| {
+                                assistant.run_write(turn, part, &sql_approved, true, cx);
+                            })
+                            .ok();
+                    }),
             )
             .when(may_try, |row| {
                 row.child(
@@ -641,9 +689,13 @@ fn write_buttons(
                         .small()
                         .disabled(busy)
                         .render(palette)
-                        .on_click(cx.listener(move |assistant, _, _, cx| {
-                            assistant.run_write(turn, part, &tried, false, cx);
-                        })),
+                        .on_click(move |_, _, cx| {
+                            on_try
+                                .update(cx, |assistant, cx| {
+                                    assistant.run_write(turn, part, &sql_tried, false, cx);
+                                })
+                                .ok();
+                        }),
                 )
             })
         })
@@ -652,9 +704,12 @@ fn write_buttons(
                 .kind(Kind::Quiet)
                 .small()
                 .render(palette)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(AssistantEvent::OpenSql(opened.clone()));
-                })),
+                .on_click(move |_, _, cx| {
+                    let sql = sql_opened.clone();
+                    on_open
+                        .update(cx, |_, cx| cx.emit(AssistantEvent::OpenSql(sql)))
+                        .ok();
+                }),
         )
         .when(open, |row| {
             row.child(
@@ -663,9 +718,11 @@ fn write_buttons(
                     .small()
                     .disabled(busy)
                     .render(palette)
-                    .on_click(cx.listener(move |assistant, _, _, cx| {
-                        assistant.discard_write(turn, part, cx);
-                    })),
+                    .on_click(move |_, _, cx| {
+                        on_discard
+                            .update(cx, |assistant, cx| assistant.discard_write(turn, part, cx))
+                            .ok();
+                    }),
             )
         })
 }
@@ -693,7 +750,7 @@ fn write_said(stage: Option<&WriteStage>, may_try: bool, palette: &Palette) -> (
     }
 }
 
-fn state_view(turn: &Turn, queries: usize, palette: &Palette, cx: &Context<Assistant>) -> Div {
+fn state_view(turn: &Turn, queries: usize, palette: &Palette) -> Div {
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
         State::Working(doing) => quiet.child(*doing),
@@ -724,9 +781,9 @@ fn state_view(turn: &Turn, queries: usize, palette: &Palette, cx: &Context<Assis
                         Button::new("assistant-settings", "Open Settings › AI")
                             .small()
                             .render(palette)
-                            .on_click(cx.listener(|_, _, _, cx| {
+                            .on_click(|_, _, cx| {
                                 cx.defer(|cx| windows::show_settings(Page::Overview, cx).detach());
-                            })),
+                            }),
                     ),
                 )
             }),
@@ -734,7 +791,7 @@ fn state_view(turn: &Turn, queries: usize, palette: &Palette, cx: &Context<Assis
 }
 
 /// Where the answer came from and what it cost.
-fn source_line(turn: &Turn, queries: usize) -> String {
+pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
     let model = turn
         .model
         .split_once('/')

@@ -14,6 +14,8 @@
 //! spend). The conversation travels to the IO thread for each step and back.
 
 pub mod edit;
+mod thread;
+pub mod thread_view;
 mod view;
 pub(super) mod writes;
 
@@ -57,6 +59,8 @@ pub enum AssistantEvent {
     OpenSql(Box<str>),
     /// Hide the panel.
     Close,
+    /// Show the thread as a tab.
+    Expand,
 }
 
 /// One item of the "Looking at" tray.
@@ -206,6 +210,12 @@ pub struct Assistant {
     writing: Option<Task<()>>,
     /// Turns asked so far: the next one's id.
     asked: u64,
+    /// The thread on disk the turns belong to, once the first is kept.
+    thread: Option<i64>,
+    /// This database's newest threads.
+    recent: Vec<sequelizer_store::ThreadSummary>,
+    /// Reading Recent threads, or a thread to show.
+    recent_task: Option<Task<()>>,
     loading: Option<Task<()>>,
     scroll: gpui::ScrollHandle,
     _events: Subscription,
@@ -249,6 +259,9 @@ impl Assistant {
             answering: None,
             writing: None,
             asked: 0,
+            thread: None,
+            recent: Vec::new(),
+            recent_task: None,
             loading: None,
             scroll: gpui::ScrollHandle::new(),
             _events: events,
@@ -268,6 +281,7 @@ impl Assistant {
         self.place = Some(place);
         self.catalog = Arc::default();
         self.forget(cx);
+        self.load_recent(cx);
     }
 
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
@@ -289,6 +303,7 @@ impl Assistant {
     /// connection, so a changed login is used from the next question.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
+        self.thread = None;
         self.turns.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
@@ -354,6 +369,15 @@ impl Assistant {
         self.answering = Some(cx.spawn(async move |this, cx| {
             let rules = reading.await;
             answer(&this, rules, &question, cx).await;
+            // Kept before the next question can be asked, so its turn
+            // joins the same thread.
+            let keeping = this
+                .update(cx, |assistant, cx| assistant.keep_turn(cx))
+                .ok()
+                .flatten();
+            if let Some(keeping) = keeping {
+                keeping.await;
+            }
             this.update(cx, |assistant, cx| {
                 assistant.answering = None;
                 assistant.dev_write(cx);

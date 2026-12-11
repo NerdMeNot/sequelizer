@@ -44,6 +44,7 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
 use assistant::edit::{EditEvent, InlineEdit};
+use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
@@ -354,6 +355,7 @@ enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
     Overview(Entity<OverviewView>),
+    Thread(Entity<ThreadView>),
 }
 
 impl ObjectTab {
@@ -362,6 +364,7 @@ impl ObjectTab {
             Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Thread(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
 
@@ -377,6 +380,8 @@ impl ObjectTab {
                 view.load(connection, cx);
             }),
             Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
+            // The assistant follows the connection itself.
+            Shown::Thread(_) => {}
         }
     }
 
@@ -384,7 +389,7 @@ impl ObjectTab {
     const fn table(&self) -> Option<&Entity<TableView>> {
         match &self.view {
             Shown::Table(view) => Some(view),
-            Shown::Other(_) | Shown::Overview(_) => None,
+            Shown::Other(_) | Shown::Overview(_) | Shown::Thread(_) => None,
         }
     }
 
@@ -393,6 +398,7 @@ impl ObjectTab {
             Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Thread(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
 
@@ -403,7 +409,13 @@ impl ObjectTab {
             Shown::Table(view) => view.clone().into(),
             Shown::Other(view) => view.clone().into(),
             Shown::Overview(view) => view.clone().into(),
+            Shown::Thread(view) => view.clone().into(),
         }
+    }
+
+    /// Whether the tab is the assistant's thread.
+    const fn is_thread(&self) -> bool {
+        matches!(self.view, Shown::Thread(_))
     }
 
     /// Whether the tab is the database's Overview.
@@ -415,7 +427,7 @@ impl ObjectTab {
     const fn overview(&self) -> Option<&Entity<OverviewView>> {
         match &self.view {
             Shown::Overview(view) => Some(view),
-            Shown::Table(_) | Shown::Other(_) => None,
+            Shown::Table(_) | Shown::Other(_) | Shown::Thread(_) => None,
         }
     }
 }
@@ -560,6 +572,7 @@ impl Shell {
             |shell, _, event: &AssistantEvent, window, cx| match event {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
                 AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                AssistantEvent::Expand => shell.open_thread_tab(window, cx),
                 AssistantEvent::Close => {
                     shell.dock = Dock::Hidden;
                     let active = shell.active;
@@ -1304,6 +1317,52 @@ impl Shell {
             object.focus(window, cx);
         }
         self.refresh_tray(cx);
+        cx.notify();
+    }
+
+    /// Shows the assistant's thread as a tab (its tab if open), in place of
+    /// the side panel.
+    fn open_thread_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock = Dock::Hidden;
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_thread))
+        {
+            self.show_tab(index, window, cx);
+            return;
+        }
+        let assistant = Entity::clone(&self.assistant);
+        let appearance = self.appearance;
+        let view = cx.new(|cx| ThreadView::new(assistant, appearance, window, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |shell, _, event: &ThreadEvent, window, cx| match event {
+                ThreadEvent::Back => {
+                    if let Some(index) = shell
+                        .tabs
+                        .iter()
+                        .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_thread))
+                    {
+                        shell.close_tab(index, window, cx);
+                    }
+                    shell.open_assistant(window, cx);
+                }
+            },
+        );
+        self.new_tab("", window, cx);
+        let Some(tab) = self.tabs.last_mut() else {
+            return;
+        };
+        tab.object = Some(ObjectTab {
+            view: Shown::Thread(view),
+            _events: events,
+        });
+        tab.title = Some("Assistant thread".into());
+        if let Some(object) = &tab.object {
+            object.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -2204,6 +2263,7 @@ impl Shell {
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
                 Shown::Overview(_) => chip("Screen", "Database overview", false),
+                Shown::Thread(_) => chip("Screen", "The assistant's thread", false),
                 Shown::Other(_) => chip(
                     "Object",
                     tab.title.as_ref().map_or("", |title| title.as_ref()),
@@ -2378,6 +2438,11 @@ impl Shell {
         self.refresh_tray(cx);
         self.assistant
             .update(cx, |assistant, cx| assistant.ask(&question, cx));
+        // `SEQUELIZER_DEV_THREAD=1` shows it in the thread tab.
+        if std::env::var_os("SEQUELIZER_DEV_THREAD").is_some() {
+            self.assistant
+                .update(cx, |_, cx| cx.emit(AssistantEvent::Expand));
+        }
     }
 
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {

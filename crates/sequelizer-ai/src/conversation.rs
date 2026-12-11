@@ -113,6 +113,15 @@ impl Conversation {
         self.history.push(Arc::new(Message::user(question)));
     }
 
+    /// A question asked and answered before, as a thread kept on disk
+    /// holds it: the person's words and the model's last answer. The
+    /// steps in between are not sent again; the answer says what they
+    /// found.
+    pub fn answered(&mut self, question: &str, answer: &str) {
+        self.history.push(Arc::new(Message::user(question)));
+        self.history.push(Arc::new(Message::assistant(answer)));
+    }
+
     /// Answers every call of the last step, in order, as one message:
     /// providers expect each call answered before the model goes on. Each
     /// answer is the tool's output, or why it failed or was refused.
@@ -246,6 +255,18 @@ mod tests {
         assert_eq!(call.text("sql"), Some("select 1"));
         assert_eq!(call.text("rows"), None);
         assert_eq!(call.text("missing"), None);
+    }
+
+    #[test]
+    fn a_kept_thread_comes_back_as_questions_and_answers() {
+        let mut conversation = Conversation::new();
+        conversation.answered("How many orders?", "12.");
+        conversation.ask("And yesterday?");
+        assert_eq!(conversation.len(), 3);
+        assert_eq!(
+            conversation.history[1].final_answer().as_deref(),
+            Some("12.")
+        );
     }
 
     #[test]

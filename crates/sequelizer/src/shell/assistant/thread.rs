@@ -1,0 +1,283 @@
+//! The assistant's threads on disk: each finished turn is kept in
+//! Sequelizer's own file (its question, the steps the AI took and its
+//! answer, never the rows it saw), so a thread can be read again, from the
+//! thread tab's Recent threads, and continued.
+
+use std::future::Future;
+use std::time::SystemTime;
+
+use gpui::Context;
+use sequelizer_ai::{Conversation, Spend};
+use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
+
+use super::{Assistant, State, Trace, Turn};
+use crate::local::Local;
+
+/// How many threads Recent threads lists.
+const RECENT: u32 = 8;
+
+impl Turn {
+    /// The turn as a thread keeps it. The store's job owns the copy.
+    fn kept(&self) -> ThreadTurn {
+        ThreadTurn {
+            question: self.question.clone(),
+            steps: self.trace.iter().map(step_of).collect(),
+            answer: self.answer.as_str().into(),
+            model: self.model.clone(),
+            input_tokens: self.spend.input_tokens,
+            output_tokens: self.spend.output_tokens,
+            cost_usd: self.spend.cost_usd,
+        }
+    }
+
+    fn from_kept(id: u64, kept: ThreadTurn) -> Self {
+        Self {
+            id,
+            question: kept.question,
+            trace: kept.steps.into_iter().map(trace_of).collect(),
+            answer: kept.answer.into(),
+            state: State::Done,
+            spend: Spend {
+                input_tokens: kept.input_tokens,
+                output_tokens: kept.output_tokens,
+                cost_usd: kept.cost_usd,
+            },
+            model: kept.model,
+            writes: Vec::new(),
+        }
+    }
+}
+
+fn step_of(trace: &Trace) -> ThreadStep {
+    let step = |kind, name: &str, text: &str, said: &str, ok| ThreadStep {
+        kind,
+        name: name.into(),
+        text: text.into(),
+        said: said.into(),
+        ok,
+    };
+    match trace {
+        Trace::Remembered { table, note } => step(StepKind::Memory, table, note, "", true),
+        Trace::Looked { tool, what } => step(StepKind::Look, tool, what, "", true),
+        Trace::Ran {
+            sql,
+            said,
+            ok,
+            plan,
+        } => {
+            let (kind, name) = if *plan {
+                (StepKind::Plan, "explain")
+            } else {
+                (StepKind::Read, "run_query")
+            };
+            step(kind, name, sql, said, *ok)
+        }
+    }
+}
+
+fn trace_of(step: ThreadStep) -> Trace {
+    match step.kind {
+        StepKind::Memory => Trace::Remembered {
+            table: step.name,
+            note: step.text,
+        },
+        StepKind::Look => Trace::Looked {
+            tool: match &*step.name {
+                "describe_table" => "describe_table",
+                "find_tables" => "find_tables",
+                _ => "catalog",
+            },
+            what: step.text,
+        },
+        StepKind::Read | StepKind::Plan | StepKind::Timed => Trace::Ran {
+            sql: step.text,
+            said: step.said,
+            ok: step.ok,
+            plan: step.kind != StepKind::Read,
+        },
+    }
+}
+
+impl Assistant {
+    /// Threads of this database, newest first, for Recent threads.
+    pub(super) fn recent(&self) -> &[ThreadSummary] {
+        &self.recent
+    }
+
+    /// The thread on disk the panel shows, once its first turn is kept.
+    pub(super) const fn thread(&self) -> Option<i64> {
+        self.thread
+    }
+
+    /// Keeps the newest turn, if it came to an answer, starting a thread
+    /// for it if the panel has none yet. Resolves once it is written.
+    pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {
+        let place = self.place.as_ref()?;
+        let turn = self.turns.last()?;
+        if turn.answer.trim().is_empty() {
+            return None;
+        }
+        let kept = turn.kept();
+        let thread = self.thread;
+        // The store's job owns its copies.
+        let (label, database) = (place.label.clone(), place.database.clone());
+        let writing = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            let thread = match thread {
+                Some(thread) => thread,
+                None => store
+                    .start_thread(scope, &kept.question, SystemTime::now())
+                    .ok()?,
+            };
+            store.add_thread_turn(thread, &kept).ok()?;
+            let recent = store.threads(scope, RECENT).unwrap_or_default();
+            Some((thread, recent))
+        });
+        let this = cx.entity().downgrade();
+        let mut cx = cx.to_async();
+        Some(async move {
+            let Some((thread, recent)) = writing.await.flatten() else {
+                return;
+            };
+            this.update(&mut cx, |assistant, cx| {
+                assistant.thread = Some(thread);
+                assistant.recent = recent;
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// Reads Recent threads again.
+    pub(super) fn load_recent(&mut self, cx: &Context<Self>) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        // The store's job owns its copies.
+        let (label, database) = (place.label.clone(), place.database.clone());
+        let reading = cx.global::<Local>().ask(move |store| {
+            store
+                .threads(
+                    Scope {
+                        connection: &label,
+                        database: &database,
+                    },
+                    RECENT,
+                )
+                .unwrap_or_default()
+        });
+        self.recent_task = Some(cx.spawn(async move |this, cx| {
+            let recent = reading.await.unwrap_or_default();
+            this.update(cx, |assistant, cx| {
+                assistant.recent = recent;
+                assistant.recent_task = None;
+                // `SEQUELIZER_DEV_REOPEN=1` shows the newest kept thread.
+                if std::env::var_os("SEQUELIZER_DEV_REOPEN").is_some()
+                    && assistant.turns.is_empty()
+                    && let Some(newest) = assistant.recent.first().map(|thread| thread.id)
+                {
+                    assistant.open_thread(newest, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Shows thread `thread` from disk, to read and continue. Not while
+    /// an answer or a drafted write is under way.
+    pub fn open_thread(&mut self, thread: i64, cx: &Context<Self>) {
+        if self.answering.is_some() || self.writing.is_some() || self.thread == Some(thread) {
+            return;
+        }
+        let reading = cx
+            .global::<Local>()
+            .ask(move |store| store.thread(thread).ok());
+        self.recent_task = Some(cx.spawn(async move |this, cx| {
+            let Some(kept) = reading.await.flatten() else {
+                return;
+            };
+            this.update(cx, |assistant, cx| assistant.show_kept(thread, kept, cx))
+                .ok();
+        }));
+    }
+
+    fn show_kept(&mut self, thread: i64, kept: Vec<ThreadTurn>, cx: &mut Context<Self>) {
+        if self.answering.is_some() || self.writing.is_some() {
+            return;
+        }
+        let mut conversation = Conversation::new();
+        for turn in &kept {
+            conversation.answered(&turn.question, &turn.answer);
+        }
+        self.turns = kept
+            .into_iter()
+            .map(|turn| {
+                self.asked += 1;
+                Turn::from_kept(self.asked, turn)
+            })
+            .collect();
+        self.conversation = Some(conversation);
+        self.thread = Some(thread);
+        self.recent_task = None;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_turn_reads_back_as_it_was_drawn() {
+        let turn = Turn {
+            id: 1,
+            question: "How many orders?".into(),
+            trace: vec![
+                Trace::Remembered {
+                    table: "orders".into(),
+                    note: "status 9 is lost".into(),
+                },
+                Trace::Looked {
+                    tool: "describe_table",
+                    what: "public.orders".into(),
+                },
+                Trace::Ran {
+                    sql: "SELECT count(*) FROM public.orders".into(),
+                    said: "1 row · 3 ms".into(),
+                    ok: true,
+                    plan: false,
+                },
+                Trace::Ran {
+                    sql: "SELECT 1".into(),
+                    said: "refused".into(),
+                    ok: false,
+                    plan: true,
+                },
+            ],
+            answer: "12.".to_owned(),
+            state: State::Done,
+            spend: Spend {
+                input_tokens: Some(10),
+                output_tokens: None,
+                cost_usd: Some(0.5),
+            },
+            model: "ollama/qwen3:8b".into(),
+            writes: Vec::new(),
+        };
+        let back = Turn::from_kept(7, turn.kept());
+        assert_eq!(back.id, 7);
+        assert_eq!(format!("{:?}", back.trace), format!("{:?}", turn.trace));
+        assert_eq!(
+            (&*back.question, back.answer.as_str(), &*back.model),
+            ("How many orders?", "12.", "ollama/qwen3:8b")
+        );
+        assert_eq!(back.spend.input_tokens, Some(10));
+        assert_eq!(back.spend.cost_usd, Some(0.5));
+        assert!(matches!(back.state, State::Done));
+    }
+}

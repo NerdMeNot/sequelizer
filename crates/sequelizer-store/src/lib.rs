@@ -15,9 +15,11 @@ mod ai;
 mod catalog;
 mod connection_ai;
 mod schema;
+mod threads;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
+pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
 /// The most notes [`Store::memory`] returns for one database.
 pub const MEMORY_NOTES: u32 = 500;

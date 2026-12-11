@@ -984,3 +984,59 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
         ConnectionAi::default_for(Environment::Production)
     );
 }
+
+#[test]
+fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
+    use sequelizer_store::{StepKind, ThreadStep, ThreadTurn};
+    let mut store = Store::open_in_memory().unwrap();
+    let at = std::time::SystemTime::now();
+    let first = store
+        .start_thread(PROD, "Why are orders slow?", at)
+        .unwrap();
+    let other = store.start_thread(DEV, "Not this database", at).unwrap();
+    let turn = ThreadTurn {
+        question: "Why are orders slow?".into(),
+        steps: vec![
+            ThreadStep {
+                kind: StepKind::Look,
+                name: "describe_table".into(),
+                text: "public.orders".into(),
+                said: String::new().into(),
+                ok: true,
+            },
+            ThreadStep {
+                kind: StepKind::Read,
+                name: "run_query".into(),
+                text: "SELECT count(*)\nFROM public.orders".into(),
+                said: "1 row · 4 ms".into(),
+                ok: true,
+            },
+        ],
+        answer: "No index on placed_at.".into(),
+        model: "ollama/qwen3:8b".into(),
+        input_tokens: Some(1_800),
+        output_tokens: None,
+        cost_usd: None,
+    };
+    store.add_thread_turn(first, &turn).unwrap();
+    let again = ThreadTurn {
+        question: "And the fix?".into(),
+        steps: Vec::new(),
+        cost_usd: Some(0.01),
+        ..turn.clone()
+    };
+    store.add_thread_turn(first, &again).unwrap();
+
+    let listed = store.threads(PROD, 10).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (&*listed[0].title, listed[0].turns),
+        ("Why are orders slow?", 2)
+    );
+    assert_eq!(store.thread(first).unwrap(), vec![turn, again]);
+
+    assert!(store.forget_thread(first).unwrap());
+    assert_eq!(store.thread(first).unwrap().len(), 0);
+    assert_eq!(store.threads(PROD, 10).unwrap().len(), 0);
+    assert_eq!(store.threads(DEV, 10).unwrap()[0].id, other);
+}

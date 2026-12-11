@@ -315,6 +315,40 @@ const MIGRATIONS: &[&str] = &[
         login_checked_at INTEGER
     ) WITHOUT ROWID;
     ",
+    // 11: the assistant's threads, kept so they can be read again and
+    // continued: questions, the steps the AI took (statements, not rows)
+    // and its answers.
+    "
+    CREATE TABLE thread (
+        id          INTEGER PRIMARY KEY,
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        title       TEXT    NOT NULL,
+        started_at  INTEGER NOT NULL
+    );
+    CREATE INDEX thread_by_scope ON thread (connection, database, id);
+    CREATE TABLE thread_turn (
+        id            INTEGER PRIMARY KEY,
+        thread        INTEGER NOT NULL REFERENCES thread (id) ON DELETE CASCADE,
+        question      TEXT    NOT NULL,
+        answer        TEXT    NOT NULL,
+        model         TEXT    NOT NULL,
+        input_tokens  INTEGER,
+        output_tokens INTEGER,
+        cost_usd      REAL
+    );
+    CREATE INDEX thread_turn_by_thread ON thread_turn (thread, id);
+    CREATE TABLE thread_step (
+        id    INTEGER PRIMARY KEY,
+        turn  INTEGER NOT NULL REFERENCES thread_turn (id) ON DELETE CASCADE,
+        kind  TEXT    NOT NULL,
+        name  TEXT    NOT NULL,
+        text  TEXT    NOT NULL,
+        said  TEXT    NOT NULL,
+        ok    INTEGER NOT NULL
+    );
+    CREATE INDEX thread_step_by_turn ON thread_step (turn, id);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

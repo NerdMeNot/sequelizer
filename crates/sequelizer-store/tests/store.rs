@@ -561,3 +561,100 @@ fn saved_sql_is_kept_by_name_per_database_newest_first() {
         .collect();
     assert_eq!(names, [Box::from("refunds")]);
 }
+
+#[test]
+fn readings_are_kept_hourly_and_measure_growth_from_the_earliest_of_the_week() {
+    use sequelizer_engine::overview::{Reading, TableReading};
+    use std::time::{Duration, SystemTime};
+    let mut store = Store::open_in_memory().unwrap();
+    let now = SystemTime::now();
+    let hour = Duration::from_hours(1);
+    let reading = |at: SystemTime, bytes: u64| Reading {
+        at,
+        bytes,
+        next_xid: Some(bytes / 10),
+        tables: vec![TableReading {
+            schema: "public".into(),
+            name: "orders".into(),
+            bytes: bytes / 2,
+            inserted: Some(bytes / 100),
+        }],
+    };
+    assert_eq!(store.baseline(PROD, now).unwrap(), None);
+    // Ten days of readings, two an hour apart each day.
+    for day in (0..10).rev() {
+        let at = now - hour * 24 * day;
+        assert!(
+            store
+                .keep_reading(PROD, &reading(at, 1_000 + u64::from(day)))
+                .unwrap()
+        );
+        // Less than an hour after another: not kept.
+        let soon = at + Duration::from_mins(20);
+        assert!(!store.keep_reading(PROD, &reading(soon, 5)).unwrap());
+    }
+    let baseline = store.baseline(PROD, now).unwrap().unwrap();
+    // The earliest within eight days: 8 days ago (1,008 bytes).
+    assert_eq!(baseline.bytes, 1_008);
+    assert_eq!(baseline.next_xid, Some(100));
+    assert_eq!(baseline.tables.len(), 1);
+    assert_eq!(baseline.tables[0].inserted, Some(10));
+    // Other databases are their own.
+    assert_eq!(store.baseline(DEV, now).unwrap(), None);
+    // Readings older than five weeks are forgotten as new ones come.
+    store
+        .keep_reading(PROD, &reading(now - hour * 24 * 40, 1))
+        .unwrap();
+    store
+        .keep_reading(PROD, &reading(now + hour * 2, 2))
+        .unwrap();
+    assert_eq!(
+        store
+            .baseline(PROD, now - hour * 24 * 38)
+            .unwrap()
+            .map(|r| r.bytes),
+        Some(1_009),
+        "the 40-day-old one is gone"
+    );
+}
+
+#[test]
+fn structure_changes_are_kept_between_catalog_reads() {
+    use std::time::SystemTime;
+    let mut store = Store::open_in_memory().unwrap();
+    let now = SystemTime::now();
+    let catalog = |columns: &[(&str, &str)]| {
+        Catalog::new(vec![Table::new(
+            Name::new("billing", "refunds"),
+            columns.iter().map(|(n, t)| Column::new(n, t)).collect(),
+        )])
+    };
+    let first = catalog(&[("id", "int"), ("reason", "text")]);
+    // The first catalog seen is only cached.
+    assert_eq!(
+        store.note_catalog(PROD, "f1", &first, now).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(store.load_catalog(PROD).unwrap().is_some());
+    // The same fingerprint again: nothing to compare.
+    assert_eq!(
+        store.note_catalog(PROD, "f1", &first, now).unwrap(),
+        Vec::<String>::new()
+    );
+    let second = catalog(&[("id", "int"), ("reason_code", "text")]);
+    assert_eq!(
+        store.note_catalog(PROD, "f2", &second, now).unwrap(),
+        ["billing.refunds: reason_code added, reason dropped"]
+    );
+    let kept = store.structure_changes(PROD, 10).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        &*kept[0].1,
+        "billing.refunds: reason_code added, reason dropped"
+    );
+    assert_eq!(store.structure_changes(DEV, 10).unwrap(), []);
+    // The cache is the new catalog now.
+    let (fingerprint, cached) = store.load_catalog(PROD).unwrap().unwrap();
+    assert_eq!(&*fingerprint, "f2");
+    assert_eq!(cached, second);
+}

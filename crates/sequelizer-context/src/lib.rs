@@ -15,6 +15,8 @@
 //! comments, then one hop along foreign keys, then real usage as a tiebreak.
 
 mod card;
+mod changes;
+pub use changes::{Change, changes};
 mod rank;
 
 use std::fmt;

@@ -15,9 +15,11 @@ mod catalog;
 mod schema;
 
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Name};
+use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::{
     AiAccess, Engine, Environment, ObjectKind, Route, SshKey, Surface, TlsMode,
 };
@@ -783,6 +785,166 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps `reading` unless one was kept less than an hour before it,
+    /// and forgets readings older than five weeks. Returns whether it was
+    /// kept.
+    pub fn keep_reading(&mut self, scope: Scope<'_>, reading: &Reading) -> Result<bool> {
+        let at = seconds(reading.at);
+        let tx = self.db.transaction()?;
+        let recent: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM reading WHERE connection = ?1 AND database = ?2
+                            AND at > ?3 - 3600)",
+            params![scope.connection, scope.database, at],
+            |r| r.get(0),
+        )?;
+        if recent {
+            return Ok(false);
+        }
+        let id: i64 = tx.query_row(
+            "INSERT INTO reading (connection, database, at, bytes, next_xid)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![
+                scope.connection,
+                scope.database,
+                at,
+                stored(reading.bytes),
+                reading.next_xid.map(stored)
+            ],
+            |r| r.get(0),
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO reading_table (reading, schema, name, bytes, inserted)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for table in &reading.tables {
+                insert.execute(params![
+                    id,
+                    &*table.schema,
+                    &*table.name,
+                    stored(table.bytes),
+                    table.inserted.map(stored)
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM reading WHERE connection = ?1 AND database = ?2 AND at < ?3",
+            params![
+                scope.connection,
+                scope.database,
+                at - seconds_of(KEEP_READINGS)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// The earliest reading of the last eight days before `now`, to
+    /// measure a week's growth against.
+    pub fn baseline(&self, scope: Scope<'_>, now: SystemTime) -> Result<Option<Reading>> {
+        let since = seconds(now) - seconds_of(BASELINE_WITHIN);
+        let found = self
+            .db
+            .query_row(
+                "SELECT id, at, bytes, next_xid FROM reading
+                 WHERE connection = ?1 AND database = ?2 AND at >= ?3
+                 ORDER BY at LIMIT 1",
+                params![scope.connection, scope.database, since],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, at, bytes, next_xid)) = found else {
+            return Ok(None);
+        };
+        let mut statement = self.db.prepare(
+            "SELECT schema, name, bytes, inserted FROM reading_table WHERE reading = ?1",
+        )?;
+        let tables = statement
+            .query_map([id], |r| {
+                Ok(TableReading {
+                    schema: r.get::<_, String>(0)?.into_boxed_str(),
+                    name: r.get::<_, String>(1)?.into_boxed_str(),
+                    bytes: unsigned(r.get(2)?),
+                    inserted: r.get::<_, Option<i64>>(3)?.map(unsigned),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some(Reading {
+            at: time(at),
+            bytes: unsigned(bytes),
+            next_xid: next_xid.map(unsigned),
+            tables,
+        }))
+    }
+
+    /// Compares `catalog` with the one cached for `scope`, keeps what
+    /// changed (one line each) as of `at`, and caches `catalog` with its
+    /// `fingerprint` when it differs. The first catalog seen is only
+    /// cached: there is nothing to compare it with. Returns the lines kept.
+    pub fn note_catalog(
+        &mut self,
+        scope: Scope<'_>,
+        fingerprint: &str,
+        catalog: &Catalog,
+        at: SystemTime,
+    ) -> Result<Vec<String>> {
+        let cached = self.load_catalog(scope)?;
+        if cached.as_ref().is_some_and(|(f, _)| **f == *fingerprint) {
+            return Ok(Vec::new());
+        }
+        let lines: Vec<String> = cached
+            .map(|(_, before)| {
+                sequelizer_context::changes(&before, catalog)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tx = self.db.transaction()?;
+        catalog::save(&tx, scope, fingerprint, catalog)?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO structure_change (connection, database, at, what)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for line in &lines {
+                insert.execute(params![scope.connection, scope.database, seconds(at), line])?;
+            }
+        }
+        // A database that changes all day keeps its newest 200.
+        tx.execute(
+            "DELETE FROM structure_change WHERE connection = ?1 AND database = ?2 AND id NOT IN (
+                SELECT id FROM structure_change WHERE connection = ?1 AND database = ?2
+                ORDER BY at DESC, id DESC LIMIT 200)",
+            params![scope.connection, scope.database],
+        )?;
+        tx.commit()?;
+        Ok(lines)
+    }
+
+    /// Structure changes seen in `scope`, newest first.
+    pub fn structure_changes(
+        &self,
+        scope: Scope<'_>,
+        limit: u32,
+    ) -> Result<Vec<(SystemTime, Box<str>)>> {
+        let mut statement = self.db.prepare(
+            "SELECT at, what FROM structure_change WHERE connection = ?1 AND database = ?2
+             ORDER BY at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database, limit], |r| {
+            Ok((time(r.get(0)?), r.get::<_, String>(1)?.into_boxed_str()))
+        })?;
+        rows.map(|row| row.map_err(Into::into)).collect()
+    }
+
     /// The cached catalog of `scope` and its fingerprint, if one was saved.
     pub fn load_catalog(&self, scope: Scope<'_>) -> Result<Option<(Box<str>, Catalog)>> {
         let fingerprint = self
@@ -844,6 +1006,38 @@ fn route(
             "an SSH bastion missing its host, port or user".into(),
         )),
     }
+}
+
+/// Readings older than this are forgotten.
+const KEEP_READINGS: Duration = Duration::from_hours(35 * 24);
+/// Growth is measured against the earliest reading this recent.
+const BASELINE_WITHIN: Duration = Duration::from_hours(8 * 24);
+
+/// Seconds since 1970; a time before it (a clock gone wrong) as 0.
+fn seconds(at: SystemTime) -> i64 {
+    at.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn seconds_of(span: Duration) -> i64 {
+    i64::try_from(span.as_secs()).unwrap_or(i64::MAX)
+}
+
+fn time(seconds: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
+}
+
+/// SQLite keeps signed integers: a count past `i64::MAX` is kept as the
+/// largest it can hold.
+fn stored(count: u64) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+/// A negative count can only come from a damaged file: read as 0.
+fn unsigned(count: i64) -> u64 {
+    u64::try_from(count).unwrap_or(0)
 }
 
 #[cfg(test)]

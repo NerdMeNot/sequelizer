@@ -242,6 +242,36 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (connection, database, name)
     );
     ",
+    // 8: the overview's readings (a database's size and its largest
+    // tables, at most hourly, kept five weeks) for growth a day, and the
+    // structure changes seen between catalog reads.
+    "
+    CREATE TABLE reading (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        at         INTEGER NOT NULL,
+        bytes      INTEGER NOT NULL,
+        next_xid   INTEGER
+    );
+    CREATE INDEX reading_by_scope ON reading (connection, database, at);
+    CREATE TABLE reading_table (
+        reading  INTEGER NOT NULL REFERENCES reading (id) ON DELETE CASCADE,
+        schema   TEXT    NOT NULL,
+        name     TEXT    NOT NULL,
+        bytes    INTEGER NOT NULL,
+        inserted INTEGER
+    );
+    CREATE INDEX reading_table_by_reading ON reading_table (reading);
+    CREATE TABLE structure_change (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        at         INTEGER NOT NULL,
+        what       TEXT    NOT NULL
+    );
+    CREATE INDEX structure_change_by_scope ON structure_change (connection, database, at);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

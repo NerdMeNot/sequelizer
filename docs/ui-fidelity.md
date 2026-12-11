@@ -419,3 +419,19 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - No hour-of-day heatmap: pg_stats keeps a histogram of the values, not of their hours, so the time histogram shows the spread instead.
   - Growth a day for one table isn't on Profile; the Overview's largest tables have it.
 
+## Settings › AI (M7a)
+
+- [x] Settings opens with ⌘, (and Sequelizer › Settings…), one window; a second ⌘, brings it forward on the page asked for.
+- [x] Not set up: the two ways in, what was found on this Mac (a running Ollama, provider keys in the app's environment), and what stays off. Looking for Ollama is one local request when the window opens, two seconds at most; nothing else touches the network until Check is pressed.
+- [x] Add a provider: every provider in rig's catalog, grouped (Popular, On this Mac, Your company cloud, More), with a filter. The form takes a key (secret field, mono) and an optional address, and Check and add sends one request ("Reply with OK", 16 tokens at most, its price shown before) and shows the provider's own words when it fails, with what to do. Nothing is kept until it passes.
+- [x] A provider kept: where its key is, the last check (model, reply, time, cost), its address, the environment, and its models from the catalog (or those pulled into Ollama), with older ones hidden until asked and the jobs each is used for. Replace checks a new key before saving it; Remove forgets the provider, its key and every job that used it.
+- [x] Models for each job: Answers and ⌘K, Database review, Table memory. A new provider fills only jobs without a model: a careful model for the first two and the cheapest for memory, from the catalog's prices; on this Mac, the model that answered the check. The picker lists every current model of every provider kept; one that can't call tools is shown but can't be picked for a job that needs them.
+- [x] Spend: every request's tokens and list-price cost are kept on this Mac (the check counts); the month's total and each job's are shown, against a limit if one is set.
+- [x] Light and dark checked by screenshot: empty, add form, a failed check (llama.cpp's address answered by another server), Ollama kept and its page, the overview, the picker. The check itself was run against a stand-in for Ollama on 127.0.0.1:11434; no cloud provider was called.
+- Differences from the boards:
+  - No key fragment ("sk-ant-…4f2a"): Sequelizer's own file never holds any part of a key, so the page says where the key is instead.
+  - The sidebar has only AI: the other sections come with their milestones.
+  - No separate Bedrock or local-model pages: Bedrock waits for its feature build, and a local server's state and models are on its provider page.
+  - The month runs from the 1st in UTC, not local time.
+  - llama.cpp's server is checked as model `default`: it serves the one model it was started with, under any name.
+

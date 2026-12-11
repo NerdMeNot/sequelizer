@@ -1,0 +1,192 @@
+//! The app's side of the AI gateway: where a provider's key is read from,
+//! and the check that runs before anything is saved. All of it runs on the
+//! IO thread; a key is read from the Keychain there, handed to rig, and
+//! never kept in a view.
+
+use std::future::Future;
+use std::time::Duration;
+
+use sequelizer_ai::{Checked, Credential, Gateway, ModelRef, Route, Trouble};
+use sequelizer_store::KeyFrom;
+
+use crate::io::Io;
+use crate::secrets::Secrets;
+
+/// The longest a check may take before it counts as failed: long enough
+/// for a cold local model to load, short enough not to look stuck.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Where a key comes from for one request.
+#[derive(Debug)]
+pub enum Key {
+    /// Typed in, not yet saved: it is saved only once the check passes.
+    Typed(Box<str>),
+    /// Saved in the Keychain under the vendor.
+    Keychain,
+    /// The vendor's usual environment variable.
+    Environment,
+    /// None needed.
+    None,
+}
+
+impl Key {
+    /// Where the key will be read from once saved.
+    pub const fn kept(&self) -> KeyFrom {
+        match self {
+            Self::Typed(_) | Self::Keychain => KeyFrom::Keychain,
+            Self::Environment => KeyFrom::Environment,
+            Self::None => KeyFrom::None,
+        }
+    }
+
+    /// The key for a provider that is set up.
+    pub const fn from_kept(kept: KeyFrom) -> Self {
+        match kept {
+            KeyFrom::Keychain => Self::Keychain,
+            KeyFrom::Environment => Self::Environment,
+            KeyFrom::None => Self::None,
+        }
+    }
+}
+
+/// A check that failed, told as the screen tells it.
+fn trouble(said: impl Into<Box<str>>, fix: impl Into<Box<str>>) -> Trouble {
+    Trouble {
+        said: said.into(),
+        fix: fix.into(),
+    }
+}
+
+/// Reads the key on the IO thread's blocking pool.
+async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Trouble> {
+    match key {
+        Key::Typed(key) => Ok(Credential::key(String::from(key))),
+        Key::Environment => Ok(Credential::Environment),
+        Key::None => Ok(Credential::None),
+        Key::Keychain => {
+            let read = tokio::task::spawn_blocking(move || Secrets::AI.get(vendor));
+            match read.await {
+                Ok(Ok(Some(key))) => Ok(Credential::key(String::from(key))),
+                Ok(Ok(None)) => Err(trouble(
+                    "No key in the Keychain",
+                    "Its key was removed from the Keychain. Paste it again.",
+                )),
+                Ok(Err(error)) => Err(trouble(
+                    error.to_string(),
+                    "Allow Sequelizer to read its own Keychain item, then check again.",
+                )),
+                Err(_) => Err(trouble("The check was stopped", "")),
+            }
+        }
+    }
+}
+
+/// Sends the check's one tiny request to `model` (`vendor/model`), with
+/// the key from `key`, at `address` or the vendor's usual one.
+pub fn check(
+    io: &Io,
+    vendor: &'static str,
+    model: &str,
+    key: Key,
+    address: Option<Box<str>>,
+) -> impl Future<Output = Result<Checked, Trouble>> + use<> {
+    let model = ModelRef::parse(model);
+    let task = io.spawn(async move {
+        let route = Route::Catalog(model.map_err(|error| error.trouble(vendor))?);
+        let credential = credential(vendor, key).await?;
+        let gateway = Gateway::connect_at(&route, credential, address.as_deref())
+            .map_err(|error| error.trouble(vendor))?;
+        match tokio::time::timeout(CHECK_TIMEOUT, gateway.check()).await {
+            Ok(checked) => checked.map_err(|error| error.trouble(vendor)),
+            Err(_) => Err(trouble(
+                format!("No answer in {} s", CHECK_TIMEOUT.as_secs()),
+                format!(
+                    "{} didn't answer in time. Check this Mac's network, or try again.",
+                    sequelizer_ai::display_name(vendor)
+                ),
+            )),
+        }
+    });
+    async move {
+        task.await
+            .unwrap_or_else(|_| Err(trouble("The check was stopped", "")))
+    }
+}
+
+/// The models a local Ollama server has pulled, or why it didn't answer.
+/// Asked only while the settings window is open.
+pub fn local_models(
+    io: &Io,
+    address: Option<Box<str>>,
+) -> impl Future<Output = Result<Vec<sequelizer_ai::LocalModel>, Trouble>> + use<> {
+    let task = io.spawn(async move {
+        // A server that is running answers at once; one that isn't refuses
+        // at once. Two seconds covers a busy one.
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            sequelizer_ai::ollama_models(address.as_deref()),
+        )
+        .await
+        {
+            Ok(listed) => listed.map_err(|error| error.trouble("ollama")),
+            Err(_) => Err(trouble("No answer in 2 s", "Ollama isn't answering.")),
+        }
+    });
+    async move {
+        task.await
+            .unwrap_or_else(|_| Err(trouble("The look was stopped", "")))
+    }
+}
+
+/// Saves a key that passed its check, on the IO thread's blocking pool.
+pub fn keep_key(
+    io: &Io,
+    vendor: &'static str,
+    key: Box<str>,
+) -> impl Future<Output = Result<(), Trouble>> + use<> {
+    let task = io.spawn(tokio::task::spawn_blocking(move || {
+        Secrets::AI.set(vendor, &key)
+    }));
+    async move {
+        match task.await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(error))) => Err(trouble(
+                error.to_string(),
+                "The key passed its check but the Keychain refused to keep it. Nothing was saved.",
+            )),
+            _ => Err(trouble("Saving was stopped", "Nothing was saved.")),
+        }
+    }
+}
+
+/// Removes a provider's key from the Keychain. A key that was never there
+/// is not an error.
+pub fn forget_key(
+    io: &Io,
+    vendor: &'static str,
+) -> impl Future<Output = Result<(), Trouble>> + use<> {
+    let task = io.spawn(tokio::task::spawn_blocking(move || {
+        Secrets::AI.delete(vendor)
+    }));
+    async move {
+        match task.await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(error))) => Err(trouble(
+                error.to_string(),
+                "The key is still in the Keychain.",
+            )),
+            _ => Err(trouble("Removing was stopped", "")),
+        }
+    }
+}
+
+/// Which environment variable holds a key for `vendor`, if one is set
+/// (and not empty). Read from the app's own environment: an app opened
+/// from Finder has no shell variables, one opened from a terminal does.
+pub fn key_in_environment(vendor: &str) -> Option<&'static str> {
+    sequelizer_ai::providers()
+        .find(|provider| provider.vendor() == vendor)?
+        .key_envs()
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}

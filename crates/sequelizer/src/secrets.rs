@@ -42,6 +42,11 @@ impl Secrets {
         service: "dev.sequelizer.connection",
     };
 
+    /// AI providers' API keys, one per vendor (`anthropic`, `openai`, …).
+    pub const AI: Self = Self {
+        service: "dev.sequelizer.ai",
+    };
+
     /// Stores `password` for `account`, replacing any before it.
     pub fn set(self, account: &str, password: &str) -> Result<(), KeychainError> {
         set_generic_password(self.service, account, password.as_bytes())?;

@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+sequelizer-ai.workspace = true
 sequelizer-context.workspace = true
 sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
@@ -19,7 +20,8 @@ sequelizer-store.workspace = true
 security-framework.workspace = true
 # The IO thread's runtime: current-thread only (`rt`) and its channels
 # (`sync`). Sockets and timers come through sequelizer-pg's driver.
-tokio = { workspace = true, features = ["rt", "sync"] }
+# `time` for the AI check's timeout; already built through tokio-postgres.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 # GPUI's test context (`TestAppContext`, `#[gpui::test]`): views driven by

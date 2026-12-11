@@ -272,6 +272,33 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX structure_change_by_scope ON structure_change (connection, database, at);
     ",
+    // 9: AI providers the person set up, and what each answer used. A
+    // provider's key is in the Keychain, never here: `key_from` says only
+    // where it is read from. `ai_use` is one row per request, so a month's
+    // spend is a sum over a range of `at`.
+    "
+    CREATE TABLE ai_provider (
+        vendor       TEXT    PRIMARY KEY,
+        key_from     TEXT    NOT NULL,
+        address      TEXT,
+        added_at     INTEGER NOT NULL DEFAULT (unixepoch()),
+        checked_at   INTEGER,
+        check_model  TEXT,
+        check_reply  TEXT,
+        check_ms     INTEGER,
+        check_usd    REAL
+    ) WITHOUT ROWID;
+    CREATE TABLE ai_use (
+        id          INTEGER PRIMARY KEY,
+        at          INTEGER NOT NULL,
+        job         TEXT    NOT NULL,
+        model       TEXT    NOT NULL,
+        tokens_in   INTEGER,
+        tokens_out  INTEGER,
+        cost_usd    REAL
+    );
+    CREATE INDEX ai_use_by_at ON ai_use (at);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

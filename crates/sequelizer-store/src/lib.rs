@@ -11,8 +11,11 @@
 //! The file is ordinary SQLite, so anyone can open it and see exactly what
 //! Sequelizer keeps.
 
+mod ai;
 mod catalog;
 mod schema;
+
+pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

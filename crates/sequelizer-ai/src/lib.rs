@@ -20,17 +20,27 @@
 //! # }
 //! ```
 
+mod check;
 mod credential;
 mod error;
 mod gateway;
+mod job;
+mod local;
 mod providers;
 mod route;
+mod trouble;
+mod vendor;
 
+pub use check::{CHECK_PROMPT, Checked, check_model};
 pub use credential::Credential;
 pub use error::Error;
 pub use gateway::{Answer, Ask, Gateway, Spend};
+pub use job::Job;
+pub use local::{LocalModel, ollama_models};
 pub use providers::{ModelInfo, ProviderInfo, models, providers};
 pub use route::{ModelRef, Route};
+pub use trouble::Trouble;
+pub use vendor::{Group, display_name, group, key_page};
 
 #[cfg(feature = "bedrock")]
 pub use route::BedrockRoute;

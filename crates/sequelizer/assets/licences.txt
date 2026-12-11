@@ -127,7 +127,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-Crates (487)
+Crates (542)
 ========================================================================
 
 accesskit 0.25.2: MIT OR Apache-2.0  https://github.com/AccessKit/accesskit
@@ -151,9 +151,12 @@ arrayref 0.3.9: BSD-2-Clause  https://github.com/droundy/arrayref
 arrayvec 0.7.9: MIT OR Apache-2.0  https://github.com/bluss/arrayvec
 as-slice 0.2.1: MIT OR Apache-2.0  https://github.com/japaric/as-slice
 async-channel 2.5.0: Apache-2.0 OR MIT  https://github.com/smol-rs/async-channel
+async-stream 0.3.6: MIT  https://github.com/tokio-rs/async-stream
+async-stream-impl 0.3.6: MIT  https://github.com/tokio-rs/async-stream
 async-task 4.8.0: Apache-2.0 OR MIT  https://github.com/smol-rs/async-task
 async-trait 0.1.92: MIT OR Apache-2.0  https://github.com/dtolnay/async-trait
 atomic 0.5.3: Apache-2.0/MIT  https://github.com/Amanieu/atomic-rs
+atomic-waker 1.1.2: Apache-2.0 OR MIT  https://github.com/smol-rs/atomic-waker
 av-scenechange 0.14.1: MIT  https://github.com/rust-av/av-scenechange
 av1-grain 0.2.5: BSD-2-Clause  https://github.com/rust-av/av1-grain
 avif-serialize 0.8.9: BSD-3-Clause  https://github.com/kornelski/avif-serialize
@@ -171,6 +174,7 @@ bit_field 0.10.4: MIT OR Apache-2.0  https://github.com/phil-opp/rust-bit-field
 bitflags 2.13.2: MIT OR Apache-2.0  https://github.com/bitflags/bitflags
 bitstream-io 4.10.0: MIT/Apache-2.0  https://github.com/tuffy/bitstream-io
 blake2 0.11.0: MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
+block-buffer 0.10.4: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 block-buffer 0.12.2: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 block-padding 0.4.2: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 block2 0.5.1: MIT  https://github.com/madsmtm/objc2
@@ -202,6 +206,7 @@ const-oid 0.10.3: Apache-2.0 OR MIT  https://github.com/RustCrypto/formats
 convert_case 0.10.0: MIT  https://github.com/rutrum/convert-case
 convert_case 0.11.0: MIT  https://github.com/rutrum/convert-case
 core-foundation 0.10.0: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
+core-foundation 0.9.4: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
 core-foundation-sys 0.8.7: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
 core-graphics 0.24.0: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
 core-graphics-types 0.2.0: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
@@ -209,6 +214,7 @@ core-text 21.0.0: MIT OR Apache-2.0  https://github.com/servo/core-foundation-rs
 core_detect 1.0.0: MIT/Apache-2.0  https://github.com/thomcc/core_detect
 core_maths 0.1.1: MIT  https://github.com/robertbastian/core_maths
 cpubits 0.1.1: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
+cpufeatures 0.2.17: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 cpufeatures 0.3.1: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 crc32fast 1.5.6: MIT OR Apache-2.0  https://github.com/srijs/rust-crc32fast
 criterion 0.8.2: Apache-2.0 OR MIT  https://github.com/criterion-rs/criterion.rs
@@ -218,6 +224,7 @@ crossbeam-epoch 0.9.21: MIT OR Apache-2.0  https://github.com/crossbeam-rs/cross
 crossbeam-queue 0.3.14: MIT OR Apache-2.0  https://github.com/crossbeam-rs/crossbeam
 crossbeam-utils 0.8.23: MIT OR Apache-2.0  https://github.com/crossbeam-rs/crossbeam
 crypto-bigint 0.7.12: Apache-2.0 OR MIT  https://github.com/RustCrypto/crypto-bigint
+crypto-common 0.1.7: MIT OR Apache-2.0  https://github.com/RustCrypto/traits
 crypto-common 0.2.2: MIT OR Apache-2.0  https://github.com/RustCrypto/traits
 crypto-primes 0.7.2: Apache-2.0 OR MIT  https://github.com/entropyxyz/crypto-primes
 ctor 1.0.14: Apache-2.0 OR MIT  https://github.com/mmastrac/linktime
@@ -232,6 +239,7 @@ der 0.8.3: Apache-2.0 OR MIT  https://github.com/RustCrypto/formats
 derive_more 2.1.1: MIT  https://github.com/JelteF/derive_more
 derive_more-impl 2.1.1: MIT  https://github.com/JelteF/derive_more
 des 0.9.0: MIT OR Apache-2.0  https://github.com/RustCrypto/block-ciphers
+digest 0.10.7: MIT OR Apache-2.0  https://github.com/RustCrypto/traits
 digest 0.11.3: MIT OR Apache-2.0  https://github.com/RustCrypto/traits
 dirs 5.0.1: MIT OR Apache-2.0  https://github.com/soc/dirs-rs
 dirs-sys 0.4.1: MIT OR Apache-2.0  https://github.com/dirs-dev/dirs-sys-rs
@@ -244,6 +252,8 @@ ed25519-dalek 3.0.0: BSD-3-Clause
   https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 either 1.19.0: MIT OR Apache-2.0  https://github.com/rayon-rs/either
 elliptic-curve 0.14.3: Apache-2.0 OR MIT  https://github.com/RustCrypto/traits
+encoding_rs 0.8.44: (Apache-2.0 OR MIT) AND BSD-3-Clause
+  https://github.com/hsivonen/encoding_rs
 enum_dispatch 0.3.13: MIT OR Apache-2.0  https://gitlab.com/antonok/enum_dispatch
 enumn 0.1.14: MIT OR Apache-2.0  https://github.com/dtolnay/enumn
 equator 0.4.2: MIT  https://github.com/sarah-ek/equator/
@@ -287,13 +297,16 @@ futures-lite 2.7.0: Apache-2.0 OR MIT  https://github.com/smol-rs/futures-lite
 futures-macro 0.3.34: MIT OR Apache-2.0  https://github.com/rust-lang/futures-rs
 futures-sink 0.3.34: MIT OR Apache-2.0  https://github.com/rust-lang/futures-rs
 futures-task 0.3.34: MIT OR Apache-2.0  https://github.com/rust-lang/futures-rs
+futures-timer 3.0.4: MIT/Apache-2.0  https://github.com/async-rs/futures-timer
 futures-util 0.3.34: MIT OR Apache-2.0  https://github.com/rust-lang/futures-rs
+generic-array 0.14.7: MIT  https://github.com/fizyk20/generic-array.git
 getrandom 0.2.17: MIT OR Apache-2.0  https://github.com/rust-random/getrandom
 getrandom 0.3.4: MIT OR Apache-2.0  https://github.com/rust-random/getrandom
 getrandom 0.4.4: MIT OR Apache-2.0  https://github.com/rust-random/getrandom
 ghash 0.6.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/universal-hashes
 gif 0.14.2: MIT OR Apache-2.0  https://github.com/image-rs/image-gif
 gimli 0.34.0: MIT OR Apache-2.0  https://github.com/gimli-rs/gimli
+glob 0.3.4: MIT OR Apache-2.0  https://github.com/rust-lang/glob
 gpui-pre 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
 gpui-pre-apple 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
 gpui-pre-bench-metrics 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
@@ -308,6 +321,7 @@ gpui-pre-shared-string 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
 gpui-pre-sum-tree 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
 gpui-pre-util 0.3.16: Apache-2.0  https://github.com/zed-industries/zed
 group 0.14.0: MIT/Apache-2.0  https://github.com/zkcrypto/group
+h2 0.4.21: MIT  https://github.com/hyperium/h2
 half 2.7.1: MIT OR Apache-2.0  https://github.com/VoidStarKat/half-rs
 harfrust 0.12.0: MIT  https://github.com/harfbuzz/harfrust
 hash32 0.3.1: MIT OR Apache-2.0  https://github.com/japaric/hash32
@@ -320,7 +334,13 @@ hkdf 0.13.0: MIT OR Apache-2.0  https://github.com/RustCrypto/KDFs/
 hmac 0.13.0: MIT OR Apache-2.0  https://github.com/RustCrypto/MACs
 http 1.6.0: MIT OR Apache-2.0  https://github.com/hyperium/http
 http-body 1.1.0: MIT  https://github.com/hyperium/http-body
+http-body-util 0.1.5: MIT  https://github.com/hyperium/http-body
+httparse 1.10.1: MIT OR Apache-2.0  https://github.com/seanmonstar/httparse
+httpdate 1.0.3: MIT OR Apache-2.0  https://github.com/pyfisch/httpdate
 hybrid-array 0.4.15: MIT OR Apache-2.0  https://github.com/RustCrypto/hybrid-array
+hyper 1.13.1: MIT  https://github.com/hyperium/hyper
+hyper-rustls 0.27.10: Apache-2.0 OR ISC OR MIT  https://github.com/rustls/hyper-rustls
+hyper-util 0.1.21: MIT  https://github.com/hyperium/hyper-util
 icu_collections 2.4.0: Unicode-3.0  https://github.com/unicode-org/icu4x
 icu_locale_core 2.4.0: Unicode-3.0  https://github.com/unicode-org/icu4x
 icu_locale_fallback 2.4.0: Unicode-3.0  https://github.com/unicode-org/icu4x
@@ -341,6 +361,7 @@ imgref 1.12.3: CC0-1.0 OR Apache-2.0  https://github.com/kornelski/imgref
 indexmap 2.14.2: Apache-2.0 OR MIT  https://github.com/indexmap-rs/indexmap
 inout 0.2.6: MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 inventory 0.3.25: MIT OR Apache-2.0  https://github.com/dtolnay/inventory
+ipnet 2.12.3: MIT OR Apache-2.0  https://github.com/krisprice/ipnet
 itertools 0.13.0: MIT OR Apache-2.0  https://github.com/rust-itertools/itertools
 itertools 0.14.0: MIT OR Apache-2.0  https://github.com/rust-itertools/itertools
 itoa 1.0.19: MIT OR Apache-2.0  https://github.com/dtolnay/itoa
@@ -360,6 +381,7 @@ litemap 0.8.3: Unicode-3.0  https://github.com/unicode-org/icu4x
 lock_api 0.4.14: MIT OR Apache-2.0  https://github.com/Amanieu/parking_lot
 log 0.4.35: MIT OR Apache-2.0  https://github.com/rust-lang/log
 loop9 0.1.5: MIT  https://gitlab.com/kornelski/loop9.git
+lru-slab 0.1.3: MIT OR Apache-2.0 OR Zlib  https://github.com/Ralith/lru-slab
 lyon_geom 1.0.20: MIT OR Apache-2.0  https://github.com/nical/lyon
 lyon_path 1.0.19: MIT OR Apache-2.0  https://github.com/nical/lyon
 mach2 0.6.0: BSD-2-Clause OR MIT OR Apache-2.0  https://github.com/JohnTitor/mach2
@@ -368,6 +390,8 @@ md-5 0.11.0: MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
 md5 0.8.1: Apache-2.0 OR MIT  https://github.com/stainless-steel/md5
 memchr 2.8.4: Unlicense OR MIT  https://github.com/BurntSushi/memchr
 memmap2 0.9.12: MIT OR Apache-2.0  https://github.com/RazrFalcon/memmap2-rs
+mime 0.3.18: MIT OR Apache-2.0  https://github.com/hyperium/mime
+mime_guess 2.0.5: MIT  https://github.com/abonander/mime_guess
 miniz_oxide 0.8.9: MIT OR Zlib OR Apache-2.0
   https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 miniz_oxide 0.9.1: MIT OR Zlib OR Apache-2.0
@@ -376,6 +400,7 @@ mio 1.2.5: MIT  https://github.com/tokio-rs/mio
 ml-dsa 0.1.2: Apache-2.0 OR MIT  https://github.com/RustCrypto/signatures
 module-lattice 0.2.6: Apache-2.0 OR MIT  https://github.com/RustCrypto/KEMs
 moxcms 0.8.1: BSD-3-Clause OR Apache-2.0  https://github.com/awxkee/moxcms.git
+multiversion_no_op 1.0.0: Apache-2.0 OR MIT  https://github.com/hsivonen/multiversion_no_op
 new_debug_unreachable 1.0.6: MIT  https://github.com/mbrubeck/rust-debug-unreachable
 nix 0.31.4: MIT  https://github.com/nix-rust/nix
 no_std_io2 0.9.4: Apache-2.0 OR MIT  https://github.com/wcampbell0x2a/no-std-io2
@@ -415,6 +440,7 @@ object 0.40.0: Apache-2.0 OR MIT  https://github.com/gimli-rs/object
 once_cell 1.21.4: MIT OR Apache-2.0  https://github.com/matklad/once_cell
 oorandom 11.1.5: MIT  https://hg.sr.ht/~icefox/oorandom
 option-ext 0.2.0: MPL-2.0  https://github.com/soc/option-ext.git
+ordered-float 5.5.1: MIT  https://github.com/reem/rust-ordered-float
 p256 0.14.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/elliptic-curves
 p384 0.14.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/elliptic-curves
 p521 0.14.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/elliptic-curves
@@ -466,12 +492,16 @@ pxfm 0.1.30: BSD-3-Clause OR Apache-2.0  https://github.com/awxkee/pxfm
 qoi 0.4.1: MIT/Apache-2.0  https://github.com/aldanor/qoi-rust
 quick-error 1.2.3: MIT/Apache-2.0  http://github.com/tailhook/quick-error
 quick-error 2.0.1: MIT/Apache-2.0  http://github.com/tailhook/quick-error
+quinn 0.11.12: MIT OR Apache-2.0  https://github.com/quinn-rs/quinn
+quinn-proto 0.11.19: MIT OR Apache-2.0  https://github.com/quinn-rs/quinn
+quinn-udp 0.5.16: MIT OR Apache-2.0  https://github.com/quinn-rs/quinn
 quote 1.0.47: MIT OR Apache-2.0  https://github.com/dtolnay/quote
 rand 0.10.4: MIT OR Apache-2.0  https://github.com/rust-random/rand
 rand 0.9.5: MIT OR Apache-2.0  https://github.com/rust-random/rand
 rand_chacha 0.9.0: MIT OR Apache-2.0  https://github.com/rust-random/rand
 rand_core 0.10.1: MIT OR Apache-2.0  https://github.com/rust-random/rand_core
 rand_core 0.9.5: MIT OR Apache-2.0  https://github.com/rust-random/rand
+rand_pcg 0.10.3: MIT OR Apache-2.0  https://github.com/rust-random/rngs
 rand_xorshift 0.5.0: MIT OR Apache-2.0  https://github.com/rust-random/rngs
 rav1e 0.8.1: BSD-2-Clause  https://github.com/xiph/rav1e/
 ravif 0.13.0: BSD-3-Clause  https://github.com/kornelski/cavif-rs
@@ -485,9 +515,14 @@ ref-cast-impl 1.0.27: MIT OR Apache-2.0  https://github.com/dtolnay/ref-cast
 regex 1.13.2: MIT OR Apache-2.0  https://github.com/rust-lang/regex
 regex-automata 0.4.19: MIT OR Apache-2.0  https://github.com/rust-lang/regex
 regex-syntax 0.8.12: MIT OR Apache-2.0  https://github.com/rust-lang/regex
+reqwest 0.13.5: MIT OR Apache-2.0  https://github.com/seanmonstar/reqwest
 resvg 0.49.0: Apache-2.0 OR MIT  https://github.com/linebender/resvg
 rfc6979 0.6.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/signatures
 rgb 0.8.53: MIT  https://github.com/kornelski/rust-rgb
+rig-core 0.47.2: MIT  https://github.com/0xPlaygrounds/rig
+rig-http 0.47.2: MIT  https://github.com/0xPlaygrounds/rig
+rig-reqwest 0.47.2: MIT  https://github.com/0xPlaygrounds/rig
+rig-tungstenite 0.47.2: MIT  https://github.com/0xPlaygrounds/rig
 ring 0.17.14: Apache-2.0 AND ISC  https://github.com/briansmith/ring
 roxmltree 0.21.2: MIT OR Apache-2.0  https://github.com/RazrFalcon/roxmltree
 rsa 0.10.0: MIT OR Apache-2.0  https://github.com/RustCrypto/RSA
@@ -524,8 +559,10 @@ serde_core 1.0.229: MIT OR Apache-2.0  https://github.com/serde-rs/serde
 serde_derive 1.0.229: MIT OR Apache-2.0  https://github.com/serde-rs/serde
 serde_derive_internals 0.30.0: MIT OR Apache-2.0  https://github.com/serde-rs/serde
 serde_json 1.0.157: MIT OR Apache-2.0  https://github.com/serde-rs/json
+serde_path_to_error 0.1.20: MIT OR Apache-2.0  https://github.com/dtolnay/path-to-error
 serde_urlencoded 0.7.1: MIT/Apache-2.0  https://github.com/nox/serde_urlencoded
 serdect 0.4.3: Apache-2.0 OR MIT  https://github.com/RustCrypto/formats
+sha1 0.10.7: MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
 sha1 0.11.0: MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
 sha1_smol 1.0.1: BSD-3-Clause  https://github.com/mitsuhiko/sha1-smol
 sha2 0.11.3: MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
@@ -533,6 +570,7 @@ shake 0.1.0: MIT OR Apache-2.0  https://github.com/RustCrypto/XOFs
 signature 3.0.0: Apache-2.0 OR MIT  https://github.com/RustCrypto/traits
 simd-adler32 0.3.10: MIT  https://github.com/mcountryman/simd-adler32
 simd_helpers 0.1.1: MIT  https://github.com/lu-zero/simd_helpers
+simdutf8 0.1.5: MIT OR Apache-2.0  https://github.com/rusticstuff/simdutf8
 simplecss 0.2.2: Apache-2.0 OR MIT  https://github.com/linebender/simplecss
 siphasher 1.0.4: MIT OR Apache-2.0  https://github.com/jedisct1/rust-siphash
 skrifa 0.44.0: MIT OR Apache-2.0  https://github.com/googlefonts/fontations
@@ -560,7 +598,12 @@ svg_fmt 0.4.5: MIT/Apache-2.0  https://github.com/nical/rust_debug
 svgtypes 0.16.2: Apache-2.0 OR MIT  https://github.com/linebender/svgtypes
 syn 2.0.119: MIT OR Apache-2.0  https://github.com/dtolnay/syn
 syn 3.0.10: MIT OR Apache-2.0  https://github.com/dtolnay/syn
+sync_wrapper 1.0.3: Apache-2.0  https://github.com/Actyx/sync_wrapper
 synstructure 0.14.0: MIT  https://github.com/mystor/synstructure
+system-configuration 0.7.0: MIT OR Apache-2.0
+  https://github.com/mullvad/system-configuration-rs
+system-configuration-sys 0.6.0: MIT OR Apache-2.0
+  https://github.com/mullvad/system-configuration-rs
 taffy 0.16.1: MIT  https://github.com/DioxusLabs/taffy
 tempfile 3.27.0: MIT OR Apache-2.0  https://github.com/Stebalien/tempfile
 thiserror 1.0.69: MIT OR Apache-2.0  https://github.com/dtolnay/thiserror
@@ -577,13 +620,24 @@ tokio 1.54.1: MIT  https://github.com/tokio-rs/tokio
 tokio-macros 2.7.2: MIT  https://github.com/tokio-rs/tokio
 tokio-postgres 0.7.19: MIT OR Apache-2.0  https://github.com/rust-postgres/rust-postgres
 tokio-rustls 0.26.6: MIT OR Apache-2.0  https://github.com/rustls/tokio-rustls
+tokio-tungstenite 0.29.0: MIT  https://github.com/snapview/tokio-tungstenite
 tokio-util 0.7.20: MIT  https://github.com/tokio-rs/tokio
 toml_datetime 1.1.3+spec-1.1.0: MIT OR Apache-2.0  https://github.com/toml-rs/toml
 toml_edit 0.25.21+spec-1.1.0: MIT OR Apache-2.0  https://github.com/toml-rs/toml
 toml_parser 1.1.7+spec-1.1.0: MIT OR Apache-2.0  https://github.com/toml-rs/toml
+tower 0.5.3: MIT  https://github.com/tower-rs/tower
+tower-http 0.6.11: MIT  https://github.com/tower-rs/tower-http
+tower-layer 0.3.3: MIT  https://github.com/tower-rs/tower
+tower-service 0.3.3: MIT  https://github.com/tower-rs/tower
+tracing 0.1.44: MIT  https://github.com/tokio-rs/tracing
+tracing-attributes 0.1.31: MIT  https://github.com/tokio-rs/tracing
+tracing-core 0.1.36: MIT  https://github.com/tokio-rs/tracing
+try-lock 0.2.5: MIT  https://github.com/seanmonstar/try-lock
 ttf-parser 0.25.1: MIT OR Apache-2.0  https://github.com/harfbuzz/ttf-parser
+tungstenite 0.29.0: MIT OR Apache-2.0  https://github.com/snapview/tungstenite-rs
 typenum 1.20.1: MIT OR Apache-2.0  https://github.com/paholg/typenum
 unarray 0.1.4: MIT OR Apache-2.0  https://github.com/cameron1024/unarray
+unicase 2.10.0: MIT OR Apache-2.0  https://github.com/seanmonstar/unicase
 unicode-bidi 0.3.18: MIT OR Apache-2.0  https://github.com/servo/unicode-bidi
 unicode-ident 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0
   https://github.com/dtolnay/unicode-ident
@@ -606,6 +660,7 @@ v_frame 0.3.9: BSD-2-Clause  https://github.com/rust-av/v_frame
 wait-timeout 0.2.1: MIT/Apache-2.0  https://github.com/alexcrichton/wait-timeout
 waker-fn 1.2.0: Apache-2.0 OR MIT  https://github.com/smol-rs/waker-fn
 walkdir 2.5.1: Unlicense/MIT  https://github.com/BurntSushi/walkdir
+want 0.3.2: MIT  https://github.com/seanmonstar/want
 wasm-bindgen 0.2.130: MIT OR Apache-2.0  https://github.com/wasm-bindgen/wasm-bindgen
 wasm-bindgen-macro 0.2.130: MIT OR Apache-2.0
   https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
@@ -614,6 +669,9 @@ wasm-bindgen-macro-support 0.2.130: MIT OR Apache-2.0
 wasm-bindgen-shared 0.2.130: MIT OR Apache-2.0
   https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
 web-time 1.1.0: MIT OR Apache-2.0  https://github.com/daxpedda/web-time
+webpki-root-certs 1.0.12: CDLA-Permissive-2.0  https://github.com/rustls/webpki-roots
+webpki-roots 0.26.11: CDLA-Permissive-2.0  https://github.com/rustls/webpki-roots
+webpki-roots 1.0.12: CDLA-Permissive-2.0  https://github.com/rustls/webpki-roots
 weezl 0.1.12: MIT OR Apache-2.0  https://github.com/image-rs/weezl
 whoami 2.1.3: Apache-2.0 OR BSL-1.0 OR MIT  https://github.com/ardaku/whoami
 winnow 1.0.5: MIT  https://github.com/winnow-rs/winnow
@@ -641,7 +699,7 @@ zune-jpeg 0.5.15: MIT OR Apache-2.0 OR Zlib
   https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 ========================================================================
-Used by 329:
+Used by 358:
 ========================================================================
 
 addr2line 0.27.1
@@ -659,6 +717,7 @@ async-channel 2.5.0
 async-task 4.8.0
 async-trait 0.1.92
 atomic 0.5.3
+atomic-waker 1.1.2
 aws-lc-rs 1.19.0
 backtrace 0.3.77
 base16ct 1.0.0
@@ -671,6 +730,7 @@ bit_field 0.10.4
 bitflags 2.13.2
 bitstream-io 4.10.0
 blake2 0.11.0
+block-buffer 0.10.4
 block-buffer 0.12.2
 block-padding 0.4.2
 blowfish 0.10.0
@@ -694,12 +754,14 @@ cmov 0.5.4
 concurrent-queue 2.5.0
 const-oid 0.10.3
 core-foundation 0.10.0
+core-foundation 0.9.4
 core-foundation-sys 0.8.7
 core-graphics 0.24.0
 core-graphics-types 0.2.0
 core-text 21.0.0
 core_detect 1.0.0
 cpubits 0.1.1
+cpufeatures 0.2.17
 cpufeatures 0.3.1
 crc32fast 1.5.6
 criterion 0.8.2
@@ -709,6 +771,7 @@ crossbeam-epoch 0.9.21
 crossbeam-queue 0.3.14
 crossbeam-utils 0.8.23
 crypto-bigint 0.7.12
+crypto-common 0.1.7
 crypto-common 0.2.2
 crypto-primes 0.7.2
 ctor 1.0.14
@@ -717,6 +780,7 @@ ctutils 0.4.9
 data-url 0.3.2
 der 0.8.3
 des 0.9.0: Copyright 2017 Gulshan Singh
+digest 0.10.7
 digest 0.11.3
 displaydoc 0.2.7
 dyn-clone 1.0.20
@@ -724,6 +788,7 @@ ecdsa 0.17.0: Copyright 2018-2022 RustCrypto Developers
 ed25519 3.0.0: Copyright 2018-2022 RustCrypto Developers
 either 1.19.0
 elliptic-curve 0.14.3
+encoding_rs 0.8.44
 enumn 0.1.14
 equivalent 1.0.3
 errno 0.3.15
@@ -756,6 +821,7 @@ futures-lite 2.7.0
 futures-macro 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-sink 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-task 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
+futures-timer 3.0.4
 futures-util 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 getrandom 0.2.17
 getrandom 0.3.4
@@ -763,6 +829,7 @@ getrandom 0.4.4
 ghash 0.6.0
 gif 0.14.2
 gimli 0.34.0
+glob 0.3.4
 gpui-pre 0.3.16
 gpui-pre-apple 0.3.16
 gpui-pre-bench-metrics 0.3.16
@@ -787,7 +854,10 @@ hex-literal 1.1.0
 hkdf 0.13.0
 hmac 0.13.0
 http 1.6.0: Copyright 2017 http-rs authors
+httparse 1.10.1
+httpdate 1.0.3
 hybrid-array 0.4.15
+hyper-rustls 0.27.10
 idna 1.1.0
 idna_adapter 1.2.2
 image 0.25.10
@@ -796,6 +866,7 @@ imgref 1.12.3
 indexmap 2.14.2
 inout 0.2.6
 inventory 0.3.25
+ipnet 2.12.3: Copyright 2017 Juniper Networks, Inc.
 itertools 0.13.0
 itertools 0.14.0
 itoa 1.0.19
@@ -807,14 +878,17 @@ link-section 0.19.4
 linktime-proc-macro 0.2.3
 lock_api 0.4.14
 log 0.4.35
+lru-slab 0.1.3
 mach2 0.6.0
 md-5 0.11.0
 memmap2 0.9.12
+mime 0.3.18
 miniz_oxide 0.8.9
 miniz_oxide 0.9.1
 ml-dsa 0.1.2: Copyright 2024 Trail of Bits
 module-lattice 0.2.6
 moxcms 0.8.1: Copyright 2024 Radzivon Bartoshyk
+multiversion_no_op 1.0.0
 no_std_io2 0.9.4
 num-bigint 0.4.8
 num-derive 0.4.2
@@ -863,12 +937,16 @@ pxfm 0.1.30: Copyright 2024 Radzivon Bartoshyk
 qoi 0.4.1
 quick-error 1.2.3
 quick-error 2.0.1
+quinn 0.11.12
+quinn-proto 0.11.19
+quinn-udp 0.5.16
 quote 1.0.47
 rand 0.10.4
 rand 0.9.5
 rand_chacha 0.9.0
 rand_core 0.10.1
 rand_core 0.9.5
+rand_pcg 0.10.3
 rand_xorshift 0.5.0
 raw-window-handle 0.6.2
 rayon 1.12.0
@@ -879,6 +957,7 @@ ref-cast-impl 1.0.27
 regex 1.13.2
 regex-automata 0.4.19
 regex-syntax 0.8.12
+reqwest 0.13.5: Copyright 2016 Sean McArthur
 resvg 0.49.0
 rfc6979 0.6.0: Copyright 2018-2022 RustCrypto Developers
 ring 0.17.14: Copyright (c) 2009 The Go Authors. All rights reserved.; Copyright 2015 The
@@ -906,12 +985,15 @@ serde_core 1.0.229
 serde_derive 1.0.229
 serde_derive_internals 0.30.0
 serde_json 1.0.157
+serde_path_to_error 0.1.20
 serde_urlencoded 0.7.1
 serdect 0.4.3
+sha1 0.10.7
 sha1 0.11.0
 sha2 0.11.3
 shake 0.1.0
 signature 3.0.0
+simdutf8 0.1.5
 simplecss 0.2.2
 siphasher 1.0.4
 skrifa 0.44.0
@@ -929,6 +1011,9 @@ stringprep 0.1.5
 svgtypes 0.16.2
 syn 2.0.119
 syn 3.0.10
+sync_wrapper 1.0.3
+system-configuration 0.7.0
+system-configuration-sys 0.6.0
 tempfile 3.27.0
 thiserror 1.0.69
 thiserror 2.0.21
@@ -942,8 +1027,10 @@ toml_datetime 1.1.3+spec-1.1.0
 toml_edit 0.25.21+spec-1.1.0
 toml_parser 1.1.7+spec-1.1.0
 ttf-parser 0.25.1
+tungstenite 0.29.0
 typenum 1.20.1: Copyright 2014 Paho Lurie-Gregg
 unarray 0.1.4
+unicase 2.10.0
 unicode-bidi 0.3.18
 unicode-ident 1.0.27
 unicode-normalization 0.1.26
@@ -1153,7 +1240,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ========================================================================
-Used by 281:
+Used by 322:
 ========================================================================
 
 addr2line 0.27.1: Copyright (c) 2016-2018 The gimli Developers
@@ -1173,6 +1260,7 @@ async-channel 2.5.0
 async-task 4.8.0
 async-trait 0.1.92
 atomic 0.5.3: Copyright (c) 2016 The Rust Project Developers
+atomic-waker 1.1.2
 backtrace 0.3.77: Copyright (c) 2014 Alex Crichton
 base16ct 1.0.0: Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c)
   2022-2025 The RustCrypto Project Developers
@@ -1186,6 +1274,7 @@ bitflags 2.13.2: Copyright (c) 2014 The Rust Project Developers
 bitstream-io 4.10.0: Copyright (c) 2017 Brian Langenberger
 blake2 0.11.0: Copyright (c) 2017-2026 The RustCrypto Project Developers; Copyright (c) 2017
   Artyom Pavlov; Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+block-buffer 0.10.4: Copyright (c) 2018-2019 The RustCrypto Project Developers
 block-buffer 0.12.2: Copyright (c) 2018-2025 The RustCrypto Project Developers
 block-padding 0.4.2: Copyright (c) 2018-2025 The RustCrypto Project Developers
 blowfish 0.10.0: Copyright (c) 2016-2024 The RustCrypto Project Developers
@@ -1205,16 +1294,19 @@ cmov 0.5.4: Copyright (c) 2022-2026 The RustCrypto Project Developers
 concurrent-queue 2.5.0
 const-oid 0.10.3: Copyright (c) 2020-2026 The RustCrypto Project Developers
 core-foundation 0.10.0: Copyright (c) 2012-2013 Mozilla Foundation
+core-foundation 0.9.4: Copyright (c) 2012-2013 Mozilla Foundation
 core-foundation-sys 0.8.7: Copyright (c) 2012-2013 Mozilla Foundation
 core-graphics 0.24.0: Copyright (c) 2012-2013 Mozilla Foundation
 core-graphics-types 0.2.0: Copyright (c) 2012-2013 Mozilla Foundation
 core-text 21.0.0: Copyright (c) 2012-2013 Mozilla Foundation
 core_detect 1.0.0: Copyright (c) 2017-2020 The Rust Project Developers
 cpubits 0.1.1: Copyright (c) 2023-2026 The RustCrypto Project Developers
+cpufeatures 0.2.17: Copyright (c) 2020-2025 The RustCrypto Project Developers
 cpufeatures 0.3.1: Copyright (c) 2020-2026 The RustCrypto Project Developers
 criterion 0.8.2: Copyright (c) 2014 Jorge Aparicio
 criterion-plot 0.8.2: Copyright (c) 2014 Jorge Aparicio
 crypto-bigint 0.7.12: Copyright (c) 2021-2026 The RustCrypto Project Developers
+crypto-common 0.1.7: Copyright (c) 2021 RustCrypto Developers
 crypto-common 0.2.2: Copyright (c) 2021-2026 RustCrypto Developers
 ctor 1.0.14
 ctr 0.10.1: Copyright (c) 2018-2022 RustCrypto Developers; Copyright (c) 2018 Artyom Pavlov
@@ -1223,6 +1315,7 @@ data-url 0.3.2: Copyright (c) 2013-2025 The rust-url developers
 der 0.8.3: Copyright (c) 2020-2026 The RustCrypto Project Developers
 des 0.9.0: Copyright (c) 2017-2024 The RustCrypto Project Developers; Copyright (c) 2017 Gulshan
   Singh, Antoni Boucher, Artyom Pavlov
+digest 0.10.7: Copyright (c) 2017 Artyom Pavlov
 digest 0.11.3: Copyright (c) 2017-2025 RustCrypto Developers; Copyright (c) 2017 Artyom Pavlov
 dirs 5.0.1: Copyright (c) 2018-2019 dirs-rs contributors
 dirs-sys 0.4.1: Copyright (c) 2018-2019 dirs-rs contributors
@@ -1262,6 +1355,7 @@ futures-lite 2.7.0
 futures-macro 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-sink 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-task 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
+futures-timer 3.0.4: Copyright (c) 2014 Alex Crichton
 futures-util 0.3.34: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 getrandom 0.2.17: Copyright (c) 2018-2024 The rust-random Project Developers; Copyright (c) 2014
   The Rust Project Developers
@@ -1271,7 +1365,9 @@ getrandom 0.4.4: Copyright (c) 2018-2026 The rust-random Project Developers; Cop
   The Rust Project Developers
 ghash 0.6.0: Copyright (c) 2019-2026 The RustCrypto Project Developers
 gimli 0.34.0: Copyright (c) 2015 The Rust Project Developers
+glob 0.3.4: Copyright (c) 2014 The Rust Project Developers
 group 0.14.0
+h2 0.4.21: Copyright (c) 2017 h2 authors
 hash32 0.3.1: Copyright (c) 2018 Jorge Aparicio
 hashbrown 0.17.2: Copyright (c) 2016 Amanieu d'Antras
 heapless 0.9.4: Copyright (c) 2017 Jorge Aparicio
@@ -1285,13 +1381,20 @@ hkdf 0.13.0: Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 Rust
 hmac 0.13.0: Copyright (c) 2017 Artyom Pavlov
 http 1.6.0: Copyright (c) 2017 http-rs authors
 http-body 1.1.0: Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
+http-body-util 0.1.5: Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
+httparse 1.10.1: Copyright (c) 2015-2025 Sean McArthur
+httpdate 1.0.3: Copyright (c) 2016 Pyfisch
 hybrid-array 0.4.15: Copyright (c) 2022-2026 The RustCrypto Project Developers
+hyper 1.13.1: Copyright (c) 2014-2026 Sean McArthur
+hyper-rustls 0.27.10: Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
+hyper-util 0.1.21: Copyright (c) 2023-2025 Sean McArthur
 idna 1.1.0: Copyright (c) 2013-2025 The rust-url developers
 idna_adapter 1.2.2: Copyright (c) The rust-url developers
 indexmap 2.14.2: Copyright (c) 2016--2017
 inout 0.2.6: Copyright (c) 2022-2025 The RustCrypto Project Developers; Copyright (c) 2022
   Artyom Pavlov
 inventory 0.3.25
+ipnet 2.12.3: Copyright 2017 Juniper Networks, Inc.
 itertools 0.13.0: Copyright (c) 2015
 itertools 0.14.0: Copyright (c) 2015
 itoa 1.0.19
@@ -1304,11 +1407,13 @@ link-section 0.19.4
 linktime-proc-macro 0.2.3
 lock_api 0.4.14: Copyright (c) 2016 The Rust Project Developers
 log 0.4.35: Copyright (c) 2014 The Rust Project Developers
+lru-slab 0.1.3: Copyright (c) 2024 The lru-slab Developers
 mach2 0.6.0: Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi
 md-5 0.11.0: Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016
   Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon
   Hoare
 memmap2 0.9.12: Copyright (c) 2020 Yevhenii Reizner; Copyright (c) 2015 Dan Burkert
+mime 0.3.18: Copyright (c) 2014 Sean McArthur
 mio 1.2.5: Copyright (c) 2014 Carl Lerche and other MIO contributors
 ml-dsa 0.1.2: Copyright (c) 2024-2026 RustCrypto Developers
 module-lattice 0.2.6: Copyright (c) 2024-2026 RustCrypto Developers
@@ -1323,6 +1428,7 @@ num-traits 0.2.19: Copyright (c) 2014 The Rust Project Developers
 num_cpus 1.17.0: Copyright (c) 2015-2025 Sean McArthur
 object 0.40.0: Copyright (c) 2015 The Gimli Developers
 once_cell 1.21.4
+ordered-float 5.5.1: Copyright (c) 2015 Jonathan Reem
 p256 0.14.0: Copyright (c) 2020-2026 RustCrypto Developers
 p384 0.14.0: Copyright (c) 2020-2021 RustCrypto Developers
 p521 0.14.0: Copyright (c) 2020-2026 RustCrypto Developers
@@ -1361,6 +1467,9 @@ proptest-macro 0.6.0: Copyright (c) 2016 FullContact, Inc
 qoi 0.4.1: Copyright (c) 2022 Ivan Smirnov
 quick-error 1.2.3: Copyright (c) 2015 The quick-error Developers
 quick-error 2.0.1: Copyright (c) 2015 The quick-error Developers
+quinn 0.11.12: Copyright (c) 2018 The quinn Developers
+quinn-proto 0.11.19: Copyright (c) 2018 The quinn Developers
+quinn-udp 0.5.16: Copyright (c) 2018 The quinn Developers
 quote 1.0.47
 rand 0.10.4: Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust Project
   Developers
@@ -1371,6 +1480,8 @@ rand_chacha 0.9.0: Copyright 2018 Developers of the Rand project; Copyright (c) 
 rand_core 0.10.1: Copyright (c) 2018-2026 The Rand Project Developers
 rand_core 0.9.5: Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust
   Project Developers
+rand_pcg 0.10.3: Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors; Copyright
+  2018 Developers of the Rand project
 rand_xorshift 0.5.0: Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust
   Project Developers
 rayon 1.12.0: Copyright (c) 2010 The Rust Project Developers
@@ -1381,8 +1492,10 @@ ref-cast-impl 1.0.27
 regex 1.13.2: Copyright (c) 2014 The Rust Project Developers
 regex-automata 0.4.19: Copyright (c) 2014 The Rust Project Developers
 regex-syntax 0.8.12: Copyright (c) 2014 The Rust Project Developers
+reqwest 0.13.5: Copyright (c) 2016-2026 Sean McArthur
 resvg 0.49.0: Copyright 2017 the Resvg Authors
 rfc6979 0.6.0: Copyright (c) 2018-2026 RustCrypto Developers
+rig-core 0.47.2: Copyright (c) 2024, Playgrounds Analytics Inc.
 rsa 0.10.0
 rusqlite 0.43.0: Copyright (c) 2014 The rusqlite developers
 rustc-demangle 0.1.28: Copyright (c) 2014 Alex Crichton
@@ -1402,7 +1515,10 @@ serde_core 1.0.229
 serde_derive 1.0.229
 serde_derive_internals 0.30.0
 serde_json 1.0.157
+serde_path_to_error 0.1.20
 serde_urlencoded 0.7.1: Copyright (c) 2016 Anthony Ramine
+sha1 0.10.7: Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation;
+  Copyright (c) 2016 Artyom Pavlov
 sha1 0.11.0: Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016
   Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon
   Hoare
@@ -1429,6 +1545,8 @@ svgtypes 0.16.2: Copyright (c) 2018 Yevhenii Reizner
 syn 2.0.119
 syn 3.0.10
 synstructure 0.14.0: Copyright 2016 Nika Layzell
+system-configuration 0.7.0: Copyright (c) 2024 Mullvad VPN AB
+system-configuration-sys 0.6.0: Copyright (c) 2024 Mullvad VPN AB
 tempfile 3.27.0: Copyright (c) 2015 Steven Allen
 thiserror 1.0.69
 thiserror 2.0.21
@@ -1437,10 +1555,21 @@ thiserror-impl 2.0.21
 tinytemplate 1.2.1: Copyright (c) 2019 Brook Heisler
 tinyvec 1.13.3
 tokio-rustls 0.26.6: Copyright (c) 2017 quininer kel
+tokio-tungstenite 0.29.0: Copyright (c) 2017 Daniel Abramov; Copyright (c) 2017 Alexey Galakhov
 toml_datetime 1.1.3+spec-1.1.0: Copyright (c) Individual contributors
 toml_edit 0.25.21+spec-1.1.0: Copyright (c) Individual contributors
 toml_parser 1.1.7+spec-1.1.0: Copyright (c) Individual contributors
+tower 0.5.3: Copyright (c) 2019 Tower Contributors
+tower-http 0.6.11: Copyright (c) 2019-2021 Tower Contributors
+tower-layer 0.3.3: Copyright (c) 2019 Tower Contributors
+tower-service 0.3.3: Copyright (c) 2019 Tower Contributors
+tracing 0.1.44: Copyright (c) 2019 Tokio Contributors
+tracing-attributes 0.1.31: Copyright (c) 2019 Tokio Contributors
+tracing-core 0.1.36: Copyright (c) 2019 Tokio Contributors
+try-lock 0.2.5: Copyright (c) 2018-2023 Sean McArthur; Copyright (c) 2016 Alex Crichton
 ttf-parser 0.25.1: Copyright (c) 2018 Yevhenii Reizner
+tungstenite 0.29.0: Copyright (c) 2017 Alexey Galakhov; Copyright (c) 2016 Jason Housley
+unicase 2.10.0: Copyright (c) 2014-2026 Sean McArthur
 unicode-bidi 0.3.18: Copyright (c) 2015 The Rust Project Developers
 unicode-ident 1.0.27
 unicode-normalization 0.1.26: Copyright (c) 2015 The Rust Project Developers
@@ -1453,6 +1582,7 @@ uuid 1.29.3: Copyright (c) 2014 The Rust Project Developers; Copyright (c) 2018 
   Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 wait-timeout 0.2.1: Copyright (c) 2014 Alex Crichton
 waker-fn 1.2.0
+want 0.3.2: Copyright (c) 2018-2019 Sean McArthur
 wasm-bindgen 0.2.130: Copyright (c) 2014 Alex Crichton
 wasm-bindgen-macro 0.2.130: Copyright (c) 2014 Alex Crichton
 wasm-bindgen-macro-support 0.2.130: Copyright (c) 2014 Alex Crichton
@@ -1526,7 +1656,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 
 ========================================================================
-Used by 43:
+Used by 45:
 ========================================================================
 
 aho-corasick 1.1.5: Copyright (c) 2015 Andrew Gallant
@@ -1546,12 +1676,14 @@ etagere 0.2.15: Copyright (c) 2020 Nicolas Silva
 ff 0.14.0: Copyright (c) 2017 Sean Bowe
 fontdb 0.24.0: Copyright (c) 2020 Yevhenii Reizner
 futures-concurrency 7.7.1: Copyright (c) 2020 Yoshua Wuyts
+generic-array 0.14.7: Copyright (c) 2015 Bartłomiej Kamiński
 gif 0.14.2: Copyright (c) 2015 nwin
 harfrust 0.12.0: Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner
 jiff 0.2.46: Copyright (c) 2015 Andrew Gallant
 jiff-core 0.1.8: Copyright (c) 2015 Andrew Gallant
 jiff-static 0.2.46: Copyright (c) 2015 Andrew Gallant
 memchr 2.8.4: Copyright (c) 2015 Andrew Gallant
+mime_guess 2.0.5: Copyright (c) 2015 Austin Bonander
 nix 0.31.4: Copyright (c) 2015 Carl Lerche + nix-rust Authors
 oorandom 11.1.5: Copyright (c) 2019 Simon Heath
 phf 0.13.1: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
@@ -1634,7 +1766,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ========================================================================
-Used by 43:
+Used by 44:
 ========================================================================
 
 aligned-vec 0.6.4: Copyright (c) 2022 sarah
@@ -1675,6 +1807,7 @@ schemars 1.2.3: Copyright (c) 2019 Graham Esau
 schemars_derive 1.2.3: Copyright (c) 2019 Graham Esau
 serdect 0.4.3: Copyright (c) 2022-2025 The RustCrypto Project Developers
 simd-adler32 0.3.10: Copyright (c) [2021] [Marvin Countryman]
+simdutf8 0.1.5
 static_assertions 1.1.0: Copyright (c) 2017 Nikolai Vazquez
 strum 0.28.0: Copyright (c) 2019 Peter Glotfelty
 strum_macros 0.28.0: Copyright (c) 2019 Peter Glotfelty
@@ -1742,6 +1875,113 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+========================================================================
+Used by 2:
+========================================================================
+
+async-stream 0.3.6: Copyright (c) 2019 Carl Lerche; Copyright (c) 2018 David Tolnay
+async-stream-impl 0.3.6: Copyright (c) 2019 Carl Lerche; Copyright (c) 2018 David Tolnay
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
+Used by 2:
+========================================================================
+
+atomic-waker 1.1.2: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors;
+  Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
+futures-lite 2.7.0: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors;
+  Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
+
+===============================================================================
+
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+===============================================================================
+
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 Used by 2:
@@ -2291,12 +2531,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by 9:
+Used by 10:
 ========================================================================
 
 bytemuck 1.25.2: Copyright (c) 2019 Daniel "Lokathor" Gee.
 bytemuck_derive 1.12.1: Copyright (c) 2019 Daniel "Lokathor" Gee.
 foldhash 0.2.0: Copyright (c) 2024 Orson Peters
+lru-slab 0.1.3: Copyright (c) 2024 The lru-slab Developers
 miniz_oxide 0.8.9: Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014
   Rich Geldreich and Tenacious Software LLC; Copyright (c) 2020 Frommi; Copyright (c) 2017-2024
   oyvindln
@@ -2364,13 +2605,14 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by 6:
+Used by 7:
 ========================================================================
 
 curve25519-dalek 5.1.0: Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.;
   Copyright (c) 2016-2021 Henry de Valence. All rights reserved.; Copyright (c) 2025-2026 The
   Beneficial AI Foundation. All rights reserved.
 ed25519-dalek 3.0.0: Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
+encoding_rs 0.8.44: Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 lebe 0.5.3: Copyright (c) 2022 Contributors to the lebe Project. All rights reserved.
 moxcms 0.8.1: Copyright (c) Radzivon Bartoshyk. All rights reserved.
 pxfm 0.1.30: Copyright (c) Radzivon Bartoshyk. All rights reserved.
@@ -2587,6 +2829,65 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 ========================================================================
+Used by 1:
+========================================================================
+
+encoding_rs 0.8.44
+
+encoding_rs is copyright Mozilla Foundation.
+
+Licensed under the Apache License, Version 2.0
+<LICENSE-APACHE or
+https://www.apache.org/licenses/LICENSE-2.0> or the MIT
+license <LICENSE-MIT or https://opensource.org/licenses/MIT>,
+at your option. All files in the project carrying such
+notice may not be copied, modified, or distributed except
+according to those terms.
+
+This crate includes data derived from the data files supplied
+with the WHATWG Encoding Standard, which, when incorporated into
+source code, are licensed under the BSD 3-Clause License
+<LICENSE-WHATWG>.
+
+Test code within encoding_rs is dedicated to the Public Domain when so
+designated (see the individual files for PD/CC0-dedicated sections).
+
+========================================================================
+Used by 4:
+========================================================================
+
+encoding_rs 0.8.44
+multiversion_no_op 1.0.0
+utf8_iter 1.1.0
+utf_types 1.0.0
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
 Used by 5:
 ========================================================================
 
@@ -2682,55 +2983,6 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 Used by 1:
 ========================================================================
 
-futures-lite 2.7.0: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors;
-  Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
-
-===============================================================================
-
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-        http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-===============================================================================
-
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-========================================================================
-Used by 1:
-========================================================================
-
 group 0.14.0
 
 Copyrights in the "group" library are retained by their contributors. No
@@ -2748,6 +3000,28 @@ Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in the work by you, as defined in the Apache-2.0
 license, shall be dual licensed as above, without any additional terms or
 conditions.
+
+========================================================================
+Used by 2:
+========================================================================
+
+hyper-rustls 0.27.10: Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com>
+rustls 0.23.48: Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com>
+
+ISC License (ISC)
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted, provided that the
+above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
 
 ========================================================================
 Used by 22:
@@ -3291,6 +3565,28 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Used by 1:
 ========================================================================
 
+multiversion_no_op 1.0.0
+
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+========================================================================
+Used by 1:
+========================================================================
+
 option-ext 0.2.0
 
 Mozilla Public License Version 2.0
@@ -3693,13 +3989,14 @@ plotters-svg 0.3.7
 ../LICENSE
 
 ========================================================================
-Used by 5:
+Used by 6:
 ========================================================================
 
 rand 0.10.4
 rand 0.9.5
 rand_chacha 0.9.0
 rand_core 0.9.5
+rand_pcg 0.10.3
 rand_xorshift 0.5.0
 
 Copyrights in the Rand project are retained by their contributors. No
@@ -3831,27 +4128,6 @@ is licensed under:
    <http://opensource.org/licenses/MIT>,
 
 at your option.
-
-========================================================================
-Used by 1:
-========================================================================
-
-rustls 0.23.48: Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com>
-
-ISC License (ISC)
-
-Permission to use, copy, modify, and/or distribute this software for
-any purpose with or without fee is hereby granted, provided that the
-above copyright notice and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
-WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
-AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
-DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
-PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
-ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
 
 ========================================================================
 Used by 1:
@@ -4208,39 +4484,6 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 ========================================================================
-Used by 2:
-========================================================================
-
-utf8_iter 1.1.0
-utf_types 1.0.0
-
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-========================================================================
 Used by 1:
 ========================================================================
 
@@ -4266,6 +4509,76 @@ limitations under the Licenses.
 
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
+
+========================================================================
+Used by 3:
+========================================================================
+
+webpki-root-certs 1.0.12
+webpki-roots 0.26.11
+webpki-roots 1.0.12
+
+# Community Data License Agreement - Permissive - Version 2.0
+
+This is the Community Data License Agreement - Permissive, Version
+2.0 (the "agreement"). Data Provider(s) and Data Recipient(s) agree
+as follows:
+
+## 1. Provision of the Data
+
+1.1. A Data Recipient may use, modify, and share the Data made
+available by Data Provider(s) under this agreement if that Data
+Recipient follows the terms of this agreement.
+
+1.2. This agreement does not impose any restriction on a Data
+Recipient's use, modification, or sharing of any portions of the
+Data that are in the public domain or that may be used, modified,
+or shared under any other legal exception or limitation.
+
+## 2. Conditions for Sharing Data
+
+2.1. A Data Recipient may share Data, with or without modifications, so
+long as the Data Recipient makes available the text of this agreement
+with the shared Data.
+
+## 3. No Restrictions on Results
+
+3.1. This agreement does not impose any restriction or obligations
+with respect to the use, modification, or sharing of Results.
+
+## 4. No Warranty; Limitation of Liability
+
+4.1. All Data Recipients receive the Data subject to the following
+terms:
+
+THE DATA IS PROVIDED ON AN "AS IS" BASIS, WITHOUT REPRESENTATIONS,
+WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED
+INCLUDING, WITHOUT LIMITATION, ANY WARRANTIES OR CONDITIONS OF TITLE,
+NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+NO DATA PROVIDER SHALL HAVE ANY LIABILITY FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING
+WITHOUT LIMITATION LOST PROFITS), HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE DATA OR RESULTS,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+## 5. Definitions
+
+5.1. "Data" means the material received by a Data Recipient under
+this agreement.
+
+5.2. "Data Provider" means any person who is the source of Data
+provided under this agreement and in reliance on a Data Recipient's
+agreement to its terms.
+
+5.3. "Data Recipient" means any person who receives Data directly
+or indirectly from a Data Provider and agrees to the terms of this
+agreement.
+
+5.4. "Results" means any outcome obtained by computational analysis
+of Data, including for example machine learning models and models'
+insights.
 
 ========================================================================
 Used by 2:
@@ -4365,6 +4678,9 @@ pathfinder_geometry 0.5.1 (MIT/Apache-2.0)
 pathfinder_simd 0.5.7 (MIT OR Apache-2.0)
 profiling 1.0.18 (MIT OR Apache-2.0)
 profiling-procmacros 1.0.18 (MIT OR Apache-2.0)
+rig-http 0.47.2 (MIT)
+rig-reqwest 0.47.2 (MIT)
+rig-tungstenite 0.47.2 (MIT)
 russh 0.66.1 (Apache-2.0)
 russh-cryptovec 0.66.0 (Apache-2.0)
 russh-util 0.66.0 (Apache-2.0)

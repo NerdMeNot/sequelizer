@@ -98,8 +98,19 @@ impl Gateway {
     /// Build the model `route` names. Takes the credential by value so the
     /// key moves into rig instead of being copied.
     pub fn connect(route: &Route, credential: Credential) -> Result<Self, Error> {
+        Self::connect_at(route, credential, None)
+    }
+
+    /// As [`Self::connect`], sending to `address` instead of the vendor's
+    /// usual one: a company gateway, or a local server on another port.
+    /// Bedrock has no address of its own; it ignores this.
+    pub fn connect_at(
+        route: &Route,
+        credential: Credential,
+        address: Option<&str>,
+    ) -> Result<Self, Error> {
         match route {
-            Route::Catalog(reference) => connect_catalog(reference, credential),
+            Route::Catalog(reference) => connect_catalog(reference, credential, address),
             #[cfg(feature = "bedrock")]
             Route::Bedrock(bedrock) => Ok(connect_bedrock(bedrock)),
         }
@@ -118,10 +129,18 @@ impl Gateway {
     }
 }
 
-fn connect_catalog(reference: &ModelRef, credential: Credential) -> Result<Gateway, Error> {
+fn connect_catalog(
+    reference: &ModelRef,
+    credential: Credential,
+    address: Option<&str>,
+) -> Result<Gateway, Error> {
     let options = match credential {
         Credential::Key(key) => ConnectOptions::new().api_key(key),
         Credential::Environment | Credential::None => ConnectOptions::new(),
+    };
+    let options = match address {
+        Some(address) => options.base_url(address),
+        None => options,
     };
     let model = Catalog::builtin().connect_with(reference.as_str(), options)?;
     Ok(Gateway { model })
@@ -160,6 +179,14 @@ mod tests {
     fn connects_to_a_local_server_with_no_key() {
         let route = Route::Catalog(ModelRef::parse("ollama/qwen3:4b").unwrap());
         assert!(Gateway::connect(&route, Credential::None).is_ok());
+    }
+
+    #[test]
+    fn connects_at_another_address_without_touching_the_network() {
+        let route = Route::Catalog(ModelRef::parse("ollama/qwen3:8b").unwrap());
+        let gateway =
+            Gateway::connect_at(&route, Credential::None, Some("http://127.0.0.1:11435")).unwrap();
+        assert_eq!(gateway.model_id(), Some("qwen3:8b"));
     }
 
     #[test]

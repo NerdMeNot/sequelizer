@@ -1,5 +1,6 @@
 //! Sequelizer: a native PostgreSQL client. macOS first.
 
+mod ai;
 mod assets;
 mod checks;
 mod connections;
@@ -13,6 +14,7 @@ mod launcher;
 mod licences;
 mod local;
 mod secrets;
+mod settings;
 mod shell;
 mod shortcuts;
 mod theme;
@@ -43,7 +45,8 @@ actions!(
         Minimize,
         Zoom,
         ShowShortcuts,
-        ShowLicences
+        ShowLicences,
+        ShowSettings
     ]
 );
 
@@ -117,6 +120,32 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
         windows::show_shortcuts(cx).detach();
     }
+    // SEQUELIZER_DEV_SETTINGS: Settings at start, on a page: `ai`, `add`,
+    // `add:<vendor>`, `provider:<vendor>` or `pick:<job>`. With `add:` and
+    // SEQUELIZER_DEV_AI_KEY, that key is typed in; SEQUELIZER_DEV_AI_PRESS=check
+    // then presses Check and add.
+    if let Some(page) = std::env::var("SEQUELIZER_DEV_SETTINGS")
+        .ok()
+        .and_then(|page| settings::dev_page(&page))
+    {
+        let opening = windows::show_settings(page, cx);
+        cx.spawn(async move |cx| {
+            let Some(handle) = opening.await else {
+                return;
+            };
+            handle
+                .update(cx, |settings, _, cx| {
+                    if let Ok(key) = std::env::var("SEQUELIZER_DEV_AI_KEY") {
+                        settings.type_key(&key, cx);
+                    }
+                    if std::env::var("SEQUELIZER_DEV_AI_PRESS").as_deref() == Ok("check") {
+                        settings.press_check(cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
     // SEQUELIZER_DEV_LICENCES: Help › Licences at start, for screenshots.
     if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
         windows::show_licences(cx).detach();
@@ -155,8 +184,12 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx).detach());
     cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx).detach());
+    cx.on_action(|_: &ShowSettings, cx| {
+        windows::show_settings(settings::Page::Overview, cx).detach();
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", ShowSettings, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-.", Cancel, None),
@@ -187,6 +220,8 @@ fn menus() -> Vec<Menu> {
             name: "Sequelizer".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Settings…", ShowSettings),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Hide Sequelizer", Hide),

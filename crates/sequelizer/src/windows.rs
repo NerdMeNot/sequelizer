@@ -17,6 +17,7 @@ use crate::db::{Connection, Credentials, Target};
 use crate::launcher::{Ask, Launcher};
 use crate::licences::Licences;
 use crate::local::Local;
+use crate::settings::{Page, Settings};
 use crate::shell::Shell;
 use crate::shortcuts::Shortcuts;
 use crate::theme::Appearance;
@@ -62,6 +63,7 @@ pub struct Windows {
     launcher: Option<WindowHandle<Launcher>>,
     shortcuts: Option<WindowHandle<Shortcuts>>,
     licences: Option<WindowHandle<Licences>>,
+    settings: Option<WindowHandle<Settings>>,
     work: Vec<Work>,
 }
 
@@ -79,6 +81,9 @@ const SHORTCUTS: (f32, f32) = (900., 640.);
 /// The licences window: one notice line, up to 100 characters, across.
 const LICENCES: (f32, f32) = (820., 720.);
 const LICENCES_MIN: (f32, f32) = (560., 360.);
+/// Settings: the section list and a page of tables beside it.
+const SETTINGS: (f32, f32) = (1180., 820.);
+const SETTINGS_MIN: (f32, f32) = (860., 520.);
 
 fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
     WindowOptions {
@@ -227,6 +232,37 @@ pub fn show_shortcuts(cx: &mut App) -> Task<Option<WindowHandle<Shortcuts>>> {
         options("Keyboard Shortcuts", SHORTCUTS, SHORTCUTS, cx),
         move |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
         |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle)),
+        cx,
+    )
+}
+
+/// Settings… (⌘,): brings its window forward on `page`, or opens it there.
+pub fn show_settings(page: Page, cx: &mut App) -> Task<Option<WindowHandle<Settings>>> {
+    let open = cx.windows();
+    let alive = cx
+        .global::<Windows>()
+        .settings
+        .filter(|s| open.iter().any(|w| w.window_id() == s.window_id()));
+    if let Some(handle) = alive {
+        // A window closing as it is asked for: nothing to bring forward.
+        handle
+            .update(cx, |settings, window, cx| {
+                settings.show(page, window, cx);
+                window.activate_window();
+            })
+            .ok();
+        return Task::ready(Some(handle));
+    }
+    // SEQUELIZER_DEV_DARK, as the other windows read it.
+    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+        Appearance::Dark
+    } else {
+        Appearance::default()
+    };
+    new_window(
+        options("Settings", SETTINGS, SETTINGS_MIN, cx),
+        move |window, cx| cx.new(|cx| Settings::new(appearance, page, window, cx)),
+        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.settings = Some(handle)),
         cx,
     )
 }

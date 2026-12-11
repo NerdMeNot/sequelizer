@@ -6543,6 +6543,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "security-framework",
+ "sequelizer-ai",
  "sequelizer-context",
  "sequelizer-editor",
  "sequelizer-engine",

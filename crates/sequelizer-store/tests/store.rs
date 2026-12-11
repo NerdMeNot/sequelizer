@@ -658,3 +658,136 @@ fn structure_changes_are_kept_between_catalog_reads() {
     assert_eq!(&*fingerprint, "f2");
     assert_eq!(cached, second);
 }
+
+fn passed(model: &str) -> sequelizer_store::Check {
+    sequelizer_store::Check {
+        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_765_000_000),
+        model: model.into(),
+        reply: "OK".into(),
+        elapsed: std::time::Duration::from_millis(412),
+        cost_usd: Some(0.000_002),
+    }
+}
+
+#[test]
+fn an_ai_provider_keeps_its_check_and_never_a_key() {
+    use sequelizer_store::KeyFrom;
+    let store = Store::open_in_memory().unwrap();
+    store
+        .keep_ai_provider(
+            "anthropic",
+            KeyFrom::Keychain,
+            None,
+            &passed("anthropic/claude-haiku-5-5"),
+        )
+        .unwrap();
+    store
+        .keep_ai_provider(
+            "ollama",
+            KeyFrom::None,
+            Some("http://localhost:11434"),
+            &passed("ollama/qwen3:8b"),
+        )
+        .unwrap();
+    let providers = store.ai_providers().unwrap();
+    assert_eq!(providers.len(), 2);
+    let anthropic = providers
+        .iter()
+        .find(|p| &*p.vendor == "anthropic")
+        .unwrap();
+    assert_eq!(anthropic.key_from, KeyFrom::Keychain);
+    assert_eq!(anthropic.address, None);
+    assert_eq!(
+        anthropic.checked,
+        Some(passed("anthropic/claude-haiku-5-5"))
+    );
+    let ollama = providers.iter().find(|p| &*p.vendor == "ollama").unwrap();
+    assert_eq!(ollama.address.as_deref(), Some("http://localhost:11434"));
+
+    // Checked again: one row, the newer check.
+    let again = sequelizer_store::Check {
+        reply: "OK.".into(),
+        ..passed("anthropic/claude-haiku-5-5")
+    };
+    store
+        .keep_ai_provider("anthropic", KeyFrom::Environment, None, &again)
+        .unwrap();
+    let providers = store.ai_providers().unwrap();
+    assert_eq!(providers.len(), 2);
+    let anthropic = providers
+        .iter()
+        .find(|p| &*p.vendor == "anthropic")
+        .unwrap();
+    assert_eq!(anthropic.key_from, KeyFrom::Environment);
+    assert_eq!(anthropic.checked.as_ref().map(|c| &*c.reply), Some("OK."));
+}
+
+#[test]
+fn forgetting_a_provider_clears_the_jobs_that_used_it_only() {
+    use sequelizer_store::KeyFrom;
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .keep_ai_provider("open_ai", KeyFrom::Keychain, None, &passed("open_ai/x"))
+        .unwrap();
+    store.set_ai_job_model("answers", "open_ai/x").unwrap();
+    // `_` is a LIKE wildcard: a vendor named "openxai" must not match.
+    store.set_ai_job_model("review", "openxai/y").unwrap();
+    store
+        .set_ai_job_model("memory", "anthropic/claude-haiku-5-5")
+        .unwrap();
+
+    assert!(store.forget_ai_provider("open_ai").unwrap());
+    assert!(!store.forget_ai_provider("open_ai").unwrap());
+    assert_eq!(store.ai_providers().unwrap().len(), 0);
+    assert_eq!(store.ai_job_model("answers").unwrap(), None);
+    assert_eq!(
+        store.ai_job_model("review").unwrap().as_deref(),
+        Some("openxai/y")
+    );
+    assert_eq!(
+        store.ai_job_model("memory").unwrap().as_deref(),
+        Some("anthropic/claude-haiku-5-5")
+    );
+}
+
+#[test]
+fn spend_is_summed_per_job_from_a_time_on() {
+    use sequelizer_store::AiUse;
+    use std::time::{Duration, UNIX_EPOCH};
+    let store = Store::open_in_memory().unwrap();
+    let day = |d: u64| UNIX_EPOCH + Duration::from_secs(1_764_547_200 + d * 86_400);
+    let used = |at, job, cost| AiUse {
+        at,
+        job,
+        model: "anthropic/claude-sonnet-5-5",
+        tokens_in: Some(6_000),
+        tokens_out: Some(550),
+        cost_usd: cost,
+    };
+    store.ai_used(&used(day(0), "answers", Some(0.5))).unwrap();
+    store.ai_used(&used(day(3), "answers", Some(0.25))).unwrap();
+    store.ai_used(&used(day(3), "answers", None)).unwrap();
+    store.ai_used(&used(day(4), "review", Some(0.3))).unwrap();
+
+    let spend = store.ai_spend_since(day(1)).unwrap();
+    let answers = spend.job("answers").unwrap();
+    assert_eq!(
+        (answers.requests, answers.tokens_in, answers.tokens_out),
+        (2, 12_000, 1_100)
+    );
+    assert!((answers.usd - 0.25).abs() < 1e-9);
+    assert_eq!(spend.job("review").map(|r| r.requests), Some(1));
+    assert_eq!(spend.job("memory"), None);
+    assert!((spend.total_usd() - 0.55).abs() < 1e-9);
+    assert_eq!(store.ai_spend_since(day(9)).unwrap().total_usd(), 0.0);
+}
+
+#[test]
+fn a_limit_reads_back_and_a_bad_one_is_none() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.ai_limit_usd().unwrap(), None);
+    store.set_ai_limit_usd(40.0).unwrap();
+    assert_eq!(store.ai_limit_usd().unwrap(), Some(40.0));
+    store.set_setting("ai.limit_usd", "-3").unwrap();
+    assert_eq!(store.ai_limit_usd().unwrap(), None);
+}

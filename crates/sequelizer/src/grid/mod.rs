@@ -1799,6 +1799,9 @@ mod server_tests {
         let started = Instant::now();
         while !grid.read_with(cx, |grid, _| done(grid)) {
             assert!(started.elapsed() < Duration::from_secs(10), "timed out");
+            // The test executor's clock moves only when told: a far page
+            // waits for scrolling to settle on a timer.
+            cx.executor().advance_clock(Duration::from_millis(20));
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -57,6 +57,51 @@ pub fn blocks(text: &str) -> Vec<Block<'_>> {
     blocks
 }
 
+/// The readings an answer that asks offers, for the person to pick one:
+/// the list ending an answer that has no SQL, after words that ask
+/// something. At most six; none when the answer doesn't ask.
+#[must_use]
+pub fn choices(answer: &str) -> Vec<&str> {
+    const MOST: usize = 6;
+    let parts = crate::parts(answer);
+    if parts
+        .iter()
+        .any(|part| !matches!(part, crate::Part::Text(_)))
+    {
+        return Vec::new();
+    }
+    let Some(crate::Part::Text(last)) = parts.last() else {
+        return Vec::new();
+    };
+    let blocks = blocks(last);
+    let items: Vec<&str> = blocks
+        .iter()
+        .rev()
+        .map_while(|block| match block {
+            Block::Bullet(item) | Block::Numbered(_, item) => Some(*item),
+            _ => None,
+        })
+        .collect();
+    let asks = blocks
+        .iter()
+        .rev()
+        .nth(items.len())
+        .is_some_and(|block| match block {
+            // "Do you want it by:" then "- Day?": the items ask.
+            Block::Paragraph(lines) => {
+                lines.iter().any(|line| line.contains('?'))
+                    || lines.last().is_some_and(|line| line.ends_with(':'))
+                        && items.iter().all(|item| item.ends_with('?'))
+            }
+            Block::Heading(words) | Block::Quote(words) => words.contains('?'),
+            _ => false,
+        });
+    if !asks || items.len() < 2 || items.len() > MOST {
+        return Vec::new();
+    }
+    items.into_iter().rev().collect()
+}
+
 /// A block that is one line: a heading, a list item or a quote.
 fn single(line: &str) -> Option<Block<'_>> {
     if line.starts_with('#') {
@@ -119,6 +164,25 @@ mod tests {
                 Block::Paragraph(vec!["#hashtag stays words"]),
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_that_asks_offers_its_readings() {
+        let asks = "Which do you mean?\n\n- Orders placed this month\n- Orders shipped this month";
+        assert_eq!(
+            choices(asks),
+            ["Orders placed this month", "Orders shipped this month"]
+        );
+        let numbered = "Do you want revenue by:\n1. Day?\n2. Week?\n3. Month?";
+        assert_eq!(choices(numbered), ["Day?", "Week?", "Month?"]);
+        // A list that doesn't follow a question, or comes with SQL, isn't one.
+        assert_eq!(choices("Statuses:\n- paid\n- shipped"), Vec::<&str>::new());
+        assert_eq!(
+            choices("Which?\n- a\n- b\n\n```sql\nSELECT 1\n```"),
+            Vec::<&str>::new()
+        );
+        // One item is no choice.
+        assert_eq!(choices("Which?\n- a"), Vec::<&str>::new());
     }
 
     #[test]

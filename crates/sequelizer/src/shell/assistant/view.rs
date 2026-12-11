@@ -529,6 +529,15 @@ pub(super) fn turn_view(
     runnable: bool,
 ) -> Div {
     let queries = turn.trace.iter().filter(|trace| trace.ran()).count();
+    // The newest answer that asks offers its readings as buttons, in place
+    // of its closing list.
+    let offered = if index + 1 == assistant.turns.len() && matches!(turn.state, State::Done) {
+        sequelizer_context::choices(&turn.answer).len()
+    } else {
+        0
+    };
+    let parts = sequelizer_context::parts(&turn.answer);
+    let last = parts.len().saturating_sub(1);
     div()
         .flex()
         .flex_col()
@@ -580,11 +589,12 @@ pub(super) fn turn_view(
                 .map(|pending| timing_card(assistant, this, &pending.sql, palette)),
         )
         .children(
-            sequelizer_context::parts(&turn.answer)
+            parts
                 .into_iter()
                 .enumerate()
                 .map(|(part, piece)| match piece {
-                    Part::Text(text) => words_view(text, palette),
+                    Part::Text(text) if part == last => words_view(text, offered, palette),
+                    Part::Text(text) => words_view(text, 0, palette),
                     Part::Sql(sql) if assistant.awaits_approval(sql) && turn.earlier => div()
                         .flex()
                         .flex_col()
@@ -609,6 +619,9 @@ pub(super) fn turn_view(
                     },
                 }),
         )
+        .when(offered > 0, |d| {
+            d.child(choice_buttons(this, &turn.answer, palette))
+        })
         .child(state_view(
             turn,
             queries,
@@ -618,16 +631,40 @@ pub(super) fn turn_view(
         ))
 }
 
-/// An answer's words: markdown's marks taken out, and what was in
-/// backticks (a table, a column) set off as code.
+/// An answer that asks which reading the person means: each reading a
+/// button that asks it, so a click answers the question.
+fn choice_buttons(this: &WeakEntity<Assistant>, answer: &str, palette: &Palette) -> Div {
+    div().flex().flex_wrap().gap(px(S1)).children(
+        sequelizer_context::choices(answer)
+            .into_iter()
+            .enumerate()
+            .map(|(at, choice)| {
+                let this = WeakEntity::clone(this);
+                let (plain, _, _) = marked(choice);
+                let words = plain.trim_end_matches(['?', '.', ';']).trim().to_owned();
+                Button::new(("choice", at), short(&words))
+                    .kind(Kind::Secondary)
+                    .small()
+                    .render(palette)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |assistant, cx| assistant.ask(&words, cx))
+                            .ok();
+                    })
+            }),
+    )
+}
+
 /// An answer's words, block by block: headings, lists, quotes, tables
-/// and paragraphs, each drawn as the panel draws such things.
-fn words_view(text: &str, palette: &Palette) -> Div {
+/// and paragraphs, each drawn as the panel draws such things; without the
+/// last `unsaid` blocks, which are drawn as buttons instead.
+fn words_view(text: &str, unsaid: usize, palette: &Palette) -> Div {
+    let blocks = sequelizer_context::blocks(text);
+    let said = blocks.len().saturating_sub(unsaid);
     div()
         .flex()
         .flex_col()
         .gap(px(S2))
-        .children(sequelizer_context::blocks(text).into_iter().map(|block| {
+        .children(blocks.into_iter().take(said).map(|block| {
             match block {
                 Block::Heading(words) => div().semibold().child(prose(words, palette)),
                 Block::Paragraph(lines) => div().child(prose(&lines.join(" "), palette)),
@@ -687,6 +724,8 @@ fn table_view(rows: &[Vec<&str>], palette: &Palette) -> Div {
         }))
 }
 
+/// Words with markdown's marks taken out: **bold** drawn semibold, and
+/// what was in backticks (a table, a column) set off as code.
 fn prose(text: &str, palette: &Palette) -> StyledText {
     let (plain, code, bold) = marked(text);
     let code_style = HighlightStyle {

@@ -16,7 +16,7 @@
 
 mod blocks;
 mod brief;
-pub use blocks::{Block, blocks};
+pub use blocks::{Block, blocks, choices};
 mod card;
 pub use brief::{
     Brief, DESCRIBE_TABLE, EXPLAIN, EXPLAIN_ANALYZE, FIND_TABLES, Part, RUN_QUERY, Reads, ToolSpec,

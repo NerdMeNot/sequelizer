@@ -695,15 +695,13 @@ impl TableView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let details = self.table().map(TableRead::details);
-        let editable: Vec<(&str, &str)> = details
-            .map(|d| {
-                d.columns
-                    .iter()
-                    .filter(|c| c.readable && c.editable())
-                    .map(|c| (&*c.name, &*c.type_name))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let editable: Vec<(&str, &str)> = details.map_or_default(|d| {
+            d.columns
+                .iter()
+                .filter(|c| c.readable && c.editable())
+                .map(|c| (&*c.name, &*c.type_name))
+                .collect()
+        });
         let head = |text: &'static str, width: f32| {
             div()
                 .w(px(width))

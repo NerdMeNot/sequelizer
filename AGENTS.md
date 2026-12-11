@@ -29,12 +29,12 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 
 ## Toolchain and versions
 
-- Rust 1.99.1 (pinned in `rust-toolchain.toml`), edition 2024, `rust-version` 1.97.1.
+- Rust 1.100.1 (pinned in `rust-toolchain.toml`), edition 2024, `rust-version` 1.100.1.
   Use nothing newer than the pinned toolchain.
 - Read the docs for the version in `Cargo.lock`, not the latest:
-  - gpui-pre 0.3.14 (imported as `gpui`; Zed's snapshots, since crates.io's `gpui` stopped at 0.2.2): <https://docs.rs/gpui-pre/0.3.14>,
-    with `gpui-pre-platform` 0.3.14 (imported as `gpui_platform`) for `gpui_platform::application()`.
-    0.3.15 and later need a newer Rust than the pinned toolchain (`str::trim_prefix`).
+  - gpui-pre 0.3.16 (imported as `gpui`; Zed's snapshots, since crates.io's `gpui` stopped at 0.2.2): <https://docs.rs/gpui-pre/0.3.16>,
+    with `gpui-pre-platform` 0.3.16 (imported as `gpui_platform`) for `gpui_platform::application()`.
+    `open_window` returns a task: a window exists only once it has run (see `windows::new_window`).
   - rig-core 0.47.2: <https://docs.rs/rig-core/0.47.2>
   - rig-bedrock 0.47.2: <https://docs.rs/rig-bedrock/0.47.2>
   - thiserror 2.0.21, anyhow 1.0.105, tokio 1.54.1

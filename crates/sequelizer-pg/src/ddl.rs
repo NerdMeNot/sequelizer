@@ -441,13 +441,11 @@ fn policy(qualified: &str, policy: &sequelizer_engine::Policy) -> String {
     let using = policy
         .using
         .as_ref()
-        .map(|e| format!("\n    USING ({e})"))
-        .unwrap_or_default();
+        .map_or_default(|e| format!("\n    USING ({e})"));
     let check = policy
         .check
         .as_ref()
-        .map(|e| format!("\n    WITH CHECK ({e})"))
-        .unwrap_or_default();
+        .map_or_default(|e| format!("\n    WITH CHECK ({e})"));
     format!(
         "CREATE POLICY {} ON {qualified}{kind}\n    FOR {} TO {}{using}{check};\n",
         name(&policy.name),

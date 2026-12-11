@@ -22,7 +22,8 @@ mod windows;
 use std::io::Write as _;
 
 use gpui::{
-    App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window, actions,
+    AnyWindowHandle, App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType,
+    Window, actions,
 };
 
 use crate::launcher::Ask;
@@ -89,7 +90,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     bind_app(cx);
     cx.set_menus(menus());
 
-    if let Some((target, password)) = shell::dev_target() {
+    let first = if let Some((target, password)) = shell::dev_target() {
         // SEQUELIZER_DEV_PG: straight to a work window on that server.
         let label = format!(
             "{}@{}:{}/{}",
@@ -101,30 +102,40 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             label: label.into(),
             saved: None,
         };
-        windows::open_work(opening, cx)?;
+        let opening = windows::open_work(opening, cx);
+        cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
     } else {
-        windows::show_launcher(dev_ask(), cx)?;
-    }
+        let opening = windows::show_launcher(dev_ask(), cx);
+        cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
+    };
     // SEQUELIZER_DEV_SHORTCUTS: Help › Keyboard Shortcuts at start, for
     // screenshots.
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
-        windows::show_shortcuts(cx)?;
+        windows::show_shortcuts(cx).detach();
     }
     if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
         // SEQUELIZER_BENCH_START: report the time to the first frame, then
         // quit. For the start-up baseline, never in normal use.
-        if let Some(first) = cx.windows().first() {
-            first.update(cx, |_, window, _| {
-                window.on_next_frame(move |_, cx| {
-                    let report = format!(
-                        "start: first frame {} ms after launch\n",
-                        launched.elapsed().as_millis()
-                    );
-                    std::io::stdout().write_all(report.as_bytes()).ok();
-                    cx.quit();
-                });
-            })?;
-        }
+        cx.spawn(async move |cx| {
+            let Some(first) = first.await else { return };
+            // A window gone before its first frame has nothing to time.
+            first
+                .update(cx, |_, window, _| {
+                    window.on_next_frame(move |_, cx| {
+                        let report = format!(
+                            "start: first frame {} ms after launch\n",
+                            launched.elapsed().as_millis()
+                        );
+                        std::io::stdout().write_all(report.as_bytes()).ok();
+                        cx.quit();
+                    });
+                })
+                .ok();
+        })
+        .detach();
+    } else {
+        // Kept until the window opens: dropping it would cancel the window.
+        first.detach();
     }
     if !windows::in_background() {
         cx.activate(true);
@@ -158,11 +169,7 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
-    cx.on_action(|_: &ShowShortcuts, cx| {
-        if let Err(error) = windows::show_shortcuts(cx) {
-            windows::report(&error);
-        }
-    });
+    cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx).detach());
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -176,9 +183,7 @@ fn bind_app(cx: &mut App) {
 }
 
 fn launch(ask: Ask, cx: &mut App) {
-    if let Err(error) = windows::show_launcher(ask, cx) {
-        windows::report(&error);
-    }
+    windows::show_launcher(ask, cx).detach();
 }
 
 /// Runs `act` on the window in front, if there is one.

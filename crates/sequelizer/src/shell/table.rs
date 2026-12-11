@@ -923,8 +923,7 @@ impl TableView {
                 let guess = u
                     .closest
                     .as_ref()
-                    .map(|c| format!(" Did you mean {c}?"))
-                    .unwrap_or_default();
+                    .map_or_default(|c| format!(" Did you mean {c}?"));
                 (
                     "No rows match these filters".to_owned(),
                     format!(
@@ -2113,13 +2112,10 @@ fn structure(details: &TableDetails, palette: &Palette) -> Vec<AnyElement> {
                 words(if column.nullable { "yes" } else { "no" }, palette.muted),
                 default,
                 figure(
-                    column.null_fraction.map(percent).unwrap_or_default(),
+                    column.null_fraction.map_or_default(percent),
                     palette.work_text,
                 ),
-                figure(
-                    column.distinct.map(distinct).unwrap_or_default(),
-                    palette.work_text,
-                ),
+                figure(column.distinct.map_or_default(distinct), palette.work_text),
                 comment,
             ]
         })
@@ -2210,7 +2206,7 @@ fn indexes(details: &TableDetails, last_used: bool, palette: &Palette) -> Vec<An
                 ),
                 figure(units::bytes(index.bytes), palette.work_text),
                 figure(
-                    index.scans.map(units::compact).unwrap_or_default(),
+                    index.scans.map_or_default(units::compact),
                     if unused {
                         palette.warning
                     } else {

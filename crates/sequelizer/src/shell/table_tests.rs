@@ -198,8 +198,7 @@ fn the_ddl_follows_its_options_and_is_copied_and_opened_whole(cx: &mut TestAppCo
             view.ddl
                 .script
                 .as_ref()
-                .map(|script| script.text.clone())
-                .unwrap_or_default()
+                .map_or_default(|script| script.text.clone())
         })
     };
     assert!(script(cx).contains("CREATE INDEX orders_status_idx"));

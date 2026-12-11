@@ -307,11 +307,7 @@ impl Launcher {
                     saved: saved.clone(),
                     connection: connection.clone(),
                 };
-                cx.defer(move |cx| {
-                    if let Err(error) = windows::open_work(opening, cx) {
-                        windows::report(&error);
-                    }
-                });
+                cx.defer(move |cx| windows::open_work(opening, cx).detach());
                 self.close_screens(window, cx);
                 Self::reload(Some(saved.id), window, cx);
             }
@@ -923,9 +919,7 @@ impl Launcher {
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or_default()
                 .trim();
-            let when = u64::try_from(entry.ran_at)
-                .map(|at| units::ago(now, at))
-                .unwrap_or_default();
+            let when = u64::try_from(entry.ran_at).map_or_default(|at| units::ago(now, at));
             div()
                 .id(("recent", index))
                 .flex()

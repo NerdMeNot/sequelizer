@@ -752,7 +752,7 @@ impl<'a> Scope<'_, 'a> {
                     .chain(self.outer.iter().copied())
                     .filter(|r| !r.tokens.contains(&at))
                     .find(|r| r.handle().is_some_and(|h| self.rules().same(h, q)));
-                let columns = found.map(|r| self.columns(r)).unwrap_or_default();
+                let columns = found.map_or_default(|r| self.columns(r));
                 if !columns.is_empty() {
                     for c in columns {
                         out.offer(&c.name, W_COLUMN, 0, || column(self.rules(), &c, None));

@@ -1031,7 +1031,7 @@ fn sequences_screen(object: &ObjectRead, all: &[SequenceInfo], picked: &str) -> 
                     "{label} has used {} of what {} can hold. Nothing breaks until it runs \
                      out, but widening the column rewrites {table} under a lock that blocks \
                      reads and writes.",
-                    top_used.map(share).unwrap_or_default(),
+                    top_used.map_or_default(share),
                     top.type_name
                 ),
             ));

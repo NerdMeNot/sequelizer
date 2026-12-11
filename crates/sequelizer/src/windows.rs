@@ -8,8 +8,8 @@
 use std::future::Future;
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Bounds, Size, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, point, px, size,
+    App, AppContext as _, BorrowAppContext as _, Bounds, Render, Size, Task, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use sequelizer_store::SavedConnection;
 
@@ -148,15 +148,42 @@ pub fn open_ids(cx: &App) -> impl Iterator<Item = i64> + '_ {
 
 /// Shows the Connections window, opening it if need be, and asks it to
 /// show `ask`.
+/// Opens a window: GPUI opens it on a later turn, so `keep` records its
+/// handle then. A window that could not open is reported; the task then
+/// gives `None`. Dropping a pending task cancels the window, so callers
+/// keep it or detach it.
+fn new_window<V: Render>(
+    options: WindowOptions,
+    build: impl FnOnce(&mut gpui::Window, &mut App) -> gpui::Entity<V> + 'static,
+    keep: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
+    cx: &mut App,
+) -> Task<Option<WindowHandle<V>>> {
+    let opening = cx.open_window(options, build);
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => {
+            cx.update(|cx| keep(handle, cx));
+            Some(handle)
+        }
+        Err(error) => {
+            report(&error);
+            None
+        }
+    })
+}
+
 /// Help › Keyboard Shortcuts: brings its window forward, or opens it.
-pub fn show_shortcuts(cx: &mut App) -> anyhow::Result<()> {
+pub fn show_shortcuts(cx: &mut App) -> Task<Option<WindowHandle<Shortcuts>>> {
     let open = cx.windows();
     let alive = cx
         .global::<Windows>()
         .shortcuts
         .filter(|s| open.iter().any(|w| w.window_id() == s.window_id()));
     if let Some(handle) = alive {
-        return handle.update(cx, |_, window, _| window.activate_window());
+        // A window closing as it is asked for: nothing to bring forward.
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return Task::ready(Some(handle));
     }
     // SEQUELIZER_DEV_DARK, as the other windows read it.
     let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
@@ -164,44 +191,49 @@ pub fn show_shortcuts(cx: &mut App) -> anyhow::Result<()> {
     } else {
         Appearance::default()
     };
-    let handle = cx.open_window(
+    new_window(
         options("Keyboard Shortcuts", SHORTCUTS, SHORTCUTS, cx),
-        |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
-    )?;
-    cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle));
-    Ok(())
+        move |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
+        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle)),
+        cx,
+    )
 }
 
-pub fn show_launcher(ask: Ask, cx: &mut App) -> anyhow::Result<()> {
+/// The Connections window, asked to show `ask`: brought forward, or opened.
+pub fn show_launcher(ask: Ask, cx: &mut App) -> Task<Option<WindowHandle<Launcher>>> {
     let open = cx.windows();
     let alive = cx
         .global::<Windows>()
         .launcher
         .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
     if let Some(handle) = alive {
-        return handle.update(cx, |launcher, window, cx| {
-            launcher.show(ask, window, cx);
-            window.activate_window();
-        });
+        // A window closing as it is asked for: nothing to show it in.
+        handle
+            .update(cx, |launcher, window, cx| {
+                launcher.show(ask, window, cx);
+                window.activate_window();
+            })
+            .ok();
+        return Task::ready(Some(handle));
     }
-    let handle = cx.open_window(
+    new_window(
         options("Connections", LAUNCHER, LAUNCHER_MIN, cx),
-        |window, cx| {
+        move |window, cx| {
             cx.new(|cx| {
                 let mut launcher = Launcher::new(window, cx);
                 launcher.show(ask, window, cx);
                 launcher
             })
         },
-    )?;
-    cx.update_global::<Windows, _>(|windows, _| windows.launcher = Some(handle));
-    Ok(())
+        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.launcher = Some(handle)),
+        cx,
+    )
 }
 
 /// Opens a work window for `opening`, or brings forward the one its saved
 /// connection already has (dropping a connection opened meanwhile: the
 /// window keeps its own).
-pub fn open_work(opening: Opening, cx: &mut App) -> anyhow::Result<()> {
+pub fn open_work(opening: Opening, cx: &mut App) -> Task<Option<WindowHandle<Shell>>> {
     let saved = opening.saved_id();
     let existing = saved.and_then(|id| {
         cx.global::<Windows>()
@@ -215,18 +247,21 @@ pub fn open_work(opening: Opening, cx: &mut App) -> anyhow::Result<()> {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
-        return Ok(());
+        return Task::ready(Some(handle));
     }
     let title = match &opening {
         Opening::Connect { label, .. } => label.to_string(),
         Opening::Open { saved, .. } => saved.name.to_string(),
     };
-    let handle = cx.open_window(options(&title, WORK, WORK_MIN, cx), move |window, cx| {
-        cx.new(|cx| Shell::new(opening, window, cx))
-    })?;
-    cx.update_global::<Windows, _>(|windows, _| windows.work.push(Work { saved, handle }));
-    notify_launcher(cx);
-    Ok(())
+    new_window(
+        options(&title, WORK, WORK_MIN, cx),
+        move |window, cx| cx.new(|cx| Shell::new(opening, window, cx)),
+        move |handle, cx| {
+            cx.update_global::<Windows, _>(|windows, _| windows.work.push(Work { saved, handle }));
+            notify_launcher(cx);
+        },
+        cx,
+    )
 }
 
 /// Opens a saved connection in its own window, with its password from the
@@ -241,31 +276,20 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
     let ready = with_trusted_hosts(target, cx);
     cx.spawn(async move |cx| {
         let target = ready.await;
-        cx.update(|cx| {
-            let opening = Opening::Connect {
-                target,
-                credentials: Box::new(Credentials::saved(id)),
-                label,
-                saved: Some(saved),
-            };
-            if let Err(error) = open_work(opening, cx) {
-                report(&error);
-                return;
-            }
-            let Some(sql) = statement else { return };
-            let handle = cx
-                .global::<Windows>()
-                .work
-                .iter()
-                .find(|w| w.saved == Some(id))
-                .map(|w| w.handle);
-            if let Some(handle) = handle {
-                // A window closed meanwhile has no tab to open.
-                handle
-                    .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
-                    .ok();
-            }
-        });
+        let opening = Opening::Connect {
+            target,
+            credentials: Box::new(Credentials::saved(id)),
+            label,
+            saved: Some(saved),
+        };
+        let opened = cx.update(|cx| open_work(opening, cx)).await;
+        let (Some(handle), Some(sql)) = (opened, statement) else {
+            return;
+        };
+        // A window closed meanwhile has no tab to open.
+        handle
+            .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
+            .ok();
     })
     .detach();
 }

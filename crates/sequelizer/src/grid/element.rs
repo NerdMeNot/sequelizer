@@ -724,7 +724,7 @@ impl Element for GridElement {
                         wavy: false,
                     });
                 }
-                let shaped = text_system.shape_line(value.clone(), font_size, &[cell_run], None);
+                let shaped = text_system.shape_line(value, font_size, &[cell_run], None);
                 let x = body.origin.x + left - scroll.x;
                 let numeric = rows.columns.get(index).is_some_and(|c| c.numeric);
                 let at = if numeric {

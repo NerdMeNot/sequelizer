@@ -716,11 +716,7 @@ impl Shell {
 
     /// Shows the Connections window, asked to show `ask`.
     fn show_launcher(ask: Ask, cx: &mut Context<Self>) {
-        cx.defer(move |cx| {
-            if let Err(error) = windows::show_launcher(ask, cx) {
-                windows::report(&error);
-            }
-        });
+        cx.defer(move |cx| windows::show_launcher(ask, cx).detach());
     }
 
     /// The connection's environment, when it is a saved one; it decides

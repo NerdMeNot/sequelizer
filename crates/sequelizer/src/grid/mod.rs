@@ -1581,12 +1581,10 @@ fn failed(failure: &Failure, palette: &Palette) -> impl IntoElement {
     let code = failure
         .code
         .as_ref()
-        .map(|code| format!(" ({code})"))
-        .unwrap_or_default();
+        .map_or_default(|code| format!(" ({code})"));
     let place = failure
         .at
-        .map(|at| format!(" · line {}, column {}", at.line, at.column))
-        .unwrap_or_default();
+        .map_or_default(|at| format!(" · line {}, column {}", at.line, at.column));
     let headline = format!("ERROR: {}{code}{place}", failure.message);
     div()
         .p(px(S4))

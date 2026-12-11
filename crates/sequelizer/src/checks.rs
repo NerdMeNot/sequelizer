@@ -118,8 +118,7 @@ impl TestScreen {
         let route = target
             .route
             .as_ref()
-            .map(|route| format!(" · through SSH {}", route.host))
-            .unwrap_or_default();
+            .map_or_default(|route| format!(" · through SSH {}", route.host));
         let summary = format!(
             "{} @ {}:{}/{} · TLS {tls}{route}",
             target.user, target.host, target.port, target.database

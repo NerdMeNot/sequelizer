@@ -899,14 +899,12 @@ impl Store {
         if cached.as_ref().is_some_and(|(f, _)| **f == *fingerprint) {
             return Ok(Vec::new());
         }
-        let lines: Vec<String> = cached
-            .map(|(_, before)| {
-                sequelizer_context::changes(&before, catalog)
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let lines: Vec<String> = cached.map_or_default(|(_, before)| {
+            sequelizer_context::changes(&before, catalog)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        });
         let tx = self.db.transaction()?;
         catalog::save(&tx, scope, fingerprint, catalog)?;
         {

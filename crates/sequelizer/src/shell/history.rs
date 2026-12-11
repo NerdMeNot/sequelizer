@@ -56,6 +56,8 @@ pub enum HistoryEvent {
     Picked,
     /// The list was read (or couldn't be).
     Listed,
+    /// The entry in the card was deleted: close it.
+    Forgot,
 }
 
 /// One line of the list: a day's heading, or the entry at this index.
@@ -250,6 +252,30 @@ impl HistoryList {
         true
     }
 
+    /// Deletes entry `id` from history, here and in Sequelizer's file.
+    pub fn forget(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some((connection, database)) = self.scope.clone() else {
+            return;
+        };
+        self.entries.retain(|e| e.id != id);
+        self.total = self.total.map(|t| t.saturating_sub(1));
+        self.regroup();
+        if self.picked.take_if(|picked| *picked == id).is_some() {
+            cx.emit(HistoryEvent::Forgot);
+        }
+        let asked = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &connection,
+                database: &database,
+            };
+            // Gone from the list already; a failure leaves it in the file,
+            // and it comes back the next time the list is read.
+            store.forget_history(scope, id).ok();
+        });
+        cx.background_spawn(asked).detach();
+        cx.notify();
+    }
+
     /// The card closed: nothing is picked.
     pub fn unpick(&mut self, cx: &mut Context<Self>) {
         self.picked = None;
@@ -327,44 +353,76 @@ fn row(
     view: &Entity<HistoryList>,
 ) -> gpui::AnyElement {
     let (facts, failed) = facts(entry, now);
-    // A handle on the view, for the click; cheap.
-    let view = view.clone();
+    let id = entry.id;
+    // Handles on the view, for the clicks; cheap.
+    let (open, forget) = (view.clone(), view.clone());
+    let group: SharedString = format!("history-{index}").into();
     div()
         .id(index)
         .debug_selector(move || format!("history-{index}"))
+        .group(group.clone())
         .h(px(ROW))
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .px(px(S3))
+        .pl(px(S3))
+        .pr(px(S1))
         .flex()
-        .flex_col()
-        .justify_center()
+        .items_center()
+        .gap(px(S1))
         .cursor_pointer()
         .when(picked, |d| d.bg(rgb(palette.chip)))
         .when(!picked, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
         .child(
             div()
-                .small()
-                .mono()
-                .truncate()
-                .text_color(rgb(palette.tree_text))
-                .child(first_code_line(&entry.sql)),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .small()
+                        .mono()
+                        .truncate()
+                        .text_color(rgb(palette.tree_text))
+                        .child(first_code_line(&entry.sql)),
+                )
+                .child(
+                    div()
+                        .caption()
+                        .tabular()
+                        .truncate()
+                        .text_color(rgb(if failed {
+                            palette.danger
+                        } else {
+                            palette.muted
+                        }))
+                        .child(facts),
+                ),
         )
         .child(
             div()
-                .caption()
-                .tabular()
-                .truncate()
-                .text_color(rgb(if failed {
-                    palette.danger
-                } else {
-                    palette.muted
-                }))
-                .child(facts),
+                .debug_selector(move || format!("forget-history-{index}"))
+                .flex_none()
+                // Shown on the row under the pointer, and the picked one.
+                .when(!picked, |d| {
+                    d.invisible().group_hover(group, Styled::visible)
+                })
+                .child(
+                    icon_button(
+                        ("forget-history", index),
+                        Icon::Trash,
+                        palette.muted,
+                        palette,
+                    )
+                    .on_click(move |_, _, cx: &mut App| {
+                        cx.stop_propagation();
+                        forget.update(cx, |list, cx| list.forget(id, cx));
+                    }),
+                ),
         )
         .on_click(move |_, _, cx: &mut App| {
-            view.update(cx, |list, cx| list.pick(index, cx));
+            open.update(cx, |list, cx| list.pick(index, cx));
         })
         .into_any_element()
 }
@@ -732,6 +790,18 @@ mod tests {
         assert_eq!(picked(&list, cx).as_deref(), Some("SELECT 1"));
         list.update(cx, |list, cx| list.step(false, cx));
         assert_eq!(picked(&list, cx).as_deref(), Some("SELECT 2"));
+
+        // Deleting the picked one unpicks it, here and in the file.
+        let id = list.read_with(cx, |l, _| l.picked().map(|e| e.id)).unwrap();
+        list.update(cx, |list, cx| list.forget(id, cx));
+        assert_eq!(picked(&list, cx), None);
+        list.update(cx, |list, cx| list.reload(cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.reads() == 2));
+        let left: Vec<String> = list.read_with(cx, |l, _| {
+            l.entries.iter().map(|e| e.sql.to_string()).collect()
+        });
+        assert_eq!(left, ["SELECT 3", "SELECT 1"]);
+        assert_eq!(list.read_with(cx, |l, _| l.total), Some(2));
     }
 
     #[test]

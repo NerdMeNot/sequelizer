@@ -41,6 +41,7 @@ const ICONS: &[(&str, &str)] = &[
     icon!("sparkle.svg"),
     icon!("wrench.svg"),
     icon!("history.svg"),
+    icon!("trash.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -65,6 +66,8 @@ pub enum Icon {
     Wrench,
     /// The rail's History: statements run before.
     History,
+    /// Delete one thing from a list.
+    Trash,
 }
 
 impl Icon {
@@ -87,6 +90,7 @@ impl Icon {
             Self::Sparkle => "icons/sparkle.svg",
             Self::Wrench => "icons/wrench.svg",
             Self::History => "icons/history.svg",
+            Self::Trash => "icons/trash.svg",
         }
     }
 }
@@ -155,6 +159,7 @@ mod tests {
             Icon::Sparkle,
             Icon::Wrench,
             Icon::History,
+            Icon::Trash,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

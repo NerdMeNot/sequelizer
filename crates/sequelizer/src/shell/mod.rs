@@ -1657,6 +1657,7 @@ impl Shell {
             |shell, list, event: &HistoryEvent, window, cx| match event {
                 HistoryEvent::Picked => shell.preview_picked(list, window, cx),
                 HistoryEvent::Listed => shell.dev_history(list, window, cx),
+                HistoryEvent::Forgot => shell.preview.update(cx, HistoryPreview::close),
             },
         );
         let preview_events = cx.subscribe_in(

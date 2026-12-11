@@ -280,6 +280,16 @@ impl Store {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
+    /// Removes history entry `id` of `scope`, and its search text;
+    /// whether there was one. The audit log keeps its own record.
+    pub fn forget_history(&self, scope: Scope<'_>, id: i64) -> Result<bool> {
+        let removed = self.db.execute(
+            "DELETE FROM history WHERE id = ?1 AND connection = ?2 AND database = ?3",
+            params![id, scope.connection, scope.database],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// The newest history entries for `scope`, optionally only those whose
     /// SQL contains every word of `search` (prefix match, any case).
     pub fn history(

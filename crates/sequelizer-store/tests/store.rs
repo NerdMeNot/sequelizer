@@ -83,6 +83,32 @@ fn history_search_matches_word_prefixes() {
 }
 
 #[test]
+fn a_forgotten_entry_is_gone_from_the_list_and_the_search() {
+    let store = Store::open_in_memory().unwrap();
+    let kept = store.record(&ran(PROD, "SELECT * FROM orders")).unwrap();
+    let gone = store.record(&ran(PROD, "SELECT * FROM orders o")).unwrap();
+    // Another database's entry of that id is not this one.
+    assert!(!store.forget_history(DEV, gone).unwrap());
+    assert!(store.forget_history(PROD, gone).unwrap());
+    assert!(!store.forget_history(PROD, gone).unwrap());
+    let left: Vec<i64> = store
+        .history(PROD, None, 10)
+        .unwrap()
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(left, [kept]);
+    let found: Vec<i64> = store
+        .history(PROD, Some("orders"), 10)
+        .unwrap()
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(found, [kept]);
+    assert_eq!(store.history_count(PROD).unwrap(), 1);
+}
+
+#[test]
 fn search_text_with_quotes_and_operators_is_safe() {
     let store = Store::open_in_memory().unwrap();
     store.record(&ran(PROD, "SELECT 'a\"b' -- NEAR")).unwrap();

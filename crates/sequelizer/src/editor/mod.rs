@@ -329,8 +329,29 @@ impl SqlEditor {
         }
     }
 
+    /// Replaces `range` with `text` as one undoable edit, if `range`
+    /// still holds `expected`: the text may have changed since it was read.
+    /// `false` when it had, and nothing was changed.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        expected: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // A range is two numbers; `slice` takes its own.
+        if self.read_only || self.editor.buffer().slice(range.clone()) != expected {
+            return false;
+        }
+        self.edit(cx, |editor| {
+            editor.set_selections(vec![Selection::new(range.start, range.end)]);
+            editor.type_text(text);
+        });
+        true
+    }
+
     /// The statement under the newest cursor, or the selection.
-    fn statement(&self) -> Option<Range<usize>> {
+    pub fn statement(&self) -> Option<Range<usize>> {
         let newest = self.editor.newest();
         if newest.is_empty() {
             sequelizer_sql::statement_at(self.source.dialect, self.editor.text(), newest.head)

@@ -52,6 +52,10 @@ fn sections() -> [Section; 6] {
                 ("Run them all", Box::new(editor::RunAll)),
                 ("Explain the statement", Box::new(editor::Explain)),
                 ("Explain with actual times", Box::new(editor::ExplainRun)),
+                (
+                    "Edit the statement with the AI",
+                    Box::new(shell::EditWithAi),
+                ),
                 ("Save the SQL", Box::new(shell::SaveSql)),
                 ("Save it under a new name", Box::new(shell::SaveSqlAs)),
                 ("Stop it", Box::new(crate::Cancel)),
@@ -117,6 +121,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Stop it", Box::new(crate::Cancel)),
         ("Explain the statement", Box::new(editor::Explain)),
         ("Explain with actual times", Box::new(editor::ExplainRun)),
+        (
+            "Edit the statement with the AI",
+            Box::new(shell::EditWithAi),
+        ),
         ("Save the SQL", Box::new(shell::SaveSql)),
         ("Save it under a new name", Box::new(shell::SaveSqlAs)),
         ("Show saved SQL", Box::new(shell::ShowSaved)),

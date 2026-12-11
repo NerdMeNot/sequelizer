@@ -43,6 +43,7 @@ use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
+use assistant::edit::{EditEvent, InlineEdit};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
@@ -81,7 +82,8 @@ actions!(
         SaveSqlAs,
         ShowSaved,
         ShowOverview,
-        ToggleAssistant
+        ToggleAssistant,
+        EditWithAi
     ]
 );
 
@@ -108,6 +110,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleList, None),
         KeyBinding::new("cmd-i", ToggleAssistant, None),
+        KeyBinding::new("cmd-shift-i", EditWithAi, None),
         KeyBinding::new("cmd-p", GoToObject, None),
         KeyBinding::new("cmd-k", Commands, None),
         KeyBinding::new("cmd-s", SaveSql, None),
@@ -189,6 +192,10 @@ pub struct Shell {
     /// The assistant beside the work, while the dock shows it.
     assistant: Entity<Assistant>,
     dock: Dock,
+    /// The inline edit open over a tab's editor: the tab's number.
+    editing: Option<(u32, Entity<InlineEdit>, Subscription)>,
+    /// `SEQUELIZER_DEV_EDIT_AI`'s instruction, waiting for the next frame.
+    dev_edit: Option<String>,
     _assistant_events: Subscription,
 }
 
@@ -324,6 +331,9 @@ fn watch_grid(
             ResultEvent::Changed | ResultEvent::Edited => cx.notify(),
             // A table's view says why, and reviews its edits.
             ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
+            ResultEvent::ExplainError => {
+                shell.ask_assistant("Explain this error", window, cx);
+            }
             ResultEvent::Peek {
                 row,
                 column,
@@ -558,6 +568,8 @@ impl Shell {
             },
         );
         let mut shell = Self {
+            editing: None,
+            dev_edit: None,
             assistant,
             // `SEQUELIZER_DEV_ASSIST=1` starts with the assistant open.
             dock: if std::env::var_os("SEQUELIZER_DEV_ASSIST").is_some() {
@@ -2219,8 +2231,110 @@ impl Shell {
             .update(cx, |assistant, cx| assistant.ask(question, cx));
     }
 
+    /// The inline edit over tab `number`'s editor, if one is open.
+    fn inline_edit(&self, number: u32) -> Option<&Entity<InlineEdit>> {
+        self.editing
+            .as_ref()
+            .filter(|(tab, ..)| *tab == number)
+            .map(|(_, edit, _)| edit)
+    }
+
+    /// ⇧⌘I: opens the inline edit on the statement under the cursor, or the
+    /// selection. Again, or on a tab without SQL, closes it.
+    fn edit_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            let active = self.active;
+            self.show_tab(active, window, cx);
+            return;
+        }
+        let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
+            return;
+        };
+        let (number, editor) = (tab.number, Entity::clone(&tab.editor));
+        let Some(range) = editor.read(cx).statement() else {
+            return;
+        };
+        let assistant = self.assistant.read(cx);
+        let Some(place) = assistant.place().cloned() else {
+            return;
+        };
+        let catalog = assistant.catalog();
+        let appearance = self.appearance;
+        let edit = cx.new(|cx| {
+            // The statement's text, kept to check it hasn't changed when
+            // the edit is applied.
+            let before = editor.read(cx).slice(range.clone()).to_owned();
+            InlineEdit::new(appearance, place, catalog, range, &before, window, cx)
+        });
+        let events = cx.subscribe_in(
+            &edit,
+            window,
+            move |shell, _, event: &EditEvent, window, cx| {
+                match event {
+                    EditEvent::Apply {
+                        range,
+                        before,
+                        after,
+                    } => {
+                        let applied = editor.update(cx, |editor, cx| {
+                            editor.replace_range(range.clone(), before, after, cx)
+                        });
+                        if !applied {
+                            // The statement changed while the model worked:
+                            // leave the panel up, the editor as it is.
+                            return;
+                        }
+                        shell.editing = None;
+                        editor.read(cx).focus_handle(cx).focus(window, cx);
+                    }
+                    EditEvent::Close => {
+                        shell.editing = None;
+                        editor.read(cx).focus_handle(cx).focus(window, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        edit.read(cx).focus_handle(cx).focus(window, cx);
+        self.editing = Some((number, edit, events));
+        cx.notify();
+    }
+
+    /// The assistant's keys: ⌘I shows it, ⇧⌘I edits with it.
+    fn assistant_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        root.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
+            shell.toggle_assistant(window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &EditWithAi, window, cx| {
+            shell.edit_with_ai(window, cx);
+        }))
+    }
+
+    /// `SEQUELIZER_DEV_EDIT_AI`, once the catalog is read: opening the edit
+    /// needs the window, which only drawing has.
+    fn dev_edit_now(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(instruction) = self.dev_edit.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.edit_with_ai(window, cx);
+                if let Some((_, edit, _)) = &shell.editing {
+                    // A trailing `!` applies the change too.
+                    let (words, apply) = instruction
+                        .strip_suffix('!')
+                        .map_or((instruction.as_str(), false), |words| (words, true));
+                    edit.update(cx, |edit, cx| edit.ask(words, apply, cx));
+                }
+            });
+        }
+    }
+
     /// `SEQUELIZER_DEV_ASK=<question>`: asks once the catalog is read.
     fn dev_ask(&mut self, cx: &mut Context<Self>) {
+        if let Ok(instruction) = std::env::var("SEQUELIZER_DEV_EDIT_AI")
+            && self.editing.is_none()
+        {
+            self.dev_edit = Some(instruction);
+            cx.notify();
+        }
         let Ok(question) = std::env::var("SEQUELIZER_DEV_ASK") else {
             return;
         };
@@ -2383,7 +2497,8 @@ fn split_at(y: f32, top: f32, bottom: f32) -> f32 {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dev_edit_now(window, cx);
         let palette = self.appearance.palette();
         let work = self.work_area(palette, cx);
         div()
@@ -2443,9 +2558,6 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
                 shell.open_overview(window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
-                shell.toggle_assistant(window, cx);
-            }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
@@ -2464,6 +2576,7 @@ impl Render for Shell {
                     }
                 }),
             )
+            .map(|root| Self::assistant_actions(root, cx))
             .size_full()
             .flex()
             .flex_col()

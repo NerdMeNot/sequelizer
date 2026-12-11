@@ -13,6 +13,7 @@
 //! IO thread (the model's steps, the reads) and to the store (setup, audit,
 //! spend). The conversation travels to the IO thread for each step and back.
 
+pub mod edit;
 mod view;
 
 use std::future::Future;
@@ -67,6 +68,7 @@ pub struct Chip {
 }
 
 /// The connection the window is on, as the assistant needs it.
+#[derive(Debug, Clone)]
 pub struct Place {
     pub label: Box<str>,
     pub database: Box<str>,
@@ -293,6 +295,15 @@ impl Assistant {
         self.composer.read(cx).focus_handle(cx)
     }
 
+    /// The window's connection, once it is open.
+    pub const fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    pub fn catalog(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog)
+    }
+
     pub fn busy(&self) -> bool {
         self.answering.is_some()
     }
@@ -349,10 +360,7 @@ impl Assistant {
 }
 
 /// Reads the rules for `place` from the store.
-fn read_rules(
-    place: &Place,
-    cx: &Context<Assistant>,
-) -> impl Future<Output = Option<Rules>> + use<> {
+fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rules>> + use<> {
     let environment = place.environment();
     let saved = place
         .saved
@@ -465,9 +473,12 @@ async fn answer(
             spend
         })
         .unwrap_or_default();
-    // What it cost, against the month's limit. Unrecorded, the limit would
-    // undercount; the answer stands either way.
-    let model = asked.model;
+    record_spend(asked.model, spend, cx).await;
+}
+
+/// What an answer cost, against the month's limit. Unrecorded, the limit
+/// would undercount; the answer stands either way.
+async fn record_spend(model: Box<str>, spend: Spend, cx: &AsyncApp) {
     cx.update(|cx| {
         cx.global::<Local>().ask(move |store| {
             store
@@ -667,20 +678,10 @@ async fn run_tool(
         what: what.into(),
     };
     let (trace, outcome) = match name {
-        "describe_table" => {
-            let table = call.text("table").unwrap_or_default();
-            (
-                looked("describe_table", table),
-                sequelizer_context::describe(&asked.catalog, table),
-            )
-        }
-        "find_tables" => {
-            let words = call.text("words").unwrap_or_default();
-            (
-                looked("find_tables", words),
-                Ok(sequelizer_context::find(&asked.catalog, words)),
-            )
-        }
+        "describe_table" | "find_tables" => match look_up(&asked.catalog, call) {
+            Some(found) => found,
+            None => return Err(format!("There is no tool called {name}.")),
+        },
         "run_query" | "explain" if asked.reads.is_some() => {
             let Some(sql) = call.text("sql") else {
                 return Err("Give the query as `sql`.".to_owned());
@@ -727,6 +728,32 @@ async fn run_tool(
     })
     .ok();
     outcome
+}
+
+/// A catalog tool's answer, and what the trace shows of it; `None` for a
+/// tool that isn't one of the catalog's.
+fn look_up(catalog: &Catalog, call: &Call) -> Option<(Trace, Result<String, String>)> {
+    let looked = |tool: &'static str, what: &str| Trace::Looked {
+        tool,
+        what: what.into(),
+    };
+    match call.name() {
+        "describe_table" => {
+            let table = call.text("table").unwrap_or_default();
+            Some((
+                looked("describe_table", table),
+                sequelizer_context::describe(catalog, table),
+            ))
+        }
+        "find_tables" => {
+            let words = call.text("words").unwrap_or_default();
+            Some((
+                looked("find_tables", words),
+                Ok(sequelizer_context::find(catalog, words)),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// A read or a plan through the AI's connection, opened on first use, and

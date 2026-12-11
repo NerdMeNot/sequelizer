@@ -6,6 +6,7 @@
 //! Several cursors are first-class: every command acts on each.
 
 mod buffer;
+pub mod diff;
 mod history;
 mod selection;
 pub mod text;

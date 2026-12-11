@@ -92,6 +92,56 @@ impl Brief<'_> {
         self.write(catalog, &selection)
     }
 
+    /// The system preamble for editing one statement in the SQL editor:
+    /// `sql` rewritten as `instruction` asks, with the tables both seem
+    /// to need. The model sees only the catalog, never rows.
+    #[must_use]
+    pub fn edit_preamble(
+        &self,
+        catalog: &Catalog,
+        sql: &str,
+        instruction: &str,
+        budget: Budget,
+    ) -> String {
+        // The tables are picked from both: the statement names some, the
+        // request others.
+        let wanted = format!("{instruction}\n{sql}");
+        let selection = select(catalog, &wanted, budget);
+        let mut text = String::with_capacity(selection.text.len() + sql.len() + 1_000);
+        // Writing to a String cannot fail.
+        self.write_edit(&mut text, catalog, &selection, sql)
+            .unwrap_or_default();
+        text
+    }
+
+    fn write_edit(
+        &self,
+        text: &mut String,
+        catalog: &Catalog,
+        selection: &Selection<'_>,
+        sql: &str,
+    ) -> std::fmt::Result {
+        writeln!(
+            text,
+            "You edit SQL in Sequelizer's editor, for the {} database \"{}\".",
+            self.engine, self.database
+        )?;
+        text.push_str(
+            "\nRules:\n\
+             - Rewrite the statement below as the person asks. Keep everything they did not ask to change: layout, comments, names, case.\n\
+             - Reply with the whole rewritten statement in one ```sql block, then at most one short sentence on what changed.\n\
+             - Nothing runs: the person reads your change and applies it to the editor. Never add other statements.\n\
+             - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
+             - If it can't be done in this statement, say why in one sentence and give no SQL.\n",
+        );
+        writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
+        if !catalog.is_empty() {
+            text.push_str("\nTables that may matter (from the catalog):\n");
+            text.push_str(&selection.text);
+        }
+        Ok(())
+    }
+
     fn write(&self, catalog: &Catalog, selection: &Selection<'_>) -> String {
         let mut text = String::with_capacity(selection.text.len() + 1_500);
         // Writing to a String cannot fail.
@@ -323,6 +373,26 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_edit_brief_holds_the_statement_and_asks_for_one_block() {
+        let brief = Brief {
+            engine: "PostgreSQL 17",
+            database: "shop",
+            environment: None,
+            reads: None,
+            looking_at: &[],
+        };
+        let text = brief.edit_preamble(
+            &Catalog::default(),
+            "SELECT * FROM orders\n",
+            "only last week",
+            Budget::default(),
+        );
+        assert!(text.contains("```sql\nSELECT * FROM orders\n```"), "{text}");
+        assert!(text.contains("one ```sql block"));
+        assert!(!text.contains("run_query"));
+    }
+
     use super::*;
     use crate::{Column, Name};
 

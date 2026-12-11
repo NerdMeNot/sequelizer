@@ -33,7 +33,7 @@ use crate::io::Io;
 use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{icon, keys_chip, popover_shadow};
+use crate::ui::{Button, icon, keys_chip, popover_shadow};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
 use element::{GridElement, Layout};
@@ -441,6 +441,8 @@ pub enum ResultEvent {
     },
     /// ⌘S: review the pending edits and commit them.
     Review,
+    /// "Explain this error": ask the assistant about the error shown.
+    ExplainError,
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -1506,7 +1508,7 @@ impl Render for ResultGrid {
                     }),
                 ))
             }
-            State::Failed { failure, .. } => base.child(failed(failure, palette)),
+            State::Failed { failure, .. } => base.child(failed(failure, palette, cx)),
             State::Rows(_) => Self::actions(base, cx)
                 .child(
                     div()
@@ -1588,7 +1590,7 @@ fn copied(rows: &Rows, selection: Selection, names: bool) -> Result<(String, u64
 
 /// The server's error as the boards set it: what and where in red, the
 /// server's hint in its own words, then where it is marked.
-fn failed(failure: &Failure, palette: &Palette) -> impl IntoElement {
+fn failed(failure: &Failure, palette: &Palette, cx: &Context<ResultGrid>) -> impl IntoElement {
     let code = failure
         .code
         .as_ref()
@@ -1623,6 +1625,15 @@ fn failed(failure: &Failure, palette: &Palette) -> impl IntoElement {
                 } else {
                     "The statement changed nothing."
                 }),
+        )
+        .child(
+            div().flex().child(
+                Button::new("explain-error", "Explain this error")
+                    .icon(Icon::Sparkle)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ResultEvent::ExplainError))),
+            ),
         )
 }
 

@@ -1083,7 +1083,7 @@ impl Explorer {
             .child(Self::row_actions(index, selected, group, palette, cx))
             .on_click(
                 cx.listener(move |explorer, event: &ClickEvent, window, cx| {
-                    explorer.focus.focus(window);
+                    explorer.focus.focus(window, cx);
                     explorer.select(index, cx);
                     explorer.open(
                         index,

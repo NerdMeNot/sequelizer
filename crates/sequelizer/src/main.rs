@@ -22,8 +22,7 @@ mod windows;
 use std::io::Write as _;
 
 use gpui::{
-    App, Application, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window,
-    actions,
+    App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window, actions,
 };
 
 use crate::launcher::Ask;
@@ -48,7 +47,7 @@ actions!(
 
 fn main() {
     let launched = std::time::Instant::now();
-    Application::new()
+    gpui_platform::application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             if let Err(error) = start(cx, launched) {
@@ -196,6 +195,7 @@ fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Sequelizer".into(),
+            disabled: false,
             items: vec![
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
@@ -208,6 +208,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "File".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("New Connection…", NewConnection),
                 MenuItem::action("Connections", ShowConnections),
@@ -223,6 +224,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Edit".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Undo", editor::Undo),
                 MenuItem::action("Redo", editor::Redo),
@@ -237,6 +239,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "View".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Go to Object…", shell::GoToObject),
                 MenuItem::action("Commands…", shell::Commands),
@@ -251,6 +254,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Query".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Run Statement", editor::RunStatement),
                 MenuItem::action("Run All Statements", editor::RunAll),
@@ -261,6 +265,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Window".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
@@ -271,6 +276,7 @@ fn menus() -> Vec<Menu> {
         // Named Help, so macOS adds its menu search to it.
         Menu {
             name: "Help".into(),
+            disabled: false,
             items: vec![MenuItem::action("Keyboard Shortcuts", ShowShortcuts)],
         },
     ]

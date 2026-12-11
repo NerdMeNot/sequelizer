@@ -118,7 +118,7 @@ pub fn in_background() -> bool {
 /// quits when its last window closes.
 pub fn start(cx: &mut App) {
     cx.set_global(Windows::default());
-    cx.on_window_closed(|cx| {
+    cx.on_window_closed(|cx, _| {
         let open = cx.windows();
         let launcher = cx.update_global::<Windows, _>(|windows, _| {
             windows.work.retain(|work| {
@@ -265,8 +265,7 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
                     .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
                     .ok();
             }
-        })
-        .ok();
+        });
     })
     .detach();
 }

@@ -271,7 +271,7 @@ impl Finder {
             field.set_text(text, cx);
         });
         self.refresh(cx);
-        self.field.read(cx).focus_handle(cx).focus(window);
+        self.field.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     /// Searches this saved SQL too.

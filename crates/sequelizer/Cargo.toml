@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
 sequelizer-context.workspace = true
 sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
@@ -24,6 +25,7 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 # GPUI's test context (`TestAppContext`, `#[gpui::test]`): views driven by
 # tests without a screen. Tests only; the app is built without it.
 gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
 
 [features]
 # Tests that need a running PostgreSQL (SEQUELIZER_PG_PORT); see scripts/test-servers.sh.

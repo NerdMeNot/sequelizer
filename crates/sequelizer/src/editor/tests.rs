@@ -85,7 +85,11 @@ fn text(editor: &Entity<SqlEditor>, cx: &VisualTestContext) -> String {
 #[gpui::test]
 fn typing_is_an_edit_and_the_apps_own_replacement_is_not(cx: &mut TestAppContext) {
     let (editor, events, cx) = bench("", cx);
-    cx.update(|window, cx| editor.read(cx).focus.focus(window));
+    cx.update(|window, cx| {
+        // A handle (a counted pointer): focusing needs `cx` mutably.
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
     cx.simulate_input("SELECT 1");
     assert_eq!(text(&editor, cx), "SELECT 1");
     assert!(events.read_with(cx, |events, _| events.contains(&EditorEvent::Edited)));
@@ -113,7 +117,11 @@ fn a_name_dragged_from_a_row_is_typed_where_it_is_dropped(cx: &mut TestAppContex
 #[gpui::test]
 fn a_read_only_editor_selects_and_copies_but_never_changes(cx: &mut TestAppContext) {
     let (editor, events, cx) = bench_of("CREATE TABLE t ();", true, cx);
-    cx.update(|window, cx| editor.read(cx).focus.focus(window));
+    cx.update(|window, cx| {
+        // A handle (a counted pointer): focusing needs `cx` mutably.
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
     cx.simulate_input("x");
     cx.simulate_keystrokes("backspace cmd-a cmd-x cmd-v cmd-z enter");
     assert_eq!(text(&editor, cx), "CREATE TABLE t ();");

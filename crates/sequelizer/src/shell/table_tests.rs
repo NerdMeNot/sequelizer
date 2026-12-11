@@ -593,7 +593,7 @@ fn editing_with<'a>(
             );
             grid.set_editable(editable, cx);
         });
-        view.grid.read(cx).focus_handle(cx).focus(window);
+        view.grid.read(cx).focus_handle(cx).focus(window, cx);
         view.login = "shop_app".into();
     });
     cx.run_until_parked();

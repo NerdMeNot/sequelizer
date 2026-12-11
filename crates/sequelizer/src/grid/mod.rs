@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
     SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
 };
 use sequelizer_engine::edit::Edits;
@@ -1165,7 +1165,7 @@ impl ResultGrid {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.thumb_down(event, cx) || self.header_down(event, cx) {
             return;
         }
@@ -1318,12 +1318,7 @@ impl ResultGrid {
         cx.notify();
     }
 
-    fn scroll_wheel(
-        &mut self,
-        event: &ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The field over a cell would stay behind as the rows move.
         self.finish_edit(true, window, cx);
         let State::Rows(rows) = &mut self.state else {
@@ -1506,7 +1501,7 @@ impl Render for ResultGrid {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+                        .on_scroll(cx.listener(Self::scroll_wheel))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                         .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
                         .on_mouse_move(cx.listener(Self::mouse_move))

@@ -299,7 +299,7 @@ mod tests {
 
     use super::{chord, commands, sections};
 
-    fn written(source: &str) -> String {
+    fn written(source: &'static str) -> String {
         chord(&Keystroke::parse(source).unwrap())
     }
 

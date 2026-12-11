@@ -250,6 +250,7 @@ pub fn dot(color: u32, size: f32) -> Div {
 pub fn button_shadow(palette: &Palette) -> Vec<BoxShadow> {
     let color: Hsla = rgba(palette.shadow).into();
     vec![BoxShadow {
+        inset: false,
         color: color.opacity(color.a * 0.5),
         offset: point(px(0.), px(1.)),
         blur_radius: px(2.),
@@ -262,12 +263,14 @@ pub fn popover_shadow(palette: &Palette) -> Vec<BoxShadow> {
     let color: Hsla = rgba(palette.shadow).into();
     vec![
         BoxShadow {
+            inset: false,
             color,
             offset: point(px(0.), px(12.)),
             blur_radius: px(30.),
             spread_radius: px(0.),
         },
         BoxShadow {
+            inset: false,
             color: color.opacity(color.a * 0.6),
             offset: point(px(0.), px(1.)),
             blur_radius: px(3.),

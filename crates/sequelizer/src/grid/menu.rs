@@ -180,7 +180,7 @@ impl ResultGrid {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.editing.is_some() {
             self.finish_edit(true, window, cx);
         }

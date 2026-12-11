@@ -254,7 +254,7 @@ impl Launcher {
     fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
         self.test = None;
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -274,7 +274,7 @@ impl Launcher {
             }
             form
         });
-        view.read(cx).focus(window, cx);
+        view.update(cx, |form, cx| form.focus(window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -354,7 +354,7 @@ impl Launcher {
         match event {
             TestEvent::Back => {
                 self.test = None;
-                form.read(cx).focus(window, cx);
+                form.update(cx, |form, cx| form.focus(window, cx));
             }
             TestEvent::SaveAndOpen => {
                 self.test = None;
@@ -527,7 +527,7 @@ impl Launcher {
                     .on_click(cx.listener(|launcher, _, window, cx| {
                         launcher.test = None;
                         if let Some(form) = &launcher.form {
-                            form.view.read(cx).focus(window, cx);
+                            form.view.update(cx, |form, cx| form.focus(window, cx));
                         }
                         cx.notify();
                     }))

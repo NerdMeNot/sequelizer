@@ -86,7 +86,7 @@ pub(super) fn cards(
             .children(
                 charts
                     .into_iter()
-                    .map(|c| div().flex_grow().flex_basis(px(420.)).min_w_0().child(c)),
+                    .map(|c| div().flex_grow(1.).flex_basis(px(420.)).min_w_0().child(c)),
             )
             .into_any_element()
     });

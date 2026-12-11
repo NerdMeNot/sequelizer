@@ -251,7 +251,7 @@ impl FilterBar {
             FieldEvent::Changed => bar.draft_changed(cx),
             FieldEvent::Submit => bar.apply(cx),
         });
-        field.read(cx).focus_handle(cx).focus(window);
+        field.read(cx).focus_handle(cx).focus(window, cx);
         self.draft = Some(Draft {
             editing,
             column,
@@ -276,9 +276,9 @@ impl FilterBar {
     }
 
     /// Typing goes back to the value after a choice is clicked.
-    fn refocus(&self, window: &mut Window, cx: &App) {
+    fn refocus(&self, window: &mut Window, cx: &mut App) {
         if let Some(draft) = &self.draft {
-            draft.field.read(cx).focus_handle(cx).focus(window);
+            draft.field.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 

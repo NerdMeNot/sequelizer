@@ -3,9 +3,9 @@
 
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad,
-    Pixels, ShapedLine, SharedString, Style, TextRun, UnderlineStyle, Window, fill, font, point,
-    px, relative, rgb, rgba, size,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine,
+    SharedString, Style, TextRun, UnderlineStyle, Window, fill, font, point, px, relative, rgb,
+    rgba, size,
 };
 use sequelizer_sql::Highlight;
 
@@ -32,14 +32,6 @@ pub struct EditorElement {
 impl EditorElement {
     pub const fn new(view: Entity<SqlEditor>) -> Self {
         Self { view }
-    }
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -415,7 +407,15 @@ impl Element for EditorElement {
                     }
                     for (origin, line) in frame.text.iter().zip(&frame.layout.lines) {
                         // A failed glyph raster leaves one line blank; the rest still draws.
-                        line.paint(*origin, line_height, window, cx).ok();
+                        line.paint(
+                            *origin,
+                            line_height,
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .ok();
                     }
                     if focus.is_focused(window) {
                         for cursor in frame.cursors {
@@ -425,7 +425,16 @@ impl Element for EditorElement {
                 },
             );
             for (origin, number) in &frame.gutter {
-                number.paint(*origin, line_height, window, cx).ok();
+                number
+                    .paint(
+                        *origin,
+                        line_height,
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
             }
         });
         let layout = frame.layout;

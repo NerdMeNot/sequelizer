@@ -133,11 +133,8 @@ impl TestScreen {
         let ready = windows::with_trusted_hosts(target, cx);
         let task = cx.spawn(async move |screen, cx| {
             let target = ready.await;
-            let Ok((mut steps, testing)) =
-                cx.update(|cx| db::test(cx.global::<Io>(), target, credentials))
-            else {
-                return;
-            };
+            let (mut steps, testing) =
+                cx.update(|cx| db::test(cx.global::<Io>(), target, credentials));
             while let Some(step) = steps.recv().await {
                 let shown = screen.update(cx, |screen, cx| {
                     screen.steps.push(step);

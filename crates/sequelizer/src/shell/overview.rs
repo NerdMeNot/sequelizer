@@ -139,10 +139,7 @@ impl OverviewView {
                     (baseline, changes)
                 })
             });
-            let (baseline, changes) = match asked {
-                Ok(asked) => asked.await.unwrap_or_default(),
-                Err(_) => return,
-            };
+            let (baseline, changes) = asked.await.unwrap_or_default();
             let growth = baseline.and_then(|before| overview.growth(&before, at));
             view.update(cx, |view, cx| {
                 view.read = Read::Ready(Box::new(Ready {
@@ -707,14 +704,14 @@ impl Render for OverviewView {
                         .gap(px(S4))
                         .child(
                             div()
-                                .flex_grow()
+                                .flex_grow(1.)
                                 .flex_basis(relative(0.56))
                                 .min_w_0()
                                 .child(Self::space(&screen, palette, cx)),
                         )
                         .child(
                             div()
-                                .flex_grow()
+                                .flex_grow(1.)
                                 .flex_basis(relative(0.44))
                                 .min_w_0()
                                 .child(Self::attention(&screen, palette, cx)),

@@ -112,9 +112,7 @@ pub trait Type: Styled + Sized {
     /// Figures one width: counts, times, positions.
     fn tabular(self) -> Self {
         let mut this = self;
-        this.text_style()
-            .get_or_insert_with(Default::default)
-            .font_features = Some(tabular_figures());
+        this.text_style().font_features = Some(tabular_figures());
         this
     }
 }

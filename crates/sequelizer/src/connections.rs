@@ -339,13 +339,13 @@ impl ConnectionForm {
     }
 
     /// Puts the cursor in the first field.
-    pub fn focus(&self, window: &mut Window, cx: &App) {
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let first = match self.reach {
             Reach::HostAndPort => &self.host,
             Reach::Url => &self.url,
             Reach::Ssh => &self.ssh_host,
         };
-        first.read(cx).focus_handle(cx).focus(window);
+        first.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -609,7 +609,6 @@ impl ConnectionForm {
                         .map(|id| (id, typed))
                 })
             });
-            let Ok(saving) = saving else { return };
             let saved = match saving.await {
                 Some(Ok((id, typed))) => typed.saved(id, engine),
                 Some(Err(error)) => {
@@ -644,17 +643,9 @@ impl ConnectionForm {
                     stored.passphrase,
                 ),
             };
-            let Ok(ready) =
-                cx.update(|cx| windows::with_trusted_hosts(windows::target_of(&saved), cx))
-            else {
-                return;
-            };
+            let ready = cx.update(|cx| windows::with_trusted_hosts(windows::target_of(&saved), cx));
             let target = ready.await;
-            let Ok(opening) =
-                cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
-            else {
-                return;
-            };
+            let opening = cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));
             let opened = opening.await;
             form.update(cx, |form, cx| match opened {
                 Ok(connection) => {

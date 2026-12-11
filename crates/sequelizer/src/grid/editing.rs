@@ -232,7 +232,7 @@ impl ResultGrid {
         let left = cx.on_blur(&focus, window, |grid, window, cx| {
             grid.finish_edit(true, window, cx);
         });
-        focus.focus(window);
+        focus.focus(window, cx);
         self.explained = None;
         self.editing = Some(CellEdit {
             at,
@@ -249,7 +249,7 @@ impl ResultGrid {
         let Some(editing) = self.editing.take() else {
             return;
         };
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if keep {
             let text = editing.field.read(cx).text();
             let at = editing.at;

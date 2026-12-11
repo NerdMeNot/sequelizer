@@ -280,7 +280,7 @@ impl TextField {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let offset = self.offset_at(event.position);
         self.selecting = true;
         self.act(cx, |editor| match event.click_count {
@@ -358,8 +358,8 @@ impl TextField {
                 }
             }))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Submit)))
-            .on_action(cx.listener(|_, _: &Next, window, _| window.focus_next()))
-            .on_action(cx.listener(|_, _: &Previous, window, _| window.focus_prev()))
+            .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
     }
 }
 
@@ -390,6 +390,7 @@ impl Render for TextField {
             // The focus ring: a soft halo, so focus reads at a glance.
             .when(focused, |d| {
                 d.shadow(vec![BoxShadow {
+                    inset: false,
                     color: rgba(palette.focus).into(),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
@@ -413,14 +414,6 @@ impl Render for TextField {
 struct FieldElement {
     view: Entity<TextField>,
     focused: bool,
-}
-
-impl IntoElement for FieldElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 struct FieldFrame {
@@ -548,7 +541,17 @@ impl Element for FieldElement {
             }
             // Painting only fails when glyphs cannot be rasterised; the
             // field then shows nothing, which the next frame retries.
-            frame.line.paint(frame.origin, line_height, window, cx).ok();
+            frame
+                .line
+                .paint(
+                    frame.origin,
+                    line_height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
             if let Some(cursor) = frame.cursor {
                 window.paint_quad(fill(cursor, rgb(frame.cursor_color)));
             }

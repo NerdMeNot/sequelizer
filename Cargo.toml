@@ -21,8 +21,12 @@ sequelizer-pg = { path = "crates/sequelizer-pg" }
 sequelizer-sql = { path = "crates/sequelizer-sql" }
 sequelizer-store = { path = "crates/sequelizer-store" }
 
-# Native UI. Default features pull in Wayland and X11; macOS needs only font-kit.
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
+# Native UI: Zed's GPUI. crates.io's `gpui` stopped at 0.2.2; Zed publishes newer snapshots as
+# `gpui-pre`, pinned exactly because a snapshot's API moves between versions. Default features pull
+# in Wayland and X11; macOS needs only font-kit. `gpui-pre-platform` picks the macOS backend
+# (Metal and Core Text); its default `multithreaded` is for the web backend.
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["font-kit"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit"] }
 
 # AI gateway. `reqwest` gives `Catalog::connect` its HTTP client; rustls avoids OpenSSL.
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }

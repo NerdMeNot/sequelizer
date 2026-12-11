@@ -278,7 +278,7 @@ impl TableView {
             })
         });
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         self.import = Some(ImportDialog {
             file: name.into(),
             path,
@@ -359,7 +359,7 @@ impl TableView {
             Some(Step::Imported(_))
         );
         self.import = None;
-        self.grid.read(cx).focus_handle(cx).focus(window);
+        self.grid.read(cx).focus_handle(cx).focus(window, cx);
         if imported {
             // The rows as they are now.
             cx.emit(TableEvent::Filtered);

@@ -1023,7 +1023,7 @@ impl TableView {
                 }))
         };
         div().absolute().top_full().right_0().child(deferred(
-            anchored().anchor(gpui::Corner::TopRight).child(
+            anchored().anchor(gpui::Anchor::TopRight).child(
                 crate::ui::menu_panel(palette)
                     .id("copy-as-menu")
                     .occlude()

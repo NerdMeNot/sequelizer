@@ -154,8 +154,8 @@ impl TableView {
         });
         let focus = cx.focus_handle();
         match &reason {
-            Some(field) => field.read(cx).focus_handle(cx).focus(window),
-            None => focus.focus(window),
+            Some(field) => field.read(cx).focus_handle(cx).focus(window, cx),
+            None => focus.focus(window, cx),
         }
         self.export = Some(ExportDialog {
             how: Export::Text(Format::Csv),
@@ -170,7 +170,7 @@ impl TableView {
 
     fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.export = None;
-        self.grid.read(cx).focus_handle(cx).focus(window);
+        self.grid.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

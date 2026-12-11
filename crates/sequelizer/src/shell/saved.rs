@@ -436,7 +436,7 @@ impl SaveSheet {
                 FieldEvent::Submit => {}
             }
         });
-        field.read(cx).focus_handle(cx).focus(window);
+        field.read(cx).focus_handle(cx).focus(window, cx);
         Self {
             appearance,
             focus: cx.focus_handle(),

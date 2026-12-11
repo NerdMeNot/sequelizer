@@ -16,7 +16,7 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollWheelEvent, ShapedLine, UTF16Selection, Window, actions, div, point,
+    Pixels, Point, ScrollEvent, ShapedLine, UTF16Selection, Window, actions, div, point,
     prelude::*, px,
 };
 use sequelizer_context::Catalog;
@@ -511,7 +511,7 @@ impl SqlEditor {
     /// A name dropped on the editor: typed where it was let go, as one
     /// undoable edit.
     fn drop_text(&mut self, dropped: &DraggedText, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let offset = self.offset_at(window.mouse_position());
         self.edit(cx, |editor| {
             editor.click(offset);
@@ -520,7 +520,7 @@ impl SqlEditor {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.menu = None;
         let offset = self.offset_at(event.position);
         let mode = match event.click_count {
@@ -577,7 +577,7 @@ impl SqlEditor {
         self.drag = None;
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.as_ref() else {
             return;
         };
@@ -828,7 +828,7 @@ impl Render for SqlEditor {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .on_drop(cx.listener(Self::drop_text));
         Self::register_clipboard(Self::register_edits(Self::register_moves(root, cx), cx), cx)
             .child(EditorElement::new(cx.entity()))

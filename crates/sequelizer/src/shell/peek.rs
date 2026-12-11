@@ -242,7 +242,7 @@ impl PeekView {
         self.copied = None;
         self.reading = reading;
         self.set_body(body, cx);
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
     }
 
     /// The value, laid out for its type: JSON a member a line.

@@ -126,8 +126,8 @@ impl TableView {
             })
         });
         match &confirm {
-            Some(field) => field.read(cx).focus_handle(cx).focus(window),
-            None => focus.focus(window),
+            Some(field) => field.read(cx).focus_handle(cx).focus(window, cx),
+            None => focus.focus(window, cx),
         }
         self.review = Some(Review {
             script: script(&statements).into(),
@@ -145,7 +145,7 @@ impl TableView {
     /// Back to the grid, the edits still pending.
     fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review = None;
-        self.grid.read(cx).focus_handle(cx).focus(window);
+        self.grid.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

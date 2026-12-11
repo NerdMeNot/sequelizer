@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
-    Style, TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
+    InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
+    TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
 };
 use sequelizer_pg::Cell;
 
@@ -299,14 +299,6 @@ pub struct GridElement {
 impl GridElement {
     pub const fn new(view: Entity<ResultGrid>) -> Self {
         Self { view }
-    }
-}
-
-impl IntoElement for GridElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -817,7 +809,8 @@ impl Element for GridElement {
             // A glyph that fails to rasterise leaves one cell blank; the rest draws.
             window.with_content_mask(Some(ContentMask { bounds: frame.body }), |window| {
                 for (origin, line) in &frame.cells {
-                    line.paint(*origin, row_height, window, cx).ok();
+                    line.paint(*origin, row_height, gpui::TextAlign::Left, None, window, cx)
+                        .ok();
                 }
             });
             window.with_content_mask(
@@ -826,7 +819,8 @@ impl Element for GridElement {
                 }),
                 |window| {
                     for (origin, line) in &frame.numbers {
-                        line.paint(*origin, row_height, window, cx).ok();
+                        line.paint(*origin, row_height, gpui::TextAlign::Left, None, window, cx)
+                            .ok();
                     }
                 },
             );
@@ -836,7 +830,8 @@ impl Element for GridElement {
                 }),
                 |window| {
                     for (origin, line) in &frame.header {
-                        line.paint(*origin, row_height, window, cx).ok();
+                        line.paint(*origin, row_height, gpui::TextAlign::Left, None, window, cx)
+                            .ok();
                     }
                 },
             );

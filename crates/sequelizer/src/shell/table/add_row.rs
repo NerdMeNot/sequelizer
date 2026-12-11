@@ -113,8 +113,8 @@ impl TableView {
             .collect();
         let focus = cx.focus_handle();
         match fields.first() {
-            Some(first) => first.field.read(cx).focus_handle(cx).focus(window),
-            None => focus.focus(window),
+            Some(first) => first.field.read(cx).focus_handle(cx).focus(window, cx),
+            None => focus.focus(window, cx),
         }
         self.add_row = Some(AddRow {
             fields,
@@ -126,7 +126,7 @@ impl TableView {
 
     fn close_add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_row = None;
-        self.grid.read(cx).focus_handle(cx).focus(window);
+        self.grid.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

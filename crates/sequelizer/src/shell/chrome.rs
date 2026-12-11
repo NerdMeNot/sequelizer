@@ -261,7 +261,7 @@ impl Shell {
                         div()
                             .relative()
                             .flex_basis(relative(tab.split))
-                            .flex_grow()
+                            .flex_grow(1.)
                             .min_h_0()
                             .bg(rgb(palette.work))
                             .child(tab.editor.clone())
@@ -300,7 +300,7 @@ impl Shell {
                     .child(
                         div()
                             .flex_basis(relative(1.0 - tab.split))
-                            .flex_grow()
+                            .flex_grow(1.)
                             .min_h_0()
                             .flex()
                             .flex_col()

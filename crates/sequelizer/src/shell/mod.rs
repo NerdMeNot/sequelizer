@@ -103,12 +103,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
     saved::bind_keys(cx);
-    let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let chords = [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ];
     cx.bind_keys(
-        digits
+        chords
             .iter()
             .enumerate()
-            .map(|(index, digit)| KeyBinding::new(&format!("cmd-{digit}"), SelectTab(index), None)),
+            .map(|(index, chord)| KeyBinding::new(chord, SelectTab(index), None)),
     );
 }
 
@@ -330,11 +332,11 @@ enum Shown {
 }
 
 impl ObjectTab {
-    fn focus(&self, window: &mut Window, cx: &App) {
+    fn focus(&self, window: &mut Window, cx: &mut App) {
         match &self.view {
-            Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window),
-            Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window),
-            Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window),
+            Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
 
@@ -671,7 +673,7 @@ impl Shell {
         };
         match &tab.object {
             Some(object) => object.focus(window, cx),
-            None => tab.editor.read(cx).focus_handle(cx).focus(window),
+            None => tab.editor.read(cx).focus_handle(cx).focus(window, cx),
         }
         self.active = index;
         cx.notify();
@@ -886,7 +888,6 @@ impl Shell {
                 .ok();
             // An Overview already open read its changes before these were
             // kept: it reads them again.
-            let Ok(noting) = noting else { return };
             if noting.await.is_some_and(|lines| !lines.is_empty()) {
                 shell
                     .update(cx, |shell, cx| {
@@ -924,7 +925,7 @@ impl Shell {
             ExplorerEvent::Insert(text) => {
                 if let Some(tab) = self.active_tab() {
                     tab.editor.update(cx, |editor, cx| editor.insert(text, cx));
-                    tab.editor.read(cx).focus_handle(cx).focus(window);
+                    tab.editor.read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
@@ -1086,7 +1087,7 @@ impl Shell {
                 }
             },
         );
-        view.read(cx).focus_handle(cx).focus(window);
+        view.read(cx).focus_handle(cx).focus(window, cx);
         Some(ObjectTab {
             view: Shown::Table(view),
             _events: events,
@@ -1183,7 +1184,7 @@ impl Shell {
                 }
             },
         );
-        view.read(cx).focus_handle(cx).focus(window);
+        view.read(cx).focus_handle(cx).focus(window, cx);
         Some(ObjectTab {
             view: Shown::Other(view),
             _events: events,
@@ -1580,7 +1581,7 @@ impl Shell {
             PeekEvent::Closed => {
                 self.peeking = None;
                 if let Some(tab) = self.tabs.get(self.active) {
-                    tab.shown().read(cx).focus_handle(cx).focus(window);
+                    tab.shown().read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
             PeekEvent::Filter(filters) => {

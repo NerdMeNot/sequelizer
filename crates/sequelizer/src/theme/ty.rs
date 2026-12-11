@@ -2,8 +2,8 @@
 //! in. Views name these through [`Type`]; nothing else names a raw size,
 //! weight or family (`tests::no_raw_type` holds the views to that).
 //!
-//! The interface is `Geist`; code and data are `Geist Mono` (both bundled,
-//! `assets.rs`). Geist Mono's ligatures are off by default, so `!=`, `>=`
+//! The interface is `IBM Plex Sans`; code and data are `IBM Plex Mono`
+//! (both bundled, `assets.rs`). Plex Mono has no ligatures, so `!=`, `>=`
 //! and `->` show exactly what was typed. A variable font loaded from memory
 //! answers every weight with its default, so each weight used is its own
 //! static file: the release's own, whole, so data in any script the faces
@@ -13,9 +13,9 @@ use gpui::{FontFeatures, FontWeight, Styled, px};
 
 /// The interface's face. Set on each window's root ([`Type::ui`]); what is
 /// drawn inside inherits it.
-pub const UI: &str = "Geist";
+pub const UI: &str = "IBM Plex Sans";
 /// Code and data.
-pub const MONO: &str = "Geist Mono";
+pub const MONO: &str = "IBM Plex Mono";
 
 // ── Sizes, px ──
 
@@ -53,7 +53,7 @@ pub const LH_CODE: f32 = 21.;
 /// density (compact, 22, comes with the density setting).
 pub const ROW_DATA: f32 = 28.;
 
-// ── Weights ── Geist is bundled as Regular, Medium and SemiBold; Geist Mono
+// ── Weights ── Plex Sans is bundled as Regular, Medium and SemiBold; Plex Mono
 // as Regular, Italic and SemiBold.
 
 pub const REGULAR: FontWeight = FontWeight(400.);
@@ -97,7 +97,7 @@ pub trait Type: Styled + Sized {
     fn ui(self) -> Self {
         self.font_family(UI)
     }
-    /// Code and values in `Geist Mono`, a size under the text around it
+    /// Code and values in `IBM Plex Mono`, a size under the text around it
     /// so the two read as one line.
     fn mono(self) -> Self {
         self.font_family(MONO).text_size(px(DATA))

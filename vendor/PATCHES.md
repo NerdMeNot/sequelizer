@@ -15,7 +15,7 @@ GPUI's Core Text and Metal code for macOS.
 
 Core Graphics "font smoothing" thickens every glyph's stems, a holdover from low-resolution screens. GPUI never
 turns it off, so text drew heavier than its face: about 12 % more ink than the same text without it. Browsers
-draw without it (`-webkit-font-smoothing: antialiased`), and the faces (Geist, Geist Mono) are drawn to be seen
+draw without it (`-webkit-font-smoothing: antialiased`), and the faces (IBM Plex Sans and Mono) are drawn to be seen
 that way.
 
 - `rasterize_glyph`: `set_allows_font_smoothing(false)` and `set_should_smooth_fonts(false)` before drawing.

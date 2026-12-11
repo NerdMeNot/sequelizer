@@ -6,7 +6,7 @@ Boards: the storyboard canvas, `project/*.dc.html`.
 
 ## Work window (Editor, V_EdEmpty, V_EdRunning, V_EdError, V_EdAc, V_EdMulti)
 
-- [x] Type: SQL and data 12 px Geist Mono, code line pitch 21 px, grid rows 28 px
+- [x] Type: SQL and data 12 px IBM Plex Mono, code line pitch 21 px, grid rows 28 px
       (comfortable; compact 22 later), body 13, section 15, screen title 22 (UXComponents).
 - [x] Editor gutter: no tint and no rule; muted numbers right-aligned close to the text.
 - [x] A new, empty tab says "A blank query on <connection>" with ways to start.

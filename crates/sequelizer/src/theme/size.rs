@@ -25,7 +25,11 @@ pub const ICON_BUTTON: f32 = 26.;
 /// Icons are drawn on a 16 px grid; the rail's are larger.
 pub const ICON: f32 = 16.;
 pub const ICON_SMALL: f32 = 12.;
-pub const ICON_RAIL: f32 = 20.;
+/// 24: Phosphor's 16-unit stroke is then 1.5 px, three whole pixels on a
+/// Retina screen, so the rail's icons stay sharp.
+pub const ICON_RAIL: f32 = 24.;
+/// How far the rail's carving reaches: one pixel on a Retina screen.
+pub const CARVE: f32 = 0.5;
 
 /// Corners: chips, controls, cards.
 pub const RADIUS_SMALL: f32 = 4.;

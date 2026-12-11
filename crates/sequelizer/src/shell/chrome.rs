@@ -14,8 +14,8 @@ use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::launcher::Ask;
 use crate::theme::size::{
-    ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
-    STATUS, TABS, TITLE_BAR, TOOLBAR,
+    CARVE, ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3,
+    S4, STATUS, TABS, TITLE_BAR, TOOLBAR,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
@@ -908,7 +908,7 @@ fn section(
     } else {
         palette.muted
     };
-    let hover = palette.hover_side;
+    let hover = palette.rail_hover;
     div()
         .id(id)
         .w(px(RAIL - 2. * S2))
@@ -927,8 +927,33 @@ fn section(
             d.bg(rgb(palette.work)).shadow(button_shadow(palette))
         })
         .when(!active, |d| d.hover(move |s| s.bg(rgb(hover))))
-        .child(icon(which, ICON_RAIL, ink))
+        .child(if active {
+            div().child(icon(which, ICON_RAIL, ink))
+        } else {
+            carved(which, palette)
+        })
         .child(label)
+}
+
+/// A rail icon pressed into the rail: the same Phosphor icon three times,
+/// its shadow a hairline above, its light a hairline below, the icon over
+/// both. The active section's card stands out of the rail instead.
+fn carved(which: Icon, palette: &Palette) -> Div {
+    div()
+        .relative()
+        .size(px(ICON_RAIL))
+        .flex_none()
+        .child(
+            icon(which, ICON_RAIL, palette.carve_shadow)
+                .absolute()
+                .top(px(-CARVE)),
+        )
+        .child(
+            icon(which, ICON_RAIL, palette.carve_light)
+                .absolute()
+                .top(px(CARVE)),
+        )
+        .child(icon(which, ICON_RAIL, palette.carve_ink).absolute().top_0())
 }
 
 /// One of the results panel's tabs: the shown one semibold over an

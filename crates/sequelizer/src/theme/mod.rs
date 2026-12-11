@@ -60,6 +60,15 @@ pub struct Palette {
     pub status_text: u32,
     /// The section rail, darker than the list beside it.
     pub rail: u32,
+    /// A rail item under the pointer (`hover_side` is the rail's own colour
+    /// in light).
+    pub rail_hover: u32,
+    /// The rail's icons are carved in: a hairline of shadow along their top
+    /// edges and of light along their bottom ones, lit from above.
+    /// The groove's floor: the icon itself, a step quieter than `muted`.
+    pub carve_ink: u32,
+    pub carve_shadow: u32,
+    pub carve_light: u32,
     /// Under the pointer: on the work surface, and on the side panels.
     pub hover: u32,
     pub hover_side: u32,
@@ -191,6 +200,10 @@ pub const SLATE_LIGHT: Palette = Palette {
     status: 0x00E4_E8EE,
     status_text: 0x004F_5863,
     rail: 0x00E4_E8EE,
+    rail_hover: 0x00D8_DDE5,
+    carve_ink: 0x0073_7D8B,
+    carve_shadow: 0x0030_3742,
+    carve_light: 0x00FF_FFFF,
     hover: 0x00F4_F6F9,
     hover_side: 0x00E4_E8EE,
     line: 0x00E3_E7ED,
@@ -254,6 +267,10 @@ pub const SLATE_DARK: Palette = Palette {
     status: 0x0017_1C27,
     status_text: 0x00A5_AEC0,
     rail: 0x0017_1C27,
+    rail_hover: 0x0022_2938,
+    carve_ink: 0x0083_8DA0,
+    carve_shadow: 0x0000_0000,
+    carve_light: 0x0039_4254,
     hover: 0x0031_3A4D,
     hover_side: 0x0025_2C3B,
     line: 0x0034_3E52,

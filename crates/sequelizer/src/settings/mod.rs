@@ -465,14 +465,14 @@ impl Settings {
     /// without one.
     fn check(&mut self, vendor: &'static str, cx: &mut Context<Self>) {
         let Some(model) = self.check_model(vendor) else {
-            self.checking = Checking::Failed(Trouble {
-                said: "No model to ask".into(),
-                fix: if sequelizer_ai::group(vendor) == Group::OnThisMac {
-                    "Pull one first, for example: ollama pull qwen3:8b".into()
+            self.checking = Checking::Failed(Trouble::new(
+                "No model to ask",
+                if sequelizer_ai::group(vendor) == Group::OnThisMac {
+                    "Pull one first, for example: ollama pull qwen3:8b"
                 } else {
-                    "The catalog lists no current model for this provider.".into()
+                    "The catalog lists no current model for this provider."
                 },
-            });
+            ));
             cx.notify();
             return;
         };
@@ -485,13 +485,13 @@ impl Settings {
         } else if ai::key_in_environment(vendor).is_some() {
             Key::Environment
         } else if known(vendor).is_some_and(ProviderInfo::needs_key) {
-            self.checking = Checking::Failed(Trouble {
-                said: "No key".into(),
-                fix: sequelizer_ai::key_page(vendor).map_or_else(
-                    || "Paste the provider's API key.".into(),
-                    |page| format!("Paste a key from {page}.").into(),
+            self.checking = Checking::Failed(Trouble::new(
+                "No key",
+                sequelizer_ai::key_page(vendor).map_or_else(
+                    || "Paste the provider's API key.".to_owned(),
+                    |page| format!("Paste a key from {page}."),
                 ),
-            });
+            ));
             cx.notify();
             return;
         } else {
@@ -597,12 +597,10 @@ impl Settings {
                             settings.page = Page::Provider(vendor);
                         }
                         Some(Err(error)) => {
-                            settings.checking = Checking::Failed(Trouble {
-                                said: error.to_string().into(),
-                                fix:
-                                    "The check passed but Sequelizer's own file refused to keep it."
-                                        .into(),
-                            });
+                            settings.checking = Checking::Failed(Trouble::new(
+                                error.to_string(),
+                                "The check passed but Sequelizer's own file refused to keep it.",
+                            ));
                         }
                         None => {}
                     }
@@ -629,10 +627,7 @@ impl Settings {
                     if let Err(trouble) = forgot {
                         settings.checking = Checking::Failed(trouble);
                     } else if let Some(Err(error)) = removed {
-                        settings.checking = Checking::Failed(Trouble {
-                            said: error.to_string().into(),
-                            fix: "".into(),
-                        });
+                        settings.checking = Checking::Failed(Trouble::new(error.to_string(), ""));
                     }
                     Self::reload(cx);
                 })

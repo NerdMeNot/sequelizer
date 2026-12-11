@@ -89,6 +89,17 @@ pub enum Error {
 }
 
 impl Error {
+    /// The connection was lost, rather than the statement refused or
+    /// failed: a new connection may well work.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        match self {
+            Self::Postgres(error) => error.is_closed(),
+            Self::Network(_) => true,
+            _ => false,
+        }
+    }
+
     /// The server's SQLSTATE, when the server reported the error.
     #[must_use]
     pub fn sql_state(&self) -> Option<&str> {

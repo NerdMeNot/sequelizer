@@ -102,6 +102,10 @@ pub struct Brief<'a> {
     pub drafts_writes: bool,
     /// The connection has Admin's pages to send the person to.
     pub admin: bool,
+    /// Why the database's tables couldn't be read, if they couldn't: the
+    /// model is told, rather than shown an empty catalog it would take
+    /// for an empty database.
+    pub unread: Option<&'a str>,
 }
 
 impl Brief<'_> {
@@ -187,15 +191,27 @@ impl Brief<'_> {
             "You edit SQL in Sequelizer's editor, for the {} database \"{}\".",
             self.engine, self.database
         )?;
-        text.push_str(
-            "\nRules:\n\
-             - Rewrite the statement below as the person asks. Keep everything they did not ask to change: layout, comments, names, case.\n\
-             - Reply with the whole rewritten statement in one ```sql block, then at most one short sentence on what changed.\n\
-             - Nothing runs: the person reads your change and applies it to the editor. Never add other statements.\n\
-             - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
-             - If it can't be done in this statement, say why in one sentence and give no SQL.\n",
-        );
-        writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
+        if sql.trim().is_empty() {
+            // Nothing there yet: the person asks for a new statement.
+            text.push_str(
+                "\nRules:\n\
+                 - Write the one statement the person asks for, to go where their cursor is.\n\
+                 - Reply with it in one ```sql block, ending with a semicolon, then at most one short sentence on what it does.\n\
+                 - Nothing runs: the person reads it and keeps it in the editor or not.\n\
+                 - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
+                 - If what they ask isn't clear enough to write, ask one short question and give no SQL.\n",
+            );
+        } else {
+            text.push_str(
+                "\nRules:\n\
+                 - Rewrite the statement below as the person asks. Keep everything they did not ask to change: layout, comments, names, case.\n\
+                 - Reply with the whole rewritten statement in one ```sql block, then at most one short sentence on what changed.\n\
+                 - Nothing runs: the person reads your change and applies it to the editor. Never add other statements.\n\
+                 - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
+                 - If it can't be done in this statement, say why in one sentence and give no SQL.\n",
+            );
+            writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
+        }
         if !catalog.is_empty() {
             text.push_str("\nTables that may matter (from the catalog):\n");
             text.push_str(&selection.text);
@@ -252,7 +268,10 @@ impl Brief<'_> {
         }
         text.push_str(
             "- Look up tables you are not shown with find_tables and describe_table rather than guessing names.\n\
-             - Answer briefly, in plain words. The person sees every query you ran, so don't repeat it unless asked. Put SQL meant for them in ```sql blocks.\n",
+             - Answer briefly, in plain words. The person sees every query you ran, so don't repeat it unless asked. Put SQL meant for them in ```sql blocks.\n\
+             - If the question could mean things that need different answers (which table, which time span, which measure) and nothing the person is looking at settles it, don't guess: ask one short question, with the likely readings as a short list. If one reading is clearly likeliest, answer that and say in a few words what you took it to mean.\n\
+             - You help with this database and with SQL. Asked about something else, say so in one sentence and offer what you can do here. A greeting, or \"what can you do\", gets two lines at most: what you can look at in this database, and one question worth asking.\n\
+             - If something kept from you (a withheld column, a query refused, a row limit) limits the answer, say so in one short line, so the person knows the answer is partial.\n",
         );
         write_places(text, self.admin)?;
         if !self.looking_at.is_empty() {
@@ -260,6 +279,13 @@ impl Brief<'_> {
             for (label, value) in self.looking_at {
                 writeln!(text, "- {label}: {value}")?;
             }
+        }
+        if let Some(why) = self.unread {
+            writeln!(
+                text,
+                "\nThe database's tables couldn't be read ({why}), so neither you nor find_tables can see them. Don't take the database for empty: say its tables couldn't be read, and answer what you can without them."
+            )?;
+            return Ok(());
         }
         if catalog.is_empty() {
             text.push_str("\nThe database has no tables you can see.\n");
@@ -479,6 +505,7 @@ mod tests {
             memory: &[],
             drafts_writes: false,
             admin: false,
+            unread: None,
         };
         let text = brief.edit_preamble(
             &Catalog::default(),
@@ -489,6 +516,9 @@ mod tests {
         assert!(text.contains("```sql\nSELECT * FROM orders\n```"), "{text}");
         assert!(text.contains("one ```sql block"));
         assert!(!text.contains("run_query"));
+        let new = brief.edit_preamble(&Catalog::default(), "", "count orders", Budget::default());
+        assert!(new.contains("Write the one statement"), "{new}");
+        assert!(!new.contains("The statement:"));
     }
 
     use super::*;
@@ -529,6 +559,7 @@ mod tests {
             memory: &[],
             drafts_writes: false,
             admin: false,
+            unread: None,
         };
         let text = brief.preamble(&catalog(), "orders total", Budget::default());
         assert!(text.contains("\"shop\" (production)"));
@@ -552,6 +583,15 @@ mod tests {
         assert!(drafting.contains("Schema changes, GRANTs"));
         assert!(text.contains("run themselves"));
         assert!(!suggest.contains("run_query"));
+        assert!(text.contains("ask one short question"));
+        assert!(text.contains("Asked about something else"));
+        let unread = Brief {
+            unread: Some("permission denied for schema sales"),
+            ..brief
+        }
+        .preamble(&Catalog::default(), "x", Budget::default());
+        assert!(unread.contains("couldn't be read (permission denied for schema sales)"));
+        assert!(!unread.contains("no tables you can see"));
     }
 
     #[test]
@@ -570,6 +610,7 @@ mod tests {
             memory: &memory,
             drafts_writes: false,
             admin: false,
+            unread: None,
         };
         let (text, noticed) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
         assert_eq!(noticed, [1]);
@@ -675,6 +716,7 @@ mod tests {
             memory: &[],
             drafts_writes: false,
             admin: true,
+            unread: None,
         };
         let with = brief.preamble(&catalog(), "x", Budget::default());
         assert!(with.contains("sequelizer:<id>"));

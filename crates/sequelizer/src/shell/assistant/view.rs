@@ -72,16 +72,20 @@ impl Render for Assistant {
                     .py(px(S3))
                     .child(body),
             )
-            .child(self.footer(palette))
+            .child(self.footer(palette, cx))
     }
 }
 
 impl Assistant {
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let drafts = self
-            .rules
-            .as_ref()
-            .is_some_and(|rules| rules.access == AiAccess::DraftWrites);
+        // What it may do here, in a few words: the footer says the rest.
+        let does = match self.rules.as_ref() {
+            Some(rules) if rules.access == AiAccess::DraftWrites && rules.reads().is_some() => {
+                "Reads and explains. Writes wait for you."
+            }
+            Some(rules) if rules.reads().is_none() => "Explains and writes SQL. Runs nothing.",
+            _ => "Reads and explains. Never writes.",
+        };
         div()
             .h(px(TABS + S2))
             .flex_none()
@@ -104,16 +108,12 @@ impl Assistant {
                             .caption()
                             .text_color(rgb(palette.muted))
                             .truncate()
-                            .child(if drafts {
-                                "Reads and explains. Writes wait for you."
-                            } else {
-                                "Reads and explains. Never writes."
-                            }),
+                            .child(does),
                     ),
             )
             .child(
                 icon_button("assistant-expand", Icon::Sidebar, palette.muted, palette)
-                    .tooltip(tip("Open the thread as a tab", None, self.appearance))
+                    .tooltip(tip("Open the conversation as a tab", None, self.appearance))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Expand))),
             )
             .child(
@@ -349,7 +349,7 @@ impl Assistant {
             .map(|note| (&*note.table.table, &*note.note))
     }
 
-    fn footer(&self, palette: &Palette) -> Div {
+    fn footer(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let scope = self.place.as_ref().map_or("", |place| &*place.label);
         let model = self
             .rules
@@ -387,6 +387,7 @@ impl Assistant {
                             .child(SharedString::from(model.to_owned())),
                     ),
             )
+            .children(self.waiting_line(palette, cx))
             .child(self.composer.clone())
             .child(
                 div()
@@ -394,6 +395,85 @@ impl Assistant {
                     .text_color(rgb(palette.muted))
                     .child(promise(self.rules.as_ref())),
             )
+    }
+
+    /// Over the composer, while an answer is written or a question waits:
+    /// what is happening, Stop, and the question asked next (which can be
+    /// taken back). Nothing shows when the panel is idle.
+    fn waiting_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let queued = self.queued();
+        if !self.busy() && queued.is_none() {
+            return None;
+        }
+        let status = match (self.busy(), queued) {
+            (true, Some(_)) => "Answering. Your next question is asked after this answer.",
+            (true, None) => "Answering. Type your next question: it waits for this one.",
+            (false, Some(_)) if self.reading_tables() => {
+                "Reading this database's tables first; then your question is asked."
+            }
+            (false, _) => "Your question is asked next.",
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S1))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S2))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .caption()
+                                .text_color(rgb(palette.muted))
+                                .child(status),
+                        )
+                        .when(self.busy(), |row| {
+                            row.child(
+                                Button::new("assistant-stop", "Stop")
+                                    .kind(Kind::Secondary)
+                                    .small()
+                                    .render(palette)
+                                    .on_click(
+                                        cx.listener(|assistant, _, _, cx| assistant.stop(cx)),
+                                    ),
+                            )
+                        }),
+                )
+                .children(queued.map(|question| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S1))
+                        .px(px(S2))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SMALL))
+                        .bg(rgb(palette.chip))
+                        .child(
+                            div()
+                                .flex_none()
+                                .caption()
+                                .text_color(rgb(palette.muted))
+                                .child("Next"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .small()
+                                .child(question.to_owned()),
+                        )
+                        .child(
+                            icon_button("assistant-unqueue", Icon::Close, palette.muted, palette)
+                                .tooltip(tip("Don't ask it", None, self.appearance))
+                                .on_click(cx.listener(|assistant, _, _, cx| assistant.unqueue(cx))),
+                        )
+                })),
+        )
     }
 }
 
@@ -508,7 +588,13 @@ pub(super) fn turn_view(
                     },
                 }),
         )
-        .child(state_view(turn, queries, palette))
+        .child(state_view(
+            turn,
+            queries,
+            palette,
+            this,
+            index + 1 == assistant.turns.len(),
+        ))
 }
 
 /// An answer's words: markdown's marks taken out, and what was in
@@ -762,7 +848,7 @@ fn timing_card(
                 .child(button("timing-once", "Allow once", Kind::Primary, Decision::Once))
                 .child(button(
                     "timing-thread",
-                    "Allow for this thread",
+                    "Allow for this conversation",
                     Kind::Secondary,
                     Decision::Thread,
                 ))
@@ -939,44 +1025,106 @@ fn write_said(stage: Option<&WriteStage>, may_try: bool, palette: &Palette) -> (
     }
 }
 
-fn state_view(turn: &Turn, queries: usize, palette: &Palette) -> Div {
+fn state_view(
+    turn: &Turn,
+    queries: usize,
+    palette: &Palette,
+    this: &WeakEntity<Assistant>,
+    newest: bool,
+) -> Div {
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
         State::Working(doing) => quiet.child(*doing),
         State::Stopped(why) => quiet.child(why.to_string()),
         State::Done => quiet.child(source_line(turn, queries)),
-        State::Failed { trouble, settings } => div()
-            .flex()
-            .flex_col()
-            .gap(px(S1))
-            .p(px(S2))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(palette.danger))
-            .child(
+        State::Failed { trouble, settings } => {
+            failure_view(trouble, *settings, palette, this, newest)
+        }
+    }
+}
+
+/// A failed answer: what went wrong in plain words, the provider's own
+/// words under them, and the ways forward: the page of Settings that puts
+/// it right, asking again when the failure was passing, or a new
+/// conversation when this one has grown too long.
+fn failure_view(
+    trouble: &sequelizer_ai::Trouble,
+    settings: Option<Page>,
+    palette: &Palette,
+    this: &WeakEntity<Assistant>,
+    newest: bool,
+) -> Div {
+    let headline = super::headline(trouble.cause);
+    let again = newest && trouble.cause.passing();
+    let afresh = newest && trouble.cause == sequelizer_ai::Cause::TooLong;
+    let (on_again, on_afresh) = (this.clone(), this.clone());
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .p(px(S2))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.danger))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
+                .child(
+                    div()
+                        .semibold()
+                        .child(headline.map_or_else(|| trouble.said.to_string(), str::to_owned)),
+                ),
+        )
+        .when(!trouble.fix.is_empty(), |d| {
+            d.child(div().small().child(trouble.fix.to_string()))
+        })
+        .when(headline.is_some() && !trouble.said.is_empty(), |d| {
+            d.child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(trouble.said.to_string()),
+            )
+        })
+        .when(settings.is_some() || again || afresh, |d| {
+            d.child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(S1))
-                    .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
-                    .child(div().semibold().child(trouble.said.to_string())),
-            )
-            .when(!trouble.fix.is_empty(), |d| {
-                d.child(div().small().child(trouble.fix.to_string()))
-            })
-            .when(*settings, |d| {
-                d.child(
-                    div().flex().child(
-                        Button::new("assistant-settings", "Open Settings › AI")
+                    .gap(px(S2))
+                    .when(again, |row| {
+                        row.child(
+                            Button::new("assistant-again", "Try again")
+                                .small()
+                                .render(palette)
+                                .on_click(move |_, _, cx| {
+                                    on_again.update(cx, Assistant::try_again).ok();
+                                }),
+                        )
+                    })
+                    .when(afresh, |row| {
+                        row.child(
+                            Button::new("assistant-afresh", "New conversation")
+                                .small()
+                                .render(palette)
+                                .on_click(move |_, _, cx| {
+                                    on_afresh.update(cx, Assistant::forget).ok();
+                                }),
+                        )
+                    })
+                    .children(settings.map(|page| {
+                        Button::new("assistant-settings", super::settings_words(page))
+                            .kind(Kind::Secondary)
                             .small()
                             .render(palette)
-                            .on_click(|_, _, cx| {
-                                cx.defer(|cx| windows::show_settings(Page::Overview, cx).detach());
-                            }),
-                    ),
-                )
-            }),
-    }
+                            .on_click(move |_, _, cx| {
+                                cx.defer(move |cx| windows::show_settings(page, cx).detach());
+                            })
+                    })),
+            )
+        })
 }
 
 /// Where the answer came from and what it cost.

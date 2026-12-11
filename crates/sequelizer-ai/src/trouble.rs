@@ -15,6 +15,64 @@ pub struct Trouble {
     pub said: Box<str>,
     /// What to do, for a person. Empty when there is nothing to add.
     pub fix: Box<str>,
+    /// What kind of failure it is: where it is put right, and whether
+    /// asking again as it is may work.
+    pub cause: Cause,
+}
+
+/// What kind of failure a [`Trouble`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cause {
+    /// Anything not told apart below.
+    #[default]
+    Other,
+    /// The key is missing, refused, or can't be read.
+    Key,
+    /// The key works but the account has no credit left.
+    Credit,
+    /// Too many requests: the provider asked to wait.
+    Busy,
+    /// The provider doesn't serve this model.
+    Model,
+    /// Nothing answered: offline, a wrong address, a local server stopped.
+    Unreachable,
+    /// The provider answered with a failure of its own (5xx).
+    Down,
+    /// What was sent is longer than the model takes.
+    TooLong,
+    /// No answer in the time allowed.
+    Slow,
+    /// The model answered, with an error of its own.
+    Answer,
+}
+
+impl Cause {
+    /// Asking again, as it is, may well work: the failure was passing.
+    #[must_use]
+    pub const fn passing(self) -> bool {
+        matches!(
+            self,
+            Self::Busy | Self::Unreachable | Self::Down | Self::Slow | Self::Answer
+        )
+    }
+}
+
+impl Trouble {
+    /// A failure told in these words, of no particular kind.
+    #[must_use]
+    pub fn new(said: impl Into<Box<str>>, fix: impl Into<Box<str>>) -> Self {
+        Self {
+            said: said.into(),
+            fix: fix.into(),
+            cause: Cause::Other,
+        }
+    }
+
+    /// The same, of kind `cause`.
+    #[must_use]
+    pub fn because(self, cause: Cause) -> Self {
+        Self { cause, ..self }
+    }
 }
 
 impl Error {
@@ -23,35 +81,30 @@ impl Error {
     pub fn trouble(&self, vendor: &str) -> Trouble {
         let name = vendor::display_name(vendor);
         match self {
-            Self::MalformedReference { .. } => Trouble {
-                said: self.to_string().into(),
-                fix: "".into(),
-            },
+            Self::MalformedReference { .. } => {
+                Trouble::new(self.to_string(), "").because(Cause::Model)
+            }
             Self::Connect(error) => connect(error, vendor, name),
             Self::Provider(error) => provider(error, vendor, name),
-            Self::Turn(said) => Trouble {
-                said: Box::clone(said),
-                fix:
-                    "The model answered with an error of its own. Try again, or pick another model."
-                        .into(),
-            },
+            Self::Turn(said) => Trouble::new(
+                Box::clone(said),
+                "The model answered with an error of its own. Try again, or pick another model.",
+            )
+            .because(Cause::Answer),
         }
     }
 }
 
 fn connect(error: &ConnectError, vendor: &str, name: &str) -> Trouble {
     let said: Box<str> = error.to_string().into();
-    let fix = if said.contains("variables") || said.contains("key") {
-        match key_page(vendor) {
+    if said.contains("variables") || said.contains("key") {
+        let fix = match key_page(vendor) {
             Some(page) => format!("Paste a key from {page}."),
             None => format!("Paste a key from {name}."),
-        }
+        };
+        Trouble::new(said, fix).because(Cause::Key)
     } else {
-        String::new()
-    };
-    Trouble {
-        said,
-        fix: fix.into(),
+        Trouble::new(said, "")
     }
 }
 
@@ -75,47 +128,87 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
     };
     let lower = said.to_lowercase();
     let local = vendor::group(vendor) == vendor::Group::OnThisMac;
-    let fix = if matches!(error, ProviderError::InvalidAuthentication(_))
+    let (cause, fix) = if matches!(error, ProviderError::InvalidAuthentication(_))
         || matches!(status, Some(401 | 403))
     {
-        match key_page(vendor) {
+        let fix = match key_page(vendor) {
             Some(page) => format!(
                 "{name} did not accept this key. Copy it again from {page} (keys are shown once), or check it isn't a revoked one."
             ),
             None => format!(
                 "{name} did not accept this key. Copy it again, or check it isn't a revoked one."
             ),
-        }
+        };
+        (Cause::Key, fix)
+    } else if too_long(&lower) {
+        (
+            Cause::TooLong,
+            "More was sent than this model takes at once. Start a new conversation, or pick a model with a longer context.".to_owned(),
+        )
     } else if lower.contains("quota") || lower.contains("credit") || lower.contains("billing") {
-        format!("The key works, but the account has no credit left. Add credit with {name}.")
+        (
+            Cause::Credit,
+            format!("The key works, but the account has no credit left. Add credit with {name}."),
+        )
     } else if status == Some(429) {
         let wait = error
             .provider_response_headers()
             .and_then(|h| h.get("retry-after"))
             .and_then(|v| v.to_str().ok())
             .map_or_else(String::new, |secs| format!(" It asked for {secs} s."));
-        format!("Too many requests right now: wait a moment and check again.{wait}")
+        (
+            Cause::Busy,
+            format!("Too many requests right now: wait a moment and try again.{wait}"),
+        )
     } else if status == Some(404) && local {
-        format!(
-            "Something answered at that address, but not as {name} does. Check the address, or that {name} is what's running there."
+        (
+            Cause::Unreachable,
+            format!(
+                "Something answered at that address, but not as {name} does. Check the address, or that {name} is what's running there."
+            ),
         )
     } else if status == Some(404) {
-        format!("{name} doesn't serve this model to this key. Pick another model.")
+        (
+            Cause::Model,
+            format!("{name} doesn't serve this model to this key. Pick another model."),
+        )
     } else if status.is_none() && local {
-        format!("{name} isn't answering. Start it, or change the address.")
+        (
+            Cause::Unreachable,
+            format!("{name} isn't answering. Start it, or change the address."),
+        )
     } else if status.is_none() {
-        format!(
-            "{name} couldn't be reached. Check this Mac's network, or the address if you changed it."
+        (
+            Cause::Unreachable,
+            format!(
+                "{name} couldn't be reached. Check this Mac's network, or the address if you changed it."
+            ),
         )
     } else if status.is_some_and(|s| s >= 500) {
-        format!("{name} had a problem of its own. Try again in a minute.")
+        (
+            Cause::Down,
+            format!("{name} had a problem of its own. Try again in a minute."),
+        )
     } else {
-        String::new()
+        (Cause::Other, String::new())
     };
-    Trouble {
-        said: said.into(),
-        fix: fix.into(),
-    }
+    Trouble::new(said, fix).because(cause)
+}
+
+/// Whether a provider's words say the request was longer than the model's
+/// context: providers each say it their own way.
+fn too_long(lower: &str) -> bool {
+    [
+        "context length",
+        "context_length",
+        "context window",
+        "maximum context",
+        "prompt is too long",
+        "too many tokens",
+        "input is too long",
+    ]
+    .iter()
+    .any(|words| lower.contains(words))
 }
 
 /// The error's type (or code) and message from a provider's JSON reply.
@@ -240,5 +333,35 @@ mod tests {
         assert!(local.fix.contains("Something answered"), "{}", local.fix);
         let cloud = not_found().trouble("openai");
         assert!(cloud.fix.contains("Pick another model"), "{}", cloud.fix);
+    }
+
+    #[test]
+    fn a_conversation_too_long_for_the_model_says_start_afresh() {
+        let error = Error::from(ProviderError::from_http_response(
+            rig_core::http_client::StatusCode::BAD_REQUEST,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        ));
+        let trouble = error.trouble("anthropic");
+        assert_eq!(trouble.cause, Cause::TooLong);
+        assert!(trouble.fix.contains("new conversation"), "{}", trouble.fix);
+        assert!(!trouble.cause.passing());
+    }
+
+    #[test]
+    fn each_failure_says_what_kind_it_is() {
+        use rig_core::http_client::StatusCode;
+        let status = |code, body: &str| {
+            Error::from(ProviderError::from_http_response(code, body.to_owned()))
+                .trouble("openai")
+                .cause
+        };
+        assert_eq!(status(StatusCode::UNAUTHORIZED, "{}"), Cause::Key);
+        assert_eq!(status(StatusCode::TOO_MANY_REQUESTS, "{}"), Cause::Busy);
+        assert_eq!(status(StatusCode::NOT_FOUND, "{}"), Cause::Model);
+        assert_eq!(status(StatusCode::BAD_GATEWAY, "{}"), Cause::Down);
+        let offline = Error::from(ProviderError::Provider("connection refused".into()));
+        assert_eq!(offline.trouble("openai").cause, Cause::Unreachable);
+        assert!(Cause::Busy.passing() && Cause::Unreachable.passing());
+        assert!(!Cause::Key.passing() && !Cause::Credit.passing());
     }
 }

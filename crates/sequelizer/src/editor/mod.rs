@@ -395,6 +395,12 @@ impl SqlEditor {
         }
     }
 
+    /// Where a new statement goes: the newest cursor, as an empty range.
+    pub fn at_cursor(&self) -> Range<usize> {
+        let head = self.editor.newest().head;
+        head..head
+    }
+
     /// The statement under the newest cursor, or the selection.
     pub fn statement(&self) -> Option<Range<usize>> {
         let newest = self.editor.newest();

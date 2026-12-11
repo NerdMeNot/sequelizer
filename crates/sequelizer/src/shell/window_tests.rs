@@ -262,3 +262,79 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
     drop(shell);
     wait(admin.run(&format!("DROP DATABASE IF EXISTS {TRAY} WITH (FORCE)"), 1)).unwrap();
 }
+
+/// A question asked before the database's tables are read waits for them,
+/// and is asked once they are; with no model set up, the answer says so
+/// and offers the page that picks one. A waiting question can be taken
+/// back.
+#[gpui::test]
+fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut TestAppContext) {
+    use super::assistant::State;
+    use crate::settings::Page;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let local = Local::start(None).unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+    let opening = Opening::Connect {
+        target: target(),
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "dev".into(),
+        saved: None,
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection", |cx| {
+        shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    cx.run_until_parked();
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    // As when the window moves to another database: the tables are read again.
+    assistant.update(cx, |assistant, cx| {
+        let place = assistant.place().cloned().unwrap();
+        assistant.set_place(place, cx);
+        assert!(assistant.ask("How many orders are there?", cx));
+    });
+    assistant.read_with(cx, |assistant, _| {
+        assert_eq!(assistant.asked_count(), 0);
+        assert_eq!(assistant.queued(), Some("How many orders are there?"));
+        assert!(assistant.reading_tables());
+    });
+
+    assistant.update(cx, |assistant, cx| {
+        assistant.set_catalog(std::sync::Arc::default(), cx);
+    });
+    until(cx, "the answer to fail", |cx| {
+        assistant.read_with(cx, |a, _| {
+            matches!(a.last_state(), Some(State::Failed { .. }))
+        })
+    });
+    assistant.read_with(cx, |assistant, _| {
+        assert_eq!(assistant.asked_count(), 1);
+        assert_eq!(assistant.queued(), None);
+        let Some(State::Failed { trouble, settings }) = assistant.last_state() else {
+            unreachable!()
+        };
+        assert!(trouble.said.contains("No model"), "{}", trouble.said);
+        assert_eq!(*settings, Some(Page::Pick(sequelizer_ai::Job::Answers)));
+    });
+
+    assistant.update(cx, |assistant, cx| {
+        let place = assistant.place().cloned().unwrap();
+        assistant.set_place(place, cx);
+        assistant.ask("Which table is biggest?", cx);
+        assistant.unqueue(cx);
+        assistant.set_catalog(std::sync::Arc::default(), cx);
+    });
+    cx.run_until_parked();
+    assistant.read_with(cx, |assistant, _| {
+        assert_eq!(
+            assistant.asked_count(),
+            0,
+            "a question taken back isn't asked"
+        );
+    });
+}

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sequelizer_ai::{
-    Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble, Turn,
+    Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
+    Turn,
 };
 use sequelizer_store::KeyFrom;
 
@@ -54,10 +55,7 @@ impl Key {
 
 /// A check that failed, told as the screen tells it.
 fn trouble(said: impl Into<Box<str>>, fix: impl Into<Box<str>>) -> Trouble {
-    Trouble {
-        said: said.into(),
-        fix: fix.into(),
-    }
+    Trouble::new(said, fix)
 }
 
 /// Reads the key on the IO thread's blocking pool.
@@ -73,11 +71,13 @@ async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Troubl
                 Ok(Ok(None)) => Err(trouble(
                     "No key in the Keychain",
                     "Its key was removed from the Keychain. Paste it again.",
-                )),
+                )
+                .because(Cause::Key)),
                 Ok(Err(error)) => Err(trouble(
                     error.to_string(),
-                    "Allow Sequelizer to read its own Keychain item, then check again.",
-                )),
+                    "Allow Sequelizer to read its own Keychain item, then try again.",
+                )
+                .because(Cause::Key)),
                 Err(_) => Err(trouble("The check was stopped", "")),
             }
         }
@@ -107,7 +107,8 @@ pub fn check(
                     "{} didn't answer in time. Check this Mac's network, or try again.",
                     sequelizer_ai::display_name(vendor)
                 ),
-            )),
+            )
+            .because(Cause::Slow)),
         }
     });
     async move {
@@ -143,8 +144,10 @@ pub fn connect(
     let vendor = vendor_of(model);
     let model = ModelRef::parse(model);
     let task = io.spawn(async move {
-        let vendor = vendor
-            .ok_or_else(|| trouble("Unknown provider", "Pick another model in Settings › AI."))?;
+        let vendor = vendor.ok_or_else(|| {
+            trouble("Unknown provider", "Pick another model in Settings › AI.")
+                .because(Cause::Model)
+        })?;
         let route = Route::Catalog(model.map_err(|error| error.trouble(vendor))?);
         let credential = credential(vendor, key).await?;
         Gateway::connect_at(&route, credential, address.as_deref())
@@ -180,8 +183,9 @@ pub fn step(
             Ok(stepped) => stepped.map_err(|error| error.trouble(vendor)),
             Err(_) => Err(trouble(
                 format!("No answer in {} s", STEP_TIMEOUT.as_secs()),
-                "The model didn't answer in time. Ask again, or pick a faster model in Settings › AI.",
-            )),
+                "The model didn't answer in time. Try again, or pick a faster model in Settings › AI.",
+            )
+            .because(Cause::Slow)),
         };
         (conversation, stepped)
     });

@@ -801,6 +801,14 @@ impl Shell {
             return;
         }
         let tab = self.tabs.remove(index);
+        // Its inline edit goes with it: the bar lives in its editor.
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|(number, _, _)| *number == tab.number)
+        {
+            self.editing = None;
+        }
         if self.cursor_owner == Some(tab.number) {
             self.cursor_owner = None;
             for grid in tab.grids() {
@@ -961,9 +969,20 @@ impl Shell {
         // The store job's own copies: it runs on the store's thread.
         let (label, database): (Box<str>, Box<str>) = (label.into(), connection.database().into());
         cx.spawn(async move |shell, cx| {
-            // Without the catalog, completion keeps the sample; nothing else waits on it.
-            let Ok((fingerprint, catalog)) = reading.await else {
-                return;
+            // Without the catalog, completion keeps the sample; the
+            // assistant is told, so it doesn't take the database for empty.
+            let (fingerprint, catalog) = match reading.await {
+                Ok(read) => read,
+                Err(error) => {
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.assistant.update(cx, |assistant, cx| {
+                                assistant.catalog_failed(&error.to_string(), cx);
+                            });
+                        })
+                        .ok();
+                    return;
+                }
             };
             let catalog = Arc::new(catalog);
             let kept = Arc::clone(&catalog);
@@ -1551,7 +1570,7 @@ impl Shell {
             view: Shown::Thread(view),
             _events: events,
         });
-        tab.title = Some("Assistant thread".into());
+        tab.title = Some("Conversation".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
@@ -2658,7 +2677,7 @@ impl Shell {
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
                 Shown::Overview(_) => chip("Screen", "Database overview", false),
-                Shown::Thread(_) => chip("Screen", "The assistant's thread", false),
+                Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
                 Shown::Other(_) => chip(
                     "Object",
                     tab.title.as_ref().map_or("", |title| title.as_ref()),
@@ -2745,8 +2764,10 @@ impl Shell {
             return;
         };
         let (number, editor) = (tab.number, Entity::clone(&tab.editor));
-        let Some(range) = editor.read(cx).statement() else {
-            return;
+        // No statement there: the bar writes a new one at the cursor.
+        let range = {
+            let editor = editor.read(cx);
+            editor.statement().unwrap_or_else(|| editor.at_cursor())
         };
         let assistant = self.assistant.read(cx);
         let Some(place) = assistant.place().cloned() else {

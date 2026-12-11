@@ -208,6 +208,11 @@ async fn serve(mut held: Held, mut queue: mpsc::Receiver<Request>) {
     }
 }
 
-fn gone() -> Error {
-    Error::Unexpected("the AI's connection has closed".into())
+/// The reader's task has ended: its connection is gone, and a new one is
+/// opened for the next read.
+pub fn gone() -> Error {
+    Error::Network(Box::new(std::io::Error::new(
+        std::io::ErrorKind::ConnectionAborted,
+        "the AI's connection has closed",
+    )))
 }

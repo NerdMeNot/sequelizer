@@ -99,9 +99,9 @@ impl ThreadView {
         let title = assistant
             .turns
             .first()
-            .map_or("New thread", |turn| &*turn.question);
+            .map_or("New conversation", |turn| &*turn.question);
         let place = assistant.place.as_ref().map_or_else(String::new, |place| {
-            format!("Thread · {} · {}", place.label, place.database)
+            format!("Conversation · {} · {}", place.label, place.database)
         });
         div()
             .flex()
@@ -157,7 +157,7 @@ impl ThreadView {
             .border_l_1()
             .border_color(rgb(palette.border))
             .bg(rgb(palette.dock))
-            .child(div().semibold().child("This thread"))
+            .child(div().semibold().child("This conversation"))
             .child(fact(
                 "Connection",
                 place.map_or_else(String::new, |place| {

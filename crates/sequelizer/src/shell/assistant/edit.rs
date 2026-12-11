@@ -26,7 +26,7 @@ use crate::settings::Page;
 use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, icon};
+use crate::ui::{Button, Kind, icon, tip};
 use crate::windows;
 
 /// Changes asked for often, offered before anything is typed: words any
@@ -80,8 +80,12 @@ enum Stage {
     },
     Failed {
         trouble: Trouble,
-        settings: bool,
+        /// The page of Settings › AI that puts it right, if one does.
+        settings: Option<Page>,
     },
+    /// The model's statement is the one there: nothing to show. Its
+    /// words, if it said any.
+    Unchanged(Box<str>),
 }
 
 /// The statement before, in the planner's eyes: not asked yet, or its
@@ -202,7 +206,7 @@ impl InlineEdit {
         self.stage = failed(
             "The statement changed while it was being rewritten",
             "Ask again.",
-            false,
+            None,
         );
         cx.notify();
     }
@@ -289,11 +293,11 @@ struct Job {
     instruction: Box<str>,
 }
 
-fn refusal(said: &str, fix: &str, settings: bool) -> (Trouble, bool) {
+fn refusal(said: &str, fix: &str, settings: Option<Page>) -> (Trouble, Option<Page>) {
     (trouble(said, fix), settings)
 }
 
-fn failed(said: &str, fix: &str, settings: bool) -> Stage {
+fn failed(said: &str, fix: &str, settings: Option<Page>) -> Stage {
     Stage::Failed {
         trouble: trouble(said, fix),
         settings,
@@ -311,43 +315,47 @@ struct Setup {
 
 /// Checks the rules allow a rewrite here, and builds what it is sent with.
 /// An `Err` is why not, and whether Settings can put it right.
-fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, bool)> {
+fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page>)> {
     let Some(rules) = rules else {
-        return Err(refusal("Sequelizer's own file couldn't be read", "", false));
+        return Err(refusal(
+            "Sequelizer's own file couldn't be read",
+            "Try again. If it keeps failing, quit and reopen Sequelizer.",
+            None,
+        ));
     };
     let Some(model) = rules.model.clone() else {
         return Err(refusal(
-            "No model answers questions yet",
-            "Set up a provider and pick a model for answers in Settings › AI.",
-            true,
+            "No model writes SQL yet",
+            "Set up a provider and pick a model for answers in Settings › AI: the same model edits SQL.",
+            Some(Page::Pick(sequelizer_ai::Job::Answers)),
         ));
     };
     if let Some(limit) = rules.over_limit {
         return Err(refusal(
             &format!("This month's limit of ${limit:.2} is reached"),
             "Raise or remove the limit in Settings › AI to ask more this month.",
-            true,
+            Some(Page::Overview),
         ));
     }
     if !rules.privacy.query_text {
         return Err(refusal(
             "This connection never sends query text to the AI",
             "The statement is what it would edit. Allow query text in Settings › AI privacy.",
-            true,
+            Some(Page::Privacy),
         ));
     }
     let Some(vendor) = ai::vendor_of(&model) else {
         return Err(refusal(
             "Unknown provider",
             "Pick another model in Settings › AI.",
-            true,
+            Some(Page::Pick(sequelizer_ai::Job::Answers)),
         ));
     };
     let tools = sequelizer_context::tools(false)
         .iter()
         .map(|spec| Tool::new(spec.name, spec.description, spec.arguments))
         .collect::<Result<Arc<[Tool]>, _>>()
-        .map_err(|error| refusal(&error.to_string(), "", false))?;
+        .map_err(|error| refusal(&error.to_string(), "", None))?;
     let memory: Vec<(&Name, &str)> = rules
         .memory
         .iter()
@@ -362,6 +370,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, bool)> {
         memory: &memory,
         drafts_writes: false,
         admin: false,
+        unread: None,
     };
     let preamble = brief
         .edit_preamble(
@@ -403,10 +412,8 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     let gateway = match connecting.await {
         Ok(gateway) => gateway,
         Err(trouble) => {
-            return Stage::Failed {
-                trouble,
-                settings: true,
-            };
+            let settings = super::settings_for(&trouble, &model).or(Some(Page::Overview));
+            return Stage::Failed { trouble, settings };
         }
     };
     let mut conversation = Conversation::new();
@@ -428,11 +435,9 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
         let stepped = match stepped {
             Ok(stepped) => stepped,
             Err(trouble) => {
+                let settings = super::settings_for(&trouble, &model);
                 record_spend(model, spend, cx).await;
-                return Stage::Failed {
-                    trouble,
-                    settings: false,
-                };
+                return Stage::Failed { trouble, settings };
             }
         };
         spend = spend.plus(stepped.spend);
@@ -461,8 +466,8 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     let Some(text) = text else {
         return failed(
             &format!("No answer after {MAX_STEPS} steps"),
-            "Ask again, more narrowly.",
-            false,
+            "Ask again, more narrowly, or name the tables it should use.",
+            None,
         );
     };
     proposed(&job, &text, spend, model)
@@ -492,9 +497,12 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
                 &note
             },
             "",
-            false,
+            None,
         );
     };
+    if same_statement(&job.before, sql) {
+        return Stage::Unchanged(note.into());
+    }
     let after = keep_trailing(&job.before, sql);
     Stage::Ready {
         asked: job.instruction.clone(),
@@ -505,10 +513,25 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
     }
 }
 
+/// Whether `after` is `before` again, white space and a final semicolon
+/// aside: a change that changes nothing isn't shown as one.
+fn same_statement(before: &str, after: &str) -> bool {
+    fn bare(sql: &str) -> &str {
+        sql.trim().trim_end_matches(';').trim_end()
+    }
+    bare(before)
+        .split_whitespace()
+        .eq(bare(after).split_whitespace())
+}
+
 /// `after`, ending as `before` did: the white space after the statement
 /// is the editor's, not the model's, and so is the semicolon: a statement
 /// taken without one is usually followed by one in the editor.
 fn keep_trailing(before: &str, after: &str) -> String {
+    // A new statement keeps its own semicolon: it goes where nothing was.
+    if before.trim().is_empty() {
+        return after.trim().to_owned();
+    }
     let kept = before.trim_end();
     let tail = before.get(kept.len()..).unwrap_or_default();
     let after = after.trim_end();
@@ -583,25 +606,49 @@ impl InlineEdit {
             Stage::Working => row
                 .child(quiet.child("Rewriting…"))
                 .child(hint("esc close", palette)),
-            Stage::Failed { trouble, settings } => row
-                .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
-                .child(div().flex_1().min_w_0().truncate().small().child(
-                    if trouble.fix.is_empty() {
-                        trouble.said.to_string()
-                    } else {
-                        format!("{}. {}", trouble.said, trouble.fix)
-                    },
-                ))
-                .when(*settings, |d| {
-                    d.child(
-                        Button::new("edit-settings", "Open Settings › AI")
+            Stage::Failed { trouble, settings } => {
+                let said = super::headline(trouble.cause).unwrap_or(&trouble.said);
+                let words = if trouble.fix.is_empty() {
+                    said.to_owned()
+                } else {
+                    format!("{said}. {}", trouble.fix)
+                };
+                // The whole of it, and the provider's own words, on hover:
+                // the bar has one line.
+                let whole = if super::headline(trouble.cause).is_some() {
+                    format!("{words}\n{}", trouble.said)
+                } else {
+                    words.clone()
+                };
+                let page = *settings;
+                row.child(icon(Icon::Alert, ICON_SMALL, palette.danger))
+                    .child(
+                        div()
+                            .id("edit-trouble")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .small()
+                            .tooltip(tip(whole, None, self.appearance))
+                            .child(words),
+                    )
+                    .children(page.map(|page| {
+                        Button::new("edit-settings", super::settings_words(page))
                             .small()
                             .render(palette)
-                            .on_click(|_, _, cx| {
-                                cx.defer(|cx| windows::show_settings(Page::Overview, cx).detach());
-                            }),
-                    )
-                }),
+                            .on_click(move |_, _, cx| {
+                                cx.defer(move |cx| windows::show_settings(page, cx).detach());
+                            })
+                    }))
+            }
+            Stage::Unchanged(note) => row
+                .child(quiet.child(if note.is_empty() {
+                    "No change: the statement already does that. Say what should be different."
+                        .to_owned()
+                } else {
+                    format!("No change: {note}")
+                }))
+                .child(hint("esc close", palette)),
             Stage::Ready {
                 note, spend, model, ..
             } => row
@@ -724,5 +771,23 @@ mod tests {
         // The editor's semicolon follows the range: none added before it.
         assert_eq!(keep_trailing("select 1", "SELECT 2;\n"), "SELECT 2");
         assert_eq!(keep_trailing("select 1;", "SELECT 2;"), "SELECT 2;");
+        // Where nothing was, the new statement keeps its own semicolon.
+        assert_eq!(
+            keep_trailing("", "SELECT count(*) FROM orders;\n"),
+            "SELECT count(*) FROM orders;"
+        );
+    }
+
+    #[test]
+    fn a_reply_that_changes_nothing_is_told_apart() {
+        assert!(same_statement(
+            "select *\n  from orders;",
+            "select * from orders"
+        ));
+        assert!(!same_statement(
+            "select * from orders",
+            "SELECT * FROM orders"
+        ));
+        assert!(!same_statement("", "select 1"));
     }
 }

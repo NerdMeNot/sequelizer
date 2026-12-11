@@ -41,7 +41,7 @@ pub use job::Job;
 pub use local::{LocalModel, ollama_models};
 pub use providers::{ModelInfo, ProviderInfo, models, providers};
 pub use route::{ModelRef, Route};
-pub use trouble::Trouble;
+pub use trouble::{Cause, Trouble};
 pub use vendor::{Group, display_name, group, key_page};
 
 #[cfg(feature = "bedrock")]

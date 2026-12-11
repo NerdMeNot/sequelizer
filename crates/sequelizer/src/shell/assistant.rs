@@ -23,11 +23,12 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::settings::Page;
 use gpui::{
     AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
     WeakEntity, Window,
 };
-use sequelizer_ai::{Call, Conversation, Gateway, Spend, Tool, Trouble};
+use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
 use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Name, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
 use sequelizer_pg::Limits;
@@ -221,9 +222,20 @@ pub(super) enum State {
     Stopped(Box<str>),
     Failed {
         trouble: Trouble,
-        /// It can be put right in Settings › AI.
-        settings: bool,
+        /// The page of Settings › AI that puts it right, if one does.
+        settings: Option<Page>,
     },
+}
+
+/// Whether the connection's tables are known: the brief is written from
+/// them, and a question asked before they are waits for them.
+#[derive(Debug, Clone)]
+enum Tables {
+    Reading,
+    Read,
+    /// They couldn't be read, and why: the model is told, not left to
+    /// think the database empty.
+    Unread(Box<str>),
 }
 
 /// One question and its answer.
@@ -263,6 +275,10 @@ pub struct Assistant {
     place: Option<Place>,
     /// The connection's catalog: the brief and the catalog tools read it.
     catalog: Arc<Catalog>,
+    tables: Tables,
+    /// A question asked while another was answered, or before the tables
+    /// were read: asked as soon as it can be.
+    queued: Option<Box<str>>,
     tray: Vec<Chip>,
     /// The query tab an answer's SQL is applied to: the one in front.
     target: Option<u32>,
@@ -309,7 +325,7 @@ impl Assistant {
             &composer,
             window,
             |assistant, _, event: &FieldEvent, _, cx| {
-                if matches!(event, FieldEvent::Submit) && assistant.answering.is_none() {
+                if matches!(event, FieldEvent::Submit) {
                     let question: Box<str> = assistant.composer.read(cx).text().trim().into();
                     if !question.is_empty() {
                         assistant
@@ -324,6 +340,8 @@ impl Assistant {
             appearance,
             place: None,
             catalog: Arc::default(),
+            tables: Tables::Reading,
+            queued: None,
             tray: Vec::new(),
             target: None,
             removed: Vec::new(),
@@ -358,13 +376,105 @@ impl Assistant {
     pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
         self.place = Some(place);
         self.catalog = Arc::default();
+        self.tables = Tables::Reading;
         self.forget(cx);
         self.load_recent(cx);
     }
 
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
         self.catalog = catalog;
+        self.tables = Tables::Read;
+        self.ask_queued(cx);
         cx.notify();
+    }
+
+    /// The tables couldn't be read: questions are answered without them,
+    /// and the model is told why.
+    pub fn catalog_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.tables = Tables::Unread(why.into());
+        self.ask_queued(cx);
+        cx.notify();
+    }
+
+    /// Asks the question that was waiting, if nothing stands in its way now.
+    fn ask_queued(&mut self, cx: &mut Context<Self>) {
+        if self.answering.is_none()
+            && !matches!(self.tables, Tables::Reading)
+            && let Some(question) = self.queued.take()
+        {
+            self.ask(&question, cx);
+        }
+    }
+
+    /// The newest turn's state, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn last_state(&self) -> Option<&State> {
+        self.turns.last().map(|turn| &turn.state)
+    }
+
+    /// How many questions are on screen, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn asked_count(&self) -> usize {
+        self.turns.len()
+    }
+
+    /// The question waiting to be asked, if any.
+    pub(super) fn queued(&self) -> Option<&str> {
+        self.queued.as_deref()
+    }
+
+    /// Whether a question waits for the tables rather than an answer.
+    pub(super) const fn reading_tables(&self) -> bool {
+        matches!(self.tables, Tables::Reading)
+    }
+
+    /// Drops the question that was waiting.
+    pub(super) fn unqueue(&mut self, cx: &mut Context<Self>) {
+        self.queued = None;
+        cx.notify();
+    }
+
+    /// Stops the answer being written. What it found so far stays on
+    /// screen and in the thread, and what it cost is counted; the next
+    /// question starts a new conversation, as the one left may be half a
+    /// step.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.answering.take().is_none() {
+            return;
+        }
+        // A timing still waiting counts as denied.
+        self.pending = None;
+        self.conversation = Some(Conversation::new());
+        self.update_turn(cx, |turn| {
+            turn.state =
+                State::Stopped("Stopped. The next question starts a new conversation.".into());
+        });
+        // The task's own copy of the model's name: it outlives the turn's borrow.
+        let cost = self
+            .turns
+            .last()
+            .map(|turn| (turn.model.clone(), turn.spend));
+        let keeping = self.keep_turn(cx);
+        cx.spawn(async move |_, cx| {
+            if let Some(keeping) = keeping {
+                keeping.await;
+            }
+            if let Some((model, spend)) = cost {
+                record_spend(model, spend, cx).await;
+            }
+        })
+        .detach();
+        cx.emit(AssistantEvent::Kept);
+        self.ask_queued(cx);
+        cx.notify();
+    }
+
+    /// Asks the newest turn's question again, as a new turn.
+    pub(super) fn try_again(&mut self, cx: &mut Context<Self>) {
+        let Some(question) = self.turns.last().map(|turn| turn.question.clone()) else {
+            return;
+        };
+        self.ask(&question, cx);
     }
 
     /// What the person is looking at now.
@@ -393,6 +503,7 @@ impl Assistant {
     /// connection, so a changed login is used from the next question.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
+        self.queued = None;
         self.thread = None;
         self.pending = None;
         self.timing_allowed = false;
@@ -486,14 +597,20 @@ impl Assistant {
         self.answering.is_some()
     }
 
-    /// Asks `question`. `false` when it can't be asked now: no connection,
-    /// or another answer still coming.
+    /// Asks `question`, or keeps it to ask once the answer being written
+    /// ends or the tables are read: the newest question waits, replacing
+    /// one that was waiting. `false` only without a connection.
     pub fn ask(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
         let Some(place) = &self.place else {
             return false;
         };
-        if self.answering.is_some() || self.conversation.is_none() {
-            return false;
+        if self.answering.is_some()
+            || self.conversation.is_none()
+            || matches!(self.tables, Tables::Reading)
+        {
+            self.queued = Some(question.into());
+            cx.notify();
+            return true;
         }
         self.asked += 1;
         self.turns.push(Turn::new(self.asked, question));
@@ -518,6 +635,7 @@ impl Assistant {
                 assistant.dev_write(cx);
                 assistant.dev_go(cx);
                 assistant.dev_apply(cx);
+                assistant.ask_queued(cx);
                 cx.notify();
             })
             .ok();
@@ -667,14 +785,55 @@ struct Asked {
     database: Box<str>,
 }
 
-fn fail(trouble: Trouble, settings: bool) -> State {
+fn fail(trouble: Trouble, settings: Option<Page>) -> State {
     State::Failed { trouble, settings }
 }
 
 fn trouble(said: &str, fix: &str) -> Trouble {
-    Trouble {
-        said: said.into(),
-        fix: fix.into(),
+    Trouble::new(said, fix)
+}
+
+/// The page of Settings › AI that puts `trouble` right, for `model`
+/// (`vendor/model`), if one does.
+pub(super) fn settings_for(trouble: &Trouble, model: &str) -> Option<Page> {
+    let vendor = ai::vendor_of(model);
+    match trouble.cause {
+        Cause::Key | Cause::Credit => Some(vendor.map_or(Page::Overview, Page::Provider)),
+        Cause::Model | Cause::Slow | Cause::TooLong => Some(Page::Pick(Job::Answers)),
+        // A local server's address is set on its provider's page.
+        Cause::Unreachable => vendor
+            .filter(|vendor| sequelizer_ai::group(vendor) == Group::OnThisMac)
+            .map(Page::Provider),
+        Cause::Busy | Cause::Down | Cause::Answer | Cause::Other => None,
+    }
+}
+
+/// A failure in plain words, over the provider's own; `None` where the
+/// words said are already the plainest there are.
+pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
+    match cause {
+        Cause::Key => Some("The provider didn't accept the key"),
+        Cause::Credit => Some("The provider's account is out of credit"),
+        Cause::Busy => Some("The provider is busy"),
+        Cause::Model => Some("This model isn't available"),
+        Cause::Unreachable => Some("The model couldn't be reached"),
+        Cause::Down => Some("The provider had a problem"),
+        Cause::TooLong => Some("This conversation is too long for the model"),
+        Cause::Slow => Some("The model took too long"),
+        Cause::Answer => Some("The model answered with an error"),
+        Cause::Other => None,
+    }
+}
+
+/// A Settings button's words for `page`.
+pub(super) const fn settings_words(page: Page) -> &'static str {
+    match page {
+        Page::Provider(_) => "Open the provider in Settings",
+        Page::Pick(_) => "Pick a model",
+        Page::Access => "Open AI access",
+        Page::Privacy => "Open AI privacy",
+        Page::Login(_) => "Open the AI's login",
+        Page::Overview | Page::Add(_) => "Open Settings › AI",
     }
 }
 
@@ -708,7 +867,9 @@ async fn answer(
     let gateway = match connecting.await {
         Ok(gateway) => gateway,
         Err(trouble) => {
-            set_state(this, cx, fail(trouble, true));
+            // Connecting fails on what Settings holds: the key, the model.
+            let settings = settings_for(&trouble, &asked.model).or(Some(Page::Overview));
+            set_state(this, cx, fail(trouble, settings));
             return;
         }
     };
@@ -752,15 +913,22 @@ fn prepare(
     rules: Option<Rules>,
     question: &str,
 ) -> Result<Asked, State> {
-    let rules =
-        rules.ok_or_else(|| fail(trouble("Sequelizer's own file couldn't be read", ""), false))?;
+    let rules = rules.ok_or_else(|| {
+        fail(
+            trouble(
+                "Sequelizer's own file couldn't be read",
+                "Try again. If it keeps failing, quit and reopen Sequelizer.",
+            ),
+            None,
+        )
+    })?;
     let Some(model) = rules.model.clone() else {
         return Err(fail(
             trouble(
                 "No model answers questions yet",
                 "Set up a provider and pick a model for answers in Settings › AI.",
             ),
-            true,
+            Some(Page::Pick(Job::Answers)),
         ));
     };
     if let Some(limit) = rules.over_limit {
@@ -769,29 +937,31 @@ fn prepare(
                 &format!("This month's limit of ${limit:.2} is reached"),
                 "Raise or remove the limit in Settings › AI to ask more this month.",
             ),
-            true,
+            Some(Page::Overview),
         ));
     }
     let vendor = ai::vendor_of(&model).ok_or_else(|| {
         fail(
             trouble("Unknown provider", "Pick another model in Settings › AI."),
-            true,
+            Some(Page::Pick(Job::Answers)),
         )
     })?;
     if let Some(turn) = assistant.turn_mut() {
         // The turn shows the model; the store records it.
         turn.model.clone_from(&model);
     }
-    let place = assistant
-        .place
-        .as_ref()
-        .ok_or_else(|| fail(trouble("Not connected", ""), false))?;
+    let place = assistant.place.as_ref().ok_or_else(|| {
+        fail(
+            trouble("Not connected", "Connect to the database first."),
+            None,
+        )
+    })?;
     let reads = rules.reads();
     let tools = sequelizer_context::tools(reads.is_some())
         .iter()
         .map(|spec: &ToolSpec| Tool::new(spec.name, spec.description, spec.arguments))
         .collect::<Result<Arc<[Tool]>, _>>()
-        .map_err(|error| fail(trouble(&error.to_string(), ""), false))?;
+        .map_err(|error| fail(trouble(&error.to_string(), ""), None))?;
     let tray = assistant.sent_tray(&rules);
     let memory: Vec<(&Name, &str)> = rules
         .memory
@@ -807,6 +977,10 @@ fn prepare(
         memory: &memory,
         drafts_writes: rules.access == AiAccess::DraftWrites,
         admin: place.connection.capabilities().has_admin(),
+        unread: match &assistant.tables {
+            Tables::Unread(why) => Some(why),
+            Tables::Reading | Tables::Read => None,
+        },
     };
     let (preamble, noticed) =
         brief.preamble_noticing(&assistant.catalog, question, Budget::default());
@@ -883,7 +1057,8 @@ async fn steps(
                     assistant.conversation = Some(Conversation::new());
                 })
                 .ok();
-                return fail(trouble, false);
+                let settings = settings_for(&trouble, &asked.model);
+                return fail(trouble, settings);
             }
         };
         let calls = stepped.calls;
@@ -908,7 +1083,25 @@ async fn steps(
             return State::Stopped("Closed".into());
         }
         if calls.is_empty() {
-            return State::Done;
+            let said = this
+                .read_with(cx, |assistant, _| {
+                    assistant
+                        .turns
+                        .last()
+                        .is_some_and(|turn| !turn.answer.trim().is_empty())
+                })
+                .unwrap_or(true);
+            if said {
+                return State::Done;
+            }
+            return fail(
+                trouble(
+                    "The model gave no answer",
+                    "It replied with nothing to show. Try again, or pick another model.",
+                )
+                .because(Cause::Answer),
+                Some(Page::Pick(Job::Answers)),
+            );
         }
         let mut answers = Vec::with_capacity(calls.len());
         for call in calls {
@@ -928,8 +1121,10 @@ async fn steps(
     })
     .ok();
     State::Stopped(
-        format!("Stopped after {MAX_STEPS} steps without an answer. Ask again, more narrowly.")
-            .into(),
+        format!(
+            "Stopped after {MAX_STEPS} steps without an answer. The next question starts a new conversation: ask it more narrowly, or name the tables."
+        )
+        .into(),
     )
 }
 
@@ -1078,30 +1273,27 @@ async fn database_tool(
             .ok()
             .flatten();
         match reading {
-            Some(reading) => reading
-                .await
-                .map(|read| {
-                    let shown = format!(
-                        "{} row{}{}{}",
-                        read.rows.len(),
-                        if read.rows.len() == 1 { "" } else { "s" },
-                        if read.more { "+" } else { "" },
-                        if read.withheld.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · withheld {}", read.withheld.join(", "))
-                        },
-                    );
-                    let text = sequelizer_context::result_text(
-                        &read.columns,
-                        &read.rows,
-                        read.more,
-                        &read.withheld,
-                    );
-                    (shown, text)
-                })
-                .map_err(|error| error.to_string()),
-            None => Err("The AI's connection closed.".to_owned()),
+            Some(reading) => reading.await.map(|read| {
+                let shown = format!(
+                    "{} row{}{}{}",
+                    read.rows.len(),
+                    if read.rows.len() == 1 { "" } else { "s" },
+                    if read.more { "+" } else { "" },
+                    if read.withheld.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · withheld {}", read.withheld.join(", "))
+                    },
+                );
+                let text = sequelizer_context::result_text(
+                    &read.columns,
+                    &read.rows,
+                    read.more,
+                    &read.withheld,
+                );
+                (shown, text)
+            }),
+            None => Err(crate::ai_reader::gone()),
         }
     } else {
         let planning = this
@@ -1114,27 +1306,55 @@ async fn database_tool(
             .ok()
             .flatten();
         match planning {
-            Some(planning) => planning
-                .await
-                .map(|lines| {
-                    let said = if how == How::Timed {
-                        "timed"
-                    } else {
-                        "planned"
-                    };
-                    (said.to_owned(), lines.join("\n"))
-                })
-                .map_err(|error| error.to_string()),
-            None => Err("The AI's connection closed.".to_owned()),
+            Some(planning) => planning.await.map(|lines| {
+                let said = if how == How::Timed {
+                    "timed"
+                } else {
+                    "planned"
+                };
+                (said.to_owned(), lines.join("\n"))
+            }),
+            None => Err(crate::ai_reader::gone()),
         }
     };
+    // A lost connection is opened again for the next statement, not kept
+    // failing every one after it.
+    let lost = result
+        .as_ref()
+        .err()
+        .is_some_and(sequelizer_pg::Error::lost);
+    if lost {
+        this.update(cx, |assistant, _| assistant.reader = None).ok();
+    }
+    let result = result.map_err(|error| {
+        if lost {
+            format!(
+                "the connection to the database was lost ({error}); the next statement reconnects"
+            )
+        } else {
+            error.to_string()
+        }
+    });
     let took = started.elapsed();
     let outcome: Box<str> = match &result {
         Ok((said, _)) => format!("ok, {said} in {} ms", took.as_millis()).into(),
         Err(error) => format!("refused or failed: {error}").into(),
     };
-    // Every statement the AI runs goes to the audit log. A plan is
-    // recorded as the EXPLAIN it was.
+    audit_tool(asked, how, sql, approved, question, outcome, cx).await;
+    result.map(|(said, text)| (format!("{said} · {} ms", took.as_millis()), text))
+}
+
+/// Every statement the AI runs goes to the audit log, with its outcome.
+/// A plan is recorded as the EXPLAIN it was.
+async fn audit_tool(
+    asked: &Asked,
+    how: How,
+    sql: &str,
+    approved: Option<&Approved>,
+    question: &str,
+    outcome: Box<str>,
+    cx: &AsyncApp,
+) {
     let audited: Box<str> = match how {
         How::Read => sql.into(),
         How::Plan => format!("EXPLAIN {sql}").into(),
@@ -1162,7 +1382,6 @@ async fn database_tool(
         })
     })
     .await;
-    result.map(|(said, text)| (format!("{said} · {} ms", took.as_millis()), text))
 }
 
 /// The person allowed a timing: who, and how it is said in the trace.
@@ -1202,7 +1421,7 @@ async fn wait_for_person(
         Err(by) => {
             return Some(Approved {
                 by,
-                said: "allowed for this thread by you",
+                said: "allowed for this conversation by you",
             });
         }
         Ok(by) => by,
@@ -1214,7 +1433,7 @@ async fn wait_for_person(
         }),
         Decision::Thread => Some(Approved {
             by,
-            said: "allowed for this thread by you",
+            said: "allowed for this conversation by you",
         }),
         Decision::Deny => None,
     }
@@ -1382,6 +1601,32 @@ mod tests {
         assert!(rules(AiAccess::SuggestOnly, 50).reads().is_none());
         assert!(rules(AiAccess::Read, 0).reads().is_none());
         assert_eq!(rules(AiAccess::Read, 50).reads().map(|r| r.rows), Some(50));
+    }
+
+    #[test]
+    fn a_failure_links_to_the_page_that_puts_it_right() {
+        let of = |cause| Trouble::new("x", "").because(cause);
+        assert_eq!(
+            settings_for(&of(Cause::Key), "anthropic/claude-x"),
+            Some(Page::Provider("anthropic"))
+        );
+        assert_eq!(
+            settings_for(&of(Cause::TooLong), "anthropic/claude-x"),
+            Some(Page::Pick(Job::Answers))
+        );
+        // A local server that isn't answering is set up on its page; a
+        // cloud one that can't be reached isn't Settings' to fix.
+        assert_eq!(
+            settings_for(&of(Cause::Unreachable), "ollama/qwen3:8b"),
+            Some(Page::Provider("ollama"))
+        );
+        assert_eq!(
+            settings_for(&of(Cause::Unreachable), "anthropic/claude-x"),
+            None
+        );
+        assert_eq!(settings_for(&of(Cause::Busy), "anthropic/claude-x"), None);
+        assert!(headline(Cause::Other).is_none());
+        assert!(headline(Cause::Key).is_some());
     }
 
     #[test]

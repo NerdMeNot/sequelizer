@@ -145,6 +145,8 @@ pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
             writeln!(text, "- admin/{}: {}", page.id(), page.purpose())?;
         }
         text.push_str("Admin actions (ending a session, vacuum, settings, roles) are the person's: send them to the page, never do it or say it is done.\n");
+    } else {
+        text.push_str("This connection has no Admin pages. Ending sessions, vacuum, server settings and roles need an admin: write the SQL for the person to hand to one, and say it needs an admin's rights.\n");
     }
     Ok(())
 }

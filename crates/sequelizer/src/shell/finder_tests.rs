@@ -9,7 +9,9 @@ use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
 use sequelizer_store::{Actor, HistoryEntry, Pin};
 
-use super::{Finder, FinderEvent, Line, Mode, command_lines, distinct, one_line, results};
+use super::{
+    Finder, FinderEvent, Line, Mode, command_lines, distinct, one_line, results, saved_lines,
+};
 use crate::shell::explorer::Explorer;
 use crate::theme::Appearance;
 
@@ -83,6 +85,7 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
             Line::Command(at) => format!("> {at}"),
             Line::Recall(at) => format!("recall {at}"),
             Line::Ask => "ask".to_owned(),
+            Line::Saved(at) => format!("saved {at}"),
         })
         .collect()
 }
@@ -460,4 +463,22 @@ fn commands_are_matched_as_typed_and_picked_by_index(cx: &mut TestAppContext) {
         finder.command(*index).map(gpui::Action::name)
     });
     assert_eq!(name, Some("sql_editor::RunAll"));
+}
+
+#[test]
+fn saved_sql_is_found_by_name_best_first() {
+    let names = ["refunds without reason", "stuck orders", "orders by day"];
+    let lines = saved_lines(&names, "orders");
+    assert!(matches!(lines.first(), Some(Line::Caption(c)) if c.as_ref() == "Saved SQL"));
+    let found: Vec<usize> = lines
+        .iter()
+        .filter_map(|l| match l {
+            Line::Saved(at) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    // A name starting with it before one with it as a word.
+    assert_eq!(found, [2, 1]);
+    assert_eq!(saved_lines(&names, "").len(), 0);
+    assert_eq!(saved_lines(&names, "zzz").len(), 0);
 }

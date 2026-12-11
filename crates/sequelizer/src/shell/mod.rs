@@ -13,6 +13,7 @@ mod object;
 mod peek;
 mod plan;
 mod sample;
+mod saved;
 mod table;
 mod txn;
 
@@ -46,6 +47,7 @@ use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
+use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
 use table::{TableEvent, TableView};
 use txn::Txn;
 
@@ -69,7 +71,10 @@ actions!(
         ToggleList,
         ToggleAppearance,
         GoToObject,
-        Commands
+        Commands,
+        SaveSql,
+        SaveSqlAs,
+        ShowSaved
     ]
 );
 
@@ -90,7 +95,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleList, None),
         KeyBinding::new("cmd-p", GoToObject, None),
         KeyBinding::new("cmd-k", Commands, None),
+        KeyBinding::new("cmd-s", SaveSql, None),
+        KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
+    saved::bind_keys(cx);
     let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     cx.bind_keys(
         digits
@@ -98,6 +106,13 @@ pub fn bind_keys(cx: &mut App) {
             .enumerate()
             .map(|(index, digit)| KeyBinding::new(&format!("cmd-{digit}"), SelectTab(index), None)),
     );
+}
+
+/// The rail's sections that have a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Side {
+    Explorer,
+    Saved,
 }
 
 /// The editor's share of the height above the results, at first and at
@@ -126,6 +141,12 @@ pub struct Shell {
     saved: Option<SavedConnection>,
     /// The list beside the rail.
     explorer: Entity<Explorer>,
+    /// The rail's section shown in the list: the explorer, or Saved.
+    side: Side,
+    saved_sql: Entity<SavedList>,
+    _saved_events: Subscription,
+    /// The box naming SQL being saved, while open.
+    sheet: Option<(Entity<SaveSheet>, Subscription)>,
     /// ⌘P, shown over the window while `finding`.
     finder: Entity<Finder>,
     finding: bool,
@@ -181,6 +202,9 @@ pub(super) struct QueryTab {
     object: Option<ObjectTab>,
     /// The Plan tab: the statement's plan, once asked for with ⌘E.
     plan: Entity<PlanView>,
+    /// The saved SQL the tab holds, once saved or opened from Saved: ⌘S
+    /// saves it again under its name, the tab's title.
+    saved: Option<i64>,
     _events: [Subscription; 4],
 }
 
@@ -467,56 +491,10 @@ impl Shell {
             window,
             |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
         );
-        let finder = cx.new(|cx| Finder::new(explorer.clone(), appearance, window, cx));
-        let finder_events = cx.subscribe_in(
-            &finder,
-            window,
-            |shell, finder, event: &FinderEvent, window, cx| match event {
-                FinderEvent::Open {
-                    schema,
-                    name,
-                    kind,
-                    beside,
-                } => {
-                    shell.finding = false;
-                    shell.open_object(schema, name, *kind, *beside, *beside, window, cx);
-                }
-                FinderEvent::Typed => {
-                    if let Link::Open {
-                        label, connection, ..
-                    } = &shell.link
-                    {
-                        let scope = sequelizer_store::Scope {
-                            connection: label,
-                            database: connection.database(),
-                        };
-                        finder.update(cx, |finder, cx| {
-                            finder.search_mentions(connection, cx);
-                            finder.recall(scope, cx);
-                        });
-                    }
-                }
-                FinderEvent::Command(index) => {
-                    shell.finding = false;
-                    let active = shell.active;
-                    // The command acts where focus lands: the tab's editor.
-                    shell.show_tab(active, window, cx);
-                    if let Some(action) = finder.read(cx).command(*index) {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    }
-                }
-                FinderEvent::Recall(sql) => {
-                    shell.finding = false;
-                    shell.new_tab(sql, window, cx);
-                }
-                FinderEvent::Closed => {
-                    shell.finding = false;
-                    let active = shell.active;
-                    shell.show_tab(active, window, cx);
-                }
-            },
-        );
-        let (link, saved) = Self::link_of(opening, &explorer, cx);
+        let (saved_sql, saved_events) = Self::saved_view(appearance, window, cx);
+        let (finder, finder_events) =
+            Self::finder_view(&explorer, &saved_sql, appearance, window, cx);
+        let (link, saved) = Self::link_of(opening, &explorer, &saved_sql, cx);
         let history = cx.new(|_| History::new(appearance));
         let history_events = cx.subscribe_in(
             &history,
@@ -534,6 +512,15 @@ impl Shell {
             _history_events: history_events,
             explorer,
             _explorer_events: explorer_events,
+            // `SEQUELIZER_DEV_SIDE=saved` starts on the Saved list.
+            side: if std::env::var("SEQUELIZER_DEV_SIDE").as_deref() == Ok("saved") {
+                Side::Saved
+            } else {
+                Side::Explorer
+            },
+            saved_sql,
+            _saved_events: saved_events,
+            sheet: None,
             finder,
             finding: false,
             _finder_events: finder_events,
@@ -564,6 +551,7 @@ impl Shell {
     fn link_of(
         opening: Opening,
         explorer: &Entity<Explorer>,
+        saved_sql: &Entity<SavedList>,
         cx: &mut Context<Self>,
     ) -> (Link, Option<SavedConnection>) {
         match opening {
@@ -583,7 +571,8 @@ impl Shell {
                 saved,
             ),
             Opening::Open { saved, connection } => {
-                Self::opened(&connection, &saved.name, Some(saved.id), explorer, cx);
+                let lists = (explorer, saved_sql);
+                Self::opened(&connection, &saved.name, Some(saved.id), lists, cx);
                 (
                     Link::Open {
                         // The window's own copy of the name.
@@ -646,6 +635,7 @@ impl Shell {
             panel: Panel::Result(0),
             object: None,
             plan,
+            saved: None,
             _events: [run, finished, moved, confirm],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -740,7 +730,8 @@ impl Shell {
                 shell.finding = false;
                 shell.link = match opened {
                     Ok(connection) => {
-                        Self::opened(&connection, &label, saved, &shell.explorer, cx);
+                        let lists = (&shell.explorer, &shell.saved_sql);
+                        Self::opened(&connection, &label, saved, lists, cx);
                         // Open tables are read again from the new database.
                         for tab in &shell.tabs {
                             if let Some(object) = &tab.object {
@@ -811,10 +802,12 @@ impl Shell {
         connection: &Connection,
         label: &str,
         saved: Option<i64>,
-        explorer: &Entity<Explorer>,
+        (explorer, saved_sql): (&Entity<Explorer>, &Entity<SavedList>),
         cx: &mut Context<Self>,
     ) {
         explorer.update(cx, |explorer, cx| explorer.load(connection, label, cx));
+        let database = connection.database();
+        saved_sql.update(cx, |list, cx| list.load(label, database, cx));
         Self::load_catalog(connection, cx);
         if let Some(id) = saved {
             record_opened(id, connection, cx);
@@ -1145,6 +1138,195 @@ impl Shell {
             shell.peeked(event, window, cx);
         });
         (peek, events)
+    }
+
+    /// ⌘P and ⌘K, and what picking in them does.
+    fn finder_view(
+        explorer: &Entity<Explorer>,
+        saved_sql: &Entity<SavedList>,
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Finder>, Subscription) {
+        let finder = cx.new(|cx| {
+            let mut finder = Finder::new(explorer.clone(), appearance, window, cx);
+            // An entity handle is a cheap reference.
+            finder.search_saved(saved_sql.clone());
+            finder
+        });
+        let finder_events = cx.subscribe_in(
+            &finder,
+            window,
+            |shell, finder, event: &FinderEvent, window, cx| match event {
+                FinderEvent::Open {
+                    schema,
+                    name,
+                    kind,
+                    beside,
+                } => {
+                    shell.finding = false;
+                    shell.open_object(schema, name, *kind, *beside, *beside, window, cx);
+                }
+                FinderEvent::Typed => {
+                    if let Link::Open {
+                        label, connection, ..
+                    } = &shell.link
+                    {
+                        let scope = sequelizer_store::Scope {
+                            connection: label,
+                            database: connection.database(),
+                        };
+                        finder.update(cx, |finder, cx| {
+                            finder.search_mentions(connection, cx);
+                            finder.recall(scope, cx);
+                        });
+                    }
+                }
+                FinderEvent::Command(index) => {
+                    shell.finding = false;
+                    let active = shell.active;
+                    // The command acts where focus lands: the tab's editor.
+                    shell.show_tab(active, window, cx);
+                    if let Some(action) = finder.read(cx).command(*index) {
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }
+                }
+                FinderEvent::OpenSaved(id) => {
+                    shell.finding = false;
+                    let list = shell.saved_sql.clone();
+                    shell.open_saved(*id, &list, window, cx);
+                }
+                FinderEvent::Recall(sql) => {
+                    shell.finding = false;
+                    shell.new_tab(sql, window, cx);
+                }
+                FinderEvent::Closed => {
+                    shell.finding = false;
+                    let active = shell.active;
+                    shell.show_tab(active, window, cx);
+                }
+            },
+        );
+        (finder, finder_events)
+    }
+
+    /// The Saved list, and what its clicks do.
+    fn saved_view(
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<SavedList>, Subscription) {
+        let list = cx.new(|_| SavedList::new(appearance));
+        let events = cx.subscribe_in(
+            &list,
+            window,
+            |shell, list, event: &SavedEvent, window, cx| match event {
+                SavedEvent::Open(id) => shell.open_saved(*id, list, window, cx),
+                SavedEvent::DevSave(name) => {
+                    if &**name == "?" {
+                        shell.save_sql(true, window, cx);
+                    } else if let Some(tab) = shell.active_tab() {
+                        let (number, sql): (u32, Box<str>) =
+                            (tab.number, tab.editor.read(cx).slice(0..usize::MAX).into());
+                        list.update(cx, |list, cx| list.save(number, name, &sql, cx));
+                    }
+                }
+                SavedEvent::Saved { number, id, name } => {
+                    if let Some(tab) = shell.tabs.iter_mut().find(|t| t.number == *number) {
+                        tab.saved = Some(*id);
+                        tab.title = Some(name.clone());
+                        tab.preview = false;
+                    }
+                    cx.notify();
+                }
+            },
+        );
+        (list, events)
+    }
+
+    /// Shows the tab holding saved SQL `id`, or opens it in a new one.
+    fn open_saved(
+        &mut self,
+        id: i64,
+        list: &Entity<SavedList>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.tabs.iter().position(|t| t.saved == Some(id)) {
+            self.show_tab(index, window, cx);
+            return;
+        }
+        let Some(saved) = list.read(cx).get(id) else {
+            return;
+        };
+        // Copied out of the list, which the new tab's setup needs `cx` for.
+        let (sql, name) = (
+            saved.sql.clone(),
+            SharedString::from(saved.name.to_string()),
+        );
+        self.new_tab(&sql, window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.saved = Some(id);
+            tab.title = Some(name);
+        }
+        cx.notify();
+    }
+
+    /// ⌘S: saves the active tab's SQL under its name, asking for one the
+    /// first time; ⌘⇧S (`ask`) always asks.
+    fn save_sql(&mut self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.connection().is_none() {
+            return;
+        }
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        // A table's or object's tab has no SQL of its own to save.
+        if tab.object.is_some() {
+            return;
+        }
+        let number = tab.number;
+        let named = tab.saved.and_then(|_| tab.title.clone());
+        let sql: Box<str> = tab.editor.read(cx).slice(0..usize::MAX).into();
+        match named {
+            Some(name) if !ask => {
+                self.saved_sql
+                    .update(cx, |list, cx| list.save(number, &name, &sql, cx));
+            }
+            _ => {
+                let suggested = tab
+                    .title
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string);
+                let list = self.saved_sql.downgrade();
+                let taken = move |name: &str, cx: &App| {
+                    list.upgrade()
+                        .is_some_and(|list| list.read(cx).has_name(name))
+                };
+                let appearance = self.appearance;
+                let sheet =
+                    cx.new(|cx| SaveSheet::new(number, &suggested, taken, appearance, window, cx));
+                let events = cx.subscribe_in(
+                    &sheet,
+                    window,
+                    |shell, _, event: &SheetEvent, window, cx| {
+                        if let SheetEvent::Save { number, name } = event
+                            && let Some(tab) = shell.tabs.iter().find(|t| t.number == *number)
+                        {
+                            let sql: Box<str> = tab.editor.read(cx).slice(0..usize::MAX).into();
+                            shell
+                                .saved_sql
+                                .update(cx, |list, cx| list.save(*number, name, &sql, cx));
+                        }
+                        shell.sheet = None;
+                        let active = shell.active;
+                        shell.show_tab(active, window, cx);
+                    },
+                );
+                self.sheet = Some((sheet, events));
+                cx.notify();
+            }
+        }
     }
 
     /// Opens the peek on a cell of tab `number`'s results: as held, read
@@ -1741,12 +1923,65 @@ impl Shell {
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
+        self.saved_sql
+            .update(cx, |s, cx| s.set_appearance(appearance, cx));
         self.explorer
             .update(cx, |e, cx| e.set_appearance(appearance, cx));
         self.finder
             .update(cx, |f, cx| f.set_appearance(appearance, cx));
         self.peek
             .update(cx, |p, cx| p.set_appearance(appearance, cx));
+        cx.notify();
+    }
+
+    /// What is drawn over the window: ⌘P or ⌘K, and the box naming SQL
+    /// being saved.
+    fn overlays(&self, d: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        d.when(self.finding, |d| {
+            d.child(
+                div()
+                    .id("finder-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .pt(px(72.))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .occlude()
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.finding = false;
+                        let active = shell.active;
+                        shell.show_tab(active, window, cx);
+                    }))
+                    // An entity handle is a cheap reference.
+                    .child(self.finder.clone()),
+            )
+        })
+        .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(72.))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .occlude()
+                    // An entity handle is a cheap reference.
+                    .child(sheet.clone()),
+            )
+        })
+    }
+
+    /// Shows a rail section's list; the one already shown hides or shows
+    /// the list, as ⌘B does.
+    fn show_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.side == side {
+            self.list_open = !self.list_open;
+        } else {
+            self.side = side;
+            self.list_open = true;
+        }
         cx.notify();
     }
 
@@ -1866,6 +2101,15 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Commands, window, cx| {
                 shell.find("", Mode::Commands, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &SaveSql, window, cx| {
+                shell.save_sql(false, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &SaveSqlAs, window, cx| {
+                shell.save_sql(true, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowSaved, _, cx| {
+                shell.show_side(Side::Saved, cx);
+            }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
@@ -1901,26 +2145,7 @@ impl Render for Shell {
             .child(self.status_bar(palette, cx))
             .child(self.peek.clone())
             .relative()
-            .when(self.finding, |d| {
-                d.child(
-                    div()
-                        .id("finder-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .pt(px(72.))
-                        .flex()
-                        .justify_center()
-                        .items_start()
-                        .occlude()
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.finding = false;
-                            let active = shell.active;
-                            shell.show_tab(active, window, cx);
-                        }))
-                        // An entity handle is a cheap reference.
-                        .child(self.finder.clone()),
-                )
-            })
+            .map(|d| self.overlays(d, cx))
     }
 }
 

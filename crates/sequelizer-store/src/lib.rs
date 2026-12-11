@@ -64,6 +64,16 @@ pub struct Pin {
     pub kind: ObjectKind,
 }
 
+/// SQL the person saved by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSql {
+    pub id: i64,
+    pub name: Box<str>,
+    pub sql: Box<str>,
+    /// Seconds since the Unix epoch, when last saved.
+    pub saved_at: u64,
+}
+
 /// Who ran a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
@@ -587,6 +597,48 @@ impl Store {
         let rows = statement.query_map(params![host, port], |row| row.get::<_, String>(0))?;
         rows.map(|row| Ok(row.map(String::into_boxed_str)?))
             .collect()
+    }
+
+    /// Saves `sql` under `name` for one database; a name saved before is
+    /// replaced. Returns its id; the newest saved comes first in
+    /// [`Self::saved_sql`].
+    pub fn save_sql(&self, scope: Scope<'_>, name: &str, sql: &str) -> Result<i64> {
+        let id = self.db.query_row(
+            "INSERT INTO saved_sql (connection, database, name, sql, touched)
+             VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(touched), 0) + 1 FROM saved_sql))
+             ON CONFLICT (connection, database, name) DO UPDATE
+                SET sql = excluded.sql, saved_at = unixepoch(), touched = excluded.touched
+             RETURNING id",
+            params![scope.connection, scope.database, name, sql],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// The SQL saved for one database, newest first.
+    pub fn saved_sql(&self, scope: Scope<'_>) -> Result<Vec<SavedSql>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, name, sql, saved_at FROM saved_sql
+             WHERE connection = ?1 AND database = ?2 ORDER BY touched DESC",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database], |row| {
+            Ok(SavedSql {
+                id: row.get(0)?,
+                name: row.get::<_, String>(1)?.into_boxed_str(),
+                sql: row.get::<_, String>(2)?.into_boxed_str(),
+                // A time before 1970 can only be a damaged file: read as 0.
+                saved_at: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+            })
+        })?;
+        rows.map(|row| row.map_err(Into::into)).collect()
+    }
+
+    /// Deletes saved SQL. Returns whether it was there.
+    pub fn forget_sql(&self, id: i64) -> Result<bool> {
+        let changed = self
+            .db
+            .execute("DELETE FROM saved_sql WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
     }
 
     /// Pins an object to the top of the explorer. Pinning it again keeps

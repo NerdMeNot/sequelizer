@@ -228,6 +228,20 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (connection, database, schema, name, kind)
     );
     ",
+    // 7: SQL the person saved by name, per connection and database.
+    // `touched` orders them newest first: seconds alone can tie.
+    "
+    CREATE TABLE saved_sql (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        name       TEXT    NOT NULL,
+        sql        TEXT    NOT NULL,
+        saved_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+        touched    INTEGER NOT NULL,
+        UNIQUE (connection, database, name)
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -25,6 +25,7 @@ use sequelizer_engine::{Listing, ObjectKind};
 use sequelizer_store::{HistoryEntry, Pin, Scope};
 
 use super::explorer::{Explorer, letter, mark};
+use super::saved::{SavedList, first_line};
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
@@ -69,6 +70,8 @@ const ROW: f32 = 26.;
 const RECALLED: usize = 5;
 /// Objects ⌘K lists: it is for doing, ⌘P for finding.
 const OBJECTS: usize = 5;
+/// Saved SQL listed in ⌘P at most.
+const SAVED: usize = 5;
 /// Commands ⌘K lists with nothing typed, so the statements run lately
 /// show without scrolling; typing finds the rest.
 const FIRST_COMMANDS: usize = 6;
@@ -103,6 +106,8 @@ pub(super) enum FinderEvent {
     Typed,
     /// Do ⌘K's command at this index of [`Finder::command`].
     Command(usize),
+    /// Open this saved SQL.
+    OpenSaved(i64),
     /// Open this statement from history in a new tab.
     Recall(Box<str>),
     Closed,
@@ -126,13 +131,19 @@ pub(super) enum Line {
     Recall(usize),
     /// Ask the assistant what was typed: shown, not yet pickable.
     Ask,
+    /// Saved SQL, by its index in the Saved list.
+    Saved(usize),
 }
 
 impl Line {
     const fn pickable(&self) -> bool {
         matches!(
             self,
-            Self::Object(_) | Self::Column { .. } | Self::Command(_) | Self::Recall(_)
+            Self::Object(_)
+                | Self::Column { .. }
+                | Self::Command(_)
+                | Self::Recall(_)
+                | Self::Saved(_)
         )
     }
 }
@@ -162,6 +173,8 @@ pub(super) struct Finder {
     focus: FocusHandle,
     field: Entity<TextField>,
     explorer: Entity<Explorer>,
+    /// Saved SQL, searched by name; set once the shell has made the list.
+    saved: Option<Entity<SavedList>>,
     lines: Vec<Line>,
     selected: Option<usize>,
     mentions: Mentions,
@@ -209,6 +222,7 @@ impl Finder {
             focus: cx.focus_handle(),
             field,
             explorer,
+            saved: None,
             lines: Vec::new(),
             selected: None,
             mentions: Mentions::default(),
@@ -260,6 +274,11 @@ impl Finder {
         self.field.read(cx).focus_handle(cx).focus(window);
     }
 
+    /// Searches this saved SQL too.
+    pub(super) fn search_saved(&mut self, list: Entity<SavedList>) {
+        self.saved = Some(list);
+    }
+
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
         self.field
@@ -283,14 +302,20 @@ impl Finder {
                 } else {
                     &[]
                 };
-                results(
+                let mut lines = results(
                     explorer.listing(),
                     explorer.catalog(),
                     explorer.pins(),
                     explorer.recent(),
                     &query,
                     mentions,
-                )
+                );
+                if let Some(saved) = &self.saved {
+                    let names: Vec<&str> =
+                        saved.read(cx).entries().iter().map(|s| &*s.name).collect();
+                    lines.extend(saved_lines(&names, &query));
+                }
+                lines
             }
             Mode::Commands => {
                 let labels: Vec<&str> = self.commands.iter().map(|c| c.label).collect();
@@ -430,6 +455,16 @@ impl Finder {
                 }
                 return;
             }
+            Line::Saved(index) => {
+                let id = self
+                    .saved
+                    .as_ref()
+                    .and_then(|list| Some(list.read(cx).entries().get(*index)?.id));
+                if let Some(id) = id {
+                    cx.emit(FinderEvent::OpenSaved(id));
+                }
+                return;
+            }
             _ => {}
         }
         let explorer = self.explorer.read(cx);
@@ -506,6 +541,28 @@ impl Finder {
             }
             Line::Command(_) | Line::Recall(_) | Line::Ask => {
                 self.command_line(index, line, query, palette, cx)
+            }
+            Line::Saved(at) => {
+                let Some(saved) = self
+                    .saved
+                    .as_ref()
+                    .and_then(|list| list.read(cx).entries().get(*at))
+                else {
+                    return div().into_any_element();
+                };
+                let found = search::matched(&saved.name, query);
+                self.plain_row(index, &saved.name, &found, false, palette, cx)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .small()
+                            .mono()
+                            .text_color(rgb(palette.muted))
+                            .child(first_line(&saved.sql)),
+                    )
+                    .into_any_element()
             }
             Line::Column { table, column } => {
                 let Some((found, column)) = catalog.and_then(|c| {
@@ -804,7 +861,12 @@ fn target<'a>(
             let table = catalog?.tables().get(*table)?;
             Some((&table.name.schema, &table.name.table, ObjectKind::Table))
         }
-        Line::Caption(_) | Line::Note(_) | Line::Command(_) | Line::Recall(_) | Line::Ask => None,
+        Line::Caption(_)
+        | Line::Note(_)
+        | Line::Command(_)
+        | Line::Recall(_)
+        | Line::Ask
+        | Line::Saved(_) => None,
     }
 }
 
@@ -901,6 +963,23 @@ fn one_line(sql: &str) -> String {
 /// The lines for `query`: with nothing typed, the pinned and recent;
 /// otherwise matches grouped by kind, the group with the best match
 /// first, then columns, then views whose definitions mention it.
+/// Saved SQL whose name matches what is typed, best first, after the
+/// objects: a few, since ⌘P is mostly for objects.
+fn saved_lines(names: &[&str], query: &str) -> Vec<Line> {
+    let mut found: Vec<(u32, usize)> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(at, name)| Some((search::score(name, query)?, at)))
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    found.sort_by_key(|(score, at)| (*score, *at));
+    std::iter::once(Line::Caption("Saved SQL".into()))
+        .chain(found.into_iter().take(SAVED).map(|(_, at)| Line::Saved(at)))
+        .collect()
+}
+
 fn results(
     listing: &Listing,
     catalog: Option<&Catalog>,

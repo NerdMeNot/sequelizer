@@ -516,3 +516,48 @@ fn recent_objects_are_kept_per_database_newest_first_and_only_the_last_few() {
     assert_eq!(other.len(), 1);
     assert_eq!(&*other[0].name, "invoices");
 }
+
+#[test]
+fn saved_sql_is_kept_by_name_per_database_newest_first() {
+    let store = Store::open_in_memory().unwrap();
+    let stuck = store
+        .save_sql(
+            PROD,
+            "stuck orders",
+            "SELECT * FROM orders WHERE status = 'stuck'",
+        )
+        .unwrap();
+    store
+        .save_sql(PROD, "refunds", "SELECT * FROM refunds")
+        .unwrap();
+    store.save_sql(DEV, "refunds", "SELECT 1").unwrap();
+    // Saved again under the same name: replaced, and now the newest.
+    let again = store
+        .save_sql(
+            PROD,
+            "stuck orders",
+            "SELECT id FROM orders WHERE status = 'stuck'",
+        )
+        .unwrap();
+    assert_eq!(again, stuck);
+
+    let saved = store.saved_sql(PROD).unwrap();
+    let names: Vec<&str> = saved.iter().map(|s| &*s.name).collect();
+    assert_eq!(names, ["stuck orders", "refunds"]);
+    assert_eq!(
+        &*saved[0].sql,
+        "SELECT id FROM orders WHERE status = 'stuck'"
+    );
+    assert!(saved[0].saved_at > 0);
+    assert_eq!(store.saved_sql(DEV).unwrap().len(), 1);
+
+    assert!(store.forget_sql(stuck).unwrap());
+    assert!(!store.forget_sql(stuck).unwrap());
+    let names: Vec<Box<str>> = store
+        .saved_sql(PROD)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, [Box::from("refunds")]);
+}

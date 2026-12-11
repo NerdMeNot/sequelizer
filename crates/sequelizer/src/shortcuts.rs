@@ -48,8 +48,8 @@ fn sections() -> [Section; 6] {
                 ("Run them all", Box::new(editor::RunAll)),
                 ("Explain the statement", Box::new(editor::Explain)),
                 ("Explain with actual times", Box::new(editor::ExplainRun)),
-                ("Explain the statement", Box::new(editor::Explain)),
-                ("Explain with actual times", Box::new(editor::ExplainRun)),
+                ("Save the SQL", Box::new(shell::SaveSql)),
+                ("Save it under a new name", Box::new(shell::SaveSqlAs)),
                 ("Stop it", Box::new(crate::Cancel)),
                 ("Completions", Box::new(editor::ShowCompletions)),
                 ("Comment or uncomment", Box::new(editor::ToggleComment)),
@@ -111,6 +111,11 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Run the statement", Box::new(editor::RunStatement)),
         ("Run them all", Box::new(editor::RunAll)),
         ("Stop it", Box::new(crate::Cancel)),
+        ("Explain the statement", Box::new(editor::Explain)),
+        ("Explain with actual times", Box::new(editor::ExplainRun)),
+        ("Save the SQL", Box::new(shell::SaveSql)),
+        ("Save it under a new name", Box::new(shell::SaveSqlAs)),
+        ("Show saved SQL", Box::new(shell::ShowSaved)),
         ("New query tab", Box::new(shell::NewTab)),
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),
@@ -291,7 +296,7 @@ impl Render for Shortcuts {
 mod tests {
     use gpui::Keystroke;
 
-    use super::chord;
+    use super::{chord, commands, sections};
 
     fn written(source: &str) -> String {
         chord(&Keystroke::parse(source).unwrap())
@@ -306,5 +311,19 @@ mod tests {
         assert_eq!(written("cmd-d"), "⌘D");
         assert_eq!(written("space"), "Space");
         assert_eq!(written("ctrl-space"), "⌃Space");
+    }
+
+    #[test]
+    fn nothing_is_listed_twice() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, entries) in sections() {
+            for (label, action) in entries {
+                assert!(seen.insert((label, action.name())), "{label} twice");
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (label, _) in commands() {
+            assert!(seen.insert(label), "{label} twice in ⌘K");
+        }
     }
 }

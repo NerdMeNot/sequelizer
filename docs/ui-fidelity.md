@@ -263,7 +263,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] ↑ ↓ move, ↵ opens in the preview tab, ⌘↵ opens beside, esc or a click outside closes.
 - [x] Light and dark checked by screenshot.
 - Differences from the boards:
-  - Saved SQL files aren't searched yet: the Saved section doesn't exist until a later milestone.
+  - Saved SQL is searched by name only, after the objects, at most five.
   - Recent objects last only as long as the window. Restoring tabs and windows across restarts is planned separately.
   - The title bar has no ⌘P hint yet; the menu and the shortcuts window show it.
   - "Views that mention" also matches a column of a table the view reads, even when the view doesn't use that column: the stored query lists every column of each table it reads.
@@ -372,3 +372,15 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 - [x] A page far from any held (a drag of the scroll thumb, a click on the track) is fetched only once the rows in view have stayed put for 120 ms; scrolling page by page fetches at once, as before. Until then the rows show as not yet read.
 - [x] Measured with the grid bench (1M rows × 50 columns, server cursor, 300 frames of random jumps among 900): 58 fetches before, 7 after; pages held 24 (16 MB, the whole cache) before, 8 (5 MB) after; peak memory 124 MB before, 112 MB after; layout p95 1.7 ms before, 1.5 ms after.
+
+## Saved SQL (the Saved rail section)
+
+- [x] ⌘S saves a query tab's SQL under a name, per connection and database, in Sequelizer's own file on this Mac. A tab saved once saves again under its name without asking; ⌘⇧S always asks.
+- [x] The naming box suggests the tab's title, and says when ↵ would replace something saved under that name.
+- [x] The Saved section lists them newest first: name, how long ago, and the first line in mono. A click opens it in a new tab, or shows the tab that already holds it; × on hover forgets it.
+- [x] ⌘P finds them by name; ⌘K has Save, Save As and Show saved SQL; File › Save and Save As…; View › Saved SQL.
+- [x] Empty, reading, no connection and "saving is off" (the file couldn't be opened) each say so.
+- [x] Light and dark checked by screenshot.
+- Differences from the boards:
+  - No folders or tags yet, and no sharing: it is a flat list per database.
+  - Forgetting doesn't ask; there is no undo.

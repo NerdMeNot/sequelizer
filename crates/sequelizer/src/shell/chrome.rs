@@ -9,7 +9,7 @@ use gpui::{
     div, prelude::*, px, relative, rgb, rgba,
 };
 
-use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, ToggleList};
+use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell, Side, ToggleList};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::launcher::Ask;
@@ -177,7 +177,27 @@ impl Shell {
             .bg(rgb(palette.rail))
             .border_r_1()
             .border_color(rgb(palette.border))
-            .child(section("rail-sql", Icon::Code, "SQL", true, palette))
+            .child(
+                section(
+                    "rail-sql",
+                    Icon::Code,
+                    "SQL",
+                    self.side == Side::Explorer,
+                    palette,
+                )
+                .on_click(cx.listener(|shell, _, _, cx| shell.show_side(Side::Explorer, cx))),
+            )
+            .child(
+                section(
+                    "rail-saved",
+                    Icon::Bookmark,
+                    "Saved",
+                    self.side == Side::Saved,
+                    palette,
+                )
+                .tooltip(tip("Saved SQL", Some("⌘S saves"), self.appearance))
+                .on_click(cx.listener(|shell, _, _, cx| shell.show_side(Side::Saved, cx))),
+            )
             .child(div().flex_1())
             .child(
                 section("rail-look", look, look_label, false, palette)
@@ -202,8 +222,11 @@ impl Shell {
             .bg(rgb(palette.tree))
             .border_r_1()
             .border_color(rgb(palette.border))
-            // An entity handle is a cheap reference.
-            .child(self.explorer.clone())
+            // Entity handles are cheap references.
+            .map(|d| match self.side {
+                Side::Explorer => d.child(self.explorer.clone()),
+                Side::Saved => d.child(self.saved_sql.clone()),
+            })
     }
 
     /// Tabs, the toolbar, and the active tab's editor over its results.

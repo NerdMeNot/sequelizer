@@ -126,4 +126,5 @@ debug = false
 
 # GPUI's macOS text and Metal code with Sequelizer's patches: see vendor/PATCHES.md.
 [patch.crates-io]
+gpui = { package = "gpui-pre", path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

@@ -23,3 +23,15 @@ that way.
   smoothing off there is nothing to match.
 
 Glyphs keep their grayscale antialiasing. Nothing else changes.
+
+## gpui-pre 0.3.16 (Apache-2.0)
+
+GPUI itself, imported as `gpui`. The release's `examples/` (5 MB, never built) are left out, with their
+`[[example]]` entries in `Cargo.toml`; nothing else differs but the patch.
+
+### 1. `App::open_window_sync` is public (`src/app.rs`)
+
+`open_window` returns a task that opens the window a run-loop turn later. At start that turn comes after
+AppKit finishes launching: the first frame came about 25 ms later than on GPUI 0.2.2 (median 95 -> 121 ms
+over alternating launches). The synchronous path already exists, crate-private; it is made `pub`, and
+`windows::new_window` opens every window through it (about 104 ms since).

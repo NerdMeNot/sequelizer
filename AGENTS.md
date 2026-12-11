@@ -25,7 +25,7 @@ If you touched `sequelizer-pg`, also run its server tests against every supporte
 PostgreSQL major, 14 to 18 (`SEQUELIZER_PG_PORT=<port> cargo test -p sequelizer-pg --features server-tests`
 for each of ports 5514 to 5518; see `crates/sequelizer-pg/tests/server.rs` for the servers they expect).
 CI has no database servers, so this runs only locally.
-CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency change.
+CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency change, and run `python3 scripts/licences.py` (Help › Licences).
 
 ## Toolchain and versions
 
@@ -60,7 +60,8 @@ CI runs the same commands on macOS. Commit `Cargo.lock` with any dependency chan
 | `crates/sequelizer-sql` | SQL intelligence per dialect, no IO: lexer (whole text or line by line), statement splitting, completions from a `Catalog`. A dialect is data: one `Rules` value in `src/dialect/<dialect>.rs`, read by one shared lexer, splitter and completer. Add a dialect there, never as `if dialect == …` in shared code. |
 | `crates/sequelizer-ai` | The AI gateway over rig. Library: errors are its own `thiserror` enum. |
 | `crates/sequelizer-ai/examples/ask.rs` | Try a model from the terminal. |
-| `vendor/` | Upstream crates we patch (`gpui-pre-apple`: no font smoothing), wired in by `[patch.crates-io]`; each patch is in `vendor/PATCHES.md`. |
+| `vendor/` | Upstream crates we patch (`gpui-pre`: windows open at once; `gpui-pre-apple`: no font smoothing), wired in by `[patch.crates-io]`; each patch is in `vendor/PATCHES.md`. |
+| `crates/sequelizer/assets/licences.txt` | Help › Licences: every notice the app ships, written by `scripts/licences.py` from the dependency graph. Run the script after any dependency change (`licences_are_current` fails until you do). |
 
 New domain logic goes in a library crate under `crates/`, not in the app.
 Tests that use only the public API go in that crate's `tests/`.
@@ -74,7 +75,7 @@ Tests that use only the public API go in that crate's `tests/`.
 - `SEQUELIZER_DEV_DARK=1` starts in dark, for screenshots.
 - `SEQUELIZER_DEV_BACKGROUND=1` opens the windows without taking the keyboard: use it for any screenshot run while someone is at the Mac. They float above other windows as panels (a window behind others isn't drawn, so a capture of it shows the first frame); find them by pid at any window layer, not only layer 0.
 - `SEQUELIZER_DEV_RUN_ALL=1` runs every statement of `SEQUELIZER_DEV_RUN`, as ⌘⇧↵ does. `SEQUELIZER_DEV_COMMANDS=1` makes `SEQUELIZER_DEV_FIND` open ⌘K instead of ⌘P. `SEQUELIZER_DEV_EXPLAIN=plan|run` plans `SEQUELIZER_DEV_RUN` instead, as ⌘E or ⌘⇧E does; `SEQUELIZER_DEV_PLAN_COMPARE=1` shows two plans side by side as soon as there are two.
-- `SEQUELIZER_DEV_SHORTCUTS=1` opens the Keyboard Shortcuts window (Help menu) at start.
+- `SEQUELIZER_DEV_SHORTCUTS=1` opens the Keyboard Shortcuts window (Help menu) at start; `SEQUELIZER_DEV_LICENCES=1` opens Help › Licences.
 - `SEQUELIZER_DEV_OVERVIEW=1` opens the database's Overview once the explorer's listing is read. `SEQUELIZER_DEV_SUBTAB=profile` opens a table on its Profile (with `SEQUELIZER_DEV_CLICK=<table>`).
 - `SEQUELIZER_DEV_SAVE=<name>` saves the active tab's SQL under that name once the Saved list is read (`?` opens the naming box instead); `SEQUELIZER_DEV_FORGET=1` asks to forget the newest; `SEQUELIZER_DEV_SIDE=saved` starts on the Saved list. Use a scratch `SEQUELIZER_STORE` *file* path for these.
 - The explorer, once its listing is read: `SEQUELIZER_DEV_SCHEMA=<schema>`, `SEQUELIZER_DEV_KIND=<kind key>` (`table`, `view`, `matview`, `function`, `sequence`, `type`, …), `SEQUELIZER_DEV_FILTER=<text>`, `SEQUELIZER_DEV_PEEK=1`, `SEQUELIZER_DEV_MENU=database|schema|kinds`, `SEQUELIZER_DEV_CLICK=<name>` (clicks that object once), `SEQUELIZER_DEV_FIND=<text>` (opens ⌘P with that typed).

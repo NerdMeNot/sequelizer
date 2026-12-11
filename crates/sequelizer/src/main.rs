@@ -10,6 +10,7 @@ mod field;
 mod grid;
 mod io;
 mod launcher;
+mod licences;
 mod local;
 mod secrets;
 mod shell;
@@ -41,7 +42,8 @@ actions!(
         CloseWindow,
         Minimize,
         Zoom,
-        ShowShortcuts
+        ShowShortcuts,
+        ShowLicences
     ]
 );
 
@@ -115,6 +117,10 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
         windows::show_shortcuts(cx).detach();
     }
+    // SEQUELIZER_DEV_LICENCES: Help › Licences at start, for screenshots.
+    if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
+        windows::show_licences(cx).detach();
+    }
     if !windows::in_background() {
         cx.activate(true);
     }
@@ -148,6 +154,7 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx).detach());
+    cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx).detach());
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -260,7 +267,10 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "Help".into(),
             disabled: false,
-            items: vec![MenuItem::action("Keyboard Shortcuts", ShowShortcuts)],
+            items: vec![
+                MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+                MenuItem::action("Licences", ShowLicences),
+            ],
         },
     ]
 }

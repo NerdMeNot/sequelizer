@@ -15,6 +15,7 @@ use sequelizer_store::SavedConnection;
 
 use crate::db::{Connection, Credentials, Target};
 use crate::launcher::{Ask, Launcher};
+use crate::licences::Licences;
 use crate::local::Local;
 use crate::shell::Shell;
 use crate::shortcuts::Shortcuts;
@@ -60,6 +61,7 @@ struct Work {
 pub struct Windows {
     launcher: Option<WindowHandle<Launcher>>,
     shortcuts: Option<WindowHandle<Shortcuts>>,
+    licences: Option<WindowHandle<Licences>>,
     work: Vec<Work>,
 }
 
@@ -74,6 +76,9 @@ const LAUNCHER: (f32, f32) = (1180., 760.);
 const LAUNCHER_MIN: (f32, f32) = (820., 520.);
 /// The shortcuts window: two columns of sections, all in view.
 const SHORTCUTS: (f32, f32) = (900., 640.);
+/// The licences window: one notice line, up to 100 characters, across.
+const LICENCES: (f32, f32) = (820., 720.);
+const LICENCES_MIN: (f32, f32) = (560., 360.);
 
 fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
     WindowOptions {
@@ -148,23 +153,24 @@ pub fn open_ids(cx: &App) -> impl Iterator<Item = i64> + '_ {
 
 /// Shows the Connections window, opening it if need be, and asks it to
 /// show `ask`.
-/// Opens a window: GPUI opens it on a later turn, so `keep` records its
-/// handle then. A window that could not open is reported; the task then
-/// gives `None`. Dropping a pending task cancels the window, so callers
-/// keep it or detach it.
+/// Opens a window now, as the app launches or a person asks, and `keep`
+/// records its handle. GPUI's `open_window` waits a run-loop turn (about
+/// 25 ms at start); `open_window_sync` is made public for this by
+/// `vendor/PATCHES.md`. A window that could not open is reported and gives
+/// `None`. A task, ready at once, so callers may wait on the window.
 fn new_window<V: Render>(
     options: WindowOptions,
     build: impl FnOnce(&mut gpui::Window, &mut App) -> gpui::Entity<V> + 'static,
     keep: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
     cx: &mut App,
 ) -> Task<Option<WindowHandle<V>>> {
-    let opening = cx.open_window(options, move |window, cx| {
+    let opened = cx.open_window_sync(options, move |window, cx| {
         time_first_frame(window, cx);
         build(window, cx)
     });
-    cx.spawn(async move |cx| match opening.await {
+    Task::ready(match opened {
         Ok(handle) => {
-            cx.update(|cx| keep(handle, cx));
+            keep(handle, cx);
             Some(handle)
         }
         Err(error) => {
@@ -221,6 +227,34 @@ pub fn show_shortcuts(cx: &mut App) -> Task<Option<WindowHandle<Shortcuts>>> {
         options("Keyboard Shortcuts", SHORTCUTS, SHORTCUTS, cx),
         move |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
         |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle)),
+        cx,
+    )
+}
+
+/// Help › Licences: brings its window forward, or opens it.
+pub fn show_licences(cx: &mut App) -> Task<Option<WindowHandle<Licences>>> {
+    let open = cx.windows();
+    let alive = cx
+        .global::<Windows>()
+        .licences
+        .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
+    if let Some(handle) = alive {
+        // A window closing as it is asked for: nothing to bring forward.
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return Task::ready(Some(handle));
+    }
+    // SEQUELIZER_DEV_DARK, as the other windows read it.
+    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+        Appearance::Dark
+    } else {
+        Appearance::default()
+    };
+    new_window(
+        options("Licences", LICENCES, LICENCES_MIN, cx),
+        move |_, cx| cx.new(|_| Licences::new(appearance)),
+        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.licences = Some(handle)),
         cx,
     )
 }

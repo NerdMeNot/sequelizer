@@ -26,9 +26,99 @@ pub struct Activity {
     pub sees_all: bool,
     /// More sessions were worth showing than were read.
     pub more: bool,
-    /// The login reading them, and why it may signal others' sessions.
+}
+
+/// What a login may see and do on the Admin surface, area by area, read
+/// from the server's own grants. The words come from the driver: each
+/// engine names its own rights and the statement that would grant them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Access {
     pub login: Box<str>,
+    /// What lets it cancel or end sessions other than its own.
     pub rights: Rights,
+    /// Why it may end a session, in the engine's words, said before it
+    /// does.
+    pub because: Box<str>,
+    pub areas: Vec<Area>,
+}
+
+impl Access {
+    /// The area `key`, if the engine has it.
+    #[must_use]
+    pub fn area(&self, key: AreaKey) -> Option<&Area> {
+        self.areas.iter().find(|area| area.key == key)
+    }
+
+    /// Whether anything on the Admin surface is closed to this login.
+    #[must_use]
+    pub fn limited(&self) -> bool {
+        self.areas.iter().any(|area| area.needs.is_some())
+    }
+}
+
+/// One part of Admin, and how much of it this login has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Area {
+    pub key: AreaKey,
+    pub level: Level,
+    /// What the login sees or may do there.
+    pub sees: Box<str>,
+    /// What would give it the rest: a statement a DBA can run, or who
+    /// must do it. `None` when it has all of it.
+    pub needs: Option<Box<str>>,
+}
+
+/// The parts of Admin a login's rights decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaKey {
+    Sessions,
+    EndSession,
+    Maintenance,
+    Settings,
+    Roles,
+    Replication,
+    Freeze,
+}
+
+impl AreaKey {
+    /// Its name on screen.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions and locks",
+            Self::EndSession => "End or cancel a session",
+            Self::Maintenance => "Maintenance",
+            Self::Settings => "Server settings",
+            Self::Roles => "Roles and access",
+            Self::Replication => "Replication",
+            Self::Freeze => "Freeze and dead rows",
+        }
+    }
+}
+
+/// How much of an area a login has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// All of it.
+    Full,
+    /// Some of it: its own sessions, the tables it owns.
+    Partly,
+    /// It sees everything and may change nothing.
+    Read,
+    /// None of it.
+    No,
+}
+
+impl Level {
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Full => "Yes",
+            Self::Partly => "Partly",
+            Self::Read => "Read",
+            Self::No => "No",
+        }
+    }
 }
 
 /// What lets a login cancel or end sessions other than its own.
@@ -209,6 +299,14 @@ impl Activity {
         }
         Chain { head, waiters }
     }
+}
+
+/// Where a default for new sessions goes: one login's sessions, or every
+/// session on the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applies {
+    Login(Box<str>),
+    Database,
 }
 
 /// What to ask of another session.

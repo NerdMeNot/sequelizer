@@ -393,7 +393,7 @@ fn plan(
 }
 
 /// An identifier, always quoted, so any name is safe in the SQL.
-fn quote_ident(name: &str) -> String {
+pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 

@@ -6,7 +6,10 @@
 //! Admin runs on a connection of its own, so a stuck query in the
 //! person's session never holds up the screen meant to unstick it.
 
-use sequelizer_engine::admin::{Activity, Rights, Session, Signal, State};
+use sequelizer_engine::Version;
+use sequelizer_engine::admin::{
+    Access, Activity, Applies, Area, AreaKey, Level, Rights, Session, Signal, State,
+};
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
@@ -22,9 +25,9 @@ const LISTED: i64 = 200;
 /// are followed only for sessions waiting on a lock: `pg_blocking_pids`
 /// reads the lock table each time it is called.
 ///
-/// Without `pg_read_all_stats` the server hides another login's database,
-/// state and kind of session: those with a login are listed as hidden,
-/// since they may be on this database.
+/// Without `pg_read_all_stats` the server hides another login's state and
+/// kind of session, but not its database: a hidden session with a login
+/// on this database is a client's (a background worker has no database).
 const SESSIONS: &str = "WITH s AS (
         SELECT a.pid, a.datname, a.usename::text AS usename, a.application_name,
                pg_catalog.host(a.client_addr) AS client, a.state,
@@ -40,7 +43,8 @@ const SESSIONS: &str = "WITH s AS (
         FROM pg_catalog.pg_stat_activity a
         LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
         WHERE (a.backend_type = 'client backend'
-               OR (a.backend_type IS NULL AND a.usename IS NOT NULL))
+               OR (a.backend_type IS NULL AND a.usename IS NOT NULL
+                   AND a.datname = pg_catalog.current_database()))
           AND a.pid <> pg_catalog.pg_backend_pid()),
      held AS (SELECT DISTINCT pg_catalog.unnest(s.blocked_by) AS pid FROM s),
      me AS (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
@@ -48,31 +52,47 @@ const SESSIONS: &str = "WITH s AS (
             s.wait_event_type, s.wait_event, s.blocked_by, s.query, s.superuser,
             CASE WHEN (SELECT me.rolsuper FROM me) THEN true
                  WHEN s.superuser THEN false
-                 ELSE pg_catalog.pg_has_role(s.usesysid, 'MEMBER')
-                   OR pg_catalog.pg_has_role('pg_signal_backend', 'MEMBER') END
+                 ELSE pg_catalog.pg_has_role(s.usesysid, 'USAGE')
+                   OR pg_catalog.pg_has_role('pg_signal_backend', 'USAGE') END
      FROM s
-     WHERE ((s.datname IS NULL OR s.datname = pg_catalog.current_database())
-            AND s.state IS DISTINCT FROM 'idle')
+     WHERE (s.datname = pg_catalog.current_database() AND s.state IS DISTINCT FROM 'idle')
         OR s.pid IN (SELECT held.pid FROM held)
      ORDER BY s.xact_for DESC NULLS LAST, s.pid
      LIMIT $1";
 
 /// Client sessions on the server, idle ones on this database, the
-/// server's limit, whether this login sees every session's query, and
-/// what lets it signal others.
+/// server's limit, and whether this login sees every session's query.
 const COUNTS: &str = "SELECT
         pg_catalog.count(*)::int8,
         pg_catalog.count(*) FILTER (WHERE a.datname = pg_catalog.current_database()
                                       AND a.state = 'idle')::int8,
         pg_catalog.current_setting('max_connections')::int8,
-        pg_catalog.pg_has_role('pg_read_all_stats', 'USAGE'),
-        current_user::text,
-        (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user),
-        pg_catalog.pg_has_role('pg_signal_backend', 'MEMBER')
+        pg_catalog.pg_has_role('pg_read_all_stats', 'USAGE')
      FROM pg_catalog.pg_stat_activity a
      WHERE (a.backend_type = 'client backend'
-            OR (a.backend_type IS NULL AND a.usename IS NOT NULL))
+            OR (a.backend_type IS NULL AND a.usename IS NOT NULL
+                AND a.datname = pg_catalog.current_database()))
        AND a.pid <> pg_catalog.pg_backend_pid()";
+
+/// The login's rights that decide what Admin offers: superuser, create
+/// roles, the predefined roles it has the rights of (`NULL` where the
+/// server has no such role), and how many tables it owns.
+const ACCESS: &str = "SELECT current_user::text, r.rolsuper, r.rolcreaterole,
+        (SELECT pg_catalog.pg_has_role(g.oid, 'USAGE') FROM pg_catalog.pg_roles g
+         WHERE g.rolname = 'pg_read_all_stats'),
+        (SELECT pg_catalog.pg_has_role(g.oid, 'USAGE') FROM pg_catalog.pg_roles g
+         WHERE g.rolname = 'pg_signal_backend'),
+        (SELECT pg_catalog.pg_has_role(g.oid, 'USAGE') FROM pg_catalog.pg_roles g
+         WHERE g.rolname = 'pg_read_all_settings'),
+        (SELECT pg_catalog.pg_has_role(g.oid, 'USAGE') FROM pg_catalog.pg_roles g
+         WHERE g.rolname = 'pg_maintain'),
+        (SELECT pg_catalog.count(*) FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind IN ('r', 'p', 'm')
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+           AND n.nspname !~ '^pg_(toast|temp_|toast_temp_)'
+           AND pg_catalog.pg_has_role(c.relowner, 'USAGE'))::int8
+     FROM pg_catalog.pg_roles r WHERE r.rolname = current_user";
 
 const CANCEL: &str = "SELECT pg_catalog.pg_cancel_backend($1)";
 const TERMINATE: &str = "SELECT pg_catalog.pg_terminate_backend($1)";
@@ -96,7 +116,83 @@ pub fn signal_sql(signal: Signal, pid: i32) -> String {
     }
 }
 
+/// A login's rights, as read.
+#[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent grants, each deciding one area"
+)]
+struct Grants {
+    superuser: bool,
+    create_role: bool,
+    read_all_stats: bool,
+    signal_backend: bool,
+    read_all_settings: bool,
+    /// `None` before PostgreSQL 17, which has no `pg_maintain`.
+    maintain: Option<bool>,
+    owns: u64,
+}
+
+/// The statement that sets `minutes` of idle-in-transaction timeout for
+/// new sessions, as the person is shown it.
+#[must_use]
+pub fn idle_timeout_sql(applies: &Applies, database: &str, minutes: u32) -> String {
+    let target = match applies {
+        Applies::Login(login) => format!("ROLE {}", crate::ai_login::quote_ident(login)),
+        Applies::Database => format!("DATABASE {}", crate::ai_login::quote_ident(database)),
+    };
+    format!("ALTER {target} SET idle_in_transaction_session_timeout = '{minutes}min';")
+}
+
+/// The statement that takes it away again.
+#[must_use]
+pub fn idle_timeout_undo_sql(applies: &Applies, database: &str) -> String {
+    let target = match applies {
+        Applies::Login(login) => format!("ROLE {}", crate::ai_login::quote_ident(login)),
+        Applies::Database => format!("DATABASE {}", crate::ai_login::quote_ident(database)),
+    };
+    format!("ALTER {target} RESET idle_in_transaction_session_timeout;")
+}
+
 impl Server {
+    /// What this login may see and do on the Admin surface. One round
+    /// trip; read when Admin opens and when the person checks again.
+    pub async fn access(&self) -> Result<Access> {
+        let row = self
+            .guarded(async { Ok(self.client.query_typed(ACCESS, &[]).await?) })
+            .await?;
+        let row = row
+            .first()
+            .ok_or_else(|| Error::Unexpected("no role for the current login".into()))?;
+        let login: String = row.try_get(0)?;
+        let flag =
+            |i: usize| -> Result<bool> { Ok(row.try_get::<_, Option<bool>>(i)?.unwrap_or(false)) };
+        let grants = Grants {
+            superuser: flag(1)?,
+            create_role: flag(2)?,
+            read_all_stats: flag(3)?,
+            signal_backend: flag(4)?,
+            read_all_settings: flag(5)?,
+            maintain: row.try_get(6)?,
+            owns: unsigned(row.try_get(7)?).unwrap_or(0),
+        };
+        Ok(access(&login, grants, self.version()))
+    }
+
+    /// Sets `minutes` of idle-in-transaction timeout for new sessions of
+    /// one login or of this database. The server decides whether this
+    /// login may: an error says why not.
+    pub async fn set_idle_timeout(
+        &self,
+        applies: &Applies,
+        database: &str,
+        minutes: u32,
+    ) -> Result<()> {
+        let sql = idle_timeout_sql(applies, database, minutes);
+        self.client.batch_execute(&sql).await?;
+        Ok(())
+    }
+
     /// The sessions on this database, and the server's counts. One round
     /// trip.
     pub async fn activity(&self) -> Result<Activity> {
@@ -126,14 +222,6 @@ impl Server {
             max: unsigned(counts.try_get(2)?).unwrap_or(0),
             sees_all: counts.try_get(3)?,
             more,
-            login: counts.try_get::<_, String>(4)?.into(),
-            rights: if counts.try_get::<_, Option<bool>>(5)?.unwrap_or(false) {
-                Rights::Superuser
-            } else if counts.try_get(6)? {
-                Rights::Others
-            } else {
-                Rights::Own
-            },
         })
     }
 
@@ -201,9 +289,275 @@ fn read_session(row: &Row) -> Result<Session> {
     })
 }
 
+/// An area as the person reads it.
+fn area(key: AreaKey, level: Level, sees: &str, needs: Option<String>) -> Area {
+    Area {
+        key,
+        level,
+        sees: sees.into(),
+        needs: needs.map(Into::into),
+    }
+}
+
+/// Each area of Admin, worded for this login from its grants. `role` is
+/// the login as SQL, for the statements a DBA would run.
+fn access(login: &str, g: Grants, version: Version) -> Access {
+    let role = crate::ai_login::quote_ident(login);
+    let monitor = format!("GRANT pg_monitor TO {role};");
+    let (rights, because) = if g.superuser {
+        (Rights::Superuser, format!("{login} is a superuser"))
+    } else if g.signal_backend {
+        (
+            Rights::Others,
+            format!("{login} has the rights of pg_signal_backend"),
+        )
+    } else {
+        (Rights::Own, String::new())
+    };
+    let (sessions, replication) = if g.read_all_stats {
+        (
+            area(
+                AreaKey::Sessions,
+                Level::Full,
+                "Every session's query, state and wait.",
+                None,
+            ),
+            area(
+                AreaKey::Replication,
+                Level::Full,
+                "Replicas and how far behind each is.",
+                None,
+            ),
+        )
+    } else {
+        (
+            area(
+                AreaKey::Sessions,
+                Level::Partly,
+                "Its own sessions in full; others' with their login and application, but no \
+                 query, state or wait, so chains of waits can't be followed.",
+                Some(monitor.clone()),
+            ),
+            area(
+                AreaKey::Replication,
+                Level::Partly,
+                "Whether a replica is connected, not how far behind it is.",
+                Some(monitor),
+            ),
+        )
+    };
+    let end = match rights {
+        Rights::Superuser => area(AreaKey::EndSession, Level::Full, "Any session.", None),
+        Rights::Others => area(
+            AreaKey::EndSession,
+            Level::Full,
+            "Any session but a superuser's.",
+            None,
+        ),
+        Rights::Own => area(
+            AreaKey::EndSession,
+            Level::Partly,
+            "Its own login's sessions only. For others the button is replaced by the reason.",
+            Some(format!("GRANT pg_signal_backend TO {role};")),
+        ),
+    };
+    let roles = if g.superuser || g.create_role {
+        area(
+            AreaKey::Roles,
+            Level::Full,
+            "Roles, memberships and grants; create and change roles.",
+            None,
+        )
+    } else {
+        area(
+            AreaKey::Roles,
+            Level::Read,
+            "Roles, memberships and grants.",
+            Some(format!(
+                "ALTER ROLE {role} CREATEROLE; (run by a superuser)"
+            )),
+        )
+    };
+    Access {
+        login: login.into(),
+        rights,
+        because: because.into(),
+        areas: vec![
+            sessions,
+            end,
+            maintenance(&role, g),
+            settings(&role, g, version),
+            roles,
+            replication,
+            area(
+                AreaKey::Freeze,
+                Level::Full,
+                "Table ages and dead rows, for every table.",
+                None,
+            ),
+        ],
+    }
+}
+
+/// Vacuum, analyze and reindex: any table with `pg_maintain` (17+) or as
+/// a superuser, else only the tables it owns.
+fn maintenance(role: &str, g: Grants) -> Area {
+    let needs = if g.maintain.is_some() {
+        format!("GRANT pg_maintain TO {role};")
+    } else {
+        "a table's owner or a superuser (PostgreSQL 17 adds pg_maintain)".to_owned()
+    };
+    if g.superuser || g.maintain == Some(true) {
+        area(
+            AreaKey::Maintenance,
+            Level::Full,
+            "Vacuum, analyze and reindex any table.",
+            None,
+        )
+    } else if g.owns > 0 {
+        let owned = if g.owns == 1 {
+            "one table".to_owned()
+        } else {
+            format!("{} tables", g.owns)
+        };
+        area(
+            AreaKey::Maintenance,
+            Level::Partly,
+            &format!("The {owned} it owns; for the rest, what needs doing without Run."),
+            Some(needs),
+        )
+    } else {
+        area(
+            AreaKey::Maintenance,
+            Level::No,
+            "What needs doing, without Run.",
+            Some(needs),
+        )
+    }
+}
+
+/// Server settings: read by anyone, changed by a superuser or, from 15,
+/// a login granted the setting.
+fn settings(role: &str, g: Grants, version: Version) -> Area {
+    if g.superuser {
+        return area(
+            AreaKey::Settings,
+            Level::Full,
+            "Every setting, and changing them.",
+            None,
+        );
+    }
+    let sees = if g.read_all_settings {
+        "Every setting and its default."
+    } else {
+        "Every setting and its default, but a few kept from logins without \
+         pg_read_all_settings (file paths and the like)."
+    };
+    let needs = if version >= Version::new(15, 0) {
+        format!("GRANT ALTER SYSTEM ON PARAMETER <name> TO {role}; for each setting")
+    } else {
+        "a superuser (PostgreSQL 15 adds a grant per setting)".to_owned()
+    };
+    area(AreaKey::Settings, Level::Read, sees, Some(needs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_login_is_told_each_grant_and_a_superuser_none() {
+        let plain = access("srini_ro", Grants::default(), Version::new(16, 4));
+        assert!(plain.limited());
+        assert_eq!(plain.rights, Rights::Own);
+        let needs = |key| plain.area(key).and_then(|a| a.needs.as_deref());
+        assert_eq!(
+            needs(AreaKey::Sessions),
+            Some("GRANT pg_monitor TO \"srini_ro\";")
+        );
+        assert_eq!(
+            needs(AreaKey::EndSession),
+            Some("GRANT pg_signal_backend TO \"srini_ro\";")
+        );
+        assert_eq!(plain.area(AreaKey::Maintenance).unwrap().level, Level::No);
+        assert!(
+            needs(AreaKey::Maintenance)
+                .unwrap()
+                .contains("PostgreSQL 17")
+        );
+        assert!(
+            needs(AreaKey::Settings)
+                .unwrap()
+                .starts_with("GRANT ALTER SYSTEM")
+        );
+        assert_eq!(needs(AreaKey::Freeze), None);
+
+        let on_14 = access("srini_ro", Grants::default(), Version::new(14, 12));
+        assert!(
+            on_14
+                .area(AreaKey::Settings)
+                .unwrap()
+                .needs
+                .as_deref()
+                .unwrap()
+                .starts_with("a superuser")
+        );
+
+        let on_17 = access(
+            "srini_ro",
+            Grants {
+                maintain: Some(false),
+                owns: 3,
+                ..Grants::default()
+            },
+            Version::new(17, 0),
+        );
+        let maintenance = on_17.area(AreaKey::Maintenance).unwrap();
+        assert_eq!(maintenance.level, Level::Partly);
+        assert!(maintenance.sees.starts_with("The 3 tables it owns"));
+        assert_eq!(
+            maintenance.needs.as_deref(),
+            Some("GRANT pg_maintain TO \"srini_ro\";")
+        );
+
+        let dba = access(
+            "srini_rw",
+            Grants {
+                signal_backend: true,
+                read_all_stats: true,
+                ..Grants::default()
+            },
+            Version::new(16, 4),
+        );
+        assert_eq!(dba.rights, Rights::Others);
+        assert_eq!(
+            &*dba.because,
+            "srini_rw has the rights of pg_signal_backend"
+        );
+
+        let superuser = access(
+            "postgres",
+            Grants {
+                superuser: true,
+                read_all_stats: true,
+                ..Grants::default()
+            },
+            Version::new(16, 4),
+        );
+        assert!(!superuser.limited());
+    }
+
+    #[test]
+    fn a_timeout_names_its_login_or_database_quoted() {
+        assert_eq!(
+            idle_timeout_sql(&Applies::Login("admin dashboard".into()), "orders", 5),
+            "ALTER ROLE \"admin dashboard\" SET idle_in_transaction_session_timeout = '5min';"
+        );
+        assert_eq!(
+            idle_timeout_undo_sql(&Applies::Database, "orders"),
+            "ALTER DATABASE \"orders\" RESET idle_in_transaction_session_timeout;"
+        );
+    }
 
     #[test]
     fn a_signal_is_shown_as_the_statement_it_runs() {

@@ -4698,8 +4698,29 @@ async fn a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid: i32
     .unwrap();
     let limited = nobody.activity().await.unwrap();
     assert!(!limited.sees_all);
-    assert_eq!(&*limited.login, "sqz_admin_nobody");
-    assert_eq!(limited.rights, sequelizer_engine::admin::Rights::Own);
+    let access = nobody.access().await.unwrap();
+    assert_eq!(&*access.login, "sqz_admin_nobody");
+    assert_eq!(access.rights, sequelizer_engine::admin::Rights::Own);
+    assert_eq!(
+        access
+            .area(sequelizer_engine::admin::AreaKey::EndSession)
+            .and_then(|area| area.needs.as_deref()),
+        Some("GRANT pg_signal_backend TO \"sqz_admin_nobody\";")
+    );
+    // A background worker with a login (the logical replication
+    // launcher) has no database: it isn't taken for a hidden client.
+    let workers: Vec<i32> = admin()
+        .await
+        .query(
+            "SELECT pid FROM pg_stat_activity WHERE backend_type <> 'client backend'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(limited.sessions.iter().all(|s| !workers.contains(&s.pid)));
     let hidden = limited.session(holder_pid).unwrap();
     assert_eq!(hidden.state, State::Hidden);
     assert_eq!(hidden.query, None);
@@ -4769,7 +4790,9 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended()
     })
     .await;
     assert!(activity.sees_all);
-    assert_eq!(activity.rights, sequelizer_engine::admin::Rights::Superuser);
+    let access = server.access().await.unwrap();
+    assert_eq!(access.rights, sequelizer_engine::admin::Rights::Superuser);
+    assert!(!access.limited());
     assert!(activity.max >= activity.total && activity.total >= 2);
     let held = activity.session(holder_pid).unwrap();
     assert_eq!(held.state, State::IdleInTransaction);
@@ -4850,4 +4873,59 @@ async fn cancelling_stops_a_running_statement_and_keeps_the_session() {
     );
     // Still connected.
     sleeper.batch_execute("SELECT 1").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() {
+    use sequelizer_engine::admin::Applies;
+
+    let setup = admin().await;
+    setup
+        .batch_execute(
+            "DROP ROLE IF EXISTS sqz_timeout_app; CREATE ROLE sqz_timeout_app LOGIN;
+             DROP ROLE IF EXISTS sqz_timeout_ro; CREATE ROLE sqz_timeout_ro LOGIN PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    let applies = Applies::Login("sqz_timeout_app".into());
+    let server = server().await;
+    server
+        .set_idle_timeout(&applies, "postgres", 5)
+        .await
+        .unwrap();
+    let set: Vec<String> = setup
+        .query_one(
+            "SELECT s.setconfig FROM pg_db_role_setting s
+             JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = 'sqz_timeout_app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(set, ["idle_in_transaction_session_timeout=5min"]);
+    // A login without CREATEROLE may not set another login's defaults.
+    let plain = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_timeout_ro", "postgres")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let refused = plain
+        .set_idle_timeout(&applies, "postgres", 1)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
+    drop(plain);
+    setup
+        .batch_execute(&sequelizer_pg::admin::idle_timeout_undo_sql(
+            &applies, "postgres",
+        ))
+        .await
+        .unwrap();
+    setup
+        .batch_execute("DROP ROLE sqz_timeout_app; DROP ROLE sqz_timeout_ro;")
+        .await
+        .unwrap();
 }

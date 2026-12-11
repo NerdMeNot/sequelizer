@@ -349,6 +349,15 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX thread_step_by_turn ON thread_step (turn, id);
     ",
+    // 12: the login Admin signs in as on a saved connection, when it isn't
+    // the connection's own. Its password is in the Keychain, never here.
+    "
+    CREATE TABLE connection_admin (
+        connection INTEGER PRIMARY KEY
+                   REFERENCES saved_connection (id) ON DELETE CASCADE,
+        login      TEXT    NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

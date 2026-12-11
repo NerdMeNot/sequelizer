@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sequelizer_context::{Catalog, Column};
-use sequelizer_engine::admin::{Activity, Signal};
+use sequelizer_engine::admin::{Access, Activity, Applies, Signal};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
@@ -222,6 +222,15 @@ enum Request {
     },
     Activity {
         reply: oneshot::Sender<Result<Activity, Error>>,
+    },
+    Access {
+        reply: oneshot::Sender<Result<Access, Error>>,
+    },
+    IdleTimeout {
+        applies: Applies,
+        database: Box<str>,
+        minutes: u32,
+        reply: oneshot::Sender<Result<(), Error>>,
     },
     Signal {
         pid: i32,
@@ -660,6 +669,26 @@ pub fn check_ai_login(
     async move { task.await.map_err(|_| gone())? }
 }
 
+/// The Keychain account of the login Admin signs in as on saved
+/// connection `id`, when it is one typed for Admin.
+pub fn admin_login_account_for(id: i64) -> Box<str> {
+    format!("admin-login-{id}").into()
+}
+
+/// Deletes one Keychain item, on the blocking pool.
+pub fn forget_secret(
+    io: &Io,
+    account: Box<str>,
+) -> impl Future<Output = Result<(), Error>> + 'static {
+    let task = io.spawn(async move {
+        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.delete(&account))
+            .await
+            .map_err(|_| gone())?
+            .map_err(|error| Error::Unexpected(error.to_string().into()))
+    });
+    async move { task.await.map_err(|_| gone())? }
+}
+
 /// The Keychain account the AI's own login's password lives under, for a
 /// saved connection.
 pub fn ai_login_account_for(id: i64) -> Box<str> {
@@ -898,6 +927,29 @@ impl Connection {
     /// trip, statistics only.
     pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
         self.request(|reply| Request::Activity { reply })
+    }
+
+    /// What this login may see and do on the Admin surface: one round
+    /// trip.
+    pub fn access(&self) -> impl Future<Output = Result<Access, Error>> + 'static {
+        self.request(|reply| Request::Access { reply })
+    }
+
+    /// Ends idle transactions after `minutes` in new sessions of one login
+    /// or of this database: an Admin action, once the person confirmed it.
+    pub fn set_idle_timeout(
+        &self,
+        applies: Applies,
+        minutes: u32,
+    ) -> impl Future<Output = Result<(), Error>> + 'static {
+        // The database's name crosses to the IO thread with the request.
+        let database = Box::clone(&self.database);
+        self.request(move |reply| Request::IdleTimeout {
+            applies,
+            database,
+            minutes,
+            reply,
+        })
     }
 
     /// Cancels session `pid`'s statement or ends it: an Admin action, run
@@ -1287,6 +1339,33 @@ async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
 
 /// Answers one request. A reply nobody waits for any more (the view went
 /// away) is fine to drop.
+/// The Admin surface's requests.
+async fn answer_admin(server: &Server, request: Request) {
+    match request {
+        Request::Activity { reply } => {
+            reply.send(server.activity().await).ok();
+        }
+        Request::Access { reply } => {
+            reply.send(server.access().await).ok();
+        }
+        Request::IdleTimeout {
+            applies,
+            database,
+            minutes,
+            reply,
+        } => {
+            reply
+                .send(server.set_idle_timeout(&applies, &database, minutes).await)
+                .ok();
+        }
+        Request::Signal { pid, signal, reply } => {
+            reply.send(server.signal(pid, signal).await).ok();
+        }
+        // Only Admin's requests are sent here.
+        _ => {}
+    }
+}
+
 async fn answer(server: &mut Server, request: Request) {
     match request {
         Request::Run {
@@ -1328,12 +1407,10 @@ async fn answer(server: &mut Server, request: Request) {
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
         }
-        Request::Activity { reply } => {
-            reply.send(server.activity().await).ok();
-        }
-        Request::Signal { pid, signal, reply } => {
-            reply.send(server.signal(pid, signal).await).ok();
-        }
+        request @ (Request::Activity { .. }
+        | Request::Access { .. }
+        | Request::IdleTimeout { .. }
+        | Request::Signal { .. }) => answer_admin(server, request).await,
         Request::Profile {
             schema,
             table,

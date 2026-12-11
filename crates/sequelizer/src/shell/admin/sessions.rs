@@ -9,17 +9,19 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
-    px, rgb, rgba,
+    px, rgb,
 };
-use sequelizer_engine::admin::{Activity, Chain, Rights, Session, Signal, State};
+use sequelizer_engine::admin::{
+    Access, Activity, AreaKey, Chain, Level, Rights, Session, Signal, State,
+};
 use sequelizer_pg::admin::Signalled;
 
-use super::{AdminView, Confirm, Link, Read, Step};
+use super::{Action, AdminView, Link, Page, Read};
 use crate::shell::table::{code, fixed, grow, table_card, words};
 use crate::theme::Palette;
 use crate::theme::size::{CARD_HEAD, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, popover_shadow};
+use crate::ui::{Button, Kind};
 use crate::units;
 
 /// The page's margin.
@@ -38,22 +40,39 @@ struct Figure {
 
 impl AdminView {
     pub(super) fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let status = match (&self.link, &self.read) {
-            (Link::Opening { .. }, _) => "Connecting…".to_owned(),
-            (Link::Failed(message), _) => message.to_string(),
-            (Link::Open(_), Read::Nothing) => "Reading the sessions…".to_owned(),
-            (Link::Open(_), _) if self.paused => "Paused: press Resume to read again".to_owned(),
-            (Link::Open(_), _) if self.hovering => {
-                "Live, every 2 s · paused while the pointer is on the list".to_owned()
+        let at = match &self.read {
+            Read::Ready { at, .. } => self.clock(*at).map(|t| format!(" · read {t}")),
+            Read::Nothing | Read::Failed(_) => None,
+        }
+        .unwrap_or_default();
+        let status = match (&self.link, &self.read, self.page) {
+            (Link::Opening { .. }, _, _) => "Connecting…".to_owned(),
+            (Link::SignIn, _, _) => "Not signed in".to_owned(),
+            (Link::Failed(_), _, _) => "Not connected".to_owned(),
+            (Link::Open { login, .. }, _, Page::Access) => format!(
+                "Signed in as {login} · {}",
+                if self.access.is_some() {
+                    "read from the server's grants when Admin signed in"
+                } else {
+                    "reading its grants…"
+                }
+            ),
+            (Link::Open { .. }, Read::Nothing, _) => "Reading the sessions…".to_owned(),
+            (Link::Open { .. }, _, _) if self.paused => {
+                format!("Paused: press Resume to read again{at}")
             }
-            (Link::Open(_), _) => "Live, every 2 s while this tab is shown".to_owned(),
+            (Link::Open { .. }, _, _) if self.hovering => {
+                format!("Paused while the pointer is on the list{at}")
+            }
+            (Link::Open { .. }, _, _) => format!("Live, every 2 s while this tab is shown{at}"),
         };
-        let live = matches!(self.link, Link::Open(_)) && !self.paused && !self.hovering;
+        let sessions = self.page == Page::Sessions;
+        let live = self.connection().is_some() && sessions && !self.paused && !self.hovering;
         div()
             .flex_none()
             .px(px(PAD))
             .pt(px(S4))
-            .pb(px(S3))
+            .pb(px(S2))
             .flex()
             .items_start()
             .gap(px(S4))
@@ -66,15 +85,22 @@ impl AdminView {
                             .body()
                             .text_color(rgb(palette.muted))
                             .truncate()
-                            .child(format!("{} · {} · Admin", self.label, self.database)),
+                            .child(format!(
+                                "{} · {} · Admin",
+                                self.place.label, self.place.target.database
+                            )),
                     )
-                    .child(div().headline().child("Sessions and locks"))
+                    .child(div().headline().child(match self.page {
+                        Page::Sessions => "Sessions and locks",
+                        Page::Access => "This login's access",
+                    }))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(S1))
                             .body()
+                            .tabular()
                             .text_color(rgb(palette.muted))
                             .child(crate::ui::dot(
                                 if live { palette.ok } else { palette.muted },
@@ -92,17 +118,23 @@ impl AdminView {
                             }),
                     ),
             )
+            // Kept in place on every page, so the header never moves.
             .child(
-                Button::new("admin-pause", if self.paused { "Resume" } else { "Pause" })
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
-                    .debug_selector(|| "admin-pause".to_owned())
-                    .on_click(cx.listener(|view, _, _, cx| view.toggle_pause(cx))),
+                div().when(!sessions, Styled::invisible).child(
+                    Button::new("admin-pause", if self.paused { "Resume" } else { "Pause" })
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .debug_selector(|| "admin-pause".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_pause(cx))),
+                ),
             )
     }
 
-    pub(super) fn page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn sessions_page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        if self.connection().is_none() {
+            return self.signed_in_card(palette, cx);
+        }
         let (activity, at) = match &self.read {
             Read::Ready { activity, at } => (activity, at),
             Read::Failed(message) => {
@@ -123,13 +155,13 @@ impl AdminView {
             .flex_col()
             .gap(px(S4))
             .child(figures_card(&figures(activity), palette))
-            .children((!activity.sees_all).then(|| limited_card(activity, palette)))
+            .children((!activity.sees_all).then(|| self.limited_card(palette, cx)))
             .children(
                 chains
                     .iter()
                     .take(CHAINS)
                     .enumerate()
-                    .map(|(index, chain)| Self::chain_card(index, chain, activity, palette, cx)),
+                    .map(|(index, chain)| self.chain_card(index, chain, activity, palette, cx)),
             )
             .children(
                 (chains.is_empty() && activity.sees_all)
@@ -139,9 +171,68 @@ impl AdminView {
             .into_any_element()
     }
 
+    /// What a login that can't see others' sessions misses, what would
+    /// show them, and the ways to more: its access, or another login.
+    fn limited_card(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let login = self.login().unwrap_or("This login");
+        let needs = self
+            .access
+            .as_ref()
+            .and_then(|access| access.area(AreaKey::Sessions))
+            .and_then(|area| area.needs.as_deref());
+        div()
+            .debug_selector(|| "admin-limited".to_owned())
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .p(px(S4))
+            .rounded(px(RADIUS_LARGE))
+            .bg(rgb(palette.work))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .border_l_4()
+            .border_color(rgb(palette.warning))
+            .child(
+                div()
+                    .body()
+                    .semibold()
+                    .child("Other logins' sessions are hidden from this login"),
+            )
+            .child(
+                div()
+                    .body()
+                    .text_color(rgb(palette.muted))
+                    .child(limited_words(login, needs)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S2))
+                    .pt(px(S1))
+                    .child(
+                        Button::new("admin-see-access", "What this login can do")
+                            .kind(Kind::Secondary)
+                            .small()
+                            .render(palette)
+                            .on_click(cx.listener(|view, _, _, cx| view.show(Page::Access, cx))),
+                    )
+                    .child(
+                        Button::new("admin-limited-sign-in", "Sign Admin in as another login…")
+                            .kind(Kind::Quiet)
+                            .small()
+                            .render(palette)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.open_sign_in(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// A chain of waits: who is at its head, who waits, and what can be
     /// done about the head.
     fn chain_card(
+        &self,
         index: usize,
         chain: &Chain,
         activity: &Activity,
@@ -173,8 +264,10 @@ impl AdminView {
                         .child(line),
                 )
         });
-        let actions =
-            head.map(|head| Self::actions(&format!("chain-{index}"), head, activity, palette, cx));
+        let actions = head.map(|head| self.actions(&format!("chain-{index}"), head, palette, cx));
+        let prevent = head
+            .filter(|head| head.state.idle_in_transaction() && !head.user.is_empty())
+            .map(|head| self.prevent(index, head, palette, cx));
         div()
             .debug_selector(move || format!("admin-chain-{index}"))
             .flex()
@@ -220,24 +313,19 @@ impl AdminView {
             )
             .children(rows)
             .children(actions)
+            .children(prevent)
             .into_any_element()
     }
 
     /// End and Cancel for `session`, or why this login may not.
-    fn actions(
-        id: &str,
-        session: &Session,
-        activity: &Activity,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn actions(&self, id: &str, session: &Session, palette: &Palette, cx: &Context<Self>) -> Div {
         let row = div().flex().items_center().gap(px(S2)).pt(px(S1));
         if !session.may_signal {
             return row.child(
                 div()
                     .body()
                     .text_color(rgb(palette.muted))
-                    .child(cannot_signal(activity, session)),
+                    .child(cannot_signal(self.access.as_ref(), session)),
             );
         }
         let pid = session.pid;
@@ -255,7 +343,14 @@ impl AdminView {
                 move || id
             })
             .on_click(cx.listener(move |view, _, window, cx| {
-                view.ask(pid, Signal::Terminate, window, cx);
+                view.ask(
+                    Action::Signal {
+                        pid,
+                        signal: Signal::Terminate,
+                    },
+                    window,
+                    cx,
+                );
             })),
         )
         .child(
@@ -268,7 +363,14 @@ impl AdminView {
             .disabled(!cancel)
             .render(palette)
             .on_click(cx.listener(move |view, _, window, cx| {
-                view.ask(pid, Signal::Cancel, window, cx);
+                view.ask(
+                    Action::Signal {
+                        pid,
+                        signal: Signal::Cancel,
+                    },
+                    window,
+                    cx,
+                );
             })),
         )
         .children((!cancel).then(|| {
@@ -277,6 +379,61 @@ impl AdminView {
                 .text_color(rgb(palette.muted))
                 .child("Cancel won't help: it is idle, with no running query to cancel.")
         }))
+    }
+
+    /// The way to keep it from happening again: a timeout for the head's
+    /// login, or, for a login that may not set one, who could.
+    fn prevent(&self, index: usize, head: &Session, palette: &Palette, cx: &Context<Self>) -> Div {
+        let roles = self.access.as_ref().and_then(|a| a.area(AreaKey::Roles));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .pt(px(S2))
+            .mt(px(S1))
+            .border_t_1()
+            .border_color(rgb(palette.line));
+        let words = format!(
+            "Prevent it: end {}'s transactions once they sit idle for a few minutes.",
+            head.user
+        );
+        match roles {
+            Some(area) if area.level == Level::Full => {
+                let login = head.user.clone();
+                line.child(div().flex_1().min_w_0().body().child(words))
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("chain-{index}-prevent")),
+                            "Set a timeout…",
+                        )
+                        .kind(Kind::Secondary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.ask(
+                                    Action::Timeout {
+                                        // The login's name, copied into the action.
+                                        login: login.clone(),
+                                        everyone: false,
+                                        minutes: 5,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
+            }
+            Some(area) => line.child(div().body().text_color(rgb(palette.muted)).child(format!(
+                        "{words} {} may not change another login's defaults{}",
+                        self.login().unwrap_or("This login"),
+                        area.needs
+                            .as_deref()
+                            .map_or_else(|| ".".to_owned(), |needs| format!(": {needs}"))
+                    ))),
+            None => line,
+        }
     }
 
     /// Every session worth showing, as a table.
@@ -361,7 +518,14 @@ impl AdminView {
                     .disabled(!session.cancel_helps())
                     .render(palette)
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.ask(pid, Signal::Cancel, window, cx);
+                        view.ask(
+                            Action::Signal {
+                                pid,
+                                signal: Signal::Cancel,
+                            },
+                            window,
+                            cx,
+                        );
                     })),
             )
             .child(
@@ -370,171 +534,18 @@ impl AdminView {
                     .small()
                     .render(palette)
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.ask(pid, Signal::Terminate, window, cx);
+                        view.ask(
+                            Action::Signal {
+                                pid,
+                                signal: Signal::Terminate,
+                            },
+                            window,
+                            cx,
+                        );
                     })),
             )
             .into_any_element()
     }
-
-    /// The confirmation over the page: the SQL, what it will do, why this
-    /// login may, and on production the database's name to type.
-    pub(super) fn confirm_view(
-        &self,
-        confirm: &Confirm,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Read::Ready { activity, .. } = &self.read else {
-            return div().into_any_element();
-        };
-        let session = activity.session(confirm.pid);
-        let waiting = activity
-            .chains()
-            .iter()
-            .find(|chain| chain.head == confirm.pid)
-            .map_or(0, |chain| chain.waiters.len());
-        let title = format!(
-            "{} {}{}?",
-            match confirm.signal {
-                Signal::Terminate => "End session",
-                Signal::Cancel => "Cancel the query of session",
-            },
-            confirm.pid,
-            if self.production {
-                " on production"
-            } else {
-                ""
-            }
-        );
-        let may = self.may_run(confirm, cx);
-        let card = div()
-            .id("admin-confirm")
-            .track_focus(&confirm.focus)
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    view.close_confirm(window, cx);
-                }
-            }))
-            .w(px(600.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap(px(S3))
-            .p(px(S6))
-            .rounded(px(RADIUS_LARGE))
-            .bg(rgb(palette.work))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .when(self.production, |d| {
-                d.border_t_4().border_color(rgb(palette.production))
-            })
-            .shadow(popover_shadow(palette))
-            .child(div().title().semibold().child(title))
-            .child(what_it_does(confirm, session, waiting, activity, palette))
-            .children(match &confirm.state {
-                Step::Failed(message) => Some(
-                    div()
-                        .body()
-                        .text_color(rgb(palette.danger))
-                        .debug_selector(|| "admin-confirm-error".to_owned())
-                        .child(message.to_string()),
-                ),
-                Step::Ready | Step::Running => None,
-            })
-            .children(confirm.typed.as_ref().map(|field| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child("Type the database's name to confirm"),
-                    )
-                    // Entity handles are cheap references.
-                    .child(field.clone())
-            }))
-            .child(Self::confirm_buttons(confirm, may, palette, cx));
-        div()
-            .id("admin-scrim")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(S6))
-            .bg(rgba(palette.shadow))
-            .occlude()
-            .child(card)
-            .into_any_element()
-    }
-
-    fn confirm_buttons(confirm: &Confirm, may: bool, palette: &Palette, cx: &Context<Self>) -> Div {
-        let running = confirm.state == Step::Running;
-        let label = match (confirm.signal, running) {
-            (Signal::Terminate, false) => format!("End session {}", confirm.pid),
-            (Signal::Cancel, false) => "Cancel the query".to_owned(),
-            (_, true) => "Sending…".to_owned(),
-        };
-        div()
-            .flex()
-            .justify_end()
-            .gap(px(S2))
-            .child(
-                Button::new("admin-keep", "Keep it")
-                    .kind(Kind::Secondary)
-                    .keys("esc")
-                    .render(palette)
-                    .debug_selector(|| "admin-keep".to_owned())
-                    .on_click(cx.listener(|view, _, window, cx| view.close_confirm(window, cx))),
-            )
-            .child(
-                Button::new("admin-run", label)
-                    .kind(Kind::Primary)
-                    .disabled(!may)
-                    .render(palette)
-                    .debug_selector(|| "admin-run".to_owned())
-                    .on_click(cx.listener(|view, _, _, cx| view.run_signal(cx))),
-            )
-    }
-}
-
-/// The confirmation's body: the exact SQL, what it will do, and why this
-/// login may.
-fn what_it_does(
-    confirm: &Confirm,
-    session: Option<&Session>,
-    waiting: usize,
-    activity: &Activity,
-    palette: &Palette,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(S3))
-        .child(
-            div()
-                .p(px(S3))
-                .rounded(px(RADIUS))
-                .bg(rgb(palette.stripe))
-                .mono()
-                .child(confirm.sql.clone()),
-        )
-        .child(
-            div()
-                .body()
-                .child(consequence(confirm.signal, session, waiting)),
-        )
-        .child(
-            div()
-                .caption()
-                .text_color(rgb(palette.muted))
-                .child(format!(
-                    "{} Kept in this Mac's audit log.",
-                    allowed_because(activity, confirm.pid)
-                )),
-        )
 }
 
 fn figures_card(figures: &[Figure; 5], palette: &Palette) -> AnyElement {
@@ -599,15 +610,6 @@ fn note_card(title: &'static str, text: String, ink: u32, palette: &Palette) -> 
         .child(div().body().semibold().child(title))
         .child(div().body().text_color(rgb(palette.muted)).child(text))
         .into_any_element()
-}
-
-fn limited_card(activity: &Activity, palette: &Palette) -> AnyElement {
-    note_card(
-        "Other logins' sessions are hidden from this login",
-        limited_words(&activity.login),
-        palette.warning,
-        palette,
-    )
 }
 
 fn calm_card(activity: &Activity, stale: bool, palette: &Palette) -> AnyElement {
@@ -875,47 +877,64 @@ fn list_note(activity: &Activity) -> String {
     )
 }
 
-/// What a login without `pg_read_all_stats` misses, and the grant that
-/// shows it.
-pub(super) fn limited_words(login: &str) -> String {
+/// What a login that can't see others' sessions misses, and what would
+/// show them, in the driver's words.
+pub(super) fn limited_words(login: &str, needs: Option<&str>) -> String {
     format!(
-        "Signed in as {login} without pg_read_all_stats: other logins' sessions show without \
-         their query, state or wait, and chains of waits can't be followed. PostgreSQL does this, \
-         not Sequelizer. A DBA can run GRANT pg_monitor TO {login};"
+        "Signed in as {login}: other logins' sessions show without their query, state or wait, \
+         so chains of waits can't be followed and the figures marked ? can't be counted. The \
+         server hides them, not Sequelizer.{}",
+        needs.map_or_else(String::new, |needs| format!(" A DBA can run {needs}"))
     )
 }
 
 /// Why this login may not signal `session`, in place of the buttons.
-fn cannot_signal(activity: &Activity, session: &Session) -> String {
+fn cannot_signal(access: Option<&Access>, session: &Session) -> String {
     if session.superuser {
-        format!(
+        return format!(
             "{} is a superuser's session: only a superuser can end it.",
             session.pid
-        )
-    } else {
-        format!(
-            "{} can end only its own sessions. To end others', a DBA can run \
-             GRANT pg_signal_backend TO {};",
-            activity.login, activity.login
-        )
+        );
     }
+    let login = access.map_or("This login", |access| &*access.login);
+    let needs = access
+        .and_then(|access| access.area(AreaKey::EndSession))
+        .and_then(|area| area.needs.as_deref());
+    format!(
+        "{login} can end only its own sessions.{}",
+        needs.map_or_else(String::new, |needs| format!(
+            " To end others', a DBA can run {needs}"
+        ))
+    )
 }
 
 /// Why the server will let this login do it.
-fn allowed_because(activity: &Activity, pid: i32) -> String {
-    match activity.rights {
-        Rights::Superuser => format!("Allowed because {} is a superuser.", activity.login),
+pub(super) fn allowed_because(
+    access: Option<&Access>,
+    pid: i32,
+    session: Option<&Session>,
+) -> String {
+    let Some(access) = access else {
+        return "The server checks this login's rights when it runs.".to_owned();
+    };
+    let login = &access.login;
+    match access.rights {
+        Rights::Superuser => format!("Allowed because {}.", access.because),
         Rights::Others => format!(
-            "Allowed because {} is a member of pg_signal_backend and {pid} is not a superuser's \
-             session.",
-            activity.login
+            "Allowed because {} and {pid} is not a superuser's session.",
+            access.because
         ),
-        Rights::Own => format!("Allowed because {pid} is {}'s own session.", activity.login),
+        Rights::Own => match session.map(|s| &*s.user) {
+            Some(user) if user != &**login => {
+                format!("Allowed because {login} has the rights of {user}, whose session {pid} is.")
+            }
+            _ => format!("Allowed because {pid} is {login}'s own session."),
+        },
     }
 }
 
 /// What the signal will do to `session`, and to those waiting on it.
-fn consequence(signal: Signal, session: Option<&Session>, waiting: usize) -> String {
+pub(super) fn consequence(signal: Signal, session: Option<&Session>, waiting: usize) -> String {
     let client = session
         .map(|s| s.application.as_ref())
         .filter(|app| !app.is_empty())
@@ -989,10 +1008,12 @@ pub(super) fn done_words(pid: i32, signal: Signal, done: Signalled) -> String {
 }
 
 /// The server's refusal, with what would allow it.
-pub(super) fn refused_words(login: &str, error: &str) -> String {
+pub(super) fn refused_words(error: &str, needs: Option<&str>) -> String {
     format!(
-        "The server refused: {error}. Ending another login's session needs pg_signal_backend \
-         (a DBA can run GRANT pg_signal_backend TO {login};), and a superuser's needs a superuser."
+        "The server refused: {error}.{}",
+        needs.map_or_else(String::new, |needs| format!(
+            " To allow it, a DBA can run {needs}"
+        ))
     )
 }
 
@@ -1030,8 +1051,20 @@ mod tests {
             max: 200,
             sees_all: true,
             more: false,
-            login: "srini_rw".into(),
-            rights: Rights::Others,
+        }
+    }
+
+    fn access(login: &str, rights: Rights) -> Access {
+        Access {
+            login: login.into(),
+            rights,
+            because: format!("{login} has the rights of pg_signal_backend").into(),
+            areas: vec![sequelizer_engine::admin::Area {
+                key: AreaKey::EndSession,
+                level: Level::Partly,
+                sees: "".into(),
+                needs: Some(format!("GRANT pg_signal_backend TO \"{login}\";").into()),
+            }],
         }
     }
 
@@ -1058,7 +1091,11 @@ mod tests {
         assert_eq!(f[2].value, "?");
         assert_eq!(f[4].value, "?");
         assert_eq!(f[3].note, "can't be followed by this login");
-        assert!(limited_words("srini_ro").contains("GRANT pg_monitor TO srini_ro;"));
+        assert!(
+            limited_words("srini_ro", Some("GRANT pg_monitor TO srini_ro;"))
+                .ends_with("A DBA can run GRANT pg_monitor TO srini_ro;")
+        );
+        assert!(limited_words("srini_ro", None).ends_with("not Sequelizer."));
     }
 
     #[test]
@@ -1087,26 +1124,44 @@ mod tests {
         assert!(words.starts_with("Its open transaction rolls back, undoing what it changed"));
         assert!(words.contains("The 3 sessions waiting on it continue at once."));
         assert!(words.contains("admin_dashboard sees “terminating connection"));
+        let rw = access("srini_rw", Rights::Others);
         assert_eq!(
-            allowed_because(&activity, 4121),
-            "Allowed because srini_rw is a member of pg_signal_backend and 4121 is not a \
+            allowed_because(Some(&rw), 4121, activity.session(4121)),
+            "Allowed because srini_rw has the rights of pg_signal_backend and 4121 is not a \
              superuser's session."
+        );
+        let own = access("app", Rights::Own);
+        assert_eq!(
+            allowed_because(Some(&own), 4121, activity.session(4121)),
+            "Allowed because 4121 is app's own session."
+        );
+        assert_eq!(
+            allowed_because(None, 4121, None),
+            "The server checks this login's rights when it runs."
         );
     }
 
     #[test]
     fn a_session_this_login_may_not_signal_says_why() {
-        let activity = Activity {
-            rights: Rights::Own,
-            login: "srini_ro".into(),
-            ..blocked()
-        };
+        let ro = access("srini_ro", Rights::Own);
         let mut other = session(4121, State::IdleInTransaction, &[]);
         other.may_signal = false;
-        assert!(cannot_signal(&activity, &other).contains("GRANT pg_signal_backend TO srini_ro;"));
+        assert_eq!(
+            cannot_signal(Some(&ro), &other),
+            "srini_ro can end only its own sessions. To end others', a DBA can run GRANT \
+             pg_signal_backend TO \"srini_ro\";"
+        );
+        assert_eq!(
+            cannot_signal(None, &other),
+            "This login can end only its own sessions."
+        );
+        assert_eq!(
+            refused_words("permission denied", None),
+            "The server refused: permission denied."
+        );
         other.superuser = true;
         assert_eq!(
-            cannot_signal(&activity, &other),
+            cannot_signal(Some(&ro), &other),
             "4121 is a superuser's session: only a superuser can end it."
         );
     }

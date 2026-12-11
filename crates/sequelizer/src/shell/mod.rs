@@ -164,6 +164,9 @@ pub struct Shell {
     /// The saved connection the window is on, if it is one: switching
     /// database reconnects with its settings and Keychain password.
     saved: Option<SavedConnection>,
+    /// The server and login of a window opened without being saved, for
+    /// Admin to sign in to (its password isn't kept).
+    unsaved_target: Option<Target>,
     /// The list beside the rail.
     explorer: Entity<Explorer>,
     /// The rail's section shown in the list: the explorer, or Saved.
@@ -569,6 +572,14 @@ impl Shell {
         let (saved_sql, saved_events) = Self::saved_view(appearance, window, cx);
         let (finder, finder_events) =
             Self::finder_view(&explorer, &saved_sql, appearance, window, cx);
+        let unsaved_target = match &opening {
+            Opening::Connect {
+                target,
+                saved: None,
+                ..
+            } => Some(target.clone()),
+            Opening::Connect { .. } | Opening::Open { .. } => None,
+        };
         let (link, saved) = Self::link_of(opening, &explorer, &saved_sql, cx);
         let history = cx.new(|_| History::new(appearance));
         let history_events = cx.subscribe_in(
@@ -637,6 +648,7 @@ impl Shell {
                 .map(|s| s.environment)
                 .or_else(dev_environment),
             saved,
+            unsaved_target,
             list_open: true,
             dragging: false,
             txn: Txn::default(),
@@ -1361,23 +1373,31 @@ impl Shell {
 
     /// Where Admin's own connection goes and how it signs in: the
     /// window's login, on the window's database.
-    fn admin_login(&self, connection: &Connection) -> Option<(Target, Credentials)> {
+    fn admin_login(&self, connection: &Connection) -> Option<(Target, admin::Own)> {
         let database: Box<str> = connection.database().into();
-        match &self.saved {
-            Some(saved) => Some((
+        if let Some(saved) = &self.saved {
+            return Some((
                 Target {
                     database,
                     ..windows::target_of(saved)
                 },
-                Credentials::saved(saved.id),
-            )),
-            None => dev_target().map(|(target, password)| {
-                (
-                    Target { database, ..target },
-                    Credentials::password(password),
-                )
-            }),
+                admin::Own::Saved(saved.id),
+            ));
         }
+        if let Some((target, password)) = dev_target() {
+            return Some((Target { database, ..target }, admin::Own::of(password)));
+        }
+        // Opened from a URL: its password wasn't kept, so Admin asks.
+        self.unsaved_target.as_ref().map(|target| {
+            (
+                Target {
+                    database,
+                    // The window's server and login, copied for Admin.
+                    ..target.clone()
+                },
+                admin::Own::Nothing,
+            )
+        })
     }
 
     /// Shows Admin: its tab if one is open, otherwise a new one, which
@@ -1397,20 +1417,18 @@ impl Shell {
         if !connection.capabilities().has_admin() {
             return;
         }
-        let opened = admin::Opened {
-            label: Box::clone(label),
-            database: connection.database().into(),
-            production: self.environment == Some(Environment::Production),
-            appearance: self.appearance,
+        let Some((target, own)) = self.admin_login(connection) else {
+            return;
         };
-        let login = self.admin_login(connection);
-        let view = cx.new(|cx| match login {
-            Some((target, credentials)) => {
-                let target = windows::with_trusted_hosts(target, cx);
-                AdminView::new(opened, target, credentials, cx)
-            }
-            None => AdminView::unavailable(opened, cx),
-        });
+        let place = admin::Place {
+            label: Box::clone(label),
+            production: self.environment == Some(Environment::Production),
+            target,
+            saved: self.saved.as_ref().map(|saved| saved.id),
+            own,
+        };
+        let appearance = self.appearance;
+        let view = cx.new(|cx| AdminView::new(place, appearance, cx));
         let events =
             cx.subscribe_in(
                 &view,
@@ -1429,7 +1447,7 @@ impl Shell {
             view: Shown::Admin(view),
             _events: events,
         });
-        tab.title = Some("Admin · Sessions".into());
+        tab.title = Some("Admin".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }

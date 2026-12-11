@@ -1040,3 +1040,31 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     assert_eq!(store.threads(PROD, 10).unwrap().len(), 0);
     assert_eq!(store.threads(DEV, 10).unwrap()[0].id, other);
 }
+
+#[test]
+fn admin_signs_in_as_its_own_login_until_forgotten_with_the_connection() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    assert_eq!(store.admin_login(id).unwrap(), None);
+    store.set_admin_login(id, "srini_rw").unwrap();
+    store.set_admin_login(id, "orders_dba").unwrap();
+    assert_eq!(
+        store.admin_login(id).unwrap().as_deref(),
+        Some("orders_dba")
+    );
+    store.forget_admin_login(id).unwrap();
+    assert_eq!(store.admin_login(id).unwrap(), None);
+    store.set_admin_login(id, "srini_rw").unwrap();
+    assert!(store.forget_connection(id).unwrap());
+    assert_eq!(store.admin_login(id).unwrap(), None);
+}
+
+#[test]
+fn the_local_offset_is_whole_minutes_within_a_day() {
+    let store = Store::open_in_memory().unwrap();
+    let offset = store.local_offset().unwrap();
+    assert!(offset.abs() <= 14 * 3600, "{offset}");
+    assert_eq!(offset % 60, 0, "{offset}");
+}

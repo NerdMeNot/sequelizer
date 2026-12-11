@@ -13,6 +13,7 @@
 
 mod ai;
 mod catalog;
+mod connection_admin;
 mod connection_ai;
 mod schema;
 mod threads;

@@ -3,33 +3,43 @@
 //! screenshot says which surface it was. Admin actions never appear on a
 //! Work screen; Work screens link here.
 //!
-//! Admin opens a connection of its own on first use, as the window's
-//! login, so a query stuck in the person's session never holds up the
-//! screen meant to unstick it, and an action never lands inside their
-//! transaction. Each action shows its exact SQL first, asks for the
-//! database's name on production, and goes to the audit log.
+//! Admin opens a connection of its own, so a query stuck in the person's
+//! session never holds up the screen meant to unstick it, and an action
+//! never lands inside their transaction. It signs in as the window's login
+//! unless the person chose another for Admin (a DBA's login, with Work's
+//! staying read-only): one saved for the same server, or one typed here and
+//! kept in the Keychain. Each action shows its exact SQL first, asks for
+//! the database's name on production, and goes to the audit log.
+//!
+//! A login without the rights an area needs still opens Admin: everything
+//! here is read from statistics and the catalog. What it can't see shows
+//! as hidden, what it can't do is replaced by the reason and the grant
+//! that would allow it, and "This login's access" sets it all out.
 //!
 //! Sessions refresh every two seconds only while drawn: the loop ends
 //! when the tab is hidden, paused or hovered, and the next frame drawn
 //! starts it again. Nothing is read while the tab is closed or behind
 //! another.
 
+mod access;
+mod confirm;
 mod sessions;
+mod signin;
 
-use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::admin::{Activity, Signal};
-use sequelizer_pg::admin::{Signalled, signal_sql};
+use sequelizer_engine::admin::{Access, Activity, Applies, Signal};
+use sequelizer_pg::admin::{idle_timeout_sql, signal_sql};
 
-use crate::db::{Connection, Credentials, Target};
-use crate::field::{FieldEvent, TextField};
-use crate::io::Io;
+use crate::db::{Connection, Target};
+use crate::field::TextField;
 use crate::theme::Appearance;
+
+pub(super) use signin::{Own, Place};
 
 /// How often Sessions reads again while shown.
 const EVERY: Duration = Duration::from_secs(2);
@@ -43,9 +53,26 @@ pub(super) enum AdminEvent {
 
 /// Admin's own connection.
 enum Link {
-    Opening { _task: Task<()> },
-    Open(Box<Connection>),
+    Opening {
+        _task: Task<()>,
+    },
+    Open {
+        connection: Box<Connection>,
+        /// The login it signed in as.
+        login: Box<str>,
+        /// It is the window's own login.
+        own: bool,
+    },
+    /// Admin has no password to sign in with: the person gives a login.
+    SignIn,
     Failed(Box<str>),
+}
+
+/// Admin's pages, down its own rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Sessions,
+    Access,
 }
 
 /// The last read of the sessions.
@@ -58,11 +85,46 @@ enum Read {
     Failed(Box<str>),
 }
 
-/// A cancel or an end, shown with its SQL before it runs.
-pub(super) struct Confirm {
-    pid: i32,
-    signal: Signal,
-    sql: SharedString,
+/// An Admin action, shown with its SQL before it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    Signal {
+        pid: i32,
+        signal: Signal,
+    },
+    /// End transactions left idle for `minutes`, in new sessions of `login`
+    /// or, with `everyone`, of every login on the database.
+    Timeout {
+        login: Box<str>,
+        everyone: bool,
+        minutes: u32,
+    },
+}
+
+impl Action {
+    fn applies(login: &str, everyone: bool) -> Applies {
+        if everyone {
+            Applies::Database
+        } else {
+            Applies::Login(login.into())
+        }
+    }
+
+    fn sql(&self, database: &str) -> String {
+        match self {
+            Self::Signal { pid, signal } => signal_sql(*signal, *pid),
+            Self::Timeout {
+                login,
+                everyone,
+                minutes,
+            } => idle_timeout_sql(&Self::applies(login, *everyone), database, *minutes),
+        }
+    }
+}
+
+/// The confirmation open over the page.
+struct Confirm {
+    action: Action,
     /// On production: where the database's name is typed.
     typed: Option<Entity<TextField>>,
     _typed: Option<Subscription>,
@@ -78,15 +140,6 @@ enum Step {
     Failed(Box<str>),
 }
 
-/// Who the view is for.
-pub(super) struct Opened {
-    /// The connection's name, as the window shows it.
-    pub(super) label: Box<str>,
-    pub(super) database: Box<str>,
-    pub(super) production: bool,
-    pub(super) appearance: Appearance,
-}
-
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the live loop's independent conditions, each set by its own event"
@@ -94,10 +147,10 @@ pub(super) struct Opened {
 pub(super) struct AdminView {
     appearance: Appearance,
     focus: FocusHandle,
-    label: SharedString,
-    database: SharedString,
-    production: bool,
+    place: Place,
+    page: Page,
     link: Link,
+    access: Option<Access>,
     read: Read,
     /// A read under way.
     reading: Option<Task<()>>,
@@ -109,10 +162,19 @@ pub(super) struct AdminView {
     paused: bool,
     hovering: bool,
     confirm: Option<Confirm>,
-    /// What the last action did, said under the header.
+    sign_in: Option<signin::SignIn>,
+    /// A sign-in as another login, while the current connection stays.
+    switching: Option<Task<()>>,
+    /// Logins saved for this server as other connections, Admin may use.
+    siblings: Vec<signin::Sibling>,
+    /// How far this Mac's clock is ahead of UTC, for times of day.
+    offset: Option<i64>,
+    /// What the last action did, said in the status line.
     said: Option<SharedString>,
     /// `SEQUELIZER_DEV_ADMIN_END`, waiting for the sessions to be read.
     dev_end: Option<String>,
+    /// `SEQUELIZER_DEV_ADMIN_LOGIN`, waiting for Admin to sign in.
+    dev_login: Option<String>,
 }
 
 impl EventEmitter<AdminEvent> for AdminView {}
@@ -125,34 +187,20 @@ impl Focusable for AdminView {
 }
 
 impl AdminView {
-    /// Opens Admin's connection to `target` and reads the sessions once
-    /// it is open.
-    pub(super) fn new(
-        opened: Opened,
-        target: impl Future<Output = Target> + 'static,
-        credentials: Credentials,
-        cx: &Context<Self>,
-    ) -> Self {
-        let task = cx.spawn(async move |view, cx| {
-            let target = target.await;
-            let opening = cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));
-            let link = match opening.await {
-                Ok(connection) => Link::Open(Box::new(connection)),
-                Err(error) => Link::Failed(format!("Couldn't connect: {error}").into()),
-            };
-            view.update(cx, |view, cx| {
-                view.link = link;
-                view.refresh(cx);
-            })
-            .ok();
-        });
-        Self {
-            appearance: opened.appearance,
+    /// Admin for `place`: it looks up which login to sign in as, then
+    /// opens its connection and reads.
+    pub(super) fn new(place: Place, appearance: Appearance, cx: &Context<Self>) -> Self {
+        let mut view = Self {
+            appearance,
             focus: cx.focus_handle(),
-            label: opened.label.into(),
-            database: opened.database.into(),
-            production: opened.production,
-            link: Link::Opening { _task: task },
+            place,
+            page: if std::env::var("SEQUELIZER_DEV_ADMIN").as_deref() == Ok("access") {
+                Page::Access
+            } else {
+                Page::Sessions
+            },
+            link: Link::SignIn,
+            access: None,
             read: Read::Nothing,
             reading: None,
             live: None,
@@ -161,36 +209,16 @@ impl AdminView {
             paused: false,
             hovering: false,
             confirm: None,
+            sign_in: None,
+            switching: None,
+            siblings: Vec::new(),
+            offset: None,
             said: None,
             dev_end: std::env::var("SEQUELIZER_DEV_ADMIN_END").ok(),
-        }
-    }
-
-    /// Admin with no way to open its connection: a connection opened
-    /// without being saved has no password to sign in with again.
-    pub(super) fn unavailable(opened: Opened, cx: &Context<Self>) -> Self {
-        Self {
-            appearance: opened.appearance,
-            focus: cx.focus_handle(),
-            label: opened.label.into(),
-            database: opened.database.into(),
-            production: opened.production,
-            link: Link::Failed(
-                "Admin opens a connection of its own, which needs this connection saved with its \
-                 password. Save it from the Connections window, then open Admin again."
-                    .into(),
-            ),
-            read: Read::Nothing,
-            reading: None,
-            live: None,
-            ticking: false,
-            drawn: false,
-            paused: false,
-            hovering: false,
-            confirm: None,
-            said: None,
-            dev_end: std::env::var("SEQUELIZER_DEV_ADMIN_END").ok(),
-        }
+            dev_login: std::env::var("SEQUELIZER_DEV_ADMIN_LOGIN").ok(),
+        };
+        view.start(cx);
+        view
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -200,8 +228,16 @@ impl AdminView {
 
     const fn connection(&self) -> Option<&Connection> {
         match &self.link {
-            Link::Open(connection) => Some(connection),
-            Link::Opening { .. } | Link::Failed(_) => None,
+            Link::Open { connection, .. } => Some(connection),
+            Link::Opening { .. } | Link::SignIn | Link::Failed(_) => None,
+        }
+    }
+
+    /// The login Admin is signed in as, once it is.
+    fn login(&self) -> Option<&str> {
+        match &self.link {
+            Link::Open { login, .. } => Some(login),
+            Link::Opening { .. } | Link::SignIn | Link::Failed(_) => None,
         }
     }
 
@@ -232,10 +268,31 @@ impl AdminView {
         cx.notify();
     }
 
-    /// Whether the loop should be reading: drawn, not paused, and not
-    /// under the pointer.
+    /// Reads what this login may see and do.
+    fn read_access(&self, cx: &Context<Self>) {
+        let Some(connection) = self.connection() else {
+            return;
+        };
+        let reading = connection.access();
+        cx.spawn(async move |view, cx| {
+            let access = reading.await.ok();
+            view.update(cx, |view, cx| {
+                view.access = access;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the loop should be reading: on Sessions, not paused, not
+    /// under the pointer, and nothing open over the page.
     const fn wants_live(&self) -> bool {
-        !self.paused && !self.hovering && self.confirm.is_none()
+        matches!(self.page, Page::Sessions)
+            && !self.paused
+            && !self.hovering
+            && self.confirm.is_none()
+            && self.sign_in.is_none()
     }
 
     /// Starts the two-second loop if it isn't running. Called while
@@ -280,131 +337,32 @@ impl AdminView {
         }
     }
 
-    /// Shows a cancel or an end for `pid`, with its SQL.
-    fn ask(&mut self, pid: i32, signal: Signal, window: &mut Window, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
-        let typed = self.production.then(|| {
-            // The placeholder shows the name to type.
-            let name = self.database.clone();
-            cx.new(|cx| {
-                TextField::new("", cx)
-                    .mono()
-                    .with_placeholder(name)
-                    .with_appearance(appearance)
-            })
-        });
-        let subscription = typed.as_ref().map(|field| {
-            cx.subscribe_in(field, window, |view, _, event, _, cx| match event {
-                FieldEvent::Submit => view.run_signal(cx),
-                FieldEvent::Changed => cx.notify(),
-            })
-        });
-        let focus = cx.focus_handle();
-        match &typed {
-            Some(field) => field.read(cx).focus_handle(cx).focus(window, cx),
-            None => focus.focus(window, cx),
-        }
-        self.confirm = Some(Confirm {
-            pid,
-            signal,
-            sql: signal_sql(signal, pid).into(),
-            typed,
-            _typed: subscription,
-            focus,
-            state: Step::Ready,
-        });
-        cx.notify();
-    }
-
-    fn close_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm = None;
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    /// Whether the confirmed action may run: not running, and on
-    /// production the database's name typed exactly.
-    fn may_run(&self, confirm: &Confirm, cx: &gpui::App) -> bool {
-        let typed = confirm
-            .typed
-            .as_ref()
-            .is_none_or(|field| field.read(cx).text() == self.database.as_ref());
-        typed && confirm.state != Step::Running
-    }
-
-    /// Runs the confirmed signal on Admin's connection and keeps it in
-    /// the audit log, whatever happened.
-    fn run_signal(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = &self.confirm else {
-            return;
-        };
-        if !self.may_run(confirm, cx) {
-            return;
-        }
-        let Some(connection) = self.connection() else {
-            return;
-        };
-        let (pid, signal) = (confirm.pid, confirm.signal);
-        let sending = connection.signal(pid, signal);
-        let sql: Box<str> = confirm.sql.as_ref().into();
-        cx.spawn(async move |view, cx| {
-            let result = sending.await;
-            view.update(cx, |view, cx| view.signalled(pid, signal, sql, result, cx))
-                .ok();
-        })
-        .detach();
-        if let Some(confirm) = &mut self.confirm {
-            confirm.state = Step::Running;
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::Sessions {
+            self.refresh(cx);
         }
         cx.notify();
     }
 
-    fn signalled(
-        &mut self,
-        pid: i32,
-        signal: Signal,
-        sql: Box<str>,
-        result: Result<Signalled, sequelizer_pg::Error>,
-        cx: &mut Context<Self>,
-    ) {
-        let outcome = match &result {
-            Ok(Signalled::Sent) => "ok".to_owned(),
-            Ok(Signalled::Gone) => "no such session: it had already ended".to_owned(),
-            Err(error) => format!("error: {error}"),
-        };
-        cx.emit(AdminEvent::Audit {
-            sql,
-            outcome: outcome.into(),
-        });
-        match result {
-            Ok(done) => {
-                self.said = Some(sessions::done_words(pid, signal, done).into());
-                self.confirm = None;
-                self.refresh(cx);
-            }
-            Err(error) => {
-                let refused = error.sql_state() == Some("42501");
-                let words = if refused {
-                    let login = match &self.read {
-                        Read::Ready { activity, .. } => activity.login.to_string(),
-                        Read::Nothing | Read::Failed(_) => String::new(),
-                    };
-                    sessions::refused_words(&login, &error.to_string())
-                } else {
-                    error.to_string()
-                };
-                if let Some(confirm) = &mut self.confirm {
-                    confirm.state = Step::Failed(words.into());
-                }
-            }
-        }
-        cx.notify();
+    /// A time of day on this Mac's clock: "14:06:22".
+    fn clock(&self, at: SystemTime) -> Option<String> {
+        let offset = self.offset?;
+        let utc = i64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+        let day = (utc + offset).rem_euclid(86_400);
+        Some(format!(
+            "{:02}:{:02}:{:02}",
+            day / 3_600,
+            (day % 3_600) / 60,
+            day % 60
+        ))
     }
 
-    /// `SEQUELIZER_DEV_ADMIN_END=<pid>|blocker[!]`: asks to end that
-    /// session (the head of the first chain, for `blocker`) once the
-    /// sessions are read; a trailing `!` presses End too (with the
-    /// database's name typed on production).
+    /// `SEQUELIZER_DEV_ADMIN_END=<pid>|blocker[!]|prevent`: asks to end
+    /// that session (the head of the first chain, for `blocker`), or opens
+    /// the timeout for the head's login, once the sessions are read; a
+    /// trailing `!` presses the button too (with the database's name typed
+    /// on production).
     fn dev_end(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Read::Ready { activity, .. } = &self.read else {
             return;
@@ -412,22 +370,57 @@ impl AdminView {
         let (spec, press) = spec
             .strip_suffix('!')
             .map_or((spec, false), |spec| (spec, true));
-        let pid = if spec == "blocker" {
-            activity.chains().first().map(|chain| chain.head)
-        } else {
-            spec.parse().ok()
+        let head = activity.chains().first().map(|chain| chain.head);
+        let action = match spec {
+            "prevent" => head
+                .and_then(|pid| activity.session(pid))
+                .map(|s| Action::Timeout {
+                    login: s.user.clone(),
+                    everyone: false,
+                    minutes: 5,
+                }),
+            "blocker" => head.map(|pid| Action::Signal {
+                pid,
+                signal: Signal::Terminate,
+            }),
+            pid => pid.parse().ok().map(|pid| Action::Signal {
+                pid,
+                signal: Signal::Terminate,
+            }),
         };
-        let Some(pid) = pid else {
+        let Some(action) = action else {
             return;
         };
-        self.ask(pid, Signal::Terminate, window, cx);
+        self.ask(action, window, cx);
         if press {
             if let Some(field) = self.confirm.as_ref().and_then(|c| c.typed.as_ref()) {
                 // Typed as the person would.
-                let name = self.database.to_string();
+                let name = self.place.target.database.to_string();
                 field.update(cx, |field, cx| field.set_text(&name, cx));
             }
-            self.run_signal(cx);
+            self.run(cx);
+        }
+    }
+}
+
+impl AdminView {
+    /// `SEQUELIZER_DEV_ADMIN_LOGIN=<login>:<password>[!]`: opens the
+    /// sign-in sheet with them typed, once Admin is signed in; a trailing
+    /// `!` presses Sign in. Never kept in the Keychain from a window that
+    /// isn't saved.
+    fn dev_sign_in(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (spec, press) = spec
+            .strip_suffix('!')
+            .map_or((spec, false), |spec| (spec, true));
+        let Some((login, password)) = spec.split_once(':') else {
+            return;
+        };
+        self.open_sign_in(window, cx);
+        if let Some(sheet) = &self.sign_in {
+            sheet.type_in(login, password, cx);
+        }
+        if press {
+            self.submit_sign_in(cx);
         }
     }
 }
@@ -439,8 +432,17 @@ impl Render for AdminView {
         {
             self.dev_end(&spec, window, cx);
         }
+        if self.connection().is_some()
+            && let Some(spec) = self.dev_login.take()
+        {
+            self.dev_sign_in(&spec, window, cx);
+        }
         self.keep_live(cx);
         let palette = self.appearance.palette();
+        let page = match self.page {
+            Page::Sessions => self.sessions_page(palette, cx),
+            Page::Access => self.access_page(palette, cx),
+        };
         div()
             .track_focus(&self.focus)
             .relative()
@@ -450,6 +452,7 @@ impl Render for AdminView {
             .bg(rgb(palette.tabs))
             .text_color(rgb(palette.work_text))
             .child(self.header(palette, cx))
+            .child(self.page_tabs(palette, cx))
             .child(
                 div()
                     .id("admin-body")
@@ -459,12 +462,26 @@ impl Render for AdminView {
                     .overflow_y_scroll()
                     .px(px(sessions::PAD))
                     .pb(px(sessions::PAD))
-                    .child(self.page(palette, cx)),
+                    .child(page),
             )
             .children(
                 self.confirm
                     .as_ref()
                     .map(|confirm| self.confirm_view(confirm, palette, cx)),
             )
+            .children(
+                self.sign_in
+                    .as_ref()
+                    .map(|sign_in| self.sign_in_view(sign_in, palette, cx)),
+            )
+    }
+}
+
+/// The window's target with another login.
+fn as_login(target: &Target, user: &str) -> Target {
+    Target {
+        user: user.into(),
+        // The rest is the window's, copied for Admin's own connection.
+        ..target.clone()
     }
 }

@@ -9,21 +9,25 @@ use gpui::{
 };
 use sequelizer_sql::Highlight;
 
-use super::{Layout, SqlEditor};
+use super::{Ghost, Layout, Row, SqlEditor};
 use crate::theme::Code;
-use crate::units::{index_of, px_of};
+use crate::units::px_of;
 
 use crate::theme::ty;
 
 const FAMILY: &str = ty::MONO;
 const FONT_SIZE: f32 = ty::CODE;
-const LINE_HEIGHT: f32 = ty::LH_CODE;
+pub(super) const LINE_HEIGHT: f32 = ty::LH_CODE;
 /// Space before the line numbers, and between them and the text.
 const GUTTER_LEFT: f32 = 16.0;
 const GUTTER_RIGHT: f32 = 4.0;
 /// Room left of the text for the cursor's width.
 const CURSOR_ROOM: f32 = 2.0;
-const TEXT_PAD: f32 = 8.0;
+pub(super) const TEXT_PAD: f32 = 8.0;
+/// Between the cursor and the hint on its empty line.
+const HINT_GAP: f32 = 6.0;
+/// Where room made above a statement starts and ends, from each side.
+pub(super) const ROOM_LEFT: f32 = 12.0;
 
 pub struct EditorElement {
     view: Entity<SqlEditor>,
@@ -43,6 +47,8 @@ pub struct Frame {
     gutter: Vec<(gpui::Point<Pixels>, ShapedLine)>,
     quads: Vec<PaintQuad>,
     cursors: Vec<PaintQuad>,
+    /// Lines a proposed change takes out, where they are drawn.
+    ghosts: Vec<(gpui::Point<Pixels>, ShapedLine)>,
 }
 
 fn style_font(weight: FontWeight, italic: bool) -> Font {
@@ -210,6 +216,97 @@ fn selection_quads(
     })
 }
 
+/// Buffer line `line`, highlighted, shaped to draw.
+fn shape_text(
+    view: &SqlEditor,
+    line: usize,
+    marked: Option<&std::ops::Range<usize>>,
+    text_system: &gpui::WindowTextSystem,
+    font_size: Pixels,
+) -> ShapedLine {
+    let buffer = view.editor.buffer();
+    let range = buffer.line_range(line);
+    // Shaping needs its own copy of the line's text.
+    let content = SharedString::from(buffer.line(line).to_owned());
+    text_system.shape_line(
+        content,
+        font_size,
+        &runs(
+            view.highlights.spans(line),
+            range.len(),
+            &view.appearance.palette().code,
+            on_line(marked, &range),
+            on_line(view.error.as_ref(), &range),
+        ),
+        None,
+    )
+}
+
+/// The text drawn on rows that aren't the buffer's lines, among `rows`:
+/// lines a proposed change removes, and the hint on an empty line.
+fn ghost_text(
+    view: &SqlEditor,
+    rows: std::ops::Range<usize>,
+    window: &Window,
+    font_size: Pixels,
+    at: impl Fn(usize) -> gpui::Point<Pixels>,
+) -> Vec<(gpui::Point<Pixels>, ShapedLine)> {
+    let palette = view.appearance.palette();
+    let text_system = window.text_system();
+    let lines = view.editor.buffer().line_count();
+    let removed = rows.filter_map(|row| match view.rows.at(row, lines) {
+        Some(Row::Ghost(Ghost::Removed(text))) => Some((
+            at(row),
+            faint(text_system, text, palette.danger, true, font_size),
+        )),
+        _ => None,
+    });
+    let hint = view
+        .hint_line(view.focus.is_focused(window))
+        .map(|(line, hint)| {
+            // Clear of the cursor drawn at the line's start.
+            let place = at(view.rows.row_of(line)) + point(px(HINT_GAP), px(0.));
+            (
+                place,
+                faint(text_system, hint, palette.code.comment, false, font_size),
+            )
+        });
+    removed.chain(hint).collect()
+}
+
+/// Text that isn't the buffer's, in `color`: a line a proposed change
+/// removes (struck through), or a hint.
+fn faint(
+    text_system: &gpui::WindowTextSystem,
+    text: &SharedString,
+    color: u32,
+    strike: bool,
+    font_size: Pixels,
+) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: style_font(ty::REGULAR, false),
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: strike.then(|| gpui::StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(rgb(color).into()),
+        }),
+    };
+    // Shaping keeps its own handle on the text.
+    text_system.shape_line(text.clone(), font_size, &[run], None)
+}
+
+/// A line number's colour: brighter on the cursor's line.
+const fn gutter_ink(code: &Code, current: bool) -> u32 {
+    if current {
+        code.gutter_current
+    } else {
+        code.gutter
+    }
+}
+
 /// A gutter line number.
 fn shape_number(
     text_system: &gpui::WindowTextSystem,
@@ -274,53 +371,49 @@ impl Element for EditorElement {
         });
 
         let view = self.view.read(cx);
-        let code = &view.appearance.palette().code;
+        let palette = view.appearance.palette();
+        let code = &palette.code;
         let buffer = view.editor.buffer();
         let scroll = view.scroll;
-        let first = index_of(scroll.y / line_height, line_count.saturating_sub(1));
-        let visible = index_of(text_bounds.size.height / line_height, usize::MAX) + 2;
-        let last = (first + visible).min(line_count);
+        let (first_row, last_row) = view.visible_rows(text_bounds.size.height, line_height);
+        let added: &[usize] = view.proposal.as_ref().map_or(&[], |p| &p.added);
         let marked = view.editor.marked_range();
         let selections = view.editor.selections();
-        let cursor_lines: Vec<usize> = selections
-            .iter()
-            .filter(|s| s.is_empty())
-            .map(|s| buffer.line_of(s.head))
-            .collect();
+        let cursor_lines = view.cursor_lines();
 
-        let top_of = |line: usize| text_bounds.origin.y + line_height * px_of(line) - scroll.y;
+        let top_of = |row: usize| text_bounds.origin.y + line_height * px_of(row) - scroll.y;
+        let full_row = |top: Pixels| {
+            Bounds::new(
+                point(bounds.origin.x + gutter_width, top),
+                size(bounds.size.width - gutter_width, line_height),
+            )
+        };
         let left = text_bounds.origin.x - scroll.x;
         let mut quads = Vec::new();
         let mut cursors = Vec::new();
-        let mut text = Vec::with_capacity(last - first);
-        let mut gutter = Vec::with_capacity(last - first);
-        let mut shaped_lines = Vec::with_capacity(last - first);
+        let mut text = Vec::with_capacity(last_row - first_row);
+        let mut gutter = Vec::with_capacity(last_row - first_row);
+        let mut shaped_lines = Vec::with_capacity(last_row - first_row);
+        let mut first = None;
 
-        for line in first..last {
+        for row in first_row..last_row {
+            let line = match view.rows.at(row, line_count) {
+                Some(Row::Line(line)) => line,
+                Some(Row::Ghost(Ghost::Removed(_))) => {
+                    // A line the change takes out, on red.
+                    quads.push(fill(full_row(top_of(row)), rgb(palette.removed)));
+                    continue;
+                }
+                Some(Row::Ghost(Ghost::Blank)) | None => continue,
+            };
+            first.get_or_insert(line);
             let range = buffer.line_range(line);
-            // Shaping needs its own copy of the line's text.
-            let content = SharedString::from(buffer.line(line).to_owned());
-            let shaped = text_system.shape_line(
-                content,
-                font_size,
-                &runs(
-                    view.highlights.spans(line),
-                    range.len(),
-                    code,
-                    on_line(marked.as_ref(), &range),
-                    on_line(view.error.as_ref(), &range),
-                ),
-                None,
-            );
-            let top = top_of(line);
-            if cursor_lines.contains(&line) {
-                quads.push(fill(
-                    Bounds::new(
-                        point(bounds.origin.x + gutter_width, top),
-                        size(bounds.size.width - gutter_width, line_height),
-                    ),
-                    rgb(code.current_line),
-                ));
+            let shaped = shape_text(view, line, marked.as_ref(), text_system, font_size);
+            let top = top_of(row);
+            if added.contains(&line) {
+                quads.push(fill(full_row(top), rgb(palette.added)));
+            } else if cursor_lines.contains(&line) {
+                quads.push(fill(full_row(top), rgb(code.current_line)));
             }
             quads.extend(selection_quads(
                 &shaped,
@@ -331,37 +424,42 @@ impl Element for EditorElement {
                 char_width,
                 rgba(code.selection),
             ));
-            for s in selections {
-                if buffer.line_of(s.head) == line {
-                    let x = shaped.x_for_index(s.head - range.start);
-                    cursors.push(fill(
-                        Bounds::new(point(left + x, top), size(px(2.), line_height)),
-                        rgb(code.cursor),
-                    ));
-                }
-            }
-            let color = if cursor_lines.contains(&line) {
-                code.gutter_current
-            } else {
-                code.gutter
-            };
-            let number = shape_number(text_system, line + 1, color, font_size);
+            cursors.extend(
+                selections
+                    .iter()
+                    .filter(|s| buffer.line_of(s.head) == line)
+                    .map(|s| {
+                        let x = shaped.x_for_index(s.head - range.start);
+                        let at = Bounds::new(point(left + x, top), size(px(2.), line_height));
+                        fill(at, rgb(code.cursor))
+                    }),
+            );
+            let number = shape_number(
+                text_system,
+                line + 1,
+                gutter_ink(code, cursor_lines.contains(&line)),
+                font_size,
+            );
             let x = bounds.origin.x + gutter_width - px(GUTTER_RIGHT) - number.width;
             gutter.push((point(x, top), number));
             text.push(point(left, top));
             shaped_lines.push(shaped);
         }
 
+        let ghosts = ghost_text(view, first_row..last_row, window, font_size, |row| {
+            point(left, top_of(row))
+        });
         Some(Frame {
             layout: Layout {
                 text_origin: text_bounds.origin,
                 bounds: text_bounds,
                 line_height,
                 char_width,
-                first_line: first,
+                first_line: first.unwrap_or(0),
                 lines: shaped_lines,
             },
             text,
+            ghosts,
             gutter,
             quads,
             cursors,
@@ -405,7 +503,12 @@ impl Element for EditorElement {
                     for quad in frame.quads {
                         window.paint_quad(quad);
                     }
-                    for (origin, line) in frame.text.iter().zip(&frame.layout.lines) {
+                    for (origin, line) in frame
+                        .text
+                        .iter()
+                        .zip(&frame.layout.lines)
+                        .chain(frame.ghosts.iter().map(|(o, l)| (o, l)))
+                    {
                         // A failed glyph raster leaves one line blank; the rest still draws.
                         line.paint(
                             *origin,

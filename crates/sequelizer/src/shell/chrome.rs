@@ -10,8 +10,8 @@ use gpui::{
 };
 
 use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, Shell, ShowAdmin, Side,
-    ToggleAssistant, ToggleList,
+    Dock, LastRun, Link, NewTab, Panel, QueryTab, Shell, ShowAdmin, Side, ToggleAssistant,
+    ToggleList,
 };
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
@@ -362,9 +362,7 @@ impl Shell {
                             .child(tab.editor.clone())
                             .when(tab.editor.read(cx).is_blank(), |d| {
                                 d.child(self.blank_query(palette))
-                            })
-                            // Entity handles are cheap references.
-                            .children(self.inline_edit(tab.number).cloned()),
+                            }),
                     )
                     // The divider: a line, with a wider grip over it.
                     .child(
@@ -565,19 +563,6 @@ impl Shell {
             )
             .child(note.small().truncate())
             .children(self.transaction_marker(running, palette, cx))
-            .when(connected, |bar| {
-                bar.child(
-                    Button::new("edit-with-ai", "Edit")
-                        .kind(Kind::Quiet)
-                        .icon(Icon::Sparkle)
-                        .keys("⇧⌘I")
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(EditWithAi), cx);
-                        })),
-                )
-            })
             .when(matches!(self.link, Link::Failed { .. }), |bar| {
                 bar.child(
                     Button::new("reconnect", "Reconnect")

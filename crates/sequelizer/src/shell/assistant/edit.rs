@@ -1,19 +1,18 @@
 //! Editing one statement in the SQL editor with the model's help: say
-//! what to change, read the change as a diff, apply it or not. Nothing
-//! runs; the model sees the statement and the catalog, never rows.
-//!
-//! It floats over the editor's foot, so nothing moves when it opens.
+//! what to change in a bar that opens above the statement, and the change
+//! lands in place, added lines tinted and removed ones struck through
+//! between them, to keep (⌘↵) or undo (esc); typing again refines it.
+//! Nothing runs; the model sees the statement and the catalog, never rows.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
-    KeyDownEvent, Subscription, Task, Window, div, prelude::*, px, rgb,
+    App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, KeyBinding, Subscription, Task, Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::{Brief, Budget, Catalog, Name, Part};
-use sequelizer_editor::diff::{self, Change};
 use sequelizer_engine::Environment;
 
 use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
@@ -22,31 +21,38 @@ use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::settings::Page;
-use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2, S3};
+use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, icon, popover_shadow};
+use crate::ui::{Button, Kind, icon};
 use crate::windows;
 
-/// The most lines of the diff shown before it scrolls.
-const DIFF_HEIGHT: f32 = 220.;
+/// The editor's rows the bar takes, above the statement.
+pub const ROOM_ROWS: usize = 4;
+
+actions!(inline_edit, [Keep, Discard]);
+
+const CONTEXT: &str = "InlineEdit";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", Keep, Some(CONTEXT)),
+        KeyBinding::new("escape", Discard, Some(CONTEXT)),
+    ]);
+}
 
 pub enum EditEvent {
-    /// Put `after` in place of `range`, if it still holds `before`.
-    Apply {
+    /// Show `after` in place of `range`, if it still holds `before`
+    /// (a change already shown is undone first).
+    Propose {
         range: Range<usize>,
         before: Box<str>,
         after: Box<str>,
     },
+    /// Keep the change shown.
+    Keep,
+    /// Undo any change shown, and close.
     Close,
-}
-
-/// One line of the proposed change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    Same,
-    Removed,
-    Added,
 }
 
 enum Stage {
@@ -54,10 +60,9 @@ enum Stage {
     Asking,
     Working,
     Ready {
-        /// What it was asked, so ↵ on the same words applies.
+        /// What it was asked, so ↵ on the same words keeps it.
         asked: Box<str>,
         after: Box<str>,
-        lines: Vec<(Mark, Box<str>)>,
         note: Box<str>,
         spend: Spend,
         model: Box<str>,
@@ -71,9 +76,11 @@ enum Stage {
 pub struct InlineEdit {
     appearance: Appearance,
     field: Entity<TextField>,
-    /// The statement's place in the editor, and its text when asked.
+    /// The statement's place in the editor and its text when asked, and
+    /// its text as last proposed, which the next words refine.
     range: Range<usize>,
     before: Box<str>,
+    current: Box<str>,
     place: Place,
     catalog: Arc<Catalog>,
     stage: Stage,
@@ -110,6 +117,7 @@ impl InlineEdit {
             field,
             range,
             before: before.into(),
+            current: before.into(),
             place,
             catalog,
             stage: Stage::Asking,
@@ -119,7 +127,7 @@ impl InlineEdit {
         }
     }
 
-    pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.read(cx).focus_handle(cx)
     }
 
@@ -132,7 +140,7 @@ impl InlineEdit {
         self.start(instruction.into(), cx);
     }
 
-    /// ↵: asks, or applies what came back for the same words.
+    /// ↵: asks, or keeps what came back for the same words.
     fn submit(&mut self, cx: &mut Context<Self>) {
         let instruction: Box<str> = self.field.read(cx).text().trim().into();
         if instruction.is_empty() || matches!(self.stage, Stage::Working) {
@@ -141,15 +149,33 @@ impl InlineEdit {
         if let Stage::Ready { asked, .. } = &self.stage
             && *asked == instruction
         {
-            self.apply(cx);
+            self.keep(cx);
             return;
         }
         self.start(instruction, cx);
     }
 
-    fn apply(&self, cx: &mut Context<Self>) {
+    fn keep(&self, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Ready { .. }) {
+            cx.emit(EditEvent::Keep);
+        }
+    }
+
+    /// The change couldn't be shown: the statement changed meanwhile.
+    pub fn stale(&mut self, cx: &mut Context<Self>) {
+        self.stage = failed(
+            "The statement changed while it was being rewritten",
+            "Ask again.",
+            false,
+        );
+        cx.notify();
+    }
+
+    /// Shows what came back in the editor.
+    fn propose(&mut self, cx: &mut Context<Self>) {
         if let Stage::Ready { after, .. } = &self.stage {
-            cx.emit(EditEvent::Apply {
+            self.current = after.clone();
+            cx.emit(EditEvent::Propose {
                 range: self.range.clone(),
                 // The editor checks the statement is still this.
                 before: self.before.clone(),
@@ -164,7 +190,8 @@ impl InlineEdit {
         let job = Job {
             place: self.place.clone(),
             catalog: Arc::clone(&self.catalog),
-            before: self.before.clone(),
+            // Words after a change refine it.
+            before: self.current.clone(),
             instruction,
         };
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -172,8 +199,9 @@ impl InlineEdit {
             this.update(cx, |edit, cx| {
                 edit.stage = stage;
                 edit.task = None;
+                edit.propose(cx);
                 if edit.apply_when_ready {
-                    edit.apply(cx);
+                    edit.keep(cx);
                 }
                 cx.notify();
             })
@@ -398,18 +426,9 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
         );
     };
     let after = keep_trailing(&job.before, sql);
-    let lines = diff::lines(&job.before, &after)
-        .into_iter()
-        .map(|change| match change {
-            Change::Same(line) => (Mark::Same, line.into()),
-            Change::Removed(line) => (Mark::Removed, line.into()),
-            Change::Added(line) => (Mark::Added, line.into()),
-        })
-        .collect();
     Stage::Ready {
         asked: job.instruction.clone(),
         after: after.into(),
-        lines,
         note: note.into(),
         spend,
         model,
@@ -435,73 +454,69 @@ impl Render for InlineEdit {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
         div()
-            .absolute()
-            .left(px(S3))
-            .right(px(S3))
-            .bottom(px(S3))
-            .p(px(S2))
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.work))
-            .text_color(rgb(palette.work_text))
-            .shadow(popover_shadow(palette))
-            .body()
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.emit(EditEvent::Close);
-                    cx.stop_propagation();
-                }
-            }))
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|edit, _: &Keep, _, cx| edit.keep(cx)))
+            .on_action(cx.listener(|_, _: &Discard, _, cx| cx.emit(EditEvent::Close)))
+            .occlude()
+            .size_full()
+            .py(px(S1))
             .child(
                 div()
+                    .size_full()
+                    .px(px(S2))
+                    .py(px(S1))
                     .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .child(icon(Icon::Sparkle, ICON_SMALL, palette.muted))
-                    .child(div().flex_1().min_w_0().child(self.field.clone()))
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(S1))
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.work))
+                    .text_color(rgb(palette.work_text))
+                    .body()
                     .child(
                         div()
-                            .flex_none()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(match self.stage {
-                                Stage::Ready { .. } => "↵ apply · esc",
-                                _ => "↵ ask · esc",
-                            }),
-                    ),
+                            .flex()
+                            .items_center()
+                            .gap(px(S2))
+                            .child(icon(Icon::Sparkle, ICON_SMALL, palette.muted))
+                            .child(div().flex_1().min_w_0().child(self.field.clone())),
+                    )
+                    .child(self.status(palette, cx)),
             )
-            .child(self.body(palette, cx))
     }
 }
 
 impl InlineEdit {
-    fn body(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let quiet = div().caption().text_color(rgb(palette.muted));
+    /// The bar's second line: what it does, how it is going, or what came
+    /// back, with Keep and Undo.
+    fn status(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let quiet = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .caption()
+            .text_color(rgb(palette.muted));
+        let row = div().h(px(22.)).flex().items_center().gap(px(S2));
         match &self.stage {
-            Stage::Asking => quiet.child(
-                "Edits only this statement, in the editor. Nothing runs. Sent: the statement and the catalog.",
-            ),
-            Stage::Working => quiet.child("Rewriting…"),
-            Stage::Failed { trouble, settings } => div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
+            Stage::Asking => row
+                .child(quiet.child(
+                    "Changes only this statement, in place. Nothing runs. Sent: the statement and the catalog.",
+                ))
+                .child(hint("↵ ask · esc close", palette)),
+            Stage::Working => row
+                .child(quiet.child("Rewriting…"))
+                .child(hint("esc close", palette)),
+            Stage::Failed { trouble, settings } => row
                 .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .small()
-                        .child(if trouble.fix.is_empty() {
-                            trouble.said.to_string()
-                        } else {
-                            format!("{}. {}", trouble.said, trouble.fix)
-                        }),
-                )
+                .child(div().flex_1().min_w_0().truncate().small().child(
+                    if trouble.fix.is_empty() {
+                        trouble.said.to_string()
+                    } else {
+                        format!("{}. {}", trouble.said, trouble.fix)
+                    },
+                ))
                 .when(*settings, |d| {
                     d.child(
                         Button::new("edit-settings", "Open Settings › AI")
@@ -513,74 +528,40 @@ impl InlineEdit {
                     )
                 }),
             Stage::Ready {
-                lines,
-                note,
-                spend,
-                model,
-                ..
-            } => div()
-                .flex()
-                .flex_col()
-                .gap(px(S2))
+                note, spend, model, ..
+            } => row
+                .child(quiet.child(if note.is_empty() {
+                    source(spend, model)
+                } else {
+                    format!("{note} · {}", source(spend, model))
+                }))
                 .child(
-                    div()
-                        .id("edit-diff")
-                        .max_h(px(DIFF_HEIGHT))
-                        .overflow_y_scroll()
-                        .rounded(px(RADIUS))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .py(px(S1))
-                        .children(lines.iter().map(|(mark, line)| diff_line(*mark, line, palette))),
+                    Button::new("edit-undo", "Undo")
+                        .kind(Kind::Quiet)
+                        .keys("esc")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
                 )
-                .when(!note.is_empty(), |d| d.child(div().small().child(note.to_string())))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S2))
-                        .child(quiet.flex_1().min_w_0().truncate().child(source(spend, model)))
-                        .child(
-                            Button::new("edit-discard", "Discard")
-                                .kind(Kind::Quiet)
-                                .small()
-                                .render(palette)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
-                        )
-                        .child(
-                            Button::new("edit-apply", "Apply")
-                                .kind(Kind::Primary)
-                                .keys("↵")
-                                .small()
-                                .render(palette)
-                                .on_click(cx.listener(|edit, _, _, cx| edit.apply(cx))),
-                        ),
+                    Button::new("edit-keep", "Keep")
+                        .kind(Kind::Secondary)
+                        .keys("⌘↵")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|edit, _, _, cx| edit.keep(cx))),
                 ),
         }
     }
 }
 
-fn diff_line(mark: Mark, line: &str, palette: &Palette) -> Div {
-    let (sign, ink, ground) = match mark {
-        Mark::Same => (" ", palette.muted, None),
-        Mark::Removed => ("−", palette.danger, Some(palette.removed)),
-        Mark::Added => ("+", palette.ok, Some(palette.pending)),
-    };
+/// Keys, quietly, at the end of the bar.
+fn hint(keys: &'static str, palette: &Palette) -> Div {
     div()
-        .px(px(S2))
-        .flex()
-        .gap(px(S2))
-        .small()
-        .mono()
-        .when_some(ground, |d, ground| d.bg(rgb(ground)))
-        .child(div().flex_none().text_color(rgb(ink)).child(sign))
-        .child(
-            div()
-                .min_w_0()
-                .when(mark == Mark::Same, |d| d.text_color(rgb(palette.muted)))
-                // Drawn text owns its string.
-                .child(line.to_owned()),
-        )
+        .flex_none()
+        .caption()
+        .text_color(rgb(palette.muted))
+        .child(keys)
 }
 
 /// Where the change came from and what it cost.
@@ -593,10 +574,7 @@ fn source(spend: &Spend, model: &str) -> String {
     let cost = spend
         .cost_usd
         .map_or_else(String::new, |cost| format!(" · ${cost:.3}"));
-    format!(
-        "Edits only this statement; nothing runs. From the catalog · {model} · {} tokens{cost}",
-        crate::units::compact(tokens)
-    )
+    format!("{model} · {} tokens{cost}", crate::units::compact(tokens))
 }
 
 #[cfg(test)]

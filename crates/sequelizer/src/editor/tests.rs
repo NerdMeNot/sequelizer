@@ -200,3 +200,65 @@ fn appending_keeps_what_is_written_and_undoes_in_one_step(cx: &mut TestAppContex
     editor.update(cx, |editor, cx| editor.append("SELECT 2;", cx));
     assert_eq!(text(&editor, cx), "SELECT 2;");
 }
+
+#[gpui::test]
+fn a_proposed_change_is_kept_undone_or_refined_and_locks_the_text(cx: &mut TestAppContext) {
+    let before = "SELECT 1;\nSELECT id\nFROM orders\nLIMIT 10;";
+    let (editor, _, cx) = bench(before, cx);
+    let range = 10..before.len();
+    let statement = "SELECT id\nFROM orders\nLIMIT 10;";
+    let after = "SELECT id\nFROM orders\nWHERE paid\nLIMIT 50;";
+    let shown = editor.update(cx, |editor, cx| {
+        editor.propose(range.clone(), statement, after, cx)
+    });
+    assert!(shown);
+    assert_eq!(
+        text(&editor, cx),
+        "SELECT 1;\nSELECT id\nFROM orders\nWHERE paid\nLIMIT 50;"
+    );
+    editor.update(cx, |editor, _| {
+        // The added lines, and the line taken out shown above them.
+        assert_eq!(
+            editor.proposal.as_ref().map(|p| p.added.clone()),
+            Some(vec![3, 4])
+        );
+        assert_eq!(editor.rows.ghosts(), 1);
+        assert_eq!(editor.rows.row_of(3), 4);
+    });
+    cx.update(|window, cx| {
+        // A handle (a counted pointer): focusing needs `cx` mutably.
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    // Typing does nothing while the change waits.
+    cx.simulate_input("x");
+    assert_eq!(
+        text(&editor, cx),
+        "SELECT 1;\nSELECT id\nFROM orders\nWHERE paid\nLIMIT 50;"
+    );
+    // Refining undoes the first change before showing the next.
+    let shown = editor.update(cx, |editor, cx| {
+        editor.propose(range.clone(), statement, "SELECT id\nFROM orders;", cx)
+    });
+    assert!(shown);
+    assert_eq!(text(&editor, cx), "SELECT 1;\nSELECT id\nFROM orders;");
+    // Undo puts back what was there, with nothing left over.
+    editor.update(cx, SqlEditor::reject);
+    assert_eq!(text(&editor, cx), before);
+    editor.update(cx, |editor, _| assert_eq!(editor.rows.ghosts(), 0));
+    // Kept, it is one ⌘Z away from what was there.
+    editor.update(cx, |editor, cx| {
+        assert!(editor.propose(range.clone(), statement, after, cx));
+        editor.keep(cx);
+    });
+    cx.simulate_input("x");
+    assert!(text(&editor, cx).ends_with("LIMIT 50;x"));
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(text(&editor, cx), before);
+    // A statement that changed meanwhile isn't touched.
+    let shown = editor.update(cx, |editor, cx| {
+        editor.propose(range, "SELECT 2;", after, cx)
+    });
+    assert!(!shown);
+    assert_eq!(text(&editor, cx), before);
+}

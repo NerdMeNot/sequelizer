@@ -122,6 +122,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
     saved::bind_keys(cx);
+    assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
     let chords = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
@@ -349,6 +350,15 @@ fn watch_grid(
                 };
                 shell.finished(number, index, last, error.as_ref(), window, cx);
                 shell.dev_second_tab(number, window, cx);
+                // `SEQUELIZER_DEV_FIX=1` presses "Fix it" on a failure.
+                if let Some((message, _)) = error.as_ref().filter(|_| {
+                    shell.editing.is_none() && std::env::var_os("SEQUELIZER_DEV_FIX").is_some()
+                }) {
+                    let words = format!("Fix this error: {message}");
+                    cx.defer_in(window, move |shell, window, cx| {
+                        shell.fix_error(&words, window, cx);
+                    });
+                }
             }
             // The header's summary of the result changed, or the
             // pending edits the status bar counts.
@@ -358,6 +368,7 @@ fn watch_grid(
             ResultEvent::ExplainError => {
                 shell.ask_assistant("Explain this error", window, cx);
             }
+            ResultEvent::FixError(words) => shell.fix_error(words, window, cx),
             ResultEvent::Peek {
                 row,
                 column,
@@ -717,12 +728,14 @@ impl Shell {
         // Each editor holds the source; the catalog in it is shared.
         let source = self.source.clone();
         let editor = cx.new(|cx| {
-            let mut editor = SqlEditor::new(text, cx);
+            let mut editor =
+                SqlEditor::new(text, cx).with_hint("⇧⌘I to write or change SQL with AI");
             editor.set_source(source, cx);
             editor.set_appearance(appearance, cx);
             editor
         });
         let results = new_grid(appearance, cx);
+        results.update(cx, |results, _| results.offer_fix());
         let run = cx.subscribe(
             &editor,
             move |shell, editor, event: &EditorEvent, cx| match event {
@@ -2633,19 +2646,12 @@ impl Shell {
     }
 
     /// The inline edit over tab `number`'s editor, if one is open.
-    fn inline_edit(&self, number: u32) -> Option<&Entity<InlineEdit>> {
-        self.editing
-            .as_ref()
-            .filter(|(tab, ..)| *tab == number)
-            .map(|(_, edit, _)| edit)
-    }
-
-    /// ⇧⌘I: opens the inline edit on the statement under the cursor, or the
-    /// selection. Again, or on a tab without SQL, closes it.
+    /// ⇧⌘I: opens the inline edit above the statement under the cursor,
+    /// or the selection. Again, or on a tab without SQL, closes it,
+    /// undoing a change it shows.
     fn edit_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
-            let active = self.active;
-            self.show_tab(active, window, cx);
+        if self.editing.is_some() {
+            self.close_edit(false, window, cx);
             return;
         }
         let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
@@ -2661,43 +2667,82 @@ impl Shell {
         };
         let catalog = assistant.catalog();
         let appearance = self.appearance;
-        let edit = cx.new(|cx| {
-            // The statement's text, kept to check it hasn't changed when
-            // the edit is applied.
-            let before = editor.read(cx).slice(range.clone()).to_owned();
-            InlineEdit::new(appearance, place, catalog, range, &before, window, cx)
-        });
+        // The statement's text, kept to check it hasn't changed when the
+        // change is shown.
+        let before = editor.read(cx).slice(range.clone()).to_owned();
+        let start = range.start;
+        let edit =
+            cx.new(|cx| InlineEdit::new(appearance, place, catalog, range, &before, window, cx));
         let events = cx.subscribe_in(
             &edit,
             window,
-            move |shell, _, event: &EditEvent, window, cx| {
-                match event {
-                    EditEvent::Apply {
-                        range,
-                        before,
-                        after,
-                    } => {
-                        let applied = editor.update(cx, |editor, cx| {
-                            editor.replace_range(range.clone(), before, after, cx)
-                        });
-                        if !applied {
-                            // The statement changed while the model worked:
-                            // leave the panel up, the editor as it is.
-                            return;
-                        }
-                        shell.editing = None;
-                        editor.read(cx).focus_handle(cx).focus(window, cx);
-                    }
-                    EditEvent::Close => {
-                        shell.editing = None;
-                        editor.read(cx).focus_handle(cx).focus(window, cx);
+            move |shell, edit, event: &EditEvent, window, cx| match event {
+                EditEvent::Propose {
+                    range,
+                    before,
+                    after,
+                } => {
+                    let shown = shell.edit_editor().is_some_and(|editor| {
+                        editor.update(cx, |editor, cx| {
+                            editor.propose(range.clone(), before, after, cx)
+                        })
+                    });
+                    if !shown {
+                        edit.update(cx, InlineEdit::stale);
                     }
                 }
-                cx.notify();
+                EditEvent::Keep => shell.close_edit(true, window, cx),
+                EditEvent::Close => shell.close_edit(false, window, cx),
             },
         );
+        editor.update(cx, |editor, cx| {
+            editor.open_room(start, assistant::edit::ROOM_ROWS, edit.clone().into(), cx);
+        });
         edit.read(cx).focus_handle(cx).focus(window, cx);
         self.editing = Some((number, edit, events));
+        cx.notify();
+    }
+
+    /// "Fix it": the inline edit on the statement that failed, asked to
+    /// fix the error.
+    fn fix_error(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.close_edit(false, window, cx);
+        }
+        // The statement that failed, where the server placed its error.
+        if let Some(tab) = self.active_tab() {
+            tab.editor.update(cx, SqlEditor::go_to_error);
+        }
+        self.edit_with_ai(window, cx);
+        if let Some((_, edit, _)) = &self.editing {
+            edit.update(cx, |edit, cx| edit.ask(words, false, cx));
+        }
+    }
+
+    /// The editor the inline edit is open on.
+    fn edit_editor(&self) -> Option<Entity<SqlEditor>> {
+        let (number, ..) = self.editing.as_ref()?;
+        self.tabs
+            .iter()
+            .find(|tab| tab.number == *number)
+            .map(|tab| Entity::clone(&tab.editor))
+    }
+
+    /// Closes the inline edit, keeping the change it shows or undoing it.
+    fn close_edit(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.edit_editor();
+        self.editing = None;
+        if let Some(editor) = editor {
+            editor.update(cx, |editor, cx| {
+                if keep {
+                    editor.keep(cx);
+                } else {
+                    editor.reject(cx);
+                }
+                editor.close_room(cx);
+                editor.focus_handle(cx).focus(window, cx);
+            });
+        }
         cx.notify();
     }
 

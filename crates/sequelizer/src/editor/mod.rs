@@ -7,6 +7,7 @@ mod completion;
 mod dragged;
 mod element;
 mod highlight;
+mod proposal;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,7 @@ use completion::Menu;
 pub use dragged::DraggedText;
 use element::EditorElement;
 use highlight::Highlights;
+pub use proposal::{Ghost, Row, Rows};
 
 actions!(
     sql_editor,
@@ -212,6 +214,13 @@ pub struct SqlEditor {
     /// Shown, not edited: the text moves only by `replace_all`. Moving,
     /// selecting and copying still work.
     read_only: bool,
+    /// A change waiting to be kept or undone, the room above it, and the
+    /// rows they add that aren't text.
+    proposal: Option<proposal::Proposal>,
+    room: Option<proposal::Room>,
+    rows: Rows,
+    /// Words shown faintly on the cursor's line while it is empty.
+    hint: Option<gpui::SharedString>,
 }
 
 /// What the editor knows of the connection it writes for. The dialect comes
@@ -262,6 +271,19 @@ impl SqlEditor {
             appearance: Appearance::default(),
             error: None,
             read_only: false,
+            proposal: None,
+            room: None,
+            rows: Rows::default(),
+            hint: None,
+        }
+    }
+
+    /// Shows `hint` faintly on the cursor's line while it is empty.
+    #[must_use]
+    pub fn with_hint(self, hint: &'static str) -> Self {
+        Self {
+            hint: Some(hint.into()),
+            ..self
         }
     }
 
@@ -280,6 +302,13 @@ impl SqlEditor {
         let offset = buffer.line_start(line.min(buffer.line_count().saturating_sub(1)));
         self.act(cx, |editor| editor.click(offset));
         self.pin_top = true;
+    }
+
+    /// Puts the cursor on the error marked, if one is.
+    pub fn go_to_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(start) = self.error.as_ref().map(|error| error.start) {
+            self.act(cx, |editor| editor.click(start));
+        }
     }
 
     /// Marks the word at `offset` as where the server found an error, and
@@ -337,7 +366,8 @@ impl SqlEditor {
 
     /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
     pub fn run_statement(&self, cx: &mut Context<Self>) {
-        if let Some(range) = self.statement() {
+        // A proposed change runs only once kept.
+        if let Some(range) = self.statement().filter(|_| self.proposal.is_none()) {
             cx.emit(EditorEvent::Run(range));
         }
     }
@@ -345,30 +375,9 @@ impl SqlEditor {
     /// Asks for the plan of the statement under the newest cursor, as
     /// Cmd-E (`Plan`) and Cmd-shift-E (`Run`) do.
     pub fn explain(&self, how: sequelizer_engine::plan::Explain, cx: &mut Context<Self>) {
-        if let Some(range) = self.statement() {
+        if let Some(range) = self.statement().filter(|_| self.proposal.is_none()) {
             cx.emit(EditorEvent::Explain(range, how));
         }
-    }
-
-    /// Replaces `range` with `text` as one undoable edit, if `range`
-    /// still holds `expected`: the text may have changed since it was read.
-    /// `false` when it had, and nothing was changed.
-    pub fn replace_range(
-        &mut self,
-        range: Range<usize>,
-        expected: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // A range is two numbers; `slice` takes its own.
-        if self.read_only || self.editor.buffer().slice(range.clone()) != expected {
-            return false;
-        }
-        self.edit(cx, |editor| {
-            editor.set_selections(vec![Selection::new(range.start, range.end)]);
-            editor.type_text(text);
-        });
-        true
     }
 
     /// The statement under the newest cursor, or the selection.
@@ -479,7 +488,7 @@ impl SqlEditor {
     /// Like [`Self::act`], for a command that changes the text: nothing
     /// happens in a read-only editor.
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
-        if !self.read_only {
+        if !self.locked() {
             self.act(cx, f);
         }
     }
@@ -535,10 +544,8 @@ impl SqlEditor {
         if y < px(0.) {
             return 0;
         }
-        let line = crate::units::index_of(
-            y / layout.line_height,
-            buffer.line_count().saturating_sub(1),
-        );
+        let row = crate::units::index_of(y / layout.line_height, usize::MAX);
+        let line = self.rows.line_near(row, buffer.line_count());
         let x = position.x - layout.text_origin.x + self.scroll.x;
         let column = line
             .checked_sub(layout.first_line)
@@ -624,7 +631,7 @@ impl SqlEditor {
             return;
         };
         let delta = event.delta.pixel_delta(layout.line_height);
-        let lines = crate::units::px_of(self.editor.buffer().line_count());
+        let lines = crate::units::px_of(self.editor.buffer().line_count() + self.rows.ghosts());
         let max_y = (layout.line_height * lines - layout.bounds.size.height
             + layout.line_height * 3.)
             .max(px(0.));
@@ -646,7 +653,7 @@ impl SqlEditor {
             return;
         }
         let (line, column) = self.editor.buffer().point(self.editor.newest().head);
-        let top = line_height * crate::units::px_of(line);
+        let top = line_height * crate::units::px_of(self.rows.row_of(line));
         if std::mem::take(&mut self.pin_top) {
             self.scroll = point(px(0.), top);
             return;
@@ -872,8 +879,23 @@ impl Render for SqlEditor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll_wheel))
             .on_drop(cx.listener(Self::drop_text));
+        let laid = self.room.as_ref().map(|room| {
+            let top = px(element::TEXT_PAD)
+                + px(element::LINE_HEIGHT) * crate::units::px_of(self.rows.first_before(room.line))
+                - self.scroll.y;
+            div()
+                .absolute()
+                .top(top)
+                .left(px(element::ROOM_LEFT))
+                .right(px(element::ROOM_LEFT))
+                .h(px(element::LINE_HEIGHT) * crate::units::px_of(room.rows))
+                // A view handle is a cheap reference.
+                .child(room.view.clone())
+        });
         Self::register_clipboard(Self::register_edits(Self::register_moves(root, cx), cx), cx)
+            .relative()
             .child(EditorElement::new(cx.entity()))
+            .children(laid)
             .children(menu)
     }
 }
@@ -893,7 +915,8 @@ impl SqlEditor {
             );
         Some(point(
             layout.text_origin.x + x - self.scroll.x,
-            layout.text_origin.y + layout.line_height * crate::units::px_of(line + 1)
+            layout.text_origin.y
+                + layout.line_height * crate::units::px_of(self.rows.row_of(line) + 1)
                 - self.scroll.y,
         ))
     }
@@ -946,7 +969,7 @@ impl EntityInputHandler for SqlEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.locked() {
             return;
         }
         self.editor.replace_text_in_range(range_utf16, text);
@@ -991,8 +1014,9 @@ impl EntityInputHandler for SqlEditor {
         let buffer = self.editor.buffer();
         let (line, column) = buffer.point(buffer.from_utf16(range_utf16.start));
         let shaped = layout.lines.get(line.checked_sub(layout.first_line)?)?;
-        let top =
-            layout.text_origin.y + layout.line_height * crate::units::px_of(line) - self.scroll.y;
+        let top = layout.text_origin.y
+            + layout.line_height * crate::units::px_of(self.rows.row_of(line))
+            - self.scroll.y;
         let left = layout.text_origin.x + shaped.x_for_index(column) - self.scroll.x;
         Some(Bounds::new(
             point(left, top),

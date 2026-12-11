@@ -33,7 +33,7 @@ use crate::io::Io;
 use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, icon, keys_chip, popover_shadow};
+use crate::ui::{Button, Kind, icon, keys_chip, popover_shadow};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
 use element::{GridElement, Layout};
@@ -443,6 +443,8 @@ pub enum ResultEvent {
     Review,
     /// "Explain this error": ask the assistant about the error shown.
     ExplainError,
+    /// "Fix it": change the statement in place, told this error.
+    FixError(Box<str>),
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -454,6 +456,9 @@ pub struct ResultGrid {
     /// Columns drawn as links (a table's foreign keys), by name: a click
     /// on one peeks at what it points to.
     links: Box<[Box<str>]>,
+    /// Whether a failed statement can be fixed where it was written: a
+    /// query tab's, not a table's own reads.
+    fixable: bool,
     /// `SEQUELIZER_DEV_CELL`'s cell, peeked at once it is drawn.
     dev_peek: Option<(u64, Box<str>)>,
     /// Changes to the table's rows, waiting to be committed.
@@ -495,6 +500,7 @@ impl ResultGrid {
             focus: cx.focus_handle(),
             appearance: Appearance::default(),
             links: Box::new([]),
+            fixable: false,
             // SEQUELIZER_DEV_CELL=<row>:<column>: peeks at that cell (row
             // from 1) once drawn, for screenshots. For development, never
             // in normal use.
@@ -535,6 +541,11 @@ impl ResultGrid {
     }
 
     /// The columns drawn as links, by name.
+    /// Offers "Fix it" on a failed statement.
+    pub const fn offer_fix(&mut self) {
+        self.fixable = true;
+    }
+
     pub fn set_links(&mut self, links: Box<[Box<str>]>, cx: &mut Context<Self>) {
         self.links = links;
         cx.notify();
@@ -1508,7 +1519,7 @@ impl Render for ResultGrid {
                     }),
                 ))
             }
-            State::Failed { failure, .. } => base.child(failed(failure, palette, cx)),
+            State::Failed { failure, .. } => base.child(failed(failure, self.fixable, palette, cx)),
             State::Rows(_) => Self::actions(base, cx)
                 .child(
                     div()
@@ -1590,7 +1601,18 @@ fn copied(rows: &Rows, selection: Selection, names: bool) -> Result<(String, u64
 
 /// The server's error as the boards set it: what and where in red, the
 /// server's hint in its own words, then where it is marked.
-fn failed(failure: &Failure, palette: &Palette, cx: &Context<ResultGrid>) -> impl IntoElement {
+fn failed(
+    failure: &Failure,
+    fixable: bool,
+    palette: &Palette,
+    cx: &Context<ResultGrid>,
+) -> impl IntoElement {
+    // What the edit is asked: the error, as the server put it.
+    let fix: Box<str> = match &failure.hint {
+        Some(hint) => format!("Fix this error: {} (hint: {hint})", failure.message),
+        None => format!("Fix this error: {}", failure.message),
+    }
+    .into();
     let code = failure
         .code
         .as_ref()
@@ -1627,13 +1649,28 @@ fn failed(failure: &Failure, palette: &Palette, cx: &Context<ResultGrid>) -> imp
                 }),
         )
         .child(
-            div().flex().child(
-                Button::new("explain-error", "Explain this error")
-                    .icon(Icon::Sparkle)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ResultEvent::ExplainError))),
-            ),
+            div()
+                .flex()
+                .gap(px(S2))
+                .when(fixable, |d| {
+                    d.child(
+                        Button::new("fix-error", "Fix it")
+                            .icon(Icon::Sparkle)
+                            .small()
+                            .render(palette)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                // The event owns its words.
+                                cx.emit(ResultEvent::FixError(fix.clone()));
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("explain-error", "Explain this error")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ResultEvent::ExplainError))),
+                ),
         )
 }
 

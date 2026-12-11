@@ -95,7 +95,29 @@ impl AiLoginPlan {
             text
         })
     }
+
+    /// The SQL for someone else to run, such as a DBA: the whole plan in
+    /// one transaction, as [`Server::apply_ai_login`] runs it. It carries
+    /// the password's SCRAM verifier, which is what the server keeps; never
+    /// the password itself. Hand it over, don't log it: logs get
+    /// [`AiLoginPlan::shown`].
+    #[must_use]
+    pub fn for_dba(&self) -> String {
+        let body = self.statements.iter().fold(String::new(), |mut text, s| {
+            text.push_str(&s.run);
+            text.push_str(";\n");
+            text
+        });
+        format!("BEGIN;\n{APPLY_LOCK};\n{body}COMMIT;\n")
+    }
 }
+
+/// Taken by every run of a plan, here or by a DBA: grants rewrite shared
+/// catalog rows (the database's ACL), and two at once fail with "tuple
+/// concurrently updated". The lock makes the second wait; it is released
+/// at commit.
+const APPLY_LOCK: &str =
+    "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sequelizer.ai_login'))";
 
 /// Something the AI's login can do beyond reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,18 +254,26 @@ impl Server {
     /// Admin action: record it in the audit log with [`AiLoginPlan::shown`].
     pub async fn apply_ai_login(&mut self, plan: &AiLoginPlan) -> Result<()> {
         let tx = self.client.transaction().await?;
-        // Grants rewrite shared catalog rows (the database's ACL); two
-        // applies at once would fail with "tuple concurrently updated".
-        // This lock makes a second one wait instead. Released at commit.
-        tx.batch_execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sequelizer.ai_login'))",
-        )
-        .await?;
+        tx.batch_execute(APPLY_LOCK).await?;
         for statement in &plan.statements {
             tx.batch_execute(&statement.run).await?;
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Whether the login this connection uses may create roles, and so
+    /// run a plan from [`Server::plan_ai_login`] itself.
+    pub async fn can_create_roles(&self) -> Result<bool> {
+        let row = self
+            .client
+            .query_typed_one(
+                "SELECT r.rolsuper OR r.rolcreaterole
+                 FROM pg_catalog.pg_roles r WHERE r.rolname = current_user",
+                &[],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
     /// What the login this connection uses can do beyond reading.

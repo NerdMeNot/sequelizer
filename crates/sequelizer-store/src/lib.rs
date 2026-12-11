@@ -13,9 +13,11 @@
 
 mod ai;
 mod catalog;
+mod connection_ai;
 mod schema;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
+pub use connection_ai::{AiLogin, ConnectionAi};
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -315,22 +317,7 @@ impl Store {
     /// Appends to the audit log. The log cannot be edited or deleted from
     /// through SQL: triggers refuse it.
     pub fn audit(&self, entry: &Audit<'_>) -> Result<i64> {
-        self.db
-            .prepare(
-                "INSERT INTO audit (connection, database, actor, surface, sql, question, approved_by, outcome)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?
-            .execute(params![
-                entry.scope.connection,
-                entry.scope.database,
-                entry.actor.as_str(),
-                surface_str(entry.surface),
-                entry.sql,
-                entry.question,
-                entry.approved_by,
-                entry.outcome,
-            ])?;
-        Ok(self.db.last_insert_rowid())
+        insert_audit(&self.db, entry)
     }
 
     /// The newest audit entries for `scope`.
@@ -1015,6 +1002,26 @@ const KEEP_READINGS: Duration = Duration::from_hours(35 * 24);
 const BASELINE_WITHIN: Duration = Duration::from_hours(8 * 24);
 
 /// Seconds since 1970; a time before it (a clock gone wrong) as 0.
+/// Appends `entry` to the audit log through `db`: the store's connection,
+/// or a transaction on it, so a change and its entry land together.
+fn insert_audit(db: &Connection, entry: &Audit<'_>) -> Result<i64> {
+    db.prepare(
+        "INSERT INTO audit (connection, database, actor, surface, sql, question, approved_by, outcome)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        entry.scope.connection,
+        entry.scope.database,
+        entry.actor.as_str(),
+        surface_str(entry.surface),
+        entry.sql,
+        entry.question,
+        entry.approved_by,
+        entry.outcome,
+    ])?;
+    Ok(db.last_insert_rowid())
+}
+
 fn seconds(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .ok()

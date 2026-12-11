@@ -11,7 +11,8 @@ use std::time::Duration;
 use sequelizer_context::Name;
 use sequelizer_engine::{AiAccess, ConnectProblem, Level, ObjectKind, Step, Transaction, Version};
 use sequelizer_pg::{
-    AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls, new_password,
+    AiLoginSpec, AiServer, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server, Tls,
+    new_password,
 };
 
 /// Setup shared by the tests; a test that cannot reach its server fails.
@@ -556,6 +557,31 @@ async fn a_login_that_can_do_more_than_read_is_refused() {
         refused.to_string().contains("not read-only by default"),
         "{refused}"
     );
+}
+
+#[tokio::test]
+async fn a_dba_running_the_copied_plan_gives_the_login_this_mac_holds() {
+    let db = login_fixture("l4").await;
+    let password = new_password().unwrap();
+    let spec = AiLoginSpec::new(&["sqz_l4_a"]).with_role("sqz_ai_l4");
+    let person = server().await;
+    let plan = person.plan_ai_login(&spec, &password).await.unwrap();
+    let copied = plan.for_dba();
+    assert!(copied.starts_with("BEGIN;"));
+    assert!(
+        copied.contains("pg_advisory_xact_lock"),
+        "it waits for other runs"
+    );
+    assert!(copied.contains("SCRAM-SHA-256$"), "it carries the verifier");
+    assert!(!copied.contains(&*password), "never the password");
+
+    // As the DBA would: on a plain connection, outside Sequelizer.
+    db.batch_execute(&copied).await.unwrap();
+    let ai = AiServer::connect(&as_ai("sqz_ai_l4", &password))
+        .await
+        .unwrap();
+    assert!(!ai.server().can_create_roles().await.unwrap());
+    assert!(person.can_create_roles().await.unwrap());
 }
 
 #[tokio::test]

@@ -24,7 +24,7 @@ use crate::local::Local;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S2, S3, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, button_shadow, dot, icon};
+use crate::ui::{Button, Kind, icon, segmented};
 use crate::windows;
 
 /// What the screen tells the shell.
@@ -926,6 +926,7 @@ impl ConnectionForm {
     fn reach_card(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let tabs = segmented(
             palette,
+            "form-tabs",
             [
                 (Reach::HostAndPort, "Host & port", None),
                 (Reach::Url, "URL", None),
@@ -1018,6 +1019,7 @@ impl ConnectionForm {
             .child(label(palette, "Sign in with"))
             .child(div().flex().child(segmented(
                 palette,
+                "form-route",
                 [
                     (KeyFrom::Agent, "ssh-agent", None),
                     (KeyFrom::File, "Key file", None),
@@ -1083,6 +1085,7 @@ impl ConnectionForm {
     fn name_card(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let environment = segmented(
             palette,
+            "form-environment",
             Environment::ALL.map(|e| (e, e.display_name(), Some(palette.environment(e)))),
             self.environment,
             cx,
@@ -1119,6 +1122,7 @@ impl ConnectionForm {
             .child(label(palette, "TLS"))
             .child(segmented(
                 palette,
+                "form-tls",
                 TlsMode::ALL.map(|mode| {
                     (
                         mode,
@@ -1311,58 +1315,6 @@ fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> impl IntoElement {
                         .child(cell)
                 }),
         )
-}
-
-/// A row of choices, one picked: the picked one is raised on the track.
-/// A choice with a colour (an environment) shows it as a dot, and the
-/// picked one takes it for its edge and words.
-fn segmented<T: Copy + PartialEq + 'static, const N: usize>(
-    palette: &Palette,
-    choices: [(T, &'static str, Option<u32>); N],
-    picked: T,
-    cx: &Context<ConnectionForm>,
-    on_pick: impl Fn(&mut ConnectionForm, T, &mut Window, &mut Context<ConnectionForm>) + Copy + 'static,
-) -> impl IntoElement {
-    let muted = palette.muted;
-    let strong = palette.work_text;
-    div()
-        .flex()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.input))
-        .children(choices.into_iter().map(|(value, text, color)| {
-            let on = value == picked;
-            div()
-                .id(text)
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .px(px(S3))
-                .rounded(px(RADIUS))
-                .border_1()
-                .cursor_pointer()
-                .small()
-                .medium()
-                .when(on, |d| {
-                    d.bg(rgb(palette.work))
-                        .border_color(rgb(color.unwrap_or(palette.border)))
-                        .text_color(rgb(color.unwrap_or(strong)))
-                        .shadow(button_shadow(palette))
-                })
-                .when(!on, |d| {
-                    d.border_color(gpui::transparent_black())
-                        .text_color(rgb(muted))
-                        .hover(move |s| s.text_color(rgb(strong)))
-                })
-                .children(color.map(|color| dot(color, 7.)))
-                .child(text)
-                .on_click(cx.listener(move |form, _, window, cx| on_pick(form, value, window, cx)))
-        }))
 }
 
 #[cfg(test)]

@@ -4,9 +4,10 @@ use std::path::PathBuf;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{
-    AiAccess, Engine, Environment, ObjectKind, Route, SshKey, Surface, TlsMode,
+    AiAccess, AiPrivacy, Engine, Environment, ObjectKind, Personal, Route, SAMPLE_ROWS, SshKey,
+    Surface, TlsMode,
 };
-use sequelizer_store::{Actor, Audit, ConnectionSettings, Error, Ran, Scope, Store};
+use sequelizer_store::{Actor, Audit, ConnectionAi, ConnectionSettings, Error, Ran, Scope, Store};
 
 const PROD: Scope<'static> = Scope {
     connection: "prod-orders",
@@ -790,4 +791,169 @@ fn a_limit_reads_back_and_a_bad_one_is_none() {
     assert_eq!(store.ai_limit_usd().unwrap(), Some(40.0));
     store.set_setting("ai.limit_usd", "-3").unwrap();
     assert_eq!(store.ai_limit_usd().unwrap(), None);
+}
+
+fn change<'a>(sql: &'a str, login: &'a str) -> Audit<'a> {
+    Audit {
+        scope: PROD,
+        actor: Actor::Person,
+        surface: Surface::Work,
+        sql,
+        question: None,
+        approved_by: Some(login),
+        outcome: "ok",
+    }
+}
+
+#[test]
+fn a_connection_without_ai_settings_has_its_environments_defaults() {
+    let store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let ai = store.connection_ai(prod, Environment::Production).unwrap();
+    assert_eq!(ai, ConnectionAi::default_for(Environment::Production));
+    assert!(!ai.privacy.sends_data());
+    assert_eq!(ai.login, None);
+}
+
+#[test]
+fn access_and_privacy_changes_land_with_their_audit_entries() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+
+    store
+        .set_ai_access(
+            prod,
+            AiAccess::Read,
+            &change("-- AI access: Suggest only → Read", "srini_rw"),
+        )
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].ai_access, AiAccess::Read);
+
+    let sends_rows = AiPrivacy {
+        sample_rows: SAMPLE_ROWS,
+        personal: Personal::Redacted,
+        ..AiPrivacy::default_for(Environment::Production)
+    };
+    store
+        .set_ai_privacy(
+            prod,
+            sends_rows,
+            &change("-- AI privacy: rows up to 50", "srini_rw"),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .connection_ai(prod, Environment::Production)
+            .unwrap()
+            .privacy,
+        sends_rows
+    );
+
+    let log = store.audit_log(PROD, 10).unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(
+        log.iter()
+            .all(|e| e.approved_by.as_deref() == Some("srini_rw"))
+    );
+
+    // A connection that isn't there changes nothing, and logs nothing.
+    assert!(
+        store
+            .set_ai_access(404, AiAccess::Read, &change("-- nothing", "x"))
+            .is_err()
+    );
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
+    let store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    assert!(
+        !store
+            .ai_login_checked(prod, std::time::SystemTime::now())
+            .unwrap()
+    );
+
+    store
+        .set_ai_login(
+            prod,
+            Environment::Production,
+            "sequelizer_ai",
+            &["public", "billing"],
+        )
+        .unwrap();
+    let login = store
+        .connection_ai(prod, Environment::Production)
+        .unwrap()
+        .login
+        .unwrap();
+    assert_eq!(&*login.role, "sequelizer_ai");
+    assert_eq!(login.schemas, ["public".into(), "billing".into()].into());
+    assert_eq!(login.checked_at, None);
+    // Privacy starts at the environment's defaults.
+    assert!(
+        !store
+            .connection_ai(prod, Environment::Production)
+            .unwrap()
+            .privacy
+            .sends_data()
+    );
+
+    assert!(
+        store
+            .ai_login_checked(prod, std::time::SystemTime::now())
+            .unwrap()
+    );
+    assert!(
+        store
+            .connection_ai(prod, Environment::Production)
+            .unwrap()
+            .login
+            .unwrap()
+            .checked_at
+            .is_some()
+    );
+
+    // Granting another schema means checking again.
+    store
+        .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["public"])
+        .unwrap();
+    let again = store.connection_ai(prod, Environment::Production).unwrap();
+    assert_eq!(again.login.unwrap().checked_at, None);
+
+    // A line break would split one schema into two.
+    assert!(
+        store
+            .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["a\nb"])
+            .is_err()
+    );
+
+    store.forget_ai_login(prod).unwrap();
+    assert_eq!(
+        store
+            .connection_ai(prod, Environment::Production)
+            .unwrap()
+            .login,
+        None
+    );
+
+    store
+        .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["public"])
+        .unwrap();
+    assert!(store.forget_connection(prod).unwrap());
+    let back = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    // Even if SQLite hands out the same id again, nothing is left over.
+    assert_eq!(
+        store.connection_ai(back, Environment::Production).unwrap(),
+        ConnectionAi::default_for(Environment::Production)
+    );
 }

@@ -7,6 +7,9 @@
 //! looked for when it opens, and a provider is asked only when the person
 //! presses Check.
 
+mod access;
+mod login;
+
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -42,6 +45,12 @@ pub enum Page {
     Provider(&'static str),
     /// The model for one job.
     Pick(Job),
+    /// What the AI may run, per saved connection.
+    Access,
+    /// What the assistant may send, per saved connection.
+    Privacy,
+    /// The AI's own login on one saved connection.
+    Login(i64),
 }
 
 /// What the store holds for the section, read when the window opens and
@@ -51,6 +60,7 @@ struct Saved {
     jobs: [Option<Box<str>>; 3],
     limit: Option<f64>,
     spend: AiSpend,
+    connections: Vec<access::Conn>,
 }
 
 /// A local Ollama server: looked for when the window opens.
@@ -82,6 +92,12 @@ pub struct Settings {
     replacing: bool,
     checking: Checking,
     show_older: bool,
+    /// A step up on production, waiting for the database's name.
+    raise: Option<access::Raise>,
+    /// Where that name is typed.
+    confirm: Entity<TextField>,
+    /// The AI login page, while it is open: it holds a connection.
+    login: Option<login::LoginPage>,
     _events: Vec<Subscription>,
 }
 
@@ -226,6 +242,7 @@ impl Settings {
         let address = field("", "The usual address", cx);
         let filter = field("", "Filter", cx);
         let limit = field("", "Dollars a month", cx);
+        let confirm = field("", "Database name", cx);
         let events = vec![
             cx.subscribe(&filter, |_, _, _: &FieldEvent, cx| cx.notify()),
             cx.subscribe(&key, |_, _, _: &FieldEvent, cx| cx.notify()),
@@ -233,6 +250,12 @@ impl Settings {
                 if matches!(event, FieldEvent::Submit) {
                     settings.save_limit(cx);
                 }
+            }),
+            cx.subscribe(&confirm, |settings, _, event: &FieldEvent, cx| {
+                if matches!(event, FieldEvent::Submit) {
+                    settings.allow(cx);
+                }
+                cx.notify();
             }),
         ];
         let ollama = Self::look_for_ollama(cx);
@@ -250,6 +273,9 @@ impl Settings {
             replacing: false,
             checking: Checking::Idle,
             show_older: false,
+            raise: None,
+            confirm,
+            login: None,
             _events: events,
         };
         Self::reload(cx);
@@ -259,6 +285,12 @@ impl Settings {
     /// Shows `page`, clearing what the last one typed.
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        self.raise = None;
+        // Leaving the login page closes its connection; opening it connects.
+        self.login = None;
+        if let Page::Login(id) = page {
+            self.open_login(id, cx);
+        }
         self.checking = Checking::Idle;
         self.replacing = false;
         self.show_older = false;
@@ -292,6 +324,46 @@ impl Settings {
         self.key.update(cx, |field, cx| field.set_text(key, cx));
     }
 
+    /// Asks for a step up on a saved connection, as its control would:
+    /// for `SEQUELIZER_DEV_AI_RAISE=<id>:read|draft-writes|rows`.
+    pub fn dev_raise(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, what)) = text.split_once(':') else {
+            return;
+        };
+        let (Ok(id), Some(conn)) = (
+            id.parse::<i64>(),
+            id.parse().ok().and_then(|id| self.conn(id)),
+        ) else {
+            return;
+        };
+        let change = match what {
+            "rows" => access::Change::Privacy(sequelizer_engine::AiPrivacy {
+                sample_rows: sequelizer_engine::SAMPLE_ROWS,
+                ..conn.ai.privacy
+            }),
+            level => match sequelizer_engine::AiAccess::from_key(level) {
+                Some(level) => access::Change::Access(level),
+                None => return,
+            },
+        };
+        self.show(
+            if matches!(change, access::Change::Privacy(_)) {
+                Page::Privacy
+            } else {
+                Page::Access
+            },
+            window,
+            cx,
+        );
+        self.ask_change(id, change, window, cx);
+        // SEQUELIZER_DEV_AI_CONFIRM: types that name and presses Allow.
+        if let Ok(typed) = std::env::var("SEQUELIZER_DEV_AI_CONFIRM") {
+            self.confirm
+                .update(cx, |field, cx| field.set_text(&typed, cx));
+            self.allow(cx);
+        }
+    }
+
     /// Presses the add form's Check and add: for `SEQUELIZER_DEV_AI_PRESS`.
     pub fn press_check(&mut self, cx: &mut Context<Self>) {
         if let Page::Add(Some(vendor)) | Page::Provider(vendor) = self.page {
@@ -308,6 +380,14 @@ impl Settings {
                 jobs,
                 limit: store.ai_limit_usd()?,
                 spend: store.ai_spend_since(since)?,
+                connections: store
+                    .connections()?
+                    .into_iter()
+                    .map(|saved| {
+                        let ai = store.connection_ai(saved.id, saved.environment)?;
+                        Ok(access::Conn { saved, ai })
+                    })
+                    .collect::<Result<_, sequelizer_store::Error>>()?,
             })
         });
         cx.spawn(async move |settings, cx| {
@@ -319,16 +399,33 @@ impl Settings {
                     jobs: [None, None, None],
                     limit: None,
                     spend: AiSpend::default(),
+                    connections: Vec::new(),
                 },
             };
             settings
                 .update(cx, |settings, cx| {
                     settings.saved = Some(saved);
+                    // Opened straight on a login page: it connects once the
+                    // connection it is for is known.
+                    if let Page::Login(id) = settings.page
+                        && settings.login.is_none()
+                    {
+                        settings.open_login(id, cx);
+                    }
                     cx.notify();
                 })
                 .ok();
         })
         .detach();
+    }
+
+    /// A saved connection and its AI settings, by id.
+    fn conn(&self, id: i64) -> Option<&access::Conn> {
+        self.saved
+            .as_ref()?
+            .connections
+            .iter()
+            .find(|conn| conn.saved.id == id)
     }
 
     fn look_for_ollama(cx: &Context<Self>) -> Ollama {
@@ -607,6 +704,13 @@ impl Render for Settings {
                 .provider_page(saved, vendor, palette, cx)
                 .into_any_element(),
             (Some(saved), Page::Pick(job)) => self.pick(saved, job, palette, cx).into_any_element(),
+            (Some(saved), Page::Access) => self.access_page(saved, palette, cx).into_any_element(),
+            (Some(saved), Page::Privacy) => {
+                self.privacy_page(saved, palette, cx).into_any_element()
+            }
+            (Some(saved), Page::Login(id)) => {
+                self.login_page(saved, id, palette, cx).into_any_element()
+            }
         };
         div()
             .ui()
@@ -632,7 +736,7 @@ impl Render for Settings {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(Self::side(palette))
+                    .child(self.side(palette, cx))
                     .child(
                         div()
                             .id("settings-content")
@@ -903,7 +1007,13 @@ fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
 }
 
 impl Settings {
-    fn side(palette: &Palette) -> Div {
+    /// The sections: AI, and what the AI may run and see per connection.
+    fn side(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let here = match self.page {
+            Page::Overview | Page::Add(_) | Page::Provider(_) | Page::Pick(_) => Page::Overview,
+            Page::Access | Page::Login(_) => Page::Access,
+            Page::Privacy => Page::Privacy,
+        };
         div()
             .w(px(SIDE))
             .flex_none()
@@ -912,16 +1022,30 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                div()
-                    .px(px(S2))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(RADIUS))
-                    .bg(rgb(palette.selection))
-                    .semibold()
-                    .child("AI"),
+            .children(
+                [
+                    (Page::Overview, "AI"),
+                    (Page::Access, "AI access"),
+                    (Page::Privacy, "AI privacy"),
+                ]
+                .into_iter()
+                .map(|(page, name)| {
+                    let on = page == here;
+                    div()
+                        .id(name)
+                        .px(px(S2))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(RADIUS))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(rgb(palette.selection)).semibold())
+                        .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover))))
+                        .child(name)
+                        .on_click(cx.listener(move |settings, _, window, cx| {
+                            settings.show(page, window, cx);
+                        }))
+                }),
             )
     }
 
@@ -969,6 +1093,7 @@ impl Settings {
     fn back(
         palette: &Palette,
         label: &'static str,
+        to: Page,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         Button::new("settings-back", label)
@@ -976,9 +1101,7 @@ impl Settings {
             .icon(crate::assets::Icon::ChevronLeft)
             .small()
             .render(palette)
-            .on_click(
-                cx.listener(|settings, _, window, cx| settings.show(Page::Overview, window, cx)),
-            )
+            .on_click(cx.listener(move |settings, _, window, cx| settings.show(to, window, cx)))
     }
 
     /// No provider yet: the ways in, what was found, and what stays off.
@@ -1441,7 +1564,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "AI", cx))
+            .child(Self::back(palette, "AI", Page::Overview, cx))
             .child(self.title(
                 palette,
                 "Add a provider",
@@ -1627,14 +1750,14 @@ impl Settings {
     ) -> Div {
         let name = sequelizer_ai::display_name(vendor);
         let Some(provider) = self.provider(vendor) else {
-            return div().child(Self::back(palette, "AI", cx));
+            return div().child(Self::back(palette, "AI", Page::Overview, cx));
         };
         let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
         div()
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "All providers", cx))
+            .child(Self::back(palette, "All providers", Page::Overview, cx))
             .child(self.title(
                 palette,
                 name,
@@ -1981,7 +2104,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "AI", cx))
+            .child(Self::back(palette, "AI", Page::Overview, cx))
             .child(self.title(palette, "Choose a model", job.title()))
             .child(
                 card(palette)
@@ -2015,6 +2138,9 @@ pub fn dev_page(text: &str) -> Option<Page> {
     match text.split_once(':') {
         None if text == "ai" => Some(Page::Overview),
         None if text == "add" => Some(Page::Add(None)),
+        None if text == "access" => Some(Page::Access),
+        None if text == "privacy" => Some(Page::Privacy),
+        Some(("login", id)) => id.parse().ok().map(Page::Login),
         Some(("add", v)) => vendor(v).map(|v| Page::Add(Some(v))),
         Some(("provider", v)) => vendor(v).map(Page::Provider),
         Some(("pick", job)) => Job::from_key(job).map(Page::Pick),

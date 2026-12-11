@@ -143,6 +143,18 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
                     }
                 })
                 .ok();
+            // SEQUELIZER_DEV_AI_RAISE=<id>:<level|rows>: asks for that step
+            // up once the saved connections are read.
+            if let Ok(raise) = std::env::var("SEQUELIZER_DEV_AI_RAISE") {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                handle
+                    .update(cx, |settings, window, cx| {
+                        settings.dev_raise(&raise, window, cx);
+                    })
+                    .ok();
+            }
         })
         .detach();
     }

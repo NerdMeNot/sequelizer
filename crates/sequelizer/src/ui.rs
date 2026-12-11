@@ -4,8 +4,8 @@
 //! type table, so the same thing looks the same everywhere.
 
 use gpui::{
-    AnyView, App, AppContext as _, BoxShadow, Div, ElementId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    AnyView, App, AppContext as _, BoxShadow, Context, Div, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Svg, Window, div, point, prelude::FluentBuilder as _,
     px, rgb, rgba, svg,
 };
@@ -310,7 +310,7 @@ pub struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
         div()
             .ui()
@@ -395,4 +395,59 @@ pub fn menu_row(
 /// A line between groups of a menu's rows.
 pub fn menu_rule(palette: &Palette) -> Div {
     div().h(px(1.)).my(px(S1)).bg(rgb(palette.line))
+}
+
+/// A row of choices, one picked: the picked one is raised on the track.
+/// A choice with a colour (an environment) shows it as a dot, and the
+/// picked one takes it for its edge and words. `id` names the track, so
+/// several on one screen keep their choices apart.
+pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, const N: usize>(
+    palette: &Palette,
+    id: impl Into<ElementId>,
+    choices: [(T, &'static str, Option<u32>); N],
+    picked: T,
+    cx: &Context<V>,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> Stateful<Div> {
+    let muted = palette.muted;
+    let strong = palette.work_text;
+    div()
+        .id(id)
+        .flex()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.input))
+        .children(choices.into_iter().map(|(value, text, color)| {
+            let on = value == picked;
+            div()
+                .id(text)
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .px(px(S3))
+                .rounded(px(RADIUS))
+                .border_1()
+                .cursor_pointer()
+                .small()
+                .medium()
+                .when(on, |d| {
+                    d.bg(rgb(palette.work))
+                        .border_color(rgb(color.unwrap_or(palette.border)))
+                        .text_color(rgb(color.unwrap_or(strong)))
+                        .shadow(button_shadow(palette))
+                })
+                .when(!on, |d| {
+                    d.border_color(gpui::transparent_black())
+                        .text_color(rgb(muted))
+                        .hover(move |s| s.text_color(rgb(strong)))
+                })
+                .children(color.map(|color| dot(color, 7.)))
+                .child(text)
+                .on_click(cx.listener(move |view, _, window, cx| on_pick(view, value, window, cx)))
+        }))
 }

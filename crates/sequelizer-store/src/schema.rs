@@ -299,6 +299,22 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX ai_use_by_at ON ai_use (at);
     ",
+    // 10: what the assistant may send about each connection, and the AI's
+    // own login on it. A connection without a row has its environment's
+    // defaults. The login's password is in the Keychain, never here;
+    // `login_schemas` is the schemas it was granted, one per line.
+    "
+    CREATE TABLE connection_ai (
+        connection       INTEGER PRIMARY KEY
+                         REFERENCES saved_connection (id) ON DELETE CASCADE,
+        query_text       INTEGER NOT NULL,
+        sample_rows      INTEGER NOT NULL,
+        personal         TEXT    NOT NULL,
+        login            TEXT,
+        login_schemas    TEXT,
+        login_checked_at INTEGER
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

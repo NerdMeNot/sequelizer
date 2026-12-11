@@ -430,8 +430,18 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - [x] Light and dark checked by screenshot: empty, add form, a failed check (llama.cpp's address answered by another server), Ollama kept and its page, the overview, the picker. The check itself was run against a stand-in for Ollama on 127.0.0.1:11434; no cloud provider was called.
 - Differences from the boards:
   - No key fragment ("sk-ant-…4f2a"): Sequelizer's own file never holds any part of a key, so the page says where the key is instead.
-  - The sidebar has only AI: the other sections come with their milestones.
+  - The sidebar had only AI in M7a; M7b adds AI access and AI privacy. Other sections come with their milestones.
   - No separate Bedrock or local-model pages: Bedrock waits for its feature build, and a local server's state and models are on its provider page.
   - The month runs from the 1st in UTC, not local time.
   - llama.cpp's server is checked as model `default`: it serves the one model it was started with, under any name.
 
+## AI access, AI privacy and the AI's own login (M7b)
+
+- Access and privacy live in their own table per saved connection, defaulting by environment, so the connection form is unchanged. Every change goes to the audit log, with the person's login and the old and new level.
+- Raising production (to Read or Draft writes, or turning on rows) opens the board's confirmation card in place of the page; the field must match the database name exactly. Lowering never asks.
+- Privacy: the board's "Schema & stats" column is "Schema: always". The rows setting covers both rows and `pg_stats` common values, since both are data; one switch, not two.
+- Personal columns are the ones commented `[pii]` in the database until Table Memory (M8) can mark them.
+- "Runs as" shows the person's login and "read-only" when there is no AI login; with one, its role and whether it passed its last check.
+- The AI login page connects only when opened, and closes the connection when you leave.
+- "Copy for your DBA" copies the SCRAM verifier, never the password, wrapped in `BEGIN` and an advisory lock: the DBA's run then gives the login the password this Mac keeps, and two runs at once can't race. The board copied plain SQL with a placeholder password.
+- The board's password field is gone: the app makes 64 random characters and keeps them in the Keychain; the shown SQL and the audit log carry `'…'`.

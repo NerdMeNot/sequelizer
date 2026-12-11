@@ -37,6 +37,7 @@ const EARLIER: usize = 5;
 impl Render for Assistant {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
+        let runnable = self.may_run(cx);
         let body = if self.turns.is_empty() {
             self.starters(palette, cx)
         } else {
@@ -45,7 +46,15 @@ impl Render for Assistant {
                 .flex_col()
                 .gap(px(S4))
                 .children(self.turns.iter().enumerate().map(|(index, turn)| {
-                    turn_view(self, &cx.entity().downgrade(), index, turn, palette, false)
+                    turn_view(
+                        self,
+                        &cx.entity().downgrade(),
+                        index,
+                        turn,
+                        palette,
+                        false,
+                        runnable,
+                    )
                 }))
         };
         div()
@@ -517,6 +526,7 @@ pub(super) fn turn_view(
     turn: &Turn,
     palette: &Palette,
     wide: bool,
+    runnable: bool,
 ) -> Div {
     let queries = turn.trace.iter().filter(|trace| trace.ran()).count();
     div()
@@ -575,8 +585,19 @@ pub(super) fn turn_view(
                 .enumerate()
                 .map(|(part, piece)| match piece {
                     Part::Text(text) => div().child(prose(text, palette)),
+                    Part::Sql(sql) if assistant.awaits_approval(sql) && turn.earlier => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S1))
+                        .child(sql_block(this, (index, part), sql, assistant.target(), palette))
+                        .child(
+                            div()
+                                .caption()
+                                .text_color(rgb(palette.muted))
+                                .child("A write drafted in an earlier session: it isn't run from here. Add it to a query tab to check and run it yourself."),
+                        ),
                     Part::Sql(sql) if assistant.awaits_approval(sql) => {
-                        write_card(assistant, this, (index, part), sql, palette)
+                        write_card(assistant, this, (index, part), sql, palette, runnable)
                     }
                     Part::Sql(sql) => {
                         sql_block(this, (index, part), sql, assistant.target(), palette)
@@ -864,19 +885,48 @@ fn write_card(
     (turn, part): (usize, usize),
     sql: &str,
     palette: &Palette,
+    runnable: bool,
 ) -> Div {
     let stage = assistant.write_stage(turn, part);
     let open = stage.is_none_or(WriteStage::open);
+    let confirming = matches!(stage, Some(WriteStage::Confirm { .. }));
     let busy = assistant.writing.is_some();
     let may_try = assistant.may_try();
     let (said, colour) = write_said(stage, may_try, palette);
-    let buttons = write_buttons(this, (turn, part), sql, open, busy, may_try, palette);
+    let buttons = if confirming {
+        run_buttons(this, (turn, part), sql, runnable, busy, palette)
+    } else {
+        write_buttons(this, (turn, part), sql, open, busy, may_try, palette)
+    };
+    let typed = assistant
+        .confirm_field()
+        .filter(|_| confirming)
+        .map(|field| {
+            let name = assistant
+                .place
+                .as_ref()
+                .map_or("", |place| &*place.database);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S1))
+                .child(
+                    div()
+                        .small()
+                        .child(format!("Production: type {name} to run it.")),
+                )
+                .child(field.clone())
+        });
     div()
         .flex()
         .flex_col()
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(rgb(if open { palette.warning } else { palette.border }))
+        .border_color(rgb(if open || confirming {
+            palette.warning
+        } else {
+            palette.border
+        }))
         .bg(rgb(palette.work))
         .child(
             div()
@@ -908,6 +958,7 @@ fn write_card(
                 .flex_col()
                 .gap(px(S2))
                 .child(div().small().text_color(rgb(colour)).child(said))
+                .children(typed)
                 .child(buttons)
                 .child(
                     div()
@@ -918,7 +969,53 @@ fn write_card(
         )
 }
 
-/// The card's buttons: Approve and run, Try it, Open in editor, Discard.
+/// A planned write's buttons: Run it (once the name is typed, on
+/// production) and Cancel.
+fn run_buttons(
+    this: &WeakEntity<Assistant>,
+    (turn, part): (usize, usize),
+    sql: &str,
+    runnable: bool,
+    busy: bool,
+    palette: &Palette,
+) -> Div {
+    let (on_run, on_cancel) = (WeakEntity::clone(this), WeakEntity::clone(this));
+    let id = turn * 1_000 + part;
+    // The listener keeps its own copy of the statement.
+    let sql = sql.to_owned();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S1))
+        .child(
+            Button::new(("run-write", id), "Run it")
+                .kind(Kind::Primary)
+                .small()
+                .disabled(busy || !runnable)
+                .render(palette)
+                .on_click(move |_, _, cx| {
+                    on_run
+                        .update(cx, |assistant, cx| {
+                            assistant.run_write(turn, part, &sql, true, cx);
+                        })
+                        .ok();
+                }),
+        )
+        .child(
+            Button::new(("cancel-write", id), "Cancel")
+                .kind(Kind::Quiet)
+                .small()
+                .disabled(busy)
+                .render(palette)
+                .on_click(move |_, _, cx| {
+                    on_cancel
+                        .update(cx, |assistant, cx| assistant.cancel_write(turn, part, cx))
+                        .ok();
+                }),
+        )
+}
+
+/// The card's buttons: Approve…, Try it, Open in editor, Discard.
 fn write_buttons(
     this: &WeakEntity<Assistant>,
     (turn, part): (usize, usize),
@@ -944,7 +1041,7 @@ fn write_buttons(
         .gap(px(S1))
         .when(open, |row| {
             row.child(
-                Button::new(("approve-write", id), "Approve and run")
+                Button::new(("approve-write", id), "Approve…")
                     .kind(Kind::Primary)
                     .small()
                     .disabled(busy)
@@ -952,7 +1049,7 @@ fn write_buttons(
                     .on_click(move |_, _, cx| {
                         on_approve
                             .update(cx, |assistant, cx| {
-                                assistant.run_write(turn, part, &sql_approved, true, cx);
+                                assistant.approve(turn, part, &sql_approved, cx);
                             })
                             .ok();
                     }),
@@ -1013,6 +1110,11 @@ fn write_said(stage: Option<&WriteStage>, may_try: bool, palette: &Palette) -> (
             "Nothing has run. On production there is no trial run; the server checks it before it runs.".to_owned(),
             palette.muted,
         ),
+        Some(WriteStage::Planning { .. }) => (
+            "Planning it, to say what it changes. Nothing runs.".to_owned(),
+            palette.muted,
+        ),
+        Some(WriteStage::Confirm { said, .. }) => (said.to_string(), palette.work_text),
         Some(WriteStage::Trying) => ("Trying it, to roll back…".to_owned(), palette.muted),
         Some(WriteStage::Tried { rows }) => (
             format!("Trial run, rolled back: {} would change.", rows_said(*rows)),

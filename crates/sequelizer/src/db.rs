@@ -446,7 +446,7 @@ enum Request {
     DraftedWrite {
         sql: Box<str>,
         access: AiAccess,
-        commit: bool,
+        how: Drafted,
         reply: oneshot::Sender<Result<Wrote, Error>>,
     },
 }
@@ -1471,22 +1471,22 @@ impl Connection {
         self.request(move |reply| Request::ApplyEdits { statements, reply })
     }
 
-    /// A write the AI drafted, checked by the server and run in this
-    /// session: rolled back as a trial, or committed once a person
-    /// approved it (`commit`). Refused unless `access` is draft-writes,
-    /// inside the person's own transaction, or for anything but rows.
+    /// A write the AI drafted, checked by the server and, as `how` says,
+    /// only planned, run and rolled back as a trial, or committed once a
+    /// person approved it. Refused unless `access` is draft-writes, inside
+    /// the person's own transaction, or for anything but rows.
     pub fn drafted_write(
         &self,
         sql: &str,
         access: AiAccess,
-        commit: bool,
+        how: Drafted,
     ) -> impl Future<Output = Result<Wrote, Error>> + 'static {
         // The statement crosses to the IO thread, so it is copied once.
         let sql = Box::from(sql);
         self.request(move |reply| Request::DraftedWrite {
             sql,
             access,
-            commit,
+            how,
             reply,
         })
     }
@@ -1562,17 +1562,32 @@ impl Connection {
 }
 
 /// A drafted write, tried (rolled back) or, once approved, committed.
+/// What to do with a drafted write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drafted {
+    /// Plan it only: what it would change, and about how many rows.
+    Plan,
+    /// Run it and roll it back.
+    Try,
+    /// Run it and commit it: the person approved it. With the rows its
+    /// trial changed, if it was tried, which the run must match.
+    Commit(Option<u64>),
+}
+
 async fn drafted_write(
     server: &mut Server,
     sql: &str,
     access: AiAccess,
-    commit: bool,
+    how: Drafted,
 ) -> Result<Wrote, Error> {
     let limits = sequelizer_pg::Limits::default();
-    if commit {
-        server.approved_write(sql, access, limits).await
-    } else {
-        server.try_write(sql, access, limits).await
+    match how {
+        Drafted::Plan => server
+            .check_write(sql, access)
+            .await
+            .map(|write| Wrote { write, rows: 0 }),
+        Drafted::Try => server.try_write(sql, access, limits).await,
+        Drafted::Commit(tried) => server.approved_write(sql, access, limits, tried).await,
     }
 }
 
@@ -1856,11 +1871,11 @@ async fn answer_table(server: &mut Server, request: Request) {
         Request::DraftedWrite {
             sql,
             access,
-            commit,
+            how,
             reply,
         } => {
             reply
-                .send(drafted_write(server, &sql, access, commit).await)
+                .send(drafted_write(server, &sql, access, how).await)
                 .ok();
         }
         Request::CountTable { table, reply } => {

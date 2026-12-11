@@ -17,7 +17,7 @@ pub mod edit;
 mod thread;
 pub mod thread_view;
 mod view;
-pub(super) mod writes;
+pub(in crate::shell) mod writes;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -253,6 +253,10 @@ pub(super) struct Turn {
     /// The drafted writes in the answer that the person acted on, by the
     /// answer part they are.
     writes: Vec<(usize, writes::WriteStage)>,
+    /// Reopened from the store: its drafted writes are from another
+    /// session, whose trials and approvals weren't kept, so none runs
+    /// from here.
+    earlier: bool,
 }
 
 impl Turn {
@@ -266,6 +270,7 @@ impl Turn {
             spend: Spend::default(),
             model: Box::default(),
             writes: Vec::new(),
+            earlier: false,
         }
     }
 }
@@ -295,6 +300,9 @@ pub struct Assistant {
     /// A drafted write being tried or run: one at a time. Kept when the
     /// panel is cleared, so the write ends and is audited.
     writing: Option<Task<()>>,
+    /// The database's name typed to run a drafted write on production.
+    /// Kept with the subscription that redraws the card as it is typed.
+    confirm: Option<(Entity<TextField>, Subscription)>,
     /// Turns asked so far: the next one's id.
     asked: u64,
     /// The thread on disk the turns belong to, once the first is kept.
@@ -352,6 +360,7 @@ impl Assistant {
             reader: None,
             answering: None,
             writing: None,
+            confirm: None,
             asked: 0,
             thread: None,
             recent: Vec::new(),
@@ -404,6 +413,28 @@ impl Assistant {
         {
             self.ask(&question, cx);
         }
+    }
+
+    /// Shows `answer` as a finished turn's, with the AI allowed `access`
+    /// here and no model: for tests of what an answer offers.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn show_answer(&mut self, answer: &str, access: AiAccess, cx: &mut Context<Self>) {
+        self.rules = Some(Rules {
+            model: None,
+            key: KeyFrom::None,
+            address: None,
+            access,
+            privacy: AiPrivacy::default_for(Environment::Local),
+            login: None,
+            over_limit: None,
+            memory: Arc::default(),
+        });
+        self.asked += 1;
+        let mut turn = Turn::new(self.asked, "Mark order 1 refunded");
+        turn.answer = answer.into();
+        turn.state = State::Done;
+        self.turns.push(turn);
+        cx.notify();
     }
 
     /// The newest turn's state, for tests.
@@ -504,6 +535,7 @@ impl Assistant {
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
         self.queued = None;
+        self.confirm = None;
         self.thread = None;
         self.pending = None;
         self.timing_allowed = false;

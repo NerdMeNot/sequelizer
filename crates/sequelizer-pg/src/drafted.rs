@@ -66,14 +66,18 @@ impl Server {
     }
 
     /// Runs `sql` and commits it. Call only once a person approved this
-    /// statement, as they saw it.
+    /// statement, as they saw it. With `tried`, the rows its trial
+    /// changed: a run that would change another number is rolled back and
+    /// refused, since the person approved what the trial showed.
     pub async fn approved_write(
         &mut self,
         sql: &str,
         access: AiAccess,
         limits: Limits,
+        tried: Option<u64>,
     ) -> Result<Wrote> {
-        self.drafted(sql, access, limits, Finish::Commit).await
+        self.drafted(sql, access, limits, Finish::Commit(tried))
+            .await
     }
 
     async fn drafted(
@@ -94,7 +98,15 @@ impl Server {
         let tx = self.client.transaction().await?;
         let outcome = checked_run(&tx, sql, limits, finish).await;
         match (outcome, finish) {
-            (Ok(wrote), Finish::Commit) => {
+            (Ok(wrote), Finish::Commit(Some(tried))) if wrote.rows != tried => {
+                tx.rollback().await?;
+                Err(Refused::RowsMoved {
+                    tried,
+                    now: wrote.rows,
+                }
+                .into())
+            }
+            (Ok(wrote), Finish::Commit(_)) => {
                 tx.commit().await?;
                 Ok(wrote)
             }
@@ -115,7 +127,8 @@ impl Server {
 enum Finish {
     PlanOnly,
     Rollback,
-    Commit,
+    /// With the rows its trial changed, if it was tried.
+    Commit(Option<u64>),
 }
 
 /// Sets the limits, plans and checks the statement, then runs it unless
@@ -160,7 +173,7 @@ async fn checked_run(
     }
     let rows = match finish {
         Finish::PlanOnly => 0,
-        Finish::Rollback | Finish::Commit => tx.execute(sql, &[]).await?,
+        Finish::Rollback | Finish::Commit(_) => tx.execute(sql, &[]).await?,
     };
     Ok(Wrote { write, rows })
 }

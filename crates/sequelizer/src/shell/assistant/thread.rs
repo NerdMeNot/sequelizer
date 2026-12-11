@@ -44,6 +44,7 @@ impl Turn {
             },
             model: kept.model,
             writes: Vec::new(),
+            earlier: true,
         }
     }
 }
@@ -268,6 +269,7 @@ mod tests {
             },
             model: "ollama/qwen3:8b".into(),
             writes: Vec::new(),
+            earlier: false,
         };
         let back = Turn::from_kept(7, turn.kept());
         assert_eq!(back.id, 7);

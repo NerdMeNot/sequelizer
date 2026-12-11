@@ -116,6 +116,10 @@ pub enum Refused {
     WriteFunction(Box<str>),
     #[error("your session has a transaction open: commit or roll it back first")]
     InTransaction,
+    #[error(
+        "it would now change {now} rows, not the {tried} its trial changed, so nothing was kept; try it again to see what changed"
+    )]
+    RowsMoved { tried: u64, now: u64 },
 }
 
 /// What a read returned, as the server's text. At most [`Limits::rows`].

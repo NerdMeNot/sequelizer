@@ -338,3 +338,132 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
         );
     });
 }
+
+/// A drafted write on a real server: Approve plans it and says what it
+/// changes; on production, Run it waits for the database's name; a write
+/// whose rows moved since its trial is refused and nothing is kept.
+#[gpui::test]
+fn a_drafted_write_is_planned_named_on_production_and_held_to_its_trial(cx: &mut TestAppContext) {
+    use super::assistant::writes::WriteStage;
+    use sequelizer_engine::{AiAccess, Environment};
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let setup = open(&io, &target().database);
+    wait(setup.run(
+        "DROP TABLE IF EXISTS public.sqz_app_drafted; \
+         CREATE TABLE public.sqz_app_drafted (id int PRIMARY KEY, status text NOT NULL); \
+         INSERT INTO public.sqz_app_drafted VALUES (1, 'paid'), (2, 'paid')",
+        1,
+    ))
+    .unwrap();
+    let status = |setup: &Connection| {
+        let rows = wait(setup.run(
+            "SELECT string_agg(status, ',' ORDER BY id) FROM public.sqz_app_drafted",
+            1,
+        ))
+        .unwrap();
+        format!("{rows:?}")
+    };
+    let (shell, cx) = work_window(cx, io);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let answer = |sql: &str| format!("Run this:\n\n```sql\n{sql}\n```\n");
+    let part_of = |answer: &str| {
+        sequelizer_context::parts(answer)
+            .iter()
+            .position(|part| matches!(part, sequelizer_context::Part::Sql(_)))
+            .unwrap()
+    };
+    let stage = |cx: &mut VisualTestContext, part| {
+        assistant.read_with(cx, |a, _| a.write_stage(0, part).cloned())
+    };
+
+    // Production (an unsaved connection's environment): no trial.
+    let update = "UPDATE public.sqz_app_drafted SET status = 'refunded' WHERE id = 1";
+    let shown = answer(update);
+    let part = part_of(&shown);
+    assistant.update(cx, |a, cx| a.show_answer(&shown, AiAccess::DraftWrites, cx));
+    assistant.update(cx, |a, cx| a.approve(0, part, update, cx));
+    until(cx, "the plan", |cx| {
+        matches!(stage(cx, part), Some(WriteStage::Confirm { .. }))
+    });
+    let Some(WriteStage::Confirm { said, tried: None }) = stage(cx, part) else {
+        unreachable!()
+    };
+    assert!(
+        said.starts_with("Updates public.sqz_app_drafted: about"),
+        "{said}"
+    );
+    // Not yet: the database's name isn't typed.
+    assistant.update(cx, |a, cx| a.run_write(0, part, update, true, cx));
+    assert!(matches!(stage(cx, part), Some(WriteStage::Confirm { .. })));
+    assert!(status(&setup).contains("paid,paid"));
+    let name = assistant.read_with(cx, |a, _| a.place().unwrap().database.to_string());
+    assistant.update(cx, |a, cx| {
+        let field = a.confirm_field().cloned().unwrap();
+        field.update(cx, |field, cx| field.set_text(&name, cx));
+    });
+    assistant.update(cx, |a, cx| a.run_write(0, part, update, true, cx));
+    until(cx, "the run", |cx| {
+        matches!(stage(cx, part), Some(WriteStage::Ran { rows: 1 }))
+    });
+    assert!(status(&setup).contains("refunded,paid"));
+
+    // Development: tried on one row, then a second matches; the run is
+    // refused and nothing is kept.
+    assistant.update(cx, |a, cx| {
+        let mut place = a.place().cloned().unwrap();
+        place.environment = Some(Environment::Development);
+        a.set_place(place, cx);
+    });
+    let moving = "UPDATE public.sqz_app_drafted SET status = 'shipped' WHERE status = 'paid'";
+    let shown = answer(moving);
+    let part = part_of(&shown);
+    assistant.update(cx, |a, cx| a.show_answer(&shown, AiAccess::DraftWrites, cx));
+    assistant.update(cx, |a, cx| a.run_write(0, part, moving, false, cx));
+    until(cx, "the trial", |cx| {
+        matches!(stage(cx, part), Some(WriteStage::Tried { rows: 1 }))
+    });
+    wait(setup.run(
+        "UPDATE public.sqz_app_drafted SET status = 'paid' WHERE id = 1",
+        1,
+    ))
+    .unwrap();
+    assistant.update(cx, |a, cx| a.approve(0, part, moving, cx));
+    until(cx, "the plan", |cx| {
+        matches!(stage(cx, part), Some(WriteStage::Confirm { .. }))
+    });
+    assistant.update(cx, |a, cx| a.run_write(0, part, moving, true, cx));
+    until(cx, "the refusal", |cx| {
+        matches!(stage(cx, part), Some(WriteStage::Failed(_)))
+    });
+    let Some(WriteStage::Failed(why)) = stage(cx, part) else {
+        unreachable!()
+    };
+    assert!(why.contains("would now change 2 rows, not the 1"), "{why}");
+    assert!(status(&setup).contains("paid,paid"));
+    wait(setup.run("DROP TABLE public.sqz_app_drafted", 1)).unwrap();
+}
+
+/// A work window on the test server's database, connected, with its own
+/// store.
+fn work_window(cx: &mut TestAppContext, io: Io) -> (Entity<Shell>, &mut VisualTestContext) {
+    let local = Local::start(None).unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+    let opening = Opening::Connect {
+        target: target(),
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "dev".into(),
+        saved: None,
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection", |cx| {
+        shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    cx.run_until_parked();
+    (shell, cx)
+}

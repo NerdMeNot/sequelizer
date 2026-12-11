@@ -275,11 +275,11 @@ impl Render for ThreadView {
         let palette = self.appearance.palette();
         let assistant = self.assistant.read(cx);
         let this = self.assistant.downgrade();
-        let turns = assistant
-            .turns
-            .iter()
-            .enumerate()
-            .map(|(index, turn)| turn_view(assistant, &this, index, turn, palette, true));
+        let runnable = assistant.may_run(cx);
+        let turns =
+            assistant.turns.iter().enumerate().map(|(index, turn)| {
+                turn_view(assistant, &this, index, turn, palette, true, runnable)
+            });
         let waiting = assistant.answering.is_some();
         div()
             .size_full()

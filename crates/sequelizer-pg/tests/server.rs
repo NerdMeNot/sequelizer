@@ -4563,7 +4563,7 @@ async fn a_drafted_write_runs_only_as_rows_and_only_at_draft_writes() {
         "UPDATE public.sqz_drafted SET status = pg_terminate_backend(0)::text",
     ] {
         let tried = server
-            .approved_write(refused, access, Limits::default())
+            .approved_write(refused, access, Limits::default(), None)
             .await;
         assert!(tried.is_err(), "ran: {refused}");
     }
@@ -4578,14 +4578,14 @@ async fn a_drafted_write_runs_only_as_rows_and_only_at_draft_writes() {
     server.run("BEGIN", 10).await.unwrap();
     assert!(matches!(
         server
-            .approved_write(update, access, Limits::default())
+            .approved_write(update, access, Limits::default(), None)
             .await,
         Err(Error::Refused(Refused::InTransaction))
     ));
     server.run("ROLLBACK", 10).await.unwrap();
 
     let committed = server
-        .approved_write(update, access, Limits::default())
+        .approved_write(update, access, Limits::default(), Some(1))
         .await
         .unwrap();
     assert_eq!(committed.rows, 1);
@@ -4603,13 +4603,57 @@ async fn a_drafted_write_runs_only_as_rows_and_only_at_draft_writes() {
     };
     assert!(
         server
-            .approved_write("DELETE FROM public.sqz_drafted", access, limits)
+            .approved_write("DELETE FROM public.sqz_drafted", access, limits, None)
             .await
             .is_err()
     );
     holder.batch_execute("ROLLBACK").await.unwrap();
     assert_eq!(drafted_status(&db).await, "refunded,paid");
     db.batch_execute("DROP TABLE public.sqz_drafted; DROP FUNCTION public.sqz_drafted_fn();")
+        .await
+        .unwrap();
+}
+
+/// An approved write held to its trial: one that would change another
+/// number of rows than the trial did is rolled back and refused.
+#[tokio::test]
+async fn an_approved_write_whose_rows_moved_since_its_trial_is_refused() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP TABLE IF EXISTS public.sqz_drafted_moved;
+         CREATE TABLE public.sqz_drafted_moved (id int PRIMARY KEY, status text);
+         INSERT INTO public.sqz_drafted_moved VALUES (1, 'paid'), (2, 'paid');",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let (access, limits) = (AiAccess::DraftWrites, Limits::default());
+    let update = "UPDATE public.sqz_drafted_moved SET status = 'refunded' WHERE status = 'paid'";
+    let tried = server.try_write(update, access, limits).await.unwrap();
+    assert_eq!(tried.rows, 2);
+    db.batch_execute("UPDATE public.sqz_drafted_moved SET status = 'shipped' WHERE id = 2")
+        .await
+        .unwrap();
+    assert!(matches!(
+        server.approved_write(update, access, limits, Some(2)).await,
+        Err(Error::Refused(Refused::RowsMoved { tried: 2, now: 1 }))
+    ));
+    let kept: String = db
+        .query_one(
+            "SELECT string_agg(status, ',' ORDER BY id) FROM public.sqz_drafted_moved",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, "paid,shipped");
+    // Without a trial, nothing to hold it to.
+    let ran = server
+        .approved_write(update, access, limits, None)
+        .await
+        .unwrap();
+    assert_eq!(ran.rows, 1);
+    db.batch_execute("DROP TABLE public.sqz_drafted_moved")
         .await
         .unwrap();
 }

@@ -1232,3 +1232,35 @@ fn a_table_reads_no_rows_until_data_is_shown(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.waiting.is_none()));
     wait(connection.run("DROP TABLE sqz_app_lazy", 1)).unwrap();
 }
+
+/// A narrow window (the assistant open beside the table) doesn't cut the
+/// structure's last columns off: the card scrolls sideways to them.
+#[gpui::test]
+fn a_narrow_structure_card_scrolls_sideways(cx: &mut TestAppContext) {
+    let (view, _, cx) = bench(cx);
+    view.update(cx, |view, cx| {
+        view.shown = Sub::Structure;
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(700.)));
+    cx.run_until_parked();
+    let comment = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("col-Comment")
+            .unwrap_or_else(|| panic!("the Comment column isn't drawn"))
+    };
+    let before = comment(cx);
+    let window = cx.debug_bounds("col-#").unwrap();
+    // Past the window's right edge: cut off until scrolled to.
+    assert!(before.right() > gpui::px(700.), "{before:?}");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: window.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-600.), gpui::px(0.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    let after = comment(cx);
+    assert!(after.left() < before.left(), "{before:?} → {after:?}");
+    assert!(after.right() <= gpui::px(700.), "{after:?}");
+}

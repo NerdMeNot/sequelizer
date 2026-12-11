@@ -1913,11 +1913,15 @@ pub(super) const fn right(label: &'static str, width: f32) -> Col {
     }
 }
 
+/// The narrowest a growing column gets: past it, the card scrolls
+/// sideways rather than squeeze it to nothing.
+const GROW_MIN: f32 = 160.;
+
 fn cell(col: Col) -> Div {
-    let d = div().min_w_0().overflow_hidden().flex().items_center();
+    let d = div().overflow_hidden().flex().items_center();
     let d = match col.width {
         Some(width) => d.w(px(width)).flex_none(),
-        None => d.flex_1(),
+        None => d.flex_1().min_w(px(GROW_MIN)),
     };
     if col.right { d.justify_end() } else { d }
 }
@@ -1939,7 +1943,12 @@ pub(super) fn table_card(
         .small()
         .semibold()
         .text_color(rgb(palette.muted))
-        .children(cols.iter().map(|col| cell(*col).child(col.label)));
+        .children(cols.iter().map(|col| {
+            let label = col.label;
+            cell(*col)
+                .debug_selector(move || format!("col-{label}"))
+                .child(label)
+        }));
     let rows = rows.into_iter().map(|cells| {
         div()
             .h(px(CARD_ROW))
@@ -1955,9 +1964,33 @@ pub(super) fn table_card(
                     .map(|(col, content)| cell(*col).child(content)),
             )
     });
+    // As wide as its columns need: a narrower card (the assistant open
+    // beside it) scrolls sideways instead of cutting columns off.
+    let gaps = S3 * f32::from(u16::try_from(cols.len().saturating_sub(1)).unwrap_or(u16::MAX));
+    let least = cols
+        .iter()
+        .map(|col| col.width.unwrap_or(GROW_MIN))
+        .sum::<f32>()
+        + gaps
+        + 2. * S4;
+    let id = SharedString::from(format!(
+        "card-{}",
+        cols.iter()
+            .map(|col| col.label)
+            .collect::<Vec<_>>()
+            .join("|")
+    ));
     card(palette)
-        .child(head)
-        .children(rows)
+        .child(
+            div().id(id).overflow_x_scroll().child(
+                div()
+                    .min_w(px(least))
+                    .flex()
+                    .flex_col()
+                    .child(head)
+                    .children(rows),
+            ),
+        )
         .children(note.map(|note| {
             div()
                 .px(px(S4))

@@ -286,6 +286,7 @@ impl Shell {
                                 // Entity handles are cheap references.
                                 Panel::Result(_) => d.child(tab.shown().clone()),
                                 Panel::History => d.child(self.history.clone()),
+                                Panel::Plan => d.child(tab.plan.clone()),
                             })),
                     ),
             )
@@ -578,6 +579,55 @@ impl Shell {
             ))
     }
 
+    /// The panel's tabs: a Result per statement, Plan once asked for, and
+    /// History while connected.
+    fn panel_tabs(
+        tab: &QueryTab,
+        connected: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let running = tab.running.is_some();
+        let several = tab.batch.is_several();
+        let result_tabs = (0..tab.batch.len().max(1)).map(|index| {
+            let label: SharedString = if several {
+                tab.batch.label(index, running).into()
+            } else {
+                "Result".into()
+            };
+            let reached = !several || tab.batch.reached(index);
+            panel_tab(Panel::Result(index), label, reached, tab.panel, palette, cx)
+        });
+        div()
+            .h_full()
+            .flex()
+            .children(result_tabs)
+            .when(tab.plan.read(cx).has_anything(), |d| {
+                d.child(panel_tab(
+                    Panel::Plan,
+                    "Plan".into(),
+                    true,
+                    tab.panel,
+                    palette,
+                    cx,
+                ))
+            })
+            .when(connected, |d| {
+                d.child(panel_tab(
+                    Panel::History,
+                    if tab.panel == Panel::History {
+                        "History · this connection".into()
+                    } else {
+                        "History".into()
+                    },
+                    true,
+                    tab.panel,
+                    palette,
+                    cx,
+                ))
+            })
+    }
+
     /// The results panel's header: Result and History on the left, what
     /// the result or the history holds on the right.
     fn panel_head(
@@ -608,18 +658,10 @@ impl Shell {
                 connected.and_then(|label| self.history.read(cx).summary(label)),
                 false,
             ),
+            // The plan says what it found in its own facts row.
+            Panel::Plan => (None, false),
         };
         let results = tab.shown().downgrade();
-        let several = tab.batch.is_several();
-        let result_tabs = (0..tab.batch.len().max(1)).map(|index| {
-            let label: SharedString = if several {
-                tab.batch.label(index, running).into()
-            } else {
-                "Result".into()
-            };
-            let reached = !several || tab.batch.reached(index);
-            panel_tab(Panel::Result(index), label, reached, tab.panel, palette, cx)
-        });
         div()
             .h(px(PANEL_HEAD))
             .flex_none()
@@ -631,26 +673,7 @@ impl Shell {
             .bg(rgb(palette.work))
             .border_b_1()
             .border_color(rgb(palette.line))
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .children(result_tabs)
-                    .when(connected.is_some(), |d| {
-                        d.child(panel_tab(
-                            Panel::History,
-                            if tab.panel == Panel::History {
-                                "History · this connection".into()
-                            } else {
-                                "History".into()
-                            },
-                            true,
-                            tab.panel,
-                            palette,
-                            cx,
-                        ))
-                    }),
-            )
+            .child(Self::panel_tabs(tab, connected.is_some(), palette, cx))
             .child(div().flex_1())
             .children(summary.map(|text| {
                 div()
@@ -904,6 +927,7 @@ fn panel_tab(
             u64::try_from(index).unwrap_or(u64::MAX),
         ),
         Panel::History => "history-tab".into(),
+        Panel::Plan => "plan-tab".into(),
     };
     div()
         .id(id)

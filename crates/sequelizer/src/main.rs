@@ -249,6 +249,8 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Run Statement", editor::RunStatement),
                 MenuItem::action("Run All Statements", editor::RunAll),
+                MenuItem::action("Explain", editor::Explain),
+                MenuItem::action("Explain with Actual Times", editor::ExplainRun),
                 MenuItem::action("Stop", Cancel),
             ],
         },

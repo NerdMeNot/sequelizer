@@ -9,7 +9,7 @@ use std::future::Future;
 
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Bounds, Size, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions, point, px, size,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use sequelizer_store::SavedConnection;
 
@@ -93,8 +93,15 @@ fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) 
             width: px(min.0),
             height: px(min.1),
         }),
-        // Shown, but not given the keyboard, when in the background.
+        // Shown, but not given the keyboard, when in the background. A
+        // window behind others counts as covered and is not drawn, so it
+        // floats above them as a panel that never takes the keyboard.
         focus: !in_background(),
+        kind: if in_background() {
+            WindowKind::PopUp
+        } else {
+            WindowKind::Normal
+        },
         ..WindowOptions::default()
     }
 }

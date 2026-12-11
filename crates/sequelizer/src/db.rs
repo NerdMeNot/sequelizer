@@ -14,6 +14,7 @@ use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
+use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Transaction, Version,
@@ -196,6 +197,11 @@ enum Request {
     },
     Transaction {
         reply: oneshot::Sender<Result<Transaction, Error>>,
+    },
+    Explain {
+        sql: Box<str>,
+        how: Explain,
+        reply: oneshot::Sender<Result<Plan, Error>>,
     },
     Close {
         reply: oneshot::Sender<Result<(), Error>>,
@@ -761,6 +767,16 @@ impl Connection {
         self.request(|reply| Request::Transaction { reply })
     }
 
+    /// The plan for one statement. `Explain::Run` runs it, rolled back,
+    /// and releases the open result (its cursor would be rolled back too).
+    pub fn explain(
+        &self,
+        sql: Box<str>,
+        how: Explain,
+    ) -> impl Future<Output = Result<Plan, Error>> + 'static {
+        self.request(move |reply| Request::Explain { sql, how, reply })
+    }
+
     /// Counts the open result's rows; the server runs the query to its end.
     pub fn count(&self) -> impl Future<Output = Result<u64, Error>> + 'static {
         self.request(|reply| Request::Count { reply })
@@ -1091,6 +1107,9 @@ async fn answer(server: &mut Server, request: Request) {
         }
         Request::Transaction { reply } => {
             reply.send(Ok(server.transaction())).ok();
+        }
+        Request::Explain { sql, how, reply } => {
+            reply.send(server.explain(&sql, how).await).ok();
         }
         Request::Count { reply } => {
             reply.send(server.count_rows().await).ok();

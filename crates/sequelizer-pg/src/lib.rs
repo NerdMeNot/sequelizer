@@ -21,6 +21,7 @@ pub mod ddl;
 mod dial;
 pub mod discover;
 pub mod edit;
+mod explain;
 pub mod import;
 pub mod keyset;
 pub mod object;
@@ -69,6 +70,13 @@ pub enum Error {
     /// The SSH bastion could not be used.
     #[error("{}", .0.message)]
     Ssh(Box<ssh::SshFailure>),
+    /// A plan was asked for a statement with parameters ($1…), which
+    /// only a generic plan (PostgreSQL 16+) can take.
+    #[error(
+        "the statement has {0} parameter(s) ($1…): put values in their place to plan it \
+         (PostgreSQL 16 and later can plan it without them)"
+    )]
+    Parameters(usize),
 }
 
 impl Error {

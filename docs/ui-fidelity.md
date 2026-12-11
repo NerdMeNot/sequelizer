@@ -353,3 +353,17 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - The boards draw no scroll bar on the grid. In use, without one there is no telling how long a table is, so the app wins: a thin thumb on the right (and along the bottom when the columns are wider than the panel), in `strong`, over the cells, with no track and no animation.
 - The thumb's length is the share of the rows in view; its place is how far down the view is. Until the rows are counted, a table read by key uses the catalog's estimate (the same number as the gutter), so the thumb is right from the first page and can be dragged anywhere; a statement's result uses what has been read plus a page, as before.
 - Pressing the track moves the thumb's middle there; dragging follows the pointer anywhere in the window until the button comes up. If the estimate was high, the empty page past the end bounds the rows without guessing their count; the page that holds the end then counts them.
+
+## Explain (Plan, V_PlanEmpty, V_PlanGeneric, V_PlanCompare)
+
+- [x] ⌘E plans the statement at the cursor (or the selection); ⌘⇧E runs it for actual times. Both are in the Query menu, ⌘K and the Keyboard Shortcuts window. The plan shows in a Plan tab of the results panel, beside Result and History.
+- [x] Facts over the steps: time (or the planner's cost when nothing ran), the hot step's share, rows read against rows kept, and pages in memory and read. Then a row per step: what it does and on what, its conditions, its own time (or cost) with a bar for its share, and its rows. The worst step is tinted when it takes more than half. A step whose estimate was off by more than ten times shows the estimate under its rows.
+- [x] A run happens only when asked: inside a transaction (in the person's own transaction, a savepoint) that is rolled back. A statement that changes rows is planned first and asks before it runs ("Run and Roll Back"). In the person's transaction, even a statement that fails to plan leaves the transaction as it was. Text holding two statements is refused before anything runs.
+- [x] A statement with `$1` gets `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+ (the `generic_plan` capability). On 14 and 15 it says to put values in their place.
+- [x] Compare: once a second plan comes back, "Compare with before" shows both side by side, with the time (or cost) now against before and the factor. A run of the same statement replaces its own estimate instead of becoming "before".
+- [x] Light and dark checked by screenshot (PG 17: estimate, run, compare, the write's confirmation).
+- Differences from the boards:
+  - The board's Optimise screen (a "Plans" page with the week's costliest queries, HypoPG what-ifs, time measured on staging) is the Optimise release; this is the per-statement plan from the editor. The empty state says how to ask for a plan instead of listing statements.
+  - Pages are counted, not turned into bytes: the page size is the engine's, and the plan doesn't carry it.
+  - Steps under a parallel gather share their loops between the workers and the leader: their time counts once, their rows over every loop.
+  - Asking for a plan closes the connection's open result, as running another statement does; its rows stay, marked released.

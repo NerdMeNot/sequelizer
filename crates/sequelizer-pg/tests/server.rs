@@ -3926,3 +3926,101 @@ async fn knows_when_the_persons_transaction_is_open_or_failed() {
     assert!(server.run("LOCK TABLE no_such_table", 10).await.is_err());
     assert_eq!(server.transaction(), Transaction::Idle);
 }
+
+#[tokio::test]
+async fn explains_without_running_and_runs_only_to_roll_back() {
+    use sequelizer_engine::plan::Explain;
+    use sequelizer_engine::plan::PlanKind;
+    let admin = admin().await;
+    admin
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS sqz_explain CASCADE; CREATE SCHEMA sqz_explain;
+             CREATE TABLE sqz_explain.t (id int PRIMARY KEY, v text);
+             INSERT INTO sqz_explain.t SELECT g, 'x' FROM generate_series(1, 1000) g;
+             ANALYZE sqz_explain.t;",
+        )
+        .await
+        .unwrap();
+    let mut server = server().await;
+    let count = || async {
+        let row = admin
+            .query_one("SELECT count(*) FROM sqz_explain.t", &[])
+            .await
+            .unwrap();
+        row.get::<_, i64>(0)
+    };
+
+    // A plan alone: estimates, nothing run.
+    let plan = server
+        .explain("SELECT * FROM sqz_explain.t WHERE id = 5", Explain::Plan)
+        .await
+        .unwrap();
+    assert_eq!(plan.kind, PlanKind::Estimated);
+    assert!(!plan.writes);
+    assert!(plan.steps[0].actual.is_none());
+    assert!(plan.steps.iter().any(|s| {
+        s.target
+            .as_deref()
+            .is_some_and(|t| t.contains("sqz_explain") || t.contains("on t"))
+    }));
+
+    // Run: actual numbers, and a write leaves nothing behind.
+    let plan = server
+        .explain("DELETE FROM sqz_explain.t WHERE id <= 10", Explain::Run)
+        .await
+        .unwrap();
+    assert_eq!(plan.kind, PlanKind::Analyzed);
+    assert!(plan.writes);
+    assert!(plan.execution_ms.is_some());
+    assert!(plan.steps[0].actual.is_some());
+    assert_eq!(count().await, 1000);
+
+    // Inside the person's transaction: their transaction survives it.
+    server.run("BEGIN", 10).await.unwrap();
+    server
+        .run("INSERT INTO sqz_explain.t VALUES (5000, 'mine')", 10)
+        .await
+        .unwrap();
+    server
+        .explain("DELETE FROM sqz_explain.t", Explain::Run)
+        .await
+        .unwrap();
+    assert_eq!(server.transaction(), Transaction::Open);
+    // A statement that fails to plan, or to run, leaves it open, not failed.
+    assert!(
+        server
+            .explain("SELECT * FROM sqz_explain.missing", Explain::Plan)
+            .await
+            .is_err()
+    );
+    assert!(server.explain("SELECT 1 / 0", Explain::Run).await.is_err());
+    assert_eq!(server.transaction(), Transaction::Open);
+    server.run("COMMIT", 10).await.unwrap();
+    assert_eq!(count().await, 1001);
+
+    // Two statements are refused before anything runs.
+    assert!(
+        server
+            .explain("SELECT 1; DELETE FROM sqz_explain.t", Explain::Run)
+            .await
+            .is_err()
+    );
+    assert_eq!(count().await, 1001);
+
+    // Parameters: a generic plan on 16+, never run; refused before that.
+    let parameterised = server
+        .explain("DELETE FROM sqz_explain.t WHERE id = $1", Explain::Run)
+        .await;
+    if server.capabilities().generic_plan {
+        let plan = parameterised.unwrap();
+        assert_eq!(plan.kind, PlanKind::Generic);
+        assert!(plan.steps[0].actual.is_none());
+    } else {
+        assert!(matches!(parameterised, Err(Error::Parameters(1))));
+    }
+    assert_eq!(count().await, 1001);
+    admin
+        .batch_execute("DROP SCHEMA sqz_explain CASCADE")
+        .await
+        .unwrap();
+}

@@ -46,6 +46,10 @@ fn sections() -> [Section; 6] {
             vec![
                 ("Run the statement", Box::new(editor::RunStatement)),
                 ("Run them all", Box::new(editor::RunAll)),
+                ("Explain the statement", Box::new(editor::Explain)),
+                ("Explain with actual times", Box::new(editor::ExplainRun)),
+                ("Explain the statement", Box::new(editor::Explain)),
+                ("Explain with actual times", Box::new(editor::ExplainRun)),
                 ("Stop it", Box::new(crate::Cancel)),
                 ("Completions", Box::new(editor::ShowCompletions)),
                 ("Comment or uncomment", Box::new(editor::ToggleComment)),

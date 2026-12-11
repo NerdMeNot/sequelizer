@@ -81,6 +81,8 @@ actions!(
         ShowCompletions,
         RunStatement,
         RunAll,
+        Explain,
+        ExplainRun,
         ShowCharacterPalette,
     ]
 );
@@ -146,6 +148,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-space", ShowCompletions, c),
         KeyBinding::new("cmd-enter", RunStatement, c),
         KeyBinding::new("cmd-shift-enter", RunAll, c),
+        KeyBinding::new("cmd-e", Explain, c),
+        KeyBinding::new("cmd-shift-e", ExplainRun, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
     ]);
 }
@@ -159,6 +163,9 @@ pub enum EditorEvent {
     /// Cmd-shift-enter: run every statement (byte ranges in the text, in
     /// order), or every one in the selection when there is one.
     RunAll(Vec<Range<usize>>),
+    /// Cmd-E: the plan for this statement (byte range in the text);
+    /// Cmd-shift-E: run it, rolled back, for actual times.
+    Explain(Range<usize>, sequelizer_engine::plan::Explain),
     /// The person changed the text (typing, pasting, undo); not a
     /// replacement the app made with `replace_all`.
     Edited,
@@ -309,14 +316,26 @@ impl SqlEditor {
 
     /// Asks to run the statement under the newest cursor, as Cmd-Enter does.
     pub fn run_statement(&self, cx: &mut Context<Self>) {
+        if let Some(range) = self.statement() {
+            cx.emit(EditorEvent::Run(range));
+        }
+    }
+
+    /// Asks for the plan of the statement under the newest cursor, as
+    /// Cmd-E (`Plan`) and Cmd-shift-E (`Run`) do.
+    pub fn explain(&self, how: sequelizer_engine::plan::Explain, cx: &mut Context<Self>) {
+        if let Some(range) = self.statement() {
+            cx.emit(EditorEvent::Explain(range, how));
+        }
+    }
+
+    /// The statement under the newest cursor, or the selection.
+    fn statement(&self) -> Option<Range<usize>> {
         let newest = self.editor.newest();
-        let range = if newest.is_empty() {
+        if newest.is_empty() {
             sequelizer_sql::statement_at(self.source.dialect, self.editor.text(), newest.head)
         } else {
             Some(newest.range())
-        };
-        if let Some(range) = range {
-            cx.emit(EditorEvent::Run(range));
         }
     }
 
@@ -767,6 +786,12 @@ impl SqlEditor {
         }))
         .on_action(cx.listener(|v, _: &RunStatement, _, cx| v.run_statement(cx)))
         .on_action(cx.listener(|v, _: &RunAll, _, cx| v.run_all(cx)))
+        .on_action(cx.listener(|v, _: &Explain, _, cx| {
+            v.explain(sequelizer_engine::plan::Explain::Plan, cx);
+        }))
+        .on_action(cx.listener(|v, _: &ExplainRun, _, cx| {
+            v.explain(sequelizer_engine::plan::Explain::Run, cx);
+        }))
         .on_action(cx.listener(|_, _: &ShowCharacterPalette, window, _| {
             window.show_character_palette();
         }))

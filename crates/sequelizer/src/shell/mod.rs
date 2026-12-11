@@ -11,6 +11,7 @@ mod finder;
 mod history;
 mod object;
 mod peek;
+mod plan;
 mod sample;
 mod table;
 mod txn;
@@ -23,6 +24,7 @@ use gpui::{
     MouseButton, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
     Window, actions, div, prelude::*, px,
 };
+use sequelizer_engine::plan::Explain;
 use sequelizer_engine::{Environment, ObjectKind};
 use sequelizer_pg::Tls;
 use sequelizer_store::SavedConnection;
@@ -43,6 +45,7 @@ use finder::{Finder, FinderEvent, Mode};
 use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
+use plan::{PlanEvent, PlanView};
 use table::{TableEvent, TableView};
 use txn::Txn;
 
@@ -176,7 +179,9 @@ pub(super) struct QueryTab {
     /// A table's tab shows its view instead of the editor; its Data is
     /// this tab's results.
     object: Option<ObjectTab>,
-    _events: [Subscription; 3],
+    /// The Plan tab: the statement's plan, once asked for with ⌘E.
+    plan: Entity<PlanView>,
+    _events: [Subscription; 4],
 }
 
 impl QueryTab {
@@ -197,7 +202,7 @@ impl QueryTab {
     fn shown(&self) -> &Entity<ResultGrid> {
         match self.panel {
             Panel::Result(index) => self.grid(index).unwrap_or(&self.results),
-            Panel::History => &self.results,
+            Panel::History | Panel::Plan => &self.results,
         }
     }
 
@@ -218,6 +223,28 @@ fn new_grid(appearance: Appearance, cx: &mut App) -> Entity<ResultGrid> {
         results.set_appearance(appearance, cx);
         results
     })
+}
+
+/// Asks before running a statement that writes for its actual times.
+fn confirm_run(plan: &Entity<PlanView>, window: &mut Window, cx: &mut Context<Shell>) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Warning,
+        "Run a statement that changes rows?",
+        Some(
+            "To measure it, the statement makes its changes, holding their locks \
+             while it runs; then they are rolled back.",
+        ),
+        &["Run and Roll Back", "Cancel"],
+        cx,
+    );
+    let plan = plan.downgrade();
+    cx.spawn(async move |_, cx| {
+        if answer.await == Ok(0) {
+            // The tab closed meanwhile: nothing to run.
+            plan.update(cx, PlanView::run_confirmed).ok();
+        }
+    })
+    .detach();
 }
 
 /// Listens to the result of statement `index` in tab `number`.
@@ -326,6 +353,7 @@ pub(super) enum Panel {
     /// The result of the run's statement at this index.
     Result(usize),
     History,
+    Plan,
 }
 
 /// What the status bar says about a tab's last statement.
@@ -591,10 +619,17 @@ impl Shell {
                     shell.run(number, &editor, std::slice::from_ref(range), cx);
                 }
                 EditorEvent::RunAll(ranges) => shell.run(number, &editor, ranges, cx),
+                EditorEvent::Explain(range, how) => {
+                    shell.explain(number, &editor, range.clone(), *how, cx);
+                }
                 EditorEvent::Edited => shell.keep_if_preview(number, cx),
             },
         );
         let finished = watch_grid(number, 0, &results, window, cx);
+        let plan = cx.new(|_| PlanView::new(appearance));
+        let confirm = cx.subscribe_in(&plan, window, |_, plan, event, window, cx| match event {
+            PlanEvent::ConfirmRun => confirm_run(plan, window, cx),
+        });
         // The status bar shows the cursor's line and column.
         let moved = cx.observe(&editor, |_, _, cx| cx.notify());
         self.tabs.push(QueryTab {
@@ -610,7 +645,8 @@ impl Shell {
             split: SPLIT,
             panel: Panel::Result(0),
             object: None,
-            _events: [run, finished, moved],
+            plan,
+            _events: [run, finished, moved, confirm],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
     }
@@ -751,9 +787,17 @@ impl Shell {
         };
         // `SEQUELIZER_DEV_RUN_ALL=1` runs every statement, as ⌘⇧↵ does.
         let all = std::env::var_os("SEQUELIZER_DEV_RUN_ALL").is_some();
+        // `SEQUELIZER_DEV_EXPLAIN=plan|run` plans it instead, as ⌘E or ⌘⇧E.
+        let explain = match std::env::var("SEQUELIZER_DEV_EXPLAIN").as_deref() {
+            Ok("plan") => Some(Explain::Plan),
+            Ok("run") => Some(Explain::Run),
+            _ => None,
+        };
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
-            if all {
+            if let Some(how) = explain {
+                editor.explain(how, cx);
+            } else if all {
                 editor.run_all(cx);
             } else {
                 editor.run_statement(cx);
@@ -1350,6 +1394,42 @@ impl Shell {
 
     /// Runs the statements at `ranges` in the tab's editor, one after
     /// another, each into a result of its own.
+    /// Asks for the plan of the statement at `range` in tab `number`'s
+    /// editor and shows the Plan tab. Asking closes the connection's open
+    /// result, as running another statement would.
+    fn explain(
+        &mut self,
+        number: u32,
+        editor: &Entity<SqlEditor>,
+        range: std::ops::Range<usize>,
+        how: Explain,
+        cx: &mut Context<Self>,
+    ) {
+        // A statement running now would lose its cursor to the plan.
+        if self.link.connection().is_none() || self.tabs.iter().any(|t| t.running.is_some()) {
+            return;
+        }
+        if let Some(owner) = self.cursor_owner.take()
+            && let Some(other) = self.tab_index(owner).and_then(|i| self.tabs.get(i))
+        {
+            for grid in other.grids() {
+                grid.update(cx, ResultGrid::release);
+            }
+        }
+        // Copied: the editor's text is borrowed from `cx`, which asking needs.
+        let sql: Box<str> = editor.read(cx).slice(range).into();
+        let (Some(connection), Some(tab)) = (
+            self.link.connection(),
+            self.tabs.iter_mut().find(|tab| tab.number == number),
+        ) else {
+            return;
+        };
+        tab.plan
+            .update(cx, |plan, cx| plan.explain(connection, &sql, how, cx));
+        tab.panel = Panel::Plan;
+        cx.notify();
+    }
+
     fn run(
         &mut self,
         number: u32,
@@ -1656,6 +1736,8 @@ impl Shell {
             if let Some(object) = &tab.object {
                 object.set_appearance(appearance, cx);
             }
+            tab.plan
+                .update(cx, |p, cx| p.set_appearance(appearance, cx));
         }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));

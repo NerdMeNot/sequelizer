@@ -161,6 +161,10 @@ pub struct Session {
     pub may_signal: bool,
     /// The session is a superuser's: only a superuser may signal it.
     pub superuser: bool,
+    /// The idle-in-transaction timeout its login's new sessions get from a
+    /// login or database default ("5min"), if one is set: the session may
+    /// predate it.
+    pub idle_timeout: Option<Box<str>>,
 }
 
 /// What a session is doing.
@@ -521,6 +525,7 @@ mod tests {
             query: None,
             may_signal: true,
             superuser: false,
+            idle_timeout: None,
         }
     }
 

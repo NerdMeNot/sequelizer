@@ -284,7 +284,25 @@ impl AdminView {
                         .as_ref()
                         .and_then(|access| access.area(area))
                         .and_then(|area| area.needs.as_deref());
-                    refused_words(&error.to_string(), needs)
+                    match (action, needs, self.access.as_ref()) {
+                        // Full access, refused anyway: the server's rule
+                        // for this one role or database, and its remedy.
+                        (
+                            Action::Timeout {
+                                login, everyone, ..
+                            },
+                            None,
+                            Some(access),
+                        ) => format!(
+                            "The server refused: {error}. {}",
+                            sequelizer_pg::admin::idle_timeout_refused(
+                                &Action::applies(login, *everyone),
+                                &access.login,
+                                &self.place.target.database,
+                            )
+                        ),
+                        _ => refused_words(&error.to_string(), needs),
+                    }
                 } else {
                     error.to_string()
                 };

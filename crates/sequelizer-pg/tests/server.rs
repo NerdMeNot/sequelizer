@@ -4882,7 +4882,7 @@ async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() 
     let setup = admin().await;
     setup
         .batch_execute(
-            "DROP ROLE IF EXISTS sqz_timeout_app; CREATE ROLE sqz_timeout_app LOGIN;
+            "DROP ROLE IF EXISTS sqz_timeout_app; CREATE ROLE sqz_timeout_app LOGIN PASSWORD 'sqz';
              DROP ROLE IF EXISTS sqz_timeout_ro; CREATE ROLE sqz_timeout_ro LOGIN PASSWORD 'sqz';",
         )
         .await
@@ -4903,6 +4903,30 @@ async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() 
         .unwrap()
         .get(0);
     assert_eq!(set, ["idle_in_transaction_session_timeout=5min"]);
+    // A session of that login, idle in a transaction, shows the timeout
+    // its login now has. (Other logins on a shared server may have their
+    // own, so only this one is checked.)
+    let (app, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} user=sqz_timeout_app password=sqz dbname=postgres \
+             application_name=sqz_timeout_head",
+            setup::port()
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    let running = tokio::spawn(connection);
+    app.batch_execute("BEGIN; SELECT 1").await.unwrap();
+    let seen = server.activity().await.unwrap();
+    let head = seen
+        .sessions
+        .iter()
+        .find(|s| &*s.application == "sqz_timeout_head")
+        .unwrap();
+    assert_eq!(head.idle_timeout.as_deref(), Some("5min"));
+    drop(app);
+    running.await.unwrap().unwrap();
     // A login without CREATEROLE may not set another login's defaults.
     let plain = Server::connect(
         &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_timeout_ro", "postgres")
@@ -4918,6 +4942,7 @@ async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() 
         .unwrap_err();
     assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
     drop(plain);
+    creator_needs_admin_option(&applies).await;
     setup
         .batch_execute(&sequelizer_pg::admin::idle_timeout_undo_sql(
             &applies, "postgres",
@@ -4926,6 +4951,53 @@ async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() 
         .unwrap();
     setup
         .batch_execute("DROP ROLE sqz_timeout_app; DROP ROLE sqz_timeout_ro;")
+        .await
+        .unwrap();
+}
+
+/// A CREATEROLE login sets another login's timeout before 16; from 16 it
+/// is refused until it holds that login WITH ADMIN OPTION, which is the
+/// grant the refusal names, and that grant is enough.
+#[cfg(test)]
+async fn creator_needs_admin_option(applies: &sequelizer_engine::admin::Applies) {
+    let setup = admin().await;
+    setup
+        .batch_execute(
+            "DROP ROLE IF EXISTS sqz_timeout_creator;
+             CREATE ROLE sqz_timeout_creator LOGIN CREATEROLE PASSWORD 'sqz';",
+        )
+        .await
+        .unwrap();
+    let creator = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_timeout_creator", "postgres")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    if creator.version() >= Version::new(16, 0) {
+        let refused = creator
+            .set_idle_timeout(applies, "postgres", 2)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
+        let remedy =
+            sequelizer_pg::admin::idle_timeout_refused(applies, "sqz_timeout_creator", "postgres");
+        let grant = remedy
+            .split_once("run ")
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .unwrap()
+            .0;
+        setup.batch_execute(grant).await.unwrap();
+    }
+    creator
+        .set_idle_timeout(applies, "postgres", 2)
+        .await
+        .unwrap();
+    drop(creator);
+    setup
+        .batch_execute("DROP OWNED BY sqz_timeout_creator; DROP ROLE sqz_timeout_creator;")
         .await
         .unwrap();
 }

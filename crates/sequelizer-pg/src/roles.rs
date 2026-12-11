@@ -231,14 +231,20 @@ impl RolePlan {
             text.push_str(";\n");
             text
         });
+        format!("{body}{}", self.no_password_note())
+    }
+
+    /// For a login made without a password, the line that says so: whoever
+    /// reads the SQL, on screen or in a ticket, learns it can't sign in yet.
+    fn no_password_note(&self) -> String {
         if self.login && !self.password {
             format!(
-                "{body}-- no password yet: it can't sign in until one is set \
+                "-- no password yet: it can't sign in until one is set \
                  (\\password {} in psql)\n",
                 quote_ident(&self.name)
             )
         } else {
-            body
+            String::new()
         }
     }
 
@@ -252,7 +258,7 @@ impl RolePlan {
             text.push_str(";\n");
             text
         });
-        format!("BEGIN;\n{body}COMMIT;\n")
+        format!("BEGIN;\n{body}COMMIT;\n{}", self.no_password_note())
     }
 }
 
@@ -602,6 +608,14 @@ mod tests {
             plan.shown(),
             "CREATE ROLE \"bob\" WITH LOGIN;\n-- no password yet: it can't sign in until one is \
              set (\\password \"bob\" in psql)\n"
+        );
+        // The ticket says it too: a DBA running it would otherwise make a
+        // login nobody can use, without knowing.
+        assert!(
+            plan.for_ticket()
+                .ends_with("COMMIT;\n-- no password yet: it can't sign in until one is set (\\password \"bob\" in psql)\n"),
+            "{}",
+            plan.for_ticket()
         );
         let group = plan_role(&NewRole {
             name: "readers".into(),

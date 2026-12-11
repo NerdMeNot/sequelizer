@@ -597,6 +597,27 @@ impl AdminView {
 
     /// The line that says who Admin is signed in as, with a way to change
     /// it; on a limited login, the saved login that would see more.
+    /// A login saved for this server that Admin could use instead, when
+    /// the one it signed in as is limited: offered wherever the limit shows.
+    pub(super) fn suggested_sibling(&self) -> Option<(usize, &str)> {
+        let Link::Open { login, .. } = &self.link else {
+            return None;
+        };
+        let limited = self
+            .access
+            .as_ref()
+            .is_some_and(sequelizer_engine::admin::Access::limited);
+        limited
+            .then(|| {
+                self.siblings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| *s.user != **login)
+                    .map(|(index, s)| (index, &*s.user))
+            })
+            .flatten()
+    }
+
     pub(super) fn signed_in_card(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let Link::Open { login, own, .. } = &self.link else {
             return self.not_signed_in_card(palette, cx);
@@ -609,13 +630,7 @@ impl AdminView {
                 self.place.target.user
             )
         };
-        let limited = self
-            .access
-            .as_ref()
-            .is_some_and(sequelizer_engine::admin::Access::limited);
-        let suggest = limited
-            .then(|| self.siblings.iter().position(|s| *s.user != **login))
-            .flatten();
+        let suggest = self.suggested_sibling().map(|(index, _)| index);
         div()
             .flex()
             .items_center()

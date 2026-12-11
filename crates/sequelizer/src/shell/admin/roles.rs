@@ -272,6 +272,19 @@ impl AdminView {
         true
     }
 
+    /// Presses "Draft a narrower grant" once Who can see… has answered.
+    pub(super) fn dev_draft(&self, cx: &mut Context<Self>) -> bool {
+        let Got::Ready(found, _) = &self.roles.who else {
+            return false;
+        };
+        if let Some(who) = &**found
+            && let Some(sql) = draft_grant(who, &who.reading_personal())
+        {
+            cx.emit(AdminEvent::OpenSql(sql.into()));
+        }
+        true
+    }
+
     pub(super) fn roles_page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         if self.connection().is_none() {
             return self.signed_in_card(palette, cx);
@@ -641,6 +654,7 @@ impl AdminView {
                     &*c.role == role && c.schema == table.schema && c.table == table.table
                 });
             let words = count_words(role, count.and_then(|c| c.got.as_ref()), table.rows);
+            // Owned by the Count button's handler, which outlives this frame.
             let (role, schema, name): (Box<str>, Box<str>, Box<str>) = (
                 role.into(),
                 Box::clone(&table.schema),
@@ -771,6 +785,7 @@ fn personal_chips(roles: &Roles, palette: &Palette, cx: &Context<AdminView>) -> 
             .child("Tables with personal columns:"),
     )
     .children(roles.personal_tables.iter().map(|t| {
+        // Owned by the button's handler, which outlives this frame.
         let (schema, table) = (Box::clone(&t.schema), Box::clone(&t.table));
         Button::new(
             SharedString::from(format!("admin-who-{}.{}", t.schema, t.table)),
@@ -780,6 +795,7 @@ fn personal_chips(roles: &Roles, palette: &Palette, cx: &Context<AdminView>) -> 
         .small()
         .render(palette)
         .on_click(cx.listener(move |view, _, _, cx| {
+            // Each click asks with its own copy.
             view.ask_who(Box::clone(&schema), Box::clone(&table), cx);
         }))
     }))

@@ -53,7 +53,18 @@ const SESSIONS: &str = "WITH s AS (
             CASE WHEN (SELECT me.rolsuper FROM me) THEN true
                  WHEN s.superuser THEN false
                  ELSE pg_catalog.pg_has_role(s.usesysid, 'USAGE')
-                   OR pg_catalog.pg_has_role('pg_signal_backend', 'USAGE') END
+                   OR pg_catalog.pg_has_role('pg_signal_backend', 'USAGE') END,
+            -- The login's default for new sessions, most specific first:
+            -- login on this database, login, this database.
+            (SELECT pg_catalog.split_part(x, '=', 2)
+               FROM pg_catalog.pg_db_role_setting d,
+                    pg_catalog.unnest(d.setconfig) x
+              WHERE d.setrole IN (s.usesysid, 0)
+                AND d.setdatabase IN (0, (SELECT b.oid FROM pg_catalog.pg_database b
+                                           WHERE b.datname = pg_catalog.current_database()))
+                AND pg_catalog.split_part(x, '=', 1) = 'idle_in_transaction_session_timeout'
+              ORDER BY d.setrole = 0, d.setdatabase = 0
+              LIMIT 1)
      FROM s
      WHERE (s.datname = pg_catalog.current_database() AND s.state IS DISTINCT FROM 'idle')
         OR s.pid IN (SELECT held.pid FROM held)
@@ -142,6 +153,30 @@ pub fn idle_timeout_sql(applies: &Applies, database: &str, minutes: u32) -> Stri
         Applies::Database => format!("DATABASE {}", crate::ai_login::quote_ident(database)),
     };
     format!("ALTER {target} SET idle_in_transaction_session_timeout = '{minutes}min';")
+}
+
+/// What would let `me` set the timeout after the server refused it, for
+/// a login whose access reads as full: from 16 a CREATEROLE login alters
+/// only roles it holds WITH ADMIN OPTION, and only a database's owner or a
+/// superuser sets a default for the whole database. The grant names
+/// neither INHERIT nor SET, so `me` gains the right to manage the role,
+/// not its privileges.
+#[must_use]
+pub fn idle_timeout_refused(applies: &Applies, me: &str, database: &str) -> String {
+    let quote = crate::ai_login::quote_ident;
+    match applies {
+        Applies::Login(login) => format!(
+            "To allow it, a superuser can run GRANT {} TO {} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE; \
+             it lets {me} manage {login} without taking on its access.",
+            quote(login),
+            quote(me),
+        ),
+        Applies::Database => format!(
+            "Only {}'s owner or a superuser sets a default for the whole database: \
+             set it for the one login instead, or ask them.",
+            quote(database),
+        ),
+    }
 }
 
 /// The statement that takes it away again.
@@ -286,6 +321,10 @@ fn read_session(row: &Row) -> Result<Session> {
         query: row.try_get::<_, Option<String>>(10)?.map(Into::into),
         superuser: row.try_get(11)?,
         may_signal: row.try_get::<_, Option<bool>>(12)?.unwrap_or(false),
+        idle_timeout: row
+            .try_get::<_, Option<String>>(13)?
+            .filter(|t| t != "0")
+            .map(Into::into),
     })
 }
 
@@ -464,6 +503,18 @@ fn settings(role: &str, g: Grants, version: Version) -> Area {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_timeout_names_the_grant_that_allows_it_or_who_may() {
+        let one = idle_timeout_refused(&Applies::Login("app".into()), "srini", "shop");
+        assert!(
+            one.contains(r#"GRANT "app" TO "srini" WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;"#),
+            "{one}"
+        );
+        let all = idle_timeout_refused(&Applies::Database, "srini", "shop");
+        assert!(all.contains(r#""shop"'s owner or a superuser"#), "{all}");
+        assert!(!all.contains("GRANT"));
+    }
 
     #[test]
     fn a_plain_login_is_told_each_grant_and_a_superuser_none() {

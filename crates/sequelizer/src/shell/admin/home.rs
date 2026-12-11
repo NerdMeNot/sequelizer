@@ -372,6 +372,7 @@ mod tests {
             query: None,
             may_signal: true,
             superuser: false,
+            idle_timeout: None,
         }
     }
 

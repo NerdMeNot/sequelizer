@@ -205,9 +205,12 @@ impl AdminView {
 
     /// Fills the form (`SEQUELIZER_DEV_ADMIN_RUN=role:<name>[:<group>]`)
     /// and asks to create it.
+    /// Fills the form from `name[:group]`, then asks to create the role
+    /// or, with `copy`, presses Copy SQL for a ticket.
     pub(super) fn dev_new_role(
         &mut self,
         spec: &str,
+        copy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -231,8 +234,12 @@ impl AdminView {
             .form
             .as_ref()
             .map(|form| plan_role(&Self::form_role(form, cx).0));
-        if let Some(plan) = plan {
-            self.ask(Action::CreateRole(Box::new(plan)), window, cx);
+        match plan {
+            Some(plan) if copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(plan.for_ticket()));
+            }
+            Some(plan) => self.ask(Action::CreateRole(Box::new(plan)), window, cx),
+            None => {}
         }
         true
     }
@@ -275,6 +282,7 @@ impl AdminView {
         let (role, problems) = Self::form_role(form, cx);
         // Until a name is typed, the SQL shows where it will go.
         let plan = if problems.unnamed {
+            // Only while no name is typed: the role is kept for the reach line.
             plan_role(&NewRole {
                 name: "new_role".into(),
                 ..role.clone()
@@ -392,6 +400,7 @@ impl AdminView {
                 .when(on, crate::theme::ty::Type::semibold)
                 .child(words)
                 .on_click(cx.listener(move |view, _, _, cx| {
+                    // The handler runs on every click; each pick owns its name.
                     view.pick_group(pick.clone(), cx);
                 }))
         };
@@ -410,6 +419,8 @@ impl AdminView {
                     format!("admin-group-{g}"),
                     g.to_string(),
                     form.group.as_deref() == Some(&**g),
+                    // The click handler outlives this frame's borrow of
+                    // the roles, so it keeps its own copy of the name.
                     Some(Box::clone(g)),
                 )
             }))
@@ -498,6 +509,7 @@ impl AdminView {
         cx: &Context<Self>,
     ) -> Div {
         let ticket = plan.for_ticket();
+        // The button's handler outlives this frame's plan.
         let action = Action::CreateRole(Box::new(plan.clone()));
         div()
             .px(px(S4))
@@ -515,6 +527,7 @@ impl AdminView {
                         .disabled(blocked)
                         .render(palette)
                         .on_click(cx.listener(move |view, _, window, cx| {
+                            // Each press asks with its own action.
                             view.ask(action.clone(), window, cx);
                         })),
                 )
@@ -526,6 +539,7 @@ impl AdminView {
                     .disabled(blocked)
                     .render(palette)
                     .on_click(move |_, _, cx| {
+                        // The clipboard takes an owned string, on every press.
                         cx.write_to_clipboard(ClipboardItem::new_string(ticket.clone()));
                     }),
             )

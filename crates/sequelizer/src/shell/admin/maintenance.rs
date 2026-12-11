@@ -112,6 +112,21 @@ impl AdminView {
         self.confirm = None;
         self.said = None;
         self.refresh(cx);
+        // `SEQUELIZER_DEV_ADMIN_STOP=<seconds>` presses Stop that long after
+        // the job starts, to see progress and Stop on screen.
+        if let Some(after) = std::env::var("SEQUELIZER_DEV_ADMIN_STOP")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            // Detached on purpose: it does nothing if the job ended first.
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(after))
+                    .await;
+                view.update(cx, Self::stop_job).ok();
+            })
+            .detach();
+        }
     }
 
     fn job_finished(&mut self, result: &Result<(), sequelizer_pg::Error>, cx: &mut Context<Self>) {
@@ -500,8 +515,14 @@ impl AdminView {
         let (spec, press) = spec
             .strip_suffix('!')
             .map_or((spec, false), |spec| (spec, true));
+        if spec == "draft" {
+            return self.dev_draft(cx);
+        }
+        if let Some(role) = spec.strip_prefix("ticket:") {
+            return self.dev_new_role(role, true, window, cx);
+        }
         if let Some(role) = spec.strip_prefix("role:") {
-            if !self.dev_new_role(role, window, cx) {
+            if !self.dev_new_role(role, false, window, cx) {
                 return false;
             }
             if press {

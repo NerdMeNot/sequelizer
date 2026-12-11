@@ -256,6 +256,16 @@ impl AdminView {
                             .render(palette)
                             .on_click(cx.listener(|view, _, _, cx| view.show(Page::Access, cx))),
                     )
+                    .children(self.suggested_sibling().map(|(index, user)| {
+                        Button::new(
+                            "admin-limited-sibling",
+                            format!("Reconnect Admin as {user}"),
+                        )
+                        .kind(Kind::Secondary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |view, _, _, cx| view.use_sibling(index, cx)))
+                    }))
                     .child(
                         Button::new("admin-limited-sign-in", "Sign Admin in as another login…")
                             .kind(Kind::Quiet)
@@ -437,6 +447,15 @@ impl AdminView {
             "Prevent it: end {}'s transactions once they sit idle for a few minutes.",
             head.user
         );
+        if let Some(timeout) = &head.idle_timeout {
+            // Already prevented for new sessions: this one began before.
+            return line.child(div().body().text_color(rgb(palette.muted)).child(format!(
+                "{}'s new sessions already end transactions left idle for {}. If this one \
+                 began before that was set, it keeps going until it reconnects or ends.",
+                head.user,
+                timeout_words(timeout)
+            )));
+        }
         match roles {
             Some(area) if area.level == Level::Full => {
                 let login = head.user.clone();
@@ -1053,6 +1072,29 @@ pub(super) fn done_words(pid: i32, signal: Signal, done: Signalled) -> String {
 }
 
 /// The server's refusal, with what would allow it.
+/// A timeout as the server stores it ("5min", "30000ms", "90s"), in words:
+/// "5 min", "30 s", "90 s". Anything else is shown as it is.
+fn timeout_words(raw: &str) -> String {
+    let split = raw.find(|c: char| !c.is_ascii_digit()).unwrap_or(raw.len());
+    let (number, unit) = raw.split_at(split);
+    let Ok(n) = number.parse::<u64>() else {
+        return raw.to_owned();
+    };
+    let ms = match unit {
+        "" | "ms" => n,
+        "s" => n.saturating_mul(1000),
+        "min" => n.saturating_mul(60_000),
+        "h" => n.saturating_mul(3_600_000),
+        _ => return raw.to_owned(),
+    };
+    match ms {
+        ms if ms % 3_600_000 == 0 => format!("{} h", ms / 3_600_000),
+        ms if ms % 60_000 == 0 => format!("{} min", ms / 60_000),
+        ms if ms % 1000 == 0 => format!("{} s", ms / 1000),
+        ms => format!("{ms} ms"),
+    }
+}
+
 pub(super) fn refused_words(error: &str, needs: Option<&str>) -> String {
     format!(
         "The server refused: {error}.{}",
@@ -1065,6 +1107,18 @@ pub(super) fn refused_words(error: &str, needs: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_timeout_reads_in_words() {
+        assert_eq!(timeout_words("5min"), "5 min");
+        assert_eq!(timeout_words("30000ms"), "30 s");
+        assert_eq!(timeout_words("90s"), "90 s");
+        assert_eq!(timeout_words("120s"), "2 min");
+        assert_eq!(timeout_words("1500"), "1500 ms");
+        assert_eq!(timeout_words("2h"), "2 h");
+        assert_eq!(timeout_words("5 weeks"), "5 weeks");
+        assert_eq!(timeout_words(""), "");
+    }
 
     fn session(pid: i32, state: State, blocked_by: &[i32]) -> Session {
         Session {
@@ -1080,6 +1134,7 @@ mod tests {
             query: Some("UPDATE orders\n  SET status = 'on_hold' WHERE id = 48117703".into()),
             may_signal: true,
             superuser: false,
+            idle_timeout: None,
         }
     }
 

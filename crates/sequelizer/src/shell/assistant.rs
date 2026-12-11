@@ -21,7 +21,7 @@ pub(in crate::shell) mod writes;
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::settings::Page;
 use gpui::{
@@ -332,6 +332,9 @@ pub struct Assistant {
     /// panel is cleared, so the write ends and is audited.
     writing: Option<Task<()>>,
     /// The database's name typed to run a drafted write on production.
+    /// When the answer being written was asked, and the task that redraws
+    /// its elapsed time each second (only while there is one).
+    started: Option<(Instant, Task<()>)>,
     /// A question too long to send, by its length in characters: it
     /// stays in the composer until it is cut down.
     too_long: Option<usize>,
@@ -405,6 +408,7 @@ impl Assistant {
             writing: None,
             confirm: None,
             too_long: None,
+            started: None,
             asked: 0,
             thread: None,
             recent: Vec::new(),
@@ -459,6 +463,19 @@ impl Assistant {
         }
     }
 
+    /// Starts a turn for `question` whose answer never comes, as a model
+    /// that is slow to reply: for tests of Stop and of questions waiting.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn answer_never(&mut self, question: &str, cx: &mut Context<Self>) {
+        self.asked += 1;
+        let mut turn = Turn::new(self.asked, question);
+        turn.state = State::Working("Thinking…");
+        self.turns.push(turn);
+        self.answering = Some(cx.spawn(async move |_, _| std::future::pending::<()>().await));
+        self.started = Some((Instant::now(), Self::tick(cx)));
+        cx.notify();
+    }
+
     /// Shows `answer` as a finished turn's, with the AI allowed `access`
     /// here and no model: for tests of what an answer offers.
     #[cfg(all(test, feature = "server-tests"))]
@@ -485,6 +502,12 @@ impl Assistant {
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn last_state(&self) -> Option<&State> {
         self.turns.last().map(|turn| &turn.state)
+    }
+
+    /// The state of the turn at `index`, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn turn_state(&self, index: usize) -> Option<&State> {
+        self.turns.get(index).map(|turn| &turn.state)
     }
 
     /// How many questions are on screen, for tests.
@@ -517,6 +540,7 @@ impl Assistant {
         if self.answering.take().is_none() {
             return;
         }
+        self.started = None;
         // A timing still waiting counts as denied.
         self.pending = None;
         self.conversation = Some(Conversation::new());
@@ -578,6 +602,7 @@ impl Assistant {
     /// connection, so a changed login is used from the next question.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
+        self.started = None;
         self.queued = None;
         self.confirm = None;
         self.thread = None;
@@ -707,6 +732,7 @@ impl Assistant {
             }
             this.update(cx, |assistant, cx| {
                 assistant.answering = None;
+                assistant.started = None;
                 cx.emit(AssistantEvent::Kept);
                 assistant.dev_write(cx);
                 assistant.dev_go(cx);
@@ -716,9 +742,31 @@ impl Assistant {
             })
             .ok();
         }));
+        self.started = Some((Instant::now(), Self::tick(cx)));
         self.scroll.scroll_to_bottom();
         cx.notify();
         true
+    }
+
+    /// Redraws the panel each second, for the answer's elapsed time; ends
+    /// when dropped with the answer.
+    fn tick(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// How long the answer being written has taken, once it is long
+    /// enough to be worth saying.
+    pub(super) fn elapsed(&self) -> Option<u64> {
+        const WORTH_SAYING: u64 = 3;
+        let (since, _) = self.started.as_ref()?;
+        Some(since.elapsed().as_secs()).filter(|secs| *secs >= WORTH_SAYING)
     }
 
     /// The tray as sent: without what the person removed, and without
@@ -747,9 +795,7 @@ impl Assistant {
             _ => return,
         };
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(3))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(3)).await;
             this.update(cx, |assistant, cx| assistant.decide(decision, cx))
                 .ok();
         })
@@ -1385,7 +1431,7 @@ async fn database_tool(
     let access = asked.rules.access;
     let personal = asked.rules.privacy.personal;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let result = if how == How::Read {
         let reading = this
             .update(cx, |assistant, _| {

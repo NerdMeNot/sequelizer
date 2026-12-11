@@ -443,13 +443,19 @@ impl Assistant {
         if !self.busy() && queued.is_none() {
             return None;
         }
+        let answering = self.elapsed().map_or_else(
+            || "Answering.".to_owned(),
+            |secs| format!("Answering, {secs} s."),
+        );
         let status = match (self.busy(), queued) {
-            (true, Some(_)) => "Answering. Your next question is asked after this answer.",
-            (true, None) => "Answering. Type your next question: it waits for this one.",
-            (false, Some(_)) if self.reading_tables() => {
-                "Reading this database's tables first; then your question is asked."
+            (true, Some(_)) => {
+                format!("{answering} Your next question is asked after this answer.")
             }
-            (false, _) => "Your question is asked next.",
+            (true, None) => format!("{answering} Type your next question: it waits for this one."),
+            (false, Some(_)) if self.reading_tables() => {
+                "Reading this database's tables first; then your question is asked.".to_owned()
+            }
+            (false, _) => "Your question is asked next.".to_owned(),
         };
         Some(
             div()
@@ -466,6 +472,7 @@ impl Assistant {
                                 .flex_1()
                                 .min_w_0()
                                 .caption()
+                                .tabular()
                                 .text_color(rgb(palette.muted))
                                 .child(status),
                         )

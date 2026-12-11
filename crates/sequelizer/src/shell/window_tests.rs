@@ -467,3 +467,52 @@ fn work_window(cx: &mut TestAppContext, io: Io) -> (Entity<Shell>, &mut VisualTe
     cx.run_until_parked();
     (shell, cx)
 }
+
+/// Stop while an answer is written: the turn says it stopped, the next
+/// question starts a new conversation, and a question typed meanwhile is
+/// asked at once.
+#[gpui::test]
+fn stop_ends_the_answer_and_asks_the_question_waiting(cx: &mut TestAppContext) {
+    use super::assistant::State;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let (shell, cx) = work_window(cx, io);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    assistant.update(cx, |a, cx| a.answer_never("Count the orders slowly", cx));
+    // Asked while the first is answered: it waits.
+    assistant.update(cx, |a, cx| assert!(a.ask("Which table is biggest?", cx)));
+    assistant.read_with(cx, |a, _| {
+        assert!(a.busy());
+        assert_eq!(a.asked_count(), 1);
+        assert_eq!(a.queued(), Some("Which table is biggest?"));
+    });
+
+    assistant.update(cx, super::assistant::Assistant::stop);
+    assistant.read_with(cx, |a, _| {
+        let Some(State::Stopped(said)) = a.turn_state(0) else {
+            panic!("the first turn stopped: {:?}", a.turn_state(0));
+        };
+        assert!(
+            said.contains("next question starts a new conversation"),
+            "{said}"
+        );
+        assert_eq!(a.asked_count(), 2, "the waiting question is asked");
+        assert_eq!(a.queued(), None);
+    });
+    // With no model set up, the second says so; Stop is gone with it.
+    until(cx, "the second to end", |cx| {
+        assistant.read_with(cx, |a, _| {
+            matches!(a.last_state(), Some(State::Failed { .. }))
+        })
+    });
+    assistant.read_with(cx, |a, _| assert!(!a.busy()));
+    // Stop with nothing being answered changes nothing.
+    assistant.update(cx, super::assistant::Assistant::stop);
+    assistant.read_with(cx, |a, _| {
+        assert!(matches!(a.last_state(), Some(State::Failed { .. })));
+    });
+}

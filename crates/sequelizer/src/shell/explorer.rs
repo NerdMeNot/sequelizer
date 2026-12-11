@@ -91,6 +91,8 @@ pub enum ExplorerEvent {
     Insert(Box<str>),
     /// Connect to another database on the same server.
     Database(Box<str>),
+    /// Show this database's Overview.
+    Overview,
     /// `SEQUELIZER_DEV_FIND`: open ⌘P with this typed, for screenshots.
     Find(Box<str>),
 }
@@ -416,6 +418,10 @@ impl Explorer {
             self.step(true, cx);
         }
         self.read_peek(cx);
+        // SEQUELIZER_DEV_OVERVIEW=1: the database's Overview.
+        if std::env::var_os("SEQUELIZER_DEV_OVERVIEW").is_some() {
+            cx.emit(ExplorerEvent::Overview);
+        }
         // SEQUELIZER_DEV_FIND=<text>: ⌘P with that typed.
         if let Ok(text) = std::env::var("SEQUELIZER_DEV_FIND") {
             cx.emit(ExplorerEvent::Find(text.into()));
@@ -1614,7 +1620,21 @@ impl Explorer {
                         .into_any_element()
                 });
                 let shown: Vec<AnyElement> = others.collect();
-                if shown.is_empty() {
+                let overview = item(
+                    ("database-overview", 0),
+                    format!("{} Overview", self.database),
+                    "size, activity, what needs attention".to_owned(),
+                    false,
+                )
+                .debug_selector(|| "database-overview".to_owned())
+                .on_click(cx.listener(|explorer, _, _, cx| {
+                    explorer.menu = None;
+                    cx.emit(ExplorerEvent::Overview);
+                    cx.notify();
+                }))
+                .into_any_element();
+                let switch = menu_caption("Switch database", palette);
+                let others = if shown.is_empty() {
                     vec![
                         div()
                             .p(px(S2))
@@ -1625,7 +1645,8 @@ impl Explorer {
                     ]
                 } else {
                     shown
-                }
+                };
+                [overview, switch].into_iter().chain(others).collect()
             }
             Menu::Schema => self
                 .listing

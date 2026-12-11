@@ -110,6 +110,19 @@ fn tenths(n: u64, unit: u64) -> String {
     format!("{whole}.{tenth}")
 }
 
+/// `part` of `whole`, `0..=1`: a share of a total, drawn to scale.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a share needs no more than f32's precision"
+)]
+pub fn fraction(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        return 0.;
+    }
+    (part as f64 / whole as f64).clamp(0., 1.) as f32
+}
+
 /// How full a size bar is, on a log scale so 40 thousand and 900 million
 /// rows both read: `0..=1`, a sliver for any rows at all.
 #[expect(
@@ -165,7 +178,14 @@ pub fn ago(now: u64, at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{approx_rows, bar_share, bytes, compact};
+    use super::{approx_rows, bar_share, bytes, compact, fraction};
+
+    #[test]
+    fn a_fraction_is_to_scale_and_never_divides_by_zero() {
+        assert!((fraction(1, 4) - 0.25).abs() < f32::EPSILON);
+        assert!(fraction(5, 0).abs() < f32::EPSILON);
+        assert!((fraction(9, 4) - 1.).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn counts_read_short_without_a_tilde() {

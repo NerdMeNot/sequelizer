@@ -242,6 +242,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Commands…", shell::Commands),
                 MenuItem::action("Show or Hide the List", shell::ToggleList),
                 MenuItem::action("Saved SQL", shell::ShowSaved),
+                MenuItem::action("Database Overview", shell::ShowOverview),
                 MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
                 MenuItem::separator(),
                 MenuItem::action("Next Tab", shell::NextTab),

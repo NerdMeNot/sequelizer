@@ -1136,3 +1136,38 @@ fn the_rows_scroll_bar_shows_where_the_view_is_and_drags(cx: &mut TestAppContext
     let back = grid.read_with(cx, |g, _| g.scrolled()).unwrap();
     assert!(back < end / 10., "{back:?} of {end:?}");
 }
+
+#[gpui::test]
+fn profile_asks_for_the_statistics_once_and_draws_them_when_they_come(cx: &mut TestAppContext) {
+    use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
+
+    use super::Profiled;
+
+    let (view, events, cx) = bench(cx);
+    click("sub-Profile", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Profile);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::ReadProfile]
+    );
+    let status = ColumnProfile {
+        name: "status".into(),
+        type_name: "text".into(),
+        null_fraction: 0.,
+        distinct: Some(sequelizer_engine::Distinct::Count(3.)),
+        width: 7,
+        common: vec![("shipped".into(), 0.6), ("paid".into(), 0.3)],
+        spread: Spread::None,
+    };
+    view.update(cx, |view, cx| {
+        view.profile = Profiled::Ready(Box::new(Profile {
+            columns: vec![status],
+        }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Away and back: read already, so not asked again.
+    click("sub-Structure", cx);
+    click("sub-Profile", cx);
+    assert_eq!(events.read_with(cx, |e, _| e.len()), 1);
+}

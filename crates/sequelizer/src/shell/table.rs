@@ -27,6 +27,7 @@ use sequelizer_engine::{
     Reference, Script, Shape, TableDetails, TriggerState,
 };
 
+use super::profile::{self, Profiled};
 use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
@@ -45,6 +46,7 @@ use sequelizer_engine::filter::{Filter, Test};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sub {
     Data,
+    Profile,
     Structure,
     Indexes,
     Relations,
@@ -55,8 +57,9 @@ pub(super) enum Sub {
 }
 
 impl Sub {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Data,
+        Self::Profile,
         Self::Structure,
         Self::Indexes,
         Self::Relations,
@@ -69,6 +72,7 @@ impl Sub {
     const fn label(self) -> &'static str {
         match self {
             Self::Data => "Data",
+            Self::Profile => "Profile",
             Self::Structure => "Structure",
             Self::Indexes => "Indexes",
             Self::Relations => "Relations",
@@ -92,7 +96,7 @@ impl Sub {
     fn count(self, details: &TableDetails) -> Option<usize> {
         let counts = details.counts();
         match self {
-            Self::Data | Self::Ddl => None,
+            Self::Data | Self::Profile | Self::Ddl => None,
             Self::Structure => Some(counts.columns),
             Self::Indexes => Some(counts.indexes),
             Self::Relations => Some(counts.relations),
@@ -108,6 +112,8 @@ impl Sub {
 pub(super) enum TableEvent {
     /// Read the table again.
     Refresh,
+    /// Read the table's statistics for its Profile.
+    ReadProfile,
     /// Open this text in a new query tab.
     OpenSql(String),
     /// The table has no key to page by: show Data through the tab's own
@@ -156,6 +162,7 @@ pub(super) struct TableView {
     place: SharedString,
     read: Read,
     shown: Sub,
+    profile: Profiled,
     /// The tab's results grid: Data.
     grid: Entity<ResultGrid>,
     /// Whether the server records when an index was last used.
@@ -313,6 +320,7 @@ impl TableView {
             place: place.into(),
             read: Read::Missing,
             shown,
+            profile: Profiled::NotRead,
             grid,
             index_last_used,
             ddl: Ddl {
@@ -369,6 +377,11 @@ impl TableView {
                 view.ddl.script = None;
                 if view.shown == Sub::Ddl {
                     view.build_ddl(cx);
+                }
+                // Statistics are read again only when Profile shows.
+                view.profile = Profiled::NotRead;
+                if view.shown == Sub::Profile {
+                    view.read_profile(&connection, cx);
                 }
                 cx.notify();
             })
@@ -538,6 +551,27 @@ impl TableView {
         if sub == Sub::Ddl && self.ddl.script.is_none() {
             self.build_ddl(cx);
         }
+        if sub == Sub::Profile && matches!(self.profile, Profiled::NotRead) {
+            cx.emit(TableEvent::ReadProfile);
+        }
+        cx.notify();
+    }
+
+    /// Reads the table's statistics on `connection`, for Profile.
+    pub(super) fn read_profile(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        let reading = connection.profile(&self.schema, &self.name);
+        let task = cx.spawn(async move |view, cx| {
+            let read = reading.await;
+            view.update(cx, |view, cx| {
+                view.profile = match read {
+                    Ok(profile) => Profiled::Ready(Box::new(profile)),
+                    Err(error) => Profiled::Failed(error.to_string().into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        self.profile = Profiled::Reading { _task: task };
         cx.notify();
     }
 
@@ -1138,6 +1172,7 @@ impl TableView {
             return self.ddl_tab(details, palette, cx).into_any_element();
         }
         let cards: Vec<AnyElement> = match self.shown {
+            Sub::Profile => profile::cards(&self.profile, details, now(), palette),
             Sub::Structure => structure(details, palette),
             Sub::Indexes => {
                 let mut cards = indexes(details, self.index_last_used, palette);

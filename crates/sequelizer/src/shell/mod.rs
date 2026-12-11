@@ -10,15 +10,17 @@ mod filters;
 mod finder;
 mod history;
 mod object;
+mod overview;
 mod peek;
 mod plan;
+mod profile;
 mod sample;
 mod saved;
 mod table;
 mod txn;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     Action, AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
@@ -28,7 +30,7 @@ use gpui::{
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::{Environment, ObjectKind};
 use sequelizer_pg::Tls;
-use sequelizer_store::SavedConnection;
+use sequelizer_store::{SavedConnection, Scope};
 
 use crate::Cancel;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
@@ -45,6 +47,7 @@ use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
+use overview::{OverviewEvent, OverviewView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
 use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
@@ -74,7 +77,8 @@ actions!(
         Commands,
         SaveSql,
         SaveSqlAs,
-        ShowSaved
+        ShowSaved,
+        ShowOverview
     ]
 );
 
@@ -318,10 +322,11 @@ pub(super) struct ObjectTab {
     _events: Subscription,
 }
 
-/// A table's screen, or another kind's.
+/// A table's screen, another kind's, or the database's Overview.
 enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
+    Overview(Entity<OverviewView>),
 }
 
 impl ObjectTab {
@@ -329,6 +334,7 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window),
             Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window),
+            Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window),
         }
     }
 
@@ -343,6 +349,7 @@ impl ObjectTab {
                 view.set_place(label, connection.database(), cx);
                 view.load(connection, cx);
             }),
+            Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
         }
     }
 
@@ -350,7 +357,7 @@ impl ObjectTab {
     const fn table(&self) -> Option<&Entity<TableView>> {
         match &self.view {
             Shown::Table(view) => Some(view),
-            Shown::Other(_) => None,
+            Shown::Other(_) | Shown::Overview(_) => None,
         }
     }
 
@@ -358,6 +365,7 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
 
@@ -367,7 +375,13 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => view.clone().into(),
             Shown::Other(view) => view.clone().into(),
+            Shown::Overview(view) => view.clone().into(),
         }
+    }
+
+    /// Whether the tab is the database's Overview.
+    const fn is_overview(&self) -> bool {
+        matches!(self.view, Shown::Overview(_))
     }
 }
 
@@ -808,23 +822,43 @@ impl Shell {
         explorer.update(cx, |explorer, cx| explorer.load(connection, label, cx));
         let database = connection.database();
         saved_sql.update(cx, |list, cx| list.load(label, database, cx));
-        Self::load_catalog(connection, cx);
+        Self::load_catalog(connection, label, cx);
         if let Some(id) = saved {
             record_opened(id, connection, cx);
         }
     }
 
     /// Completion moves from the sample to the real catalog once it is
-    /// read, in every tab, and the explorer peeks from it.
-    fn load_catalog(connection: &Connection, cx: &Context<Self>) {
+    /// read, in every tab, and the explorer peeks from it. The store
+    /// compares it with the one it cached for `label`'s database and keeps
+    /// what changed, for the Overview.
+    fn load_catalog(connection: &Connection, label: &str, cx: &Context<Self>) {
         let dialect = connection.capabilities().dialect;
         let reading = connection.catalog();
+        // The store job's own copies: it runs on the store's thread.
+        let (label, database): (Box<str>, Box<str>) = (label.into(), connection.database().into());
         cx.spawn(async move |shell, cx| {
             // Without the catalog, completion keeps the sample; nothing else waits on it.
-            let Ok(catalog) = reading.await else { return };
+            let Ok((fingerprint, catalog)) = reading.await else {
+                return;
+            };
+            let catalog = Arc::new(catalog);
+            let kept = Arc::clone(&catalog);
+            cx.update(|cx| {
+                cx.global::<Local>().send(move |store| {
+                    let scope = Scope {
+                        connection: &label,
+                        database: &database,
+                    };
+                    // Only the Overview's "What changed" misses it.
+                    store
+                        .note_catalog(scope, &fingerprint, &kept, SystemTime::now())
+                        .ok();
+                });
+            })
+            .ok();
             shell
                 .update(cx, |shell, cx| {
-                    let catalog = Arc::new(catalog);
                     shell.explorer.update(cx, |explorer, cx| {
                         explorer.set_catalog(Arc::clone(&catalog), cx);
                     });
@@ -871,6 +905,7 @@ impl Shell {
                 }
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
+            ExplorerEvent::Overview => self.open_overview(window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
                 let mode = if std::env::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
@@ -993,6 +1028,11 @@ impl Shell {
                         view.update(cx, |view, cx| view.load(connection, cx));
                     }
                 }
+                TableEvent::ReadProfile => {
+                    if let Some(connection) = shell.link.connection() {
+                        view.update(cx, |view, cx| view.read_profile(connection, cx));
+                    }
+                }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 TableEvent::Filtered => {
                     if let Some(connection) = shell.link.connection() {
@@ -1043,7 +1083,7 @@ impl Shell {
         let (what, outcome): (Box<str>, Box<str>) = (what.into(), outcome.into());
         cx.global::<Local>().send(move |store| {
             let entry = sequelizer_store::Audit {
-                scope: sequelizer_store::Scope {
+                scope: Scope {
                     connection: &label,
                     database: &database,
                 },
@@ -1127,6 +1167,64 @@ impl Shell {
         })
     }
 
+    /// Shows the database's Overview: its tab if one is open, otherwise a
+    /// new one, read now.
+    fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_overview))
+        {
+            self.show_tab(index, window, cx);
+            return;
+        }
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        let opened = overview::Opened {
+            label: Box::clone(label),
+            server: format!(
+                "{} {}",
+                connection.capabilities().dialect.display_name(),
+                connection.version()
+            ),
+            appearance: self.appearance,
+        };
+        let view = cx.new(|cx| {
+            let mut view = OverviewView::new(opened, cx);
+            view.load(label, connection, cx);
+            view
+        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |shell, view, event: &OverviewEvent, window, cx| match event {
+                OverviewEvent::Refresh => {
+                    if let Link::Open { label, connection } = &shell.link {
+                        view.update(cx, |view, cx| view.load(label, connection, cx));
+                    }
+                }
+                OverviewEvent::OpenTable { schema, name } => {
+                    shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                }
+                OverviewEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+            },
+        );
+        self.new_tab("", window, cx);
+        let Some(tab) = self.tabs.last_mut() else {
+            return;
+        };
+        tab.object = Some(ObjectTab {
+            view: Shown::Overview(view),
+            _events: events,
+        });
+        tab.title = Some("Overview".into());
+        if let Some(object) = &tab.object {
+            object.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The peek, shared by every tab, and the shell's subscription to it.
     fn peek_view(
         appearance: Appearance,
@@ -1172,7 +1270,7 @@ impl Shell {
                         label, connection, ..
                     } = &shell.link
                     {
-                        let scope = sequelizer_store::Scope {
+                        let scope = Scope {
                             connection: label,
                             database: connection.database(),
                         };
@@ -1510,7 +1608,7 @@ impl Shell {
             return;
         };
         self.finding = true;
-        let scope = sequelizer_store::Scope {
+        let scope = Scope {
             connection: label,
             database: connection.database(),
         };
@@ -1784,7 +1882,7 @@ impl Shell {
             let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
             cx.global::<Local>().send(move |store| {
                 let ran = sequelizer_store::Ran {
-                    scope: sequelizer_store::Scope {
+                    scope: Scope {
                         connection: &connection_label,
                         database: &database,
                     },
@@ -2143,6 +2241,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ShowSaved, _, cx| {
                 shell.show_side(Side::Saved, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
+                shell.open_overview(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())

@@ -14,7 +14,9 @@ use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
+use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
+use sequelizer_engine::profile::Profile;
 use sequelizer_engine::{
     Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails, ObjectKind, Route,
     Script, SshKey, TableDetails, Transaction, Version,
@@ -207,7 +209,15 @@ enum Request {
         reply: oneshot::Sender<Result<(), Error>>,
     },
     Catalog {
-        reply: oneshot::Sender<Result<Catalog, Error>>,
+        reply: oneshot::Sender<Result<(Box<str>, Catalog), Error>>,
+    },
+    Overview {
+        reply: oneshot::Sender<Result<Overview, Error>>,
+    },
+    Profile {
+        schema: Box<str>,
+        table: Box<str>,
+        reply: oneshot::Sender<Result<Profile, Error>>,
     },
     Objects {
         reply: oneshot::Sender<Result<Listing, Error>>,
@@ -788,9 +798,32 @@ impl Connection {
     }
 
     /// What the assistant and completion know of the database: tables,
-    /// columns, keys and comments, in one pipelined round trip.
-    pub fn catalog(&self) -> impl Future<Output = Result<Catalog, Error>> + 'static {
+    /// columns, keys and comments, with the fingerprint that changes when
+    /// they do, in one pipelined round trip.
+    pub fn catalog(&self) -> impl Future<Output = Result<(Box<str>, Catalog), Error>> + 'static {
         self.request(|reply| Request::Catalog { reply })
+    }
+
+    /// The database's overview, from its statistics: two round trips,
+    /// no table rows read.
+    pub fn overview(&self) -> impl Future<Output = Result<Overview, Error>> + 'static {
+        self.request(|reply| Request::Overview { reply })
+    }
+
+    /// What the statistics say of each column of `schema.table`: one
+    /// round trip, no table rows read.
+    pub fn profile(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> impl Future<Output = Result<Profile, Error>> + 'static {
+        // The request's own copies: it outlives these borrows.
+        let (schema, table): (Box<str>, Box<str>) = (schema.into(), table.into());
+        self.request(move |reply| Request::Profile {
+            schema,
+            table,
+            reply,
+        })
     }
 
     /// What the explorer lists: every schema's objects with estimates,
@@ -1121,7 +1154,20 @@ async fn answer(server: &mut Server, request: Request) {
             reply.send(server.close_rows().await).ok();
         }
         Request::Catalog { reply } => {
-            reply.send(server.catalog().await).ok();
+            // Both in one round trip: the fingerprint says whether the
+            // cached catalog changed.
+            let read = tokio::try_join!(server.fingerprint(), server.catalog());
+            reply.send(read).ok();
+        }
+        Request::Overview { reply } => {
+            reply.send(server.overview().await).ok();
+        }
+        Request::Profile {
+            schema,
+            table,
+            reply,
+        } => {
+            reply.send(server.profile(&schema, &table).await).ok();
         }
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();

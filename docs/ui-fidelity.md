@@ -217,7 +217,7 @@ Differences, the app over the boards:
       (with Try again) states.
 
 Differences, the app over the boards:
-- Profile waits for M6; "Edit structure" for M4; the callout's "Test in
+- Profile has a section of its own below; "Edit structure" for M4; the callout's "Test in
   what-if" and its "~4 % of UPDATE cost" for Optimise; "Draft a policy" for
   M7; Compare with staging (and its Diff tab) and Change history for a later
   release; the inferred (dashed) relation needs AI Memory (Release 2).
@@ -247,7 +247,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - The clicked sequence isn't marked in the table: the table is ranked by headroom, and the headline says how many there are.
   - Last refreshed (materialized view) and growth per day (sequence) need Sequelizer's own stat snapshots (Overview, M6). Until then the callout says PostgreSQL doesn't record refresh times.
   - The view board's "Who can read it" button waits for grants on views. The exposure callout names the readers instead.
-  - Profile, Compare with staging, Diff, Change history and Test in what-if come with their milestones.
+  - Compare with staging, Diff, Change history and Test in what-if come with their milestones.
   - Extensions have no screen here: installing one is an Admin action, and the explorer leaves them out until the Admin surface exists.
 
 ## ⌘P, go to anything (UXAnatomy, UXComponents, UXExplorer, ExplorerStates)
@@ -385,3 +385,37 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - Differences from the boards:
   - No folders or tags yet, and no sharing: it is a flat list per database. Folders come with the Questions library (5b).
   - Forgetting asks first; there is no undo.
+
+## Database overview (2a Overview, its dark, empty and limited variants)
+
+- [x] Opens as a tab of its own: the database menu in the scope bar (its first item), View › Database Overview, and ⌘K. One per window; asked again, it shows that tab. A switch to another database reads it again there.
+- [x] Header: where it is, the database's name, "PostgreSQL 17.10 · 139 MB · 7 tables in 3 schemas", and Refresh.
+- [x] Five figures, each with where it comes from: Size (with growth a day), Busy (statement time over wall time from pg_stat_statements), Sessions (with idle in transaction), Cache hit (with shared buffers), Replica lag.
+- [x] Where the space is: a bar by schema (four named, the rest "other") with sizes and shares, then the largest tables (rows, size with a bar to scale, rows inserted a day). A click opens the table. A table under an exclusive lock (a migration's ALTER) shows the catalog's estimate, marked ~, instead of waiting for the lock.
+- [x] Needs attention: blocking sessions, wraparound (with days left once there's a rate), one statement taking much of the time, dead rows, unused indexes (only after a week of statistics), replica lag. Most urgent first, each with its source. Dead rows and wraparound open their table; the heavy statement opens in a query tab; a blocking session opens nothing (ending it is Admin). "Nothing needs attention." when so.
+- [x] A login without pg_monitor (pg_read_all_stats) is told what it can't see and given the GRANT, as the limited board does.
+- [x] What changed recently: each catalog read is compared with the one cached on this Mac; tables added or dropped and columns added, dropped or retyped are kept (the newest 200) and the latest six shown.
+- [x] Growth comes from readings kept on this Mac, at most hourly, for five weeks, measured against the earliest of the last eight days. Until an hour has passed the figure says so.
+- [x] Empty database: "This database has no tables yet", with New table… drafting a CREATE TABLE in a query tab.
+- [x] Two round trips (catalog and activity together, then pg_stat_statements), no table rows. Inside the person's transaction it goes in a savepoint.
+- [x] Light, dark, limited (sqz_ro), empty and with changes checked by screenshot (PG 17); the largest-table and signal clicks are driven in GPUI's test window. Server tests on 14 to 18, including the lock.
+- Differences from the boards:
+  - Busy is sessions at work on average, not "of 32 cores": PostgreSQL doesn't say how many cores it has.
+  - No "updated 14:02 · every 10 min" and no "Checked 14:02": nothing refreshes on a timer (idle CPU is budgeted), and Refresh reads it again.
+  - The empty board's Run a .sql file, Import a CSV and Restore from staging wait for their features; New table drafts SQL rather than opening a designer.
+  - Deploy markers in What changed recently wait for a way to add them.
+  - Signals link to the table or statement concerned, not to Activity, Health or Advisor screens, which come with Admin and Optimise.
+
+## A table's Profile (2b Profile)
+
+- [x] A sub-tab between Data and Structure. The statistics are read the first time it shows (one query on pg_stats), and again on Refresh.
+- [x] Four facts: rows (estimate, when analysed), on disk (table · indexes · TOAST), dead rows (when vacuumed), row width.
+- [x] Up to four charts, for the columns where one says something: the commonest values as bars when they cover most rows (with the share of other values and of NULL), otherwise a histogram of numbers or times (median under it, a long tail cut off and said). Keys get none.
+- [x] Every column: type, NULL share ("never"), distinct values ("unique", a count, or a share of rows), width, commonest values.
+- [x] The footnote says it's all pg_stats from the last ANALYZE, no rows read, and how many columns are left out (never analysed or not readable by this login). A table never analysed says so; ANALYZE is Admin, so it isn't offered.
+- [x] Light and dark checked by screenshot (PG 17); asking once and not again is driven in GPUI's test window. Server tests on 14 to 18, including a login allowed one column.
+- Differences from the boards:
+  - No "Count exactly" button here: Data has one ("Count rows", over the rows).
+  - No hour-of-day heatmap: pg_stats keeps a histogram of the values, not of their hours, so the time histogram shows the spread instead.
+  - Growth a day for one table isn't on Profile; the Overview's largest tables have it.
+

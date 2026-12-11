@@ -94,6 +94,9 @@ pub struct Palette {
     pub local: u32,
     pub code: Code,
     pub kinds: Kinds,
+    /// A chart's series, in order: the same on both themes, from the
+    /// Overview and Profile boards.
+    pub chart: [u32; 5],
 }
 
 impl Palette {
@@ -121,6 +124,15 @@ pub struct Kinds {
     pub database: u32,
     pub schema: u32,
 }
+
+/// Chart series, the boards' blue, green, orange, amber and pink.
+const CHART: [u32; 5] = [
+    0x0033_8CED,
+    0x0000_A888,
+    0x00E7_6624,
+    0x00D2_8E05,
+    0x00E2_4D8B,
+];
 
 /// The same marks on both themes, from the explorer boards.
 const KINDS: Kinds = Kinds {
@@ -199,6 +211,7 @@ pub const SLATE_LIGHT: Palette = Palette {
     development: 0x002F_6FDB,
     local: 0x007A_8490,
     kinds: KINDS,
+    chart: CHART,
     code: Code {
         text: 0x001D_232B,
         keyword: 0x007B_61C9,
@@ -261,6 +274,7 @@ pub const SLATE_DARK: Palette = Palette {
     development: 0x005B_93F5,
     local: 0x008D_97AA,
     kinds: KINDS,
+    chart: CHART,
     code: Code {
         text: 0x00E6_E9F0,
         keyword: 0x00B8_A6F0,

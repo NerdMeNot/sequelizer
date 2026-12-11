@@ -132,6 +132,43 @@ pub enum Password {
         account: Box<str>,
         password: Box<str>,
     },
+    /// The one an open connection signed in with, asked of its task: a
+    /// second connection as the same login reads no Keychain item again.
+    Like(Spare, Secret),
+}
+
+/// Which of a connection's secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Secret {
+    Password,
+    Passphrase,
+}
+
+/// A way to open more connections like an open one, as the same login with
+/// the secrets it signed in with, that doesn't keep it open. The secrets
+/// stay in that connection's task on the IO thread: they cross only to the
+/// task of the connection opened like it, never to a view.
+#[derive(Debug, Clone)]
+pub struct Spare {
+    requests: mpsc::WeakSender<Request>,
+}
+
+impl Spare {
+    /// Whether the connection is still open to ask.
+    pub fn alive(&self) -> bool {
+        self.requests.strong_count() > 0
+    }
+
+    /// The secret the connection signed in with, if it had one.
+    async fn secret(&self, which: Secret) -> Result<Option<Box<str>>, Error> {
+        let requests = self.requests.upgrade().ok_or_else(gone)?;
+        let (reply, answer) = oneshot::channel();
+        requests
+            .send(Request::Secret { which, reply })
+            .await
+            .map_err(|_| gone())?;
+        answer.await.map_err(|_| gone())
+    }
 }
 
 /// A connection's secrets, each from wherever it comes: the server's
@@ -149,6 +186,15 @@ impl Credentials {
         Self {
             password: Password::Keychain(account_for(id)),
             passphrase: Password::Keychain(passphrase_account_for(id)),
+        }
+    }
+
+    /// The same as the connection `spare` is of: no Keychain item is read.
+    pub fn like(spare: &Spare) -> Self {
+        Self {
+            // Two handles on the same queue, one per secret.
+            password: Password::Like(spare.clone(), Secret::Password),
+            passphrase: Password::Like(spare.clone(), Secret::Passphrase),
         }
     }
 
@@ -190,6 +236,11 @@ pub struct Target {
 
 /// Requests a connection's task answers, one at a time.
 enum Request {
+    /// The secret the connection signed in with, for one opened like it.
+    Secret {
+        which: Secret,
+        reply: oneshot::Sender<Option<Box<str>>>,
+    },
     /// After a cancel: see `Server::settle_after_cancel`.
     Settle {
         reply: oneshot::Sender<Result<(), Error>>,
@@ -787,6 +838,7 @@ pub(crate) async fn read_password(
         Password::None => (None, None),
         Password::Given(password) => (Some(password), None),
         Password::Remember { account, password } => (Some(password), Some(account)),
+        Password::Like(spare, which) => (spare.secret(which).await?, None),
         Password::Keychain(account) => {
             let read = tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
             let stored = read
@@ -849,19 +901,42 @@ pub(crate) fn options<'a>(
 /// Opens a `Server`, reading or storing the password as `password` says.
 /// Runs on the IO thread; the Keychain is touched on its blocking pool.
 pub(crate) async fn connect(target: &Target, credentials: Credentials) -> Result<Server, Error> {
+    Ok(connect_keeping(target, credentials).await?.0)
+}
+
+/// The secrets a connection signed in with, kept by its task to open more
+/// like it.
+struct Kept {
+    password: Option<Box<str>>,
+    passphrase: Option<Box<str>>,
+}
+
+/// Opens a `Server` as `connect` does, and gives back the secrets it
+/// signed in with.
+async fn connect_keeping(
+    target: &Target,
+    credentials: Credentials,
+) -> Result<(Server, Kept), Error> {
     let (password, remember_password) = read_password(credentials.password).await?;
     let (passphrase, remember_passphrase) = read_passphrase(target, credentials.passphrase).await?;
     let server =
         Server::connect(&options(target, password.as_deref(), passphrase.as_deref())).await?;
     // Stored only after they were accepted: a typo never lands in the
     // Keychain.
-    if let (Some(account), Some(password)) = (remember_password, password) {
-        remember(account, password).await?;
+    if let (Some(account), Some(password)) = (remember_password, &password) {
+        // The Keychain keeps its own copy; the task keeps this one.
+        remember(account, password.clone()).await?;
     }
-    if let (Some(account), Some(passphrase)) = (remember_passphrase, passphrase) {
-        remember(account, passphrase).await?;
+    if let (Some(account), Some(passphrase)) = (remember_passphrase, &passphrase) {
+        remember(account, passphrase.clone()).await?;
     }
-    Ok(server)
+    Ok((
+        server,
+        Kept {
+            password,
+            passphrase,
+        },
+    ))
 }
 
 fn gone() -> Error {
@@ -877,7 +952,7 @@ impl Connection {
         credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
-            let server = connect(&target, credentials).await?;
+            let (server, kept) = connect_keeping(&target, credentials).await?;
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
             let connection = Self {
@@ -889,10 +964,18 @@ impl Connection {
                 version: server.version(),
             };
             // Detached on purpose: the task ends when the last handle drops.
-            drop(tokio::spawn(serve(server, queue)));
+            drop(tokio::spawn(serve(server, kept, queue)));
             Ok(connection)
         });
         async move { task.await.map_err(|_| gone())? }
+    }
+
+    /// A way to open more connections like this one without reading the
+    /// Keychain again; it doesn't keep this one open.
+    pub fn spare(&self) -> Spare {
+        Spare {
+            requests: self.requests.downgrade(),
+        }
     }
 
     pub fn database(&self) -> &str {
@@ -1495,9 +1578,19 @@ async fn drafted_write(
 
 /// Answers requests until every handle is gone, then closes the
 /// connection by dropping it.
-async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
+async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request>) {
     while let Some(request) = queue.recv().await {
-        answer(&mut server, request).await;
+        match request {
+            Request::Secret { which, reply } => {
+                let secret = match which {
+                    Secret::Password => &kept.password,
+                    Secret::Passphrase => &kept.passphrase,
+                };
+                // The new connection's task keeps its own copy.
+                reply.send(secret.clone()).ok();
+            }
+            request => answer(&mut server, request).await,
+        }
     }
 }
 
@@ -1858,6 +1951,48 @@ pub(crate) mod server_tests {
             }
         });
         got.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    /// A second connection like an open one signs in with the secret the
+    /// first kept, on another database too, without the Keychain; once
+    /// the first has closed there is nothing to ask.
+    #[test]
+    fn a_connection_like_an_open_one_signs_in_without_the_keychain() {
+        let io = Io::start().unwrap();
+        let first = wait(Connection::open(
+            &io,
+            target(),
+            super::Credentials::password(super::Password::Given("sqz".into())),
+        ))
+        .unwrap();
+        let spare = first.spare();
+        assert!(spare.alive());
+        let second = wait(Connection::open(
+            &io,
+            Target {
+                database: "template1".into(),
+                ..target()
+            },
+            super::Credentials::like(&spare),
+        ))
+        .unwrap();
+        assert_eq!(second.database(), "template1");
+        // One opened like the second: it kept the secret too.
+        let third = wait(Connection::open(
+            &io,
+            target(),
+            super::Credentials::like(&second.spare()),
+        ))
+        .unwrap();
+        drop((first, third));
+        assert!(!spare.alive());
+        let after = wait(Connection::open(
+            &io,
+            target(),
+            super::Credentials::like(&spare),
+        ));
+        assert!(after.is_err(), "nothing left to ask");
+        drop(second);
     }
 
     #[test]

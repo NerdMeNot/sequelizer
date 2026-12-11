@@ -15,7 +15,7 @@ use sequelizer_store::SavedConnection;
 
 use super::{AdminView, Link, Read, Step, as_login};
 use crate::db::{
-    Connection, Credentials, Password, Target, admin_login_account_for, forget_secret,
+    Connection, Credentials, Password, Spare, Target, admin_login_account_for, forget_secret,
 };
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
@@ -45,6 +45,12 @@ pub(in crate::shell) struct Place {
 /// as the same login.
 #[derive(Clone)]
 pub(in crate::shell) enum Own {
+    /// The window's: asked of its open connection, which signed in with it,
+    /// so the Keychain isn't read again; `or` once that connection is gone.
+    Like {
+        spare: Spare,
+        or: Box<Own>,
+    },
     /// The saved connection's, in the Keychain.
     Saved(i64),
     Keychain(Box<str>),
@@ -61,12 +67,23 @@ impl Own {
                 Self::Given(password)
             }
             Password::Keychain(account) => Self::Keychain(account),
+            Password::Like(spare, _) => Self::Like {
+                spare,
+                or: Box::new(Self::Nothing),
+            },
             Password::None => Self::Nothing,
         }
     }
 
     fn credentials(&self) -> Option<Credentials> {
         match self {
+            Self::Like { spare, or } => {
+                if spare.alive() {
+                    Some(Credentials::like(spare))
+                } else {
+                    or.credentials()
+                }
+            }
             Self::Saved(id) => Some(Credentials::saved(*id)),
             Self::Keychain(account) => Some(Credentials::password(Password::Keychain(
                 // The account name goes to the IO thread with the request.
@@ -192,7 +209,7 @@ impl AdminView {
     /// Signs Admin in as the window's own login, or asks for a password
     /// when the window has none to give.
     fn sign_in_own(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.place.own, Own::Nothing) {
+        if self.place.own.credentials().is_none() {
             self.link = Link::SignIn;
             cx.notify();
         } else {
@@ -213,7 +230,12 @@ impl AdminView {
         let Link::Open { way, .. } = &self.link else {
             return None;
         };
-        let credentials = way.secret.credentials()?;
+        // Like Admin's own connection, which signed in as this login: the
+        // Keychain isn't read for each job.
+        let credentials = match self.connection() {
+            Some(connection) => Credentials::like(&connection.spare()),
+            None => way.secret.credentials()?,
+        };
         // Copied: the target travels to the IO thread with the request.
         Some((
             windows::with_trusted_hosts(way.target.clone(), cx),

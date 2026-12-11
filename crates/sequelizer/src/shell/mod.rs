@@ -1374,6 +1374,19 @@ impl Shell {
     /// Where Admin's own connection goes and how it signs in: the
     /// window's login, on the window's database.
     fn admin_login(&self, connection: &Connection) -> Option<(Target, admin::Own)> {
+        let (target, or) = self.admin_login_from_scratch(connection)?;
+        // Asked of the window's open connection first: no Keychain read,
+        // and a window opened from a URL needs no password typed again.
+        let own = admin::Own::Like {
+            spare: connection.spare(),
+            or: Box::new(or),
+        };
+        Some((target, own))
+    }
+
+    /// Admin's target, and where its secret is found when the window's
+    /// connection has gone.
+    fn admin_login_from_scratch(&self, connection: &Connection) -> Option<(Target, admin::Own)> {
         let database: Box<str> = connection.database().into();
         if let Some(saved) = &self.saved {
             return Some((
@@ -1958,10 +1971,16 @@ impl Shell {
     /// that isn't saved has none to reconnect with, except the development
     /// one from the environment.
     fn switch_database(&self, database: &str, cx: &Context<Self>) {
+        // Like the open connection when there is one: the Keychain isn't
+        // read again for another database on the same server.
+        let like = self
+            .link
+            .connection()
+            .map(|c| Credentials::like(&c.spare()));
         let (target, credentials, label, id) = if let Some(saved) = &self.saved {
             (
                 windows::target_of(saved),
-                Credentials::saved(saved.id),
+                like.unwrap_or_else(|| Credentials::saved(saved.id)),
                 // The new link's own copy of the name.
                 saved.name.clone(),
                 Some(saved.id),

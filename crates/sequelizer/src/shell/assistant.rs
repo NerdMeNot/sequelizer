@@ -1159,7 +1159,8 @@ async fn open_reader(
                             role: login.role.clone(),
                             id: saved.id,
                         },
-                        None => Login::Person(Credentials::saved(saved.id)),
+                        // Like the window's own session: no Keychain read.
+                        None => Login::Person(Credentials::like(&place.connection.spare())),
                     };
                     Ok((
                         windows::with_trusted_hosts(windows::target_of(saved), cx),

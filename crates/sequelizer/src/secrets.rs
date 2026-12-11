@@ -1,9 +1,12 @@
 //! Connection passwords, in the macOS Keychain and nowhere else.
 //!
 //! A password is stored under the app's service name with the connection's
-//! id as the account, read only when connecting, and handed straight to
-//! the driver. It is never logged, written to Sequelizer's own store, or
-//! kept in a view.
+//! id as the account and read when a window connects. The connection's own
+//! task on the IO thread keeps it while it is open, so Admin, its jobs,
+//! another database and the assistant open their connections like it
+//! (`db::Credentials::like`) instead of asking the Keychain, and the person
+//! again, each time. It is never logged, written to Sequelizer's own store,
+//! or kept in a view.
 
 use security_framework::passwords::{
     PasswordOptions, delete_generic_password, generic_password, set_generic_password,

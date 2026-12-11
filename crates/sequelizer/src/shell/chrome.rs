@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, ObjectTab, Panel, QueryTab, Shell, ShowAdmin, Side,
+    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, Shell, ShowAdmin, Side,
     ToggleAssistant, ToggleList,
 };
 use crate::assets::Icon;
@@ -127,6 +127,8 @@ impl Shell {
             .when(self.link.connection().is_some(), |bar| {
                 bar.child(Self::go_to_button(palette, cx))
             })
+            // The assistant opens on the right, so its switch is here.
+            .child(self.assist_button(palette, cx))
             // The environment's strip, over the bar's own edge.
             .children(marked.map(|color| {
                 div()
@@ -136,6 +138,53 @@ impl Shell {
                     .bottom(px(-1.))
                     .h(px(2.))
                     .bg(rgb(color))
+            }))
+    }
+
+    /// The title bar's switch for the assistant's dock, lit while it is
+    /// open.
+    fn assist_button(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let open = self.dock == Dock::Assistant;
+        div()
+            .id("assist-toggle")
+            .debug_selector(|| "assist-toggle".to_owned())
+            .ml(px(S1))
+            .h(px(24.))
+            .px(px(S2))
+            .flex()
+            .items_center()
+            .gap(px(S1))
+            .rounded(px(RADIUS))
+            .border_1()
+            .cursor_pointer()
+            .body()
+            .when(open, |d| {
+                d.bg(rgb(palette.dock))
+                    .border_color(rgb(palette.accent))
+                    .text_color(rgb(palette.accent))
+            })
+            .when(!open, |d| {
+                d.border_color(rgb(palette.border))
+                    .text_color(rgb(palette.muted))
+                    .hover(|s| s.bg(rgb(palette.hover_side)))
+            })
+            .tooltip(tip(
+                if open {
+                    "Hide the assistant"
+                } else {
+                    "The assistant"
+                },
+                Some("⌘I"),
+                self.appearance,
+            ))
+            .child(icon(
+                Icon::Sparkle,
+                ICON_SMALL,
+                if open { palette.accent } else { palette.muted },
+            ))
+            .child("Assist")
+            .on_click(cx.listener(|_, _, window, cx| {
+                window.dispatch_action(Box::new(ToggleAssistant), cx);
             }))
     }
 
@@ -163,13 +212,15 @@ impl Shell {
             }))
     }
 
-    /// What you do, never objects. One section so far, SQL; the switches
-    /// for the appearance and the list sit at the foot.
+    /// What you do, never objects: SQL, Saved, and Admin where the engine
+    /// has one. The switches for the appearance and the list sit at the
+    /// foot. The assistant isn't a section: it opens from the title bar.
     pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let (look, look_label, look_tip) = match self.appearance {
             Appearance::Light => (Icon::Moon, "Dark", "Switch to Slate dark"),
             Appearance::Dark => (Icon::Sun, "Light", "Switch to Slate light"),
         };
+        let work = !self.admin_shown();
         let list_tip = if self.list_open {
             "Hide the list"
         } else {
@@ -192,33 +243,24 @@ impl Shell {
                     "rail-sql",
                     Icon::Code,
                     "SQL",
-                    self.side == Side::Explorer,
+                    work && self.side == Side::Explorer,
                     palette,
                 )
-                .on_click(cx.listener(|shell, _, _, cx| shell.show_side(Side::Explorer, cx))),
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.show_side(Side::Explorer, window, cx);
+                })),
             )
             .child(
                 section(
                     "rail-saved",
                     Icon::Bookmark,
                     "Saved",
-                    self.side == Side::Saved,
+                    work && self.side == Side::Saved,
                     palette,
                 )
                 .tooltip(tip("Saved SQL", Some("⌘S saves"), self.appearance))
-                .on_click(cx.listener(|shell, _, _, cx| shell.show_side(Side::Saved, cx))),
-            )
-            .child(
-                section(
-                    "rail-assist",
-                    Icon::Sparkle,
-                    "Assist",
-                    self.dock == Dock::Assistant,
-                    palette,
-                )
-                .tooltip(tip("The assistant", Some("⌘I"), self.appearance))
-                .on_click(cx.listener(|_, _, window, cx| {
-                    window.dispatch_action(Box::new(ToggleAssistant), cx);
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.show_side(Side::Saved, window, cx);
                 })),
             )
             .when(self.has_admin(), |rail| {
@@ -368,7 +410,6 @@ impl Shell {
         let appearance = self.appearance;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let here = index == self.active;
-            let admin = tab.object.as_ref().is_some_and(ObjectTab::is_admin);
             let group = SharedString::from(format!("tab-{}", tab.number));
             let hover = palette.hover_side;
             div()
@@ -402,7 +443,6 @@ impl Shell {
                     d.text_color(rgb(palette.muted))
                         .hover(move |s| s.bg(rgb(hover)))
                 })
-                .when(admin, |d| admin_tint(d, here, palette))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_tab(index, window, cx);
                 }))
@@ -825,7 +865,8 @@ impl Shell {
                         .child(environment.display_name()),
                 )
         });
-        let tab = self.active_tab();
+        // Work's facts (the last run, edits, the cursor) aren't Admin's.
+        let tab = self.active_tab().filter(|_| !self.admin_shown());
         let last = tab.and_then(|tab| match (&tab.running, tab.last) {
             (Some(_), _) => Some(("Running…".to_owned(), palette.accent)),
             (None, Some(last)) if last.failed => Some((
@@ -929,9 +970,6 @@ impl Shell {
 /// What a tab is, before its title: a query's icon, coloured while it
 /// runs or after it failed; a table's kind mark, as in the explorer.
 fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
-    if tab.object.as_ref().is_some_and(ObjectTab::is_admin) {
-        return icon(Icon::Wrench, ICON_SMALL, palette.warning).into_any_element();
-    }
     if tab.object.is_some() {
         return div()
             .size(px(9.))
@@ -950,24 +988,6 @@ fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
         palette.muted
     };
     icon(Icon::Code, ICON_SMALL, ink).into_any_element()
-}
-
-/// Admin's tabs are tinted, and their edge is the warning's colour, so a
-/// screenshot says which surface it was.
-fn admin_tint(tab: Stateful<Div>, here: bool, palette: &Palette) -> Stateful<Div> {
-    if here {
-        tab.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(2.))
-                .bg(rgb(palette.warning)),
-        )
-    } else {
-        tab.bg(rgb(palette.chip))
-    }
 }
 
 /// A thin upright rule between status bar facts.

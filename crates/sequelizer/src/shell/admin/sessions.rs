@@ -90,12 +90,12 @@ impl AdminView {
                 format!("Paused while the pointer is on the list{at}")
             }
             (Link::Open { .. }, _, Page::Health) => {
-                format!("Live, every 60 s while this tab is shown{at}")
+                format!("Live, every 60 s while shown{at}")
             }
             (Link::Open { .. }, _, Page::Overview) => {
-                format!("Live, every 10 s while this tab is shown{at}")
+                format!("Live, every 10 s while shown{at}")
             }
-            (Link::Open { .. }, _, _) => format!("Live, every 2 s while this tab is shown{at}"),
+            (Link::Open { .. }, _, _) => format!("Live, every 2 s while shown{at}"),
         }
     }
 
@@ -107,7 +107,7 @@ impl AdminView {
             .flex_none()
             .px(px(PAD))
             .pt(px(S4))
-            .pb(px(S2))
+            .pb(px(S4))
             .flex()
             .items_start()
             .gap(px(S4))

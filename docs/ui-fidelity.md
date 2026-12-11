@@ -24,7 +24,7 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       row is a full-width tint. (not yet seen on screen: opening it needs a key press)
 - [x] Tabs: an icon per kind, the active tab semibold on the work surface, close
       on hover only.
-- [x] Rail: every item labelled, the list toggle labelled ⌘B.
+- [x] Rail: every item labelled, the list toggle labelled ⌘B. Each section brings its own list (SQL the explorer, Saved its list, Admin its pages), as the Nav board's PANEL_OF says. The assistant isn't a section: its switch is the title bar's Assist, at the right end, beside Go to object, since its dock opens on the right.
 - [x] History tab lists this connection's runs from the history store.
 - [x] Several statements (V_EdMulti): ⌘⇧↵ runs every statement, or every one
       in the selection; ⌘↵ still runs the one at the cursor. Each gets a tab in
@@ -448,7 +448,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 ## The assistant (M7c)
 
-- It is a dock on the right of the work window, 380 px, opened by ⌘I, the rail's Assist, or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette, so the board's inline ⌘K edit is ⇧⌘I (and the toolbar's Edit).
+- It is a dock on the right of the work window, 380 px, opened by ⌘I, the title bar's Assist (lit while open), or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette, so the board's inline ⌘K edit is ⇧⌘I (and the toolbar's Edit).
 - "Looking at" is the active tab: its SQL (the first 4,000 characters, struck through and marked "not sent" where the connection doesn't send query text), the last error, or the table or screen it shows. Each item can be taken out of a question.
 - Starters follow the tray: an error, a table, SQL, or the database. "Explain this error" is also a button on the error itself, which asks the assistant.
 - The trace shows each catalog look and each statement the AI ran, with its outcome; notes from the database's memory that went with the question show first, as "memory", and the source line says "From memory, …". With a table on screen, the empty panel shows the newest note about it ("Noticed from memory"). Writing notes is Table Memory's (M8). The link to a History panel is not built.
@@ -478,7 +478,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 ## Admin: sessions and locks (A1, 7a Activity)
 
-- Admin is a rail section (wrench, ⇧⌘A) that opens a tab titled "Admin", tinted when behind and edged in the warning colour when in front, with a wrench as its mark. Its pages are tabs under its header (Overview, Sessions and locks, Maintenance, Server settings, This login's access), not the board's left rail: a rail took the width the sessions table needs. The board's Work/Admin switch is the rail's SQL and Admin.
+- Admin is a rail section (wrench, ⇧⌘A) and a surface of its own, "kept apart from everyday work": it takes the place of the explorer and the tabs, edged in the warning colour along its top. Its pages are the list beside the rail (the Nav board's Admin list: Overview, Health, Sessions and locks, Maintenance, Server settings, Roles and access, This login's access), each with what its last read found (N blocking, N to do, running, N to review, limited), and who Admin is signed in as at its foot; the list reads nothing itself. The board's Work/Admin switch is the rail's SQL and Admin, and ⇧⌘A. Work's tabs and list wait as they were; ⌘W in Admin goes back to Work; SQL Admin drafts opens in a new Work tab. The status bar keeps the connection and drops Work's facts (last run, cursor) while Admin is shown. The board's Indexes to drop and Extensions rows are left out: they are Optimise's and the explorer's.
 - Admin runs on a connection of its own, as the window's login unless the person chose another for Admin ("Another login…", or "Reconnect Admin as srini_rw" when a login saved for the same server exists and this one is limited). Work tabs stay on the window's login. A login typed for a saved connection is kept, with its password in the Keychain, only when the person picks "Keep it in the Keychain"; "Use srini_ro again" forgets both. A window opened from a URL without saving asks Admin's password instead of failing.
 - The board's "Checked 14:06:22" is "read 14:06:22" in the status line, on this Mac's clock (SQLite gives the local offset; no time-zone dependency).
 - The `pg_blocking_pids(…) = {…}` line lists only the sessions waiting on the head directly, which is what the call returns; sessions queued behind them show deeper in the tree. Postgres queues row-lock waiters behind each other, so a chain is often a tree, not the board's flat list.

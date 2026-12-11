@@ -26,6 +26,7 @@ mod confirm;
 mod health;
 mod home;
 mod maintenance;
+mod nav;
 mod newrole;
 mod roles;
 mod server;
@@ -87,7 +88,7 @@ enum Link {
     Failed(Box<str>),
 }
 
-/// Admin's pages, as tabs under its header.
+/// Admin's pages, listed beside the rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Overview,
@@ -223,6 +224,8 @@ pub(super) struct AdminView {
     focus: FocusHandle,
     place: Place,
     page: Page,
+    /// Its list of pages is shown beside the rail (⌘B hides it).
+    list: bool,
     link: Link,
     access: Option<Access>,
     read: Read,
@@ -292,6 +295,7 @@ impl AdminView {
             focus: cx.focus_handle(),
             place,
             page: Page::from_dev(std::env::var("SEQUELIZER_DEV_ADMIN").ok().as_deref()),
+            list: true,
             link: Link::SignIn,
             access: None,
             read: Read::Nothing,
@@ -326,6 +330,12 @@ impl AdminView {
         };
         view.start(cx);
         view
+    }
+
+    /// Shows or hides the list of pages, with the window's ⌘B.
+    pub(super) fn set_list(&mut self, list: bool, cx: &mut Context<Self>) {
+        self.list = list;
+        cx.notify();
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -656,21 +666,28 @@ impl Render for AdminView {
             .relative()
             .size_full()
             .flex()
-            .flex_col()
             .bg(rgb(palette.tabs))
             .text_color(rgb(palette.work_text))
-            .child(self.header(palette, cx))
-            .child(self.page_tabs(palette, cx))
+            .when(self.list, |d| d.child(self.nav(palette, cx)))
             .child(
                 div()
-                    .id("admin-body")
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .px(px(sessions::PAD))
-                    .pb(px(sessions::PAD))
-                    .child(page),
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.header(palette, cx))
+                    .child(
+                        div()
+                            .id("admin-body")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .px(px(sessions::PAD))
+                            .pb(px(sessions::PAD))
+                            .child(page),
+                    ),
             )
             .children(
                 self.confirm

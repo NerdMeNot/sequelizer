@@ -377,10 +377,10 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 - [x] ⌘S saves a query tab's SQL under a name, per connection and database, in Sequelizer's own file on this Mac. A tab saved once saves again under its name without asking; ⌘⇧S always asks.
 - [x] The naming box suggests the tab's title, and says when ↵ would replace something saved under that name.
-- [x] The Saved section lists them newest first: name, how long ago, and the first line in mono. A click opens it in a new tab, or shows the tab that already holds it; × on hover forgets it.
+- [x] The Saved section lists them newest first: name, how long ago, and the first line in mono. A click opens it in a new tab, or shows the tab that already holds it; × on hover forgets it once confirmed (a tab holding it keeps its text, and its next ⌘S asks for a name).
 - [x] ⌘P finds them by name; ⌘K has Save, Save As and Show saved SQL; File › Save and Save As…; View › Saved SQL.
 - [x] Empty, reading, no connection and "saving is off" (the file couldn't be opened) each say so.
-- [x] Light and dark checked by screenshot.
+- [x] Light and dark checked by screenshot; clicking a row, × with Cancel and with Forget, and the naming box are driven by clicks and keys in GPUI's test window.
 - Differences from the boards:
-  - No folders or tags yet, and no sharing: it is a flat list per database.
-  - Forgetting doesn't ask; there is no undo.
+  - No folders or tags yet, and no sharing: it is a flat list per database. Folders come with the Questions library (5b).
+  - Forgetting asks first; there is no undo.

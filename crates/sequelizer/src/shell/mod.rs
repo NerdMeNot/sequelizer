@@ -1231,6 +1231,11 @@ impl Shell {
                         list.update(cx, |list, cx| list.save(number, name, &sql, cx));
                     }
                 }
+                SavedEvent::Forgot(id) => {
+                    for tab in shell.tabs.iter_mut().filter(|t| t.saved == Some(*id)) {
+                        tab.saved = None;
+                    }
+                }
                 SavedEvent::Saved { number, id, name } => {
                     if let Some(tab) = shell.tabs.iter_mut().find(|t| t.number == *number) {
                         tab.saved = Some(*id);

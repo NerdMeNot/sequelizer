@@ -42,6 +42,8 @@ pub enum SavedEvent {
         id: i64,
         name: SharedString,
     },
+    /// Saved SQL `id` was forgotten: a tab holding it holds plain text now.
+    Forgot(i64),
     /// `SEQUELIZER_DEV_SAVE=<name>`: save the active tab as `name` once the
     /// list is read (`?` opens the naming box), for screenshots.
     DevSave(Box<str>),
@@ -157,7 +159,28 @@ impl SavedList {
     }
 
     /// Deletes a saved statement.
-    fn forget(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// Asks before forgetting saved SQL `id`: nothing brings it back.
+    fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.get(id) else {
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Forget \u{201c}{}\u{201d}?", saved.name),
+            Some("Its SQL is deleted from this Mac. A tab that has it open keeps the text."),
+            &["Forget", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |list, cx| {
+            if answer.await == Ok(0) {
+                // The window closed meanwhile: nothing to forget from.
+                list.update(cx, |list, cx| list.forget(id, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn forget(&mut self, id: i64, cx: &mut Context<Self>) {
         self.entries.retain(|s| s.id != id);
         let asked = cx.global::<Local>().ask(move |store| store.forget_sql(id));
         cx.spawn(async move |_, _| {
@@ -166,6 +189,7 @@ impl SavedList {
             asked.await;
         })
         .detach();
+        cx.emit(SavedEvent::Forgot(id));
         cx.notify();
     }
 
@@ -198,6 +222,7 @@ fn row(
     let group: SharedString = format!("saved-{index}").into();
     div()
         .id(index)
+        .debug_selector(move || format!("saved-{index}"))
         .group(group.clone())
         .h(px(ROW))
         .w_full()
@@ -247,14 +272,15 @@ fn row(
         )
         .child(
             div()
+                .debug_selector(move || format!("forget-saved-{index}"))
                 .flex_none()
                 .invisible()
                 .group_hover(group, Styled::visible)
                 .child(
                     icon_button(("forget-saved", index), Icon::Close, palette.muted, palette)
-                        .on_click(move |_, _, cx: &mut App| {
+                        .on_click(move |_, window, cx: &mut App| {
                             cx.stop_propagation();
-                            forget.update(cx, |list, cx| list.forget(id, cx));
+                            forget.update(cx, |list, cx| list.ask_forget(id, window, cx));
                         }),
                 ),
         )
@@ -450,7 +476,141 @@ impl Render for SaveSheet {
 
 #[cfg(test)]
 mod tests {
-    use super::first_line;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
+
+    use super::{SaveSheet, SavedEvent, SavedList, SheetEvent, first_line};
+    use crate::local::Local;
+    use crate::theme::Appearance;
+
+    /// What the list said, as words.
+    fn noted(event: &SavedEvent) -> String {
+        match event {
+            SavedEvent::Open(id) => format!("open {id}"),
+            SavedEvent::Forgot(id) => format!("forgot {id}"),
+            SavedEvent::Saved { number, id, name } => format!("saved {number} {id} {name}"),
+            SavedEvent::DevSave(name) => format!("dev {name}"),
+        }
+    }
+
+    /// Runs until `done`, letting the store's thread answer.
+    fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+        let started = std::time::Instant::now();
+        while !done(cx) {
+            assert!(started.elapsed().as_secs() < 10, "the store never answered");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn names(list: &Entity<SavedList>, cx: &VisualTestContext) -> Vec<String> {
+        list.read_with(cx, |list, _| {
+            list.entries().iter().map(|s| s.name.to_string()).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn saved_sql_opens_on_a_click_and_is_forgotten_only_once_confirmed(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
+        let (list, cx) = cx.add_window_view(|_, _| SavedList::new(Appearance::default()));
+        let events = cx.new(|_| Vec::<String>::new());
+        cx.update(|_, cx| {
+            // The handle the subscription keeps, to note each event.
+            let notes = events.clone();
+            cx.subscribe(&list, move |_, event: &SavedEvent, cx| {
+                notes.update(cx, |notes, _| notes.push(noted(event)));
+            })
+            .detach();
+        });
+        list.update(cx, |list, cx| list.load("dev", "shop", cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.loading.is_none()));
+
+        list.update(cx, |list, cx| list.save(1, "stuck orders", "SELECT 1", cx));
+        settle(cx, |cx| names(&list, cx).len() == 1);
+        list.update(cx, |list, cx| list.save(2, "orders by day", "SELECT 2", cx));
+        settle(cx, |cx| names(&list, cx).len() == 2);
+        assert_eq!(names(&list, cx), ["orders by day", "stuck orders"]);
+        let ids: Vec<i64> = list.read_with(cx, |l, _| l.entries().iter().map(|s| s.id).collect());
+
+        // A click on the second row opens it.
+        click(cx, "saved-1");
+        assert_eq!(
+            events.read_with(cx, |e, _| e.last().cloned()),
+            Some(format!("open {}", ids[1]))
+        );
+
+        // × asks first; Cancel keeps it.
+        click(cx, "forget-saved-0");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(names(&list, cx).len(), 2);
+
+        // Forget removes it, from the list and the file.
+        click(cx, "forget-saved-0");
+        cx.simulate_prompt_answer("Forget");
+        cx.run_until_parked();
+        assert_eq!(names(&list, cx), ["stuck orders"]);
+        assert!(events.read_with(cx, |e, _| e.contains(&format!("forgot {}", ids[0]))));
+        list.update(cx, |list, cx| list.load("dev", "shop", cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.loading.is_none()));
+        assert_eq!(names(&list, cx), ["stuck orders"]);
+    }
+
+    #[gpui::test]
+    fn the_naming_box_saves_what_is_typed_and_warns_before_replacing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::field::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            SaveSheet::new(
+                7,
+                "Query 7",
+                |name, _| name == "stuck orders",
+                Appearance::default(),
+                window,
+                cx,
+            )
+        });
+        let events = cx.new(|_| Vec::<String>::new());
+        cx.update(|_, cx| {
+            // The handle the subscription keeps, to note each event.
+            let notes = events.clone();
+            cx.subscribe(&sheet, move |_, event: &SheetEvent, cx| {
+                let note = match event {
+                    SheetEvent::Save { number, name } => format!("save {number} {name}"),
+                    SheetEvent::Closed => "closed".to_owned(),
+                };
+                notes.update(cx, |notes, _| notes.push(note));
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert!(!sheet.read_with(cx, |s, _| s.replaces));
+
+        // An empty name saves nothing.
+        cx.simulate_keystrokes("cmd-backspace enter");
+        assert_eq!(events.read_with(cx, |e, _| e.len()), 0);
+
+        cx.simulate_input("stuck orders");
+        assert!(sheet.read_with(cx, |s, _| s.replaces));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            events.read_with(cx, |e, _| e.clone()),
+            ["save 7 stuck orders", "closed"]
+        );
+    }
 
     #[test]
     fn a_row_shows_the_first_line_that_says_something() {

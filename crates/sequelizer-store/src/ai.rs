@@ -227,6 +227,13 @@ impl Store {
         self.set_setting("ai.limit_usd", &limit.to_string())
     }
 
+    /// No monthly limit: AI may spend without one.
+    pub fn clear_ai_limit_usd(&self) -> Result<()> {
+        self.db
+            .execute("DELETE FROM setting WHERE key = 'ai.limit_usd'", [])?;
+        Ok(())
+    }
+
     /// Records one request the AI made.
     pub fn ai_used(&self, used: &AiUse<'_>) -> Result<()> {
         self.db.execute(

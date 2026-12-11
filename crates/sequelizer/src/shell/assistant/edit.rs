@@ -330,7 +330,8 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
             Some(Page::Pick(sequelizer_ai::Job::Answers)),
         ));
     };
-    if let Some(limit) = rules.over_limit {
+    if let Some(super::MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.))
+    {
         return Err(refusal(
             &format!("This month's limit of ${limit:.2} is reached"),
             "Raise or remove the limit in Settings › AI to ask more this month.",
@@ -441,6 +442,20 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
             }
         };
         spend = spend.plus(stepped.spend);
+        let over = rules
+            .budget
+            .filter(|budget| budget.reached(spend.cost_usd.unwrap_or(0.)));
+        if let (Some(over), false) = (over, stepped.calls.is_empty()) {
+            record_spend(model, spend, cx).await;
+            return failed(
+                &format!(
+                    "This month's limit of ${:.2} was reached during this change",
+                    over.limit
+                ),
+                "It stopped before another step. Raise or remove the limit in Settings › AI to go on.",
+                Some(Page::Overview),
+            );
+        }
         let Some(back) = back else {
             break;
         };

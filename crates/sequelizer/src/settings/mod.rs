@@ -88,6 +88,8 @@ pub struct Settings {
     filter: Entity<TextField>,
     limit: Entity<TextField>,
     editing_limit: bool,
+    /// Why the typed limit wasn't kept.
+    limit_error: Option<&'static str>,
     /// On a provider's page: the key field is open to replace the key.
     replacing: bool,
     checking: Checking,
@@ -136,6 +138,35 @@ pub(crate) fn month(now: SystemTime) -> (SystemTime, &'static str, &'static str)
 
 /// Dollars as the screen writes them: cents for anything a person would
 /// notice, more places for the tiny costs of a check.
+/// The most a monthly limit may be: a typing slip beyond it is more
+/// likely than a budget.
+const MOST_LIMIT: f64 = 100_000.;
+
+/// A typed monthly limit: dollars (`20`, `$20`, `1,500.50`), or nothing
+/// for no limit. `Err` says what is wrong with it.
+fn parse_limit(typed: &str) -> Result<Option<f64>, &'static str> {
+    let bare: String = typed
+        .trim()
+        .trim_start_matches('$')
+        .chars()
+        .filter(|c| *c != ',')
+        .collect();
+    if bare.trim().is_empty() {
+        return Ok(None);
+    }
+    let limit = bare
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Type an amount in dollars, like 20, or leave it empty for no limit.")?;
+    if !limit.is_finite() || limit < 0. {
+        return Err("A limit is an amount of dollars, 0 or more. 0 pauses AI.");
+    }
+    if limit > MOST_LIMIT {
+        return Err("Up to $100,000 a month. Leave it empty for no limit.");
+    }
+    Ok(Some(limit))
+}
+
 fn usd(amount: f64) -> String {
     if amount == 0.0 {
         "$0".into()
@@ -258,6 +289,7 @@ impl Settings {
             filter,
             limit,
             editing_limit: false,
+            limit_error: None,
             replacing: false,
             checking: Checking::Idle,
             show_older: false,
@@ -653,17 +685,20 @@ impl Settings {
     }
 
     fn save_limit(&mut self, cx: &mut Context<Self>) {
-        let typed = self.limit.read(cx).text().trim().trim_start_matches('$');
-        let Ok(limit) = typed.parse::<f64>() else {
-            return;
+        let limit = match parse_limit(self.limit.read(cx).text()) {
+            Ok(limit) => limit,
+            Err(why) => {
+                self.limit_error = Some(why);
+                cx.notify();
+                return;
+            }
         };
-        if !limit.is_finite() || limit < 0.0 {
-            return;
-        }
         self.editing_limit = false;
-        let saving = cx
-            .global::<Local>()
-            .ask(move |store| store.set_ai_limit_usd(limit));
+        self.limit_error = None;
+        let saving = cx.global::<Local>().ask(move |store| match limit {
+            Some(limit) => store.set_ai_limit_usd(limit),
+            None => store.clear_ai_limit_usd(),
+        });
         cx.spawn(async move |settings, cx| {
             saving.await;
             settings.update(cx, |_, cx| Self::reload(cx)).ok();
@@ -1511,6 +1546,11 @@ impl Settings {
                     }))
                     .child(edit),
             )
+            .children(
+                self.limit_error
+                    .filter(|_| self.editing_limit)
+                    .map(|why| div().caption().text_color(rgb(palette.danger)).child(why)),
+            )
     }
 
     /// Every provider, grouped, and the form for the one picked.
@@ -2141,6 +2181,19 @@ const fn job_index(job: Job) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_typed_limit_is_dollars_or_nothing() {
+        use super::parse_limit;
+        assert_eq!(parse_limit(" $20 "), Ok(Some(20.)));
+        assert_eq!(parse_limit("1,500.50"), Ok(Some(1500.5)));
+        assert_eq!(parse_limit("0"), Ok(Some(0.)));
+        assert_eq!(parse_limit(""), Ok(None));
+        assert_eq!(parse_limit("$"), Ok(None));
+        for bad in ["twenty", "-5", "1e400", "NaN", "250000"] {
+            assert!(parse_limit(bad).is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     fn at(seconds: u64) -> SystemTime {

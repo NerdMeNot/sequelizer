@@ -397,6 +397,7 @@ impl Assistant {
                     ),
             )
             .children(self.waiting_line(palette, cx))
+            .children(self.budget_line(palette))
             .child(self.composer.clone())
             .child(
                 div()
@@ -404,6 +405,25 @@ impl Assistant {
                     .text_color(rgb(palette.muted))
                     .child(promise(self.rules.as_ref())),
             )
+    }
+
+    /// Over the composer, once most of the month's AI limit is spent: how
+    /// much, before questions stop.
+    fn budget_line(&self, palette: &Palette) -> Option<Div> {
+        let budget = self.rules.as_ref()?.budget?;
+        budget.near().then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                .child(div().flex_1().min_w_0().child(format!(
+                    "${:.2} of this month's ${:.2} AI limit spent.",
+                    budget.spent, budget.limit
+                )))
+        })
     }
 
     /// Over the composer, while an answer is written or a question waits:

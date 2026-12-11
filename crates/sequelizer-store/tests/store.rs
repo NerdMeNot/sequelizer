@@ -844,6 +844,9 @@ fn a_limit_reads_back_and_a_bad_one_is_none() {
     assert_eq!(store.ai_limit_usd().unwrap(), Some(40.0));
     store.set_setting("ai.limit_usd", "-3").unwrap();
     assert_eq!(store.ai_limit_usd().unwrap(), None);
+    store.set_ai_limit_usd(5.0).unwrap();
+    store.clear_ai_limit_usd().unwrap();
+    assert_eq!(store.ai_limit_usd().unwrap(), None);
 }
 
 fn change<'a>(sql: &'a str, login: &'a str) -> Audit<'a> {

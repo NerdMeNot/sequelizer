@@ -128,10 +128,33 @@ pub(super) struct Rules {
     access: AiAccess,
     privacy: AiPrivacy,
     login: Option<AiLogin>,
-    /// The month's spend has reached the limit set in Settings.
-    over_limit: Option<f64>,
+    /// The month's limit set in Settings and the spend so far, if there
+    /// is a limit.
+    budget: Option<MonthLimit>,
     /// Notes people confirmed about this database's tables.
     memory: Arc<[Note]>,
+}
+
+/// The month's AI limit and what is spent of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct MonthLimit {
+    pub(super) limit: f64,
+    pub(super) spent: f64,
+}
+
+impl MonthLimit {
+    /// Spent most of it: the panel says so before it runs out.
+    const NEAR: f64 = 0.8;
+
+    /// Whether `more` on top of what is spent reaches the limit.
+    pub(super) fn reached(self, more: f64) -> bool {
+        self.spent + more >= self.limit
+    }
+
+    /// Spent at least most of it but not all.
+    pub(super) fn near(self) -> bool {
+        !self.reached(0.) && self.spent >= self.limit * Self::NEAR
+    }
 }
 
 impl Rules {
@@ -426,7 +449,7 @@ impl Assistant {
             access,
             privacy: AiPrivacy::default_for(Environment::Local),
             login: None,
-            over_limit: None,
+            budget: None,
             memory: Arc::default(),
         });
         self.asked += 1;
@@ -795,7 +818,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             access,
             privacy: ai.privacy,
             login: ai.login,
-            over_limit: limit.filter(|limit| spent >= *limit),
+            budget: limit.map(|limit| MonthLimit { limit, spent }),
             memory: memory.into(),
         }
     })
@@ -916,6 +939,8 @@ async fn answer(
         })
         .unwrap_or_default();
     record_spend(asked.model, spend, cx).await;
+    // The footer's spend, read again now this answer's is counted.
+    this.update(cx, |assistant, cx| assistant.refresh(cx)).ok();
 }
 
 /// What an answer cost, against the month's limit. Unrecorded, the limit
@@ -963,7 +988,7 @@ fn prepare(
             Some(Page::Pick(Job::Answers)),
         ));
     };
-    if let Some(limit) = rules.over_limit {
+    if let Some(MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.)) {
         return Err(fail(
             trouble(
                 &format!("This month's limit of ${limit:.2} is reached"),
@@ -1114,6 +1139,9 @@ async fn steps(
         if kept.is_err() {
             return State::Stopped("Closed".into());
         }
+        if let Some(stopped) = over_budget(this, asked, calls.is_empty(), cx) {
+            return stopped;
+        }
         if calls.is_empty() {
             let said = this
                 .read_with(cx, |assistant, _| {
@@ -1158,6 +1186,47 @@ async fn steps(
         )
         .into(),
     )
+}
+
+/// The turn's state if the month's limit is reached with more steps to
+/// go: the turn stops there, and the next question starts afresh (the
+/// model's calls go unanswered). An answer already given stands.
+fn over_budget(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    answered: bool,
+    cx: &mut AsyncApp,
+) -> Option<State> {
+    let budget = asked.rules.budget?;
+    if answered {
+        return None;
+    }
+    let spent = this
+        .read_with(cx, |assistant, _| {
+            assistant
+                .turns
+                .last()
+                .and_then(|turn| turn.spend.cost_usd)
+                .unwrap_or(0.)
+        })
+        .unwrap_or(0.);
+    if !budget.reached(spent) {
+        return None;
+    }
+    this.update(cx, |assistant, _| {
+        assistant.conversation = Some(Conversation::new());
+    })
+    .ok();
+    Some(fail(
+        trouble(
+            &format!(
+                "This month's limit of ${:.2} was reached during this answer",
+                budget.limit
+            ),
+            "It stopped before another step. Raise or remove the limit in Settings › AI to go on.",
+        ),
+        Some(Page::Overview),
+    ))
 }
 
 /// Runs one call: the catalog's tools here, the database's through the
@@ -1625,7 +1694,7 @@ mod tests {
                 ..AiPrivacy::default_for(Environment::Local)
             },
             login: None,
-            over_limit: None,
+            budget: None,
             memory: Arc::default(),
         };
         assert!(rules(AiAccess::Read, 50).reads().is_some());
@@ -1633,6 +1702,26 @@ mod tests {
         assert!(rules(AiAccess::SuggestOnly, 50).reads().is_none());
         assert!(rules(AiAccess::Read, 0).reads().is_none());
         assert_eq!(rules(AiAccess::Read, 50).reads().map(|r| r.rows), Some(50));
+    }
+
+    #[test]
+    fn the_month_limit_warns_near_it_and_stops_at_it() {
+        let limit = |spent| MonthLimit { limit: 10., spent };
+        assert!(!limit(7.).near());
+        assert!(limit(8.).near());
+        assert!(!limit(10.).near(), "reached is past near");
+        assert!(limit(10.).reached(0.));
+        // A turn that spends past it mid-way stops.
+        assert!(!limit(9.).reached(0.5));
+        assert!(limit(9.).reached(1.));
+        // A limit of 0 pauses AI.
+        assert!(
+            MonthLimit {
+                limit: 0.,
+                spent: 0.
+            }
+            .reached(0.)
+        );
     }
 
     #[test]

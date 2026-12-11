@@ -38,7 +38,7 @@ use crate::theme::{Appearance, size};
 use crate::windows::{self, Opening};
 use batch::{Batch, Queued};
 use explorer::{Explorer, ExplorerEvent};
-use finder::{Finder, FinderEvent};
+use finder::{Finder, FinderEvent, Mode};
 use history::{History, HistoryEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
@@ -63,7 +63,8 @@ actions!(
         PreviousTab,
         ToggleList,
         ToggleAppearance,
-        GoToObject
+        GoToObject,
+        Commands
     ]
 );
 
@@ -83,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleList, None),
         KeyBinding::new("cmd-p", GoToObject, None),
+        KeyBinding::new("cmd-k", Commands, None),
     ]);
     let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     cx.bind_keys(
@@ -448,9 +450,32 @@ impl Shell {
                     shell.open_object(schema, name, *kind, *beside, *beside, window, cx);
                 }
                 FinderEvent::Typed => {
-                    if let Some(connection) = shell.link.connection() {
-                        finder.update(cx, |finder, cx| finder.search_mentions(connection, cx));
+                    if let Link::Open {
+                        label, connection, ..
+                    } = &shell.link
+                    {
+                        let scope = sequelizer_store::Scope {
+                            connection: label,
+                            database: connection.database(),
+                        };
+                        finder.update(cx, |finder, cx| {
+                            finder.search_mentions(connection, cx);
+                            finder.recall(scope, cx);
+                        });
                     }
+                }
+                FinderEvent::Command(index) => {
+                    shell.finding = false;
+                    let active = shell.active;
+                    // The command acts where focus lands: the tab's editor.
+                    shell.show_tab(active, window, cx);
+                    if let Some(action) = finder.read(cx).command(*index) {
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }
+                }
+                FinderEvent::Recall(sql) => {
+                    shell.finding = false;
+                    shell.new_tab(sql, window, cx);
                 }
                 FinderEvent::Closed => {
                     shell.finding = false;
@@ -801,7 +826,15 @@ impl Shell {
                 }
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
-            ExplorerEvent::Find(text) => self.go_to_object(text, window, cx),
+            ExplorerEvent::Find(text) => {
+                // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
+                let mode = if std::env::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
+                    Mode::Commands
+                } else {
+                    Mode::Go
+                };
+                self.find(text, mode, window, cx);
+            }
         }
     }
 
@@ -1196,12 +1229,27 @@ impl Shell {
 
     /// Shows ⌘P with `text` typed: only once there is a listing to search.
     pub(super) fn go_to_object(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.link.connection().is_none() {
+        self.find(text, Mode::Go, window, cx);
+    }
+
+    /// Shows ⌘P or ⌘K with `text` typed, once connected. ⌘K starts with
+    /// the statements run lately.
+    fn find(&mut self, text: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let Link::Open {
+            label, connection, ..
+        } = &self.link
+        else {
             return;
-        }
+        };
         self.finding = true;
-        self.finder
-            .update(cx, |finder, cx| finder.open(text, window, cx));
+        let scope = sequelizer_store::Scope {
+            connection: label,
+            database: connection.database(),
+        };
+        self.finder.update(cx, |finder, cx| {
+            finder.open(text, mode, window, cx);
+            finder.recall(scope, cx);
+        });
         cx.notify();
     }
 
@@ -1609,6 +1657,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
                 shell.go_to_object("", window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &Commands, window, cx| {
+                shell.find("", Mode::Commands, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())

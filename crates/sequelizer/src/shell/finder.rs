@@ -2,31 +2,37 @@
 //! every table's columns and every view's definition, and opens what is
 //! picked. With nothing typed it lists the pinned and the recently opened.
 //!
+//! ⌘K is the same box for doing things: the window's commands with their
+//! keys, statements run lately (searched in history as typing pauses),
+//! objects, and asking the assistant once there is one.
+//!
 //! Objects and columns are the explorer's: its listing and the editor's
 //! catalog, both read once per connection, matched here as you type with
 //! no round trip. Only view definitions are asked of the server, once
 //! typing pauses, at most twenty.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
     IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString, Styled, StyledText,
     Subscription, Task, Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Catalog;
 use sequelizer_engine::search::{self, Hit};
 use sequelizer_engine::{Listing, ObjectKind};
-use sequelizer_store::Pin;
+use sequelizer_store::{HistoryEntry, Pin, Scope};
 
 use super::explorer::{Explorer, letter, mark};
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
+use crate::local::Local;
+use crate::shortcuts;
 use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
-use crate::theme::ty::Type as _;
+use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
-use crate::ui::popover_shadow;
+use crate::ui::{keys_chip, popover_shadow};
 use crate::units;
 
 actions!(finder, [Up, Down, Pick, PickBeside, Close]);
@@ -59,6 +65,29 @@ const PAUSE: Duration = Duration::from_millis(250);
 /// View definitions are searched for at least this many characters.
 const MENTION_FROM: usize = 3;
 const ROW: f32 = 26.;
+/// Statements from history ⌘K lists.
+const RECALLED: usize = 5;
+/// Objects ⌘K lists: it is for doing, ⌘P for finding.
+const OBJECTS: usize = 5;
+/// Commands ⌘K lists with nothing typed, so the statements run lately
+/// show without scrolling; typing finds the rest.
+const FIRST_COMMANDS: usize = 6;
+
+/// What the box is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// ⌘P: go to an object.
+    Go,
+    /// ⌘K: run a command, recall a statement, or open an object.
+    Commands,
+}
+
+/// One of ⌘K's commands: its name, what it does, and its keys.
+struct Command {
+    label: &'static str,
+    action: Box<dyn Action>,
+    keys: Option<SharedString>,
+}
 
 /// What the finder asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +101,10 @@ pub(super) enum FinderEvent {
     },
     /// The text changed: search view definitions once it pauses.
     Typed,
+    /// Do ⌘K's command at this index of [`Finder::command`].
+    Command(usize),
+    /// Open this statement from history in a new tab.
+    Recall(Box<str>),
     Closed,
 }
 
@@ -87,12 +120,28 @@ pub(super) enum Line {
         table: usize,
         column: usize,
     },
+    /// One of ⌘K's commands, by its index.
+    Command(usize),
+    /// A statement from history, by its index in what was recalled.
+    Recall(usize),
+    /// Ask the assistant what was typed: shown, not yet pickable.
+    Ask,
 }
 
 impl Line {
     const fn pickable(&self) -> bool {
-        matches!(self, Self::Object(_) | Self::Column { .. })
+        matches!(
+            self,
+            Self::Object(_) | Self::Column { .. } | Self::Command(_) | Self::Recall(_)
+        )
     }
+}
+
+/// Statements from history that hold what was typed.
+#[derive(Debug, Default)]
+struct Recalled {
+    query: String,
+    entries: Vec<HistoryEntry>,
 }
 
 /// Views whose definitions mention `query`, as listing indices.
@@ -104,6 +153,12 @@ struct Mentions {
 
 pub(super) struct Finder {
     appearance: Appearance,
+    mode: Mode,
+    /// ⌘K's commands, with their keys read when it opens.
+    commands: Vec<Command>,
+    recalled: Recalled,
+    /// The pending search of history; replacing it drops it.
+    recalling: Option<Task<()>>,
     focus: FocusHandle,
     field: Entity<TextField>,
     explorer: Entity<Explorer>,
@@ -147,6 +202,10 @@ impl Finder {
         });
         Self {
             appearance,
+            mode: Mode::Go,
+            commands: Vec::new(),
+            recalled: Recalled::default(),
+            recalling: None,
             focus: cx.focus_handle(),
             field,
             explorer,
@@ -159,11 +218,44 @@ impl Finder {
         }
     }
 
-    /// Opened again: empty, showing pins and recent objects.
-    pub(super) fn open(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opened again for `mode`, with `text` typed.
+    pub(super) fn open(
+        &mut self,
+        text: &str,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = mode;
         self.mentions = Mentions::default();
         self.searching = None;
-        self.field.update(cx, |field, cx| field.set_text(text, cx));
+        self.recalling = None;
+        self.recalled = Recalled::default();
+        self.commands = match mode {
+            Mode::Go => Vec::new(),
+            Mode::Commands => shortcuts::commands()
+                .into_iter()
+                .map(|(label, action)| {
+                    let keys = shortcuts::chords(action.as_ref(), cx)
+                        .into_iter()
+                        .next()
+                        .map(SharedString::from);
+                    Command {
+                        label,
+                        action,
+                        keys,
+                    }
+                })
+                .collect(),
+        };
+        let placeholder = match mode {
+            Mode::Go => "Go to a table, view, function, column…",
+            Mode::Commands => "Run a command, find a statement you ran, open an object…",
+        };
+        self.field.update(cx, |field, cx| {
+            field.set_placeholder(placeholder);
+            field.set_text(text, cx);
+        });
         self.refresh(cx);
         self.field.read(cx).focus_handle(cx).focus(window);
     }
@@ -184,27 +276,94 @@ impl Finder {
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let explorer = self.explorer.read(cx);
-        let mentions = if self.mentions.query == query {
-            &self.mentions.found[..]
-        } else {
-            &[]
+        let lines = match self.mode {
+            Mode::Go => {
+                let mentions = if self.mentions.query == query {
+                    &self.mentions.found[..]
+                } else {
+                    &[]
+                };
+                results(
+                    explorer.listing(),
+                    explorer.catalog(),
+                    explorer.pins(),
+                    explorer.recent(),
+                    &query,
+                    mentions,
+                )
+            }
+            Mode::Commands => {
+                let labels: Vec<&str> = self.commands.iter().map(|c| c.label).collect();
+                let recalled = if self.recalled.query == query {
+                    self.recalled.entries.len()
+                } else {
+                    0
+                };
+                command_lines(&labels, recalled, explorer.listing(), &query)
+            }
         };
-        let lines = results(
-            explorer.listing(),
-            explorer.catalog(),
-            explorer.pins(),
-            explorer.recent(),
-            &query,
-            mentions,
-        );
         self.selected = lines.iter().position(Line::pickable);
         self.lines = lines;
         self.scroll.scroll_to_item(0);
         cx.notify();
     }
 
+    /// The command at `index` of ⌘K's list.
+    pub(super) fn command(&self, index: usize) -> Option<&dyn Action> {
+        self.commands.get(index).map(|c| c.action.as_ref())
+    }
+
+    /// Looks in this connection's history for statements holding what is
+    /// typed (the newest, with nothing typed), once typing pauses.
+    pub(super) fn recall(&mut self, scope: Scope<'_>, cx: &Context<Self>) {
+        if self.mode != Mode::Commands {
+            return;
+        }
+        let query = self.query(cx);
+        // Copied into the job: the store's thread outlives this call.
+        let (connection, database): (Box<str>, Box<str>) =
+            (scope.connection.into(), scope.database.into());
+        let search = query.clone();
+        let timer = cx.background_executor().timer(if query.is_empty() {
+            Duration::ZERO
+        } else {
+            PAUSE
+        });
+        let local = cx.global::<Local>();
+        let asked = local.ask(move |store| {
+            let scope = Scope {
+                connection: &connection,
+                database: &database,
+            };
+            // More than are listed: the same statement often ran again.
+            let limit = u32::try_from(RECALLED * 4).unwrap_or(u32::MAX);
+            // History is a convenience: one that can't be read lists nothing.
+            store
+                .history(scope, (!search.is_empty()).then_some(&*search), limit)
+                .unwrap_or_default()
+        });
+        self.recalling = Some(cx.spawn(async move |finder, cx| {
+            timer.await;
+            let Some(entries) = asked.await else {
+                return;
+            };
+            finder
+                .update(cx, |finder, cx| {
+                    finder.recalled = Recalled {
+                        query,
+                        entries: distinct(entries, RECALLED),
+                    };
+                    finder.refresh(cx);
+                })
+                .ok();
+        }));
+    }
+
     /// Searches view definitions for what is typed, once typing pauses.
     pub(super) fn search_mentions(&mut self, connection: &Connection, cx: &Context<Self>) {
+        if self.mode != Mode::Go {
+            return;
+        }
         let query = self.query(cx);
         let (scope, _) = search::split(&query);
         if scope.is_some() || query.chars().count() < MENTION_FROM {
@@ -257,11 +416,22 @@ impl Finder {
         }
     }
 
-    /// Opens the selected line.
+    /// Opens the selected line, or does it.
     fn pick(&self, beside: bool, cx: &mut Context<Self>) {
         let Some(line) = self.selected.and_then(|s| self.lines.get(s)) else {
             return;
         };
+        match line {
+            Line::Command(index) => return cx.emit(FinderEvent::Command(*index)),
+            Line::Recall(index) => {
+                if let Some(entry) = self.recalled.entries.get(*index) {
+                    // The tab's own copy of the statement.
+                    cx.emit(FinderEvent::Recall(entry.sql.clone()));
+                }
+                return;
+            }
+            _ => {}
+        }
         let explorer = self.explorer.read(cx);
         let Some((schema, name, kind)) = target(explorer.listing(), explorer.catalog(), line)
         else {
@@ -334,6 +504,9 @@ impl Finder {
                     cx,
                 )
             }
+            Line::Command(_) | Line::Recall(_) | Line::Ask => {
+                self.command_line(index, line, query, palette, cx)
+            }
             Line::Column { table, column } => {
                 let Some((found, column)) = catalog.and_then(|c| {
                     let table = c.tables().get(*table)?;
@@ -354,6 +527,124 @@ impl Finder {
                 )
             }
         }
+    }
+
+    /// One of ⌘K's own lines: a command, a statement from history, or
+    /// asking the assistant.
+    fn command_line(
+        &self,
+        index: usize,
+        line: &Line,
+        query: &str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match line {
+            Line::Command(at) => {
+                let Some(command) = self.commands.get(*at) else {
+                    return div().into_any_element();
+                };
+                let found = search::matched(command.label, query);
+                self.plain_row(index, command.label, &found, false, palette, cx)
+                    .children(
+                        command
+                            .keys
+                            .clone()
+                            .map(|keys| keys_chip(keys, palette, false)),
+                    )
+                    .into_any_element()
+            }
+            Line::Recall(at) => {
+                let Some(entry) = self.recalled.entries.get(*at) else {
+                    return div().into_any_element();
+                };
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let ran = u64::try_from(entry.ran_at).unwrap_or(0);
+                self.plain_row(index, &one_line(&entry.sql), &[], true, palette, cx)
+                    .child(
+                        div()
+                            .flex_none()
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child(units::ago(now, ran)),
+                    )
+                    .into_any_element()
+            }
+            Line::Ask => div()
+                .h(px(ROW))
+                .mx(px(S1))
+                .px(px(S2))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .text_color(rgb(palette.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(if query.is_empty() {
+                            "Ask the assistant".to_owned()
+                        } else {
+                            format!("Ask the assistant: “{query}”")
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .caption()
+                        .child("comes with the assistant"),
+                )
+                .into_any_element(),
+            _ => div().into_any_element(),
+        }
+    }
+
+    /// A pickable line of ⌘K's: its text, in code type for a statement,
+    /// with what matched picked out. The caller adds what goes on the
+    /// right.
+    fn plain_row(
+        &self,
+        index: usize,
+        text: &str,
+        found: &[Range<usize>],
+        code: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let accent = HighlightStyle {
+            color: Some(rgb(palette.accent).into()),
+            ..HighlightStyle::default()
+        };
+        let highlights: Vec<(Range<usize>, HighlightStyle)> =
+            found.iter().map(|range| (range.clone(), accent)).collect();
+        let selected = self.selected == Some(index);
+        div()
+            .id(("finder-line", index))
+            .debug_selector(move || format!("finder-{index}"))
+            .h(px(ROW))
+            .mx(px(S1))
+            .px(px(S2))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .rounded(px(RADIUS_SMALL))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(rgb(palette.chip)))
+            .hover(|d| d.bg(rgb(palette.hover)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(code, Type::mono)
+                    .text_color(rgb(palette.work_text))
+                    // Drawn text owns its string.
+                    .child(StyledText::new(text.to_owned()).with_highlights(highlights)),
+            )
+            .on_click(cx.listener(move |finder, _, _, cx| finder.pick_line(index, cx)))
     }
 
     /// A pickable line: its mark, where it is (faded) and its name with
@@ -487,7 +778,10 @@ impl Render for Finder {
                     .border_color(rgb(palette.border))
                     .caption()
                     .text_color(rgb(palette.muted))
-                    .child("↵ opens · ⌘↵ opens beside · schema.name narrows · esc closes"),
+                    .child(match self.mode {
+                        Mode::Go => "↵ opens · ⌘↵ opens beside · schema.name narrows · esc closes",
+                        Mode::Commands => "↵ does it · a statement opens in a new tab · esc closes",
+                    }),
             )
     }
 }
@@ -510,8 +804,98 @@ fn target<'a>(
             let table = catalog?.tables().get(*table)?;
             Some((&table.name.schema, &table.name.table, ObjectKind::Table))
         }
-        Line::Caption(_) | Line::Note(_) => None,
+        Line::Caption(_) | Line::Note(_) | Line::Command(_) | Line::Recall(_) | Line::Ask => None,
     }
+}
+
+/// ⌘K's lines for `query`: matching commands (the most used, with
+/// nothing typed), the `recalled` statements from history, a few
+/// matching objects, then asking the assistant.
+fn command_lines(labels: &[&str], recalled: usize, listing: &Listing, query: &str) -> Vec<Line> {
+    let mut commands: Vec<(u32, usize)> = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(at, label)| {
+            if query.is_empty() {
+                Some((0, at))
+            } else {
+                search::score(label, query).map(|score| (score, at))
+            }
+        })
+        .collect();
+    // Stable: equal matches keep the list's order, most used first.
+    commands.sort_by_key(|(score, _)| *score);
+    let objects: Vec<usize> = if query.is_empty() {
+        Vec::new()
+    } else {
+        listing
+            .search(query, OBJECTS)
+            .into_iter()
+            .map(|hit| hit.at)
+            .collect()
+    };
+    let hidden = if query.is_empty() {
+        commands.len().saturating_sub(FIRST_COMMANDS)
+    } else {
+        0
+    };
+    let mut lines = Vec::new();
+    if !commands.is_empty() {
+        lines.push(Line::Caption("Commands".into()));
+        lines.extend(
+            commands
+                .iter()
+                .take(commands.len() - hidden)
+                .map(|(_, at)| Line::Command(*at)),
+        );
+        if hidden > 0 {
+            lines.push(Line::Note(
+                format!(
+                    "Type to find {}",
+                    units::count(
+                        u64::try_from(hidden).unwrap_or(u64::MAX),
+                        "more command",
+                        "more commands"
+                    )
+                )
+                .into(),
+            ));
+        }
+    }
+    if recalled > 0 {
+        lines.push(Line::Caption(
+            if query.is_empty() {
+                "Ran lately"
+            } else {
+                "Ran before"
+            }
+            .into(),
+        ));
+        lines.extend((0..recalled).map(Line::Recall));
+    }
+    if !objects.is_empty() {
+        lines.push(Line::Caption("Objects".into()));
+        lines.extend(objects.into_iter().map(Line::Object));
+    }
+    lines.push(Line::Caption("Assistant".into()));
+    lines.push(Line::Ask);
+    lines
+}
+
+/// The first `count` entries with different statements, newest first.
+fn distinct(entries: Vec<HistoryEntry>, count: usize) -> Vec<HistoryEntry> {
+    entries.into_iter().fold(Vec::new(), |mut kept, entry| {
+        if kept.len() < count && !kept.iter().any(|k: &HistoryEntry| k.sql == entry.sql) {
+            kept.push(entry);
+        }
+        kept
+    })
+}
+
+/// A statement on one line: its runs of space, line breaks included, as
+/// one space.
+fn one_line(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The lines for `query`: with nothing typed, the pinned and recent;

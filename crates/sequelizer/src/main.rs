@@ -234,6 +234,7 @@ fn menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Go to Object…", shell::GoToObject),
+                MenuItem::action("Commands…", shell::Commands),
                 MenuItem::action("Show or Hide the List", shell::ToggleList),
                 MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
                 MenuItem::separator(),
@@ -245,6 +246,7 @@ fn menus() -> Vec<Menu> {
             name: "Query".into(),
             items: vec![
                 MenuItem::action("Run Statement", editor::RunStatement),
+                MenuItem::action("Run All Statements", editor::RunAll),
                 MenuItem::action("Stop", Cancel),
             ],
         },

@@ -36,6 +36,14 @@ Boards: the storyboard canvas, `project/*.dc.html`.
       Differs from the board: no Messages tab (the driver keeps no notices
       yet), and a result before the last keeps only its first page, since the
       connection holds one cursor; it says to run it alone to read further.
+- [x] ⌘K (V_EdCmdk), also View › Commands…: the ⌘P box in a second mode.
+      Commands with their keys (read from the keymap, the same list as
+      Keyboard Shortcuts), the six most used when nothing is typed; statements
+      run lately from history (searched as typing pauses, each once, opening
+      in a new tab); a few matching objects; then "Ask the assistant", shown
+      but not pickable until M7. Differs from the board, which shows ⌘K as the
+      assistant editing the selected query: that is M7's, and lands here as
+      the Ask line.
 
 ## Explorer (Nav, ExplorerStates, ExplorerRules, ExplorerPanels, UXExplorer)
 

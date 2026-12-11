@@ -7,9 +7,9 @@ use std::sync::Arc;
 use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
-use sequelizer_store::Pin;
+use sequelizer_store::{Actor, HistoryEntry, Pin};
 
-use super::{Finder, FinderEvent, Line, results};
+use super::{Finder, FinderEvent, Line, Mode, command_lines, distinct, one_line, results};
 use crate::shell::explorer::Explorer;
 use crate::theme::Appearance;
 
@@ -80,6 +80,9 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
                     table.name.schema, table.name.table, table.columns[*column].name
                 )
             }
+            Line::Command(at) => format!("> {at}"),
+            Line::Recall(at) => format!("recall {at}"),
+            Line::Ask => "ask".to_owned(),
         })
         .collect()
 }
@@ -245,7 +248,7 @@ fn bench(
             noted.update(cx, |events, _| events.push(event.clone()));
         })
         .detach();
-        finder.update(cx, |finder, cx| finder.open("", window, cx));
+        finder.update(cx, |finder, cx| finder.open("", Mode::Go, window, cx));
     });
     cx.run_until_parked();
     (finder, events, cx)
@@ -296,7 +299,7 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
     explorer.update(cx, |explorer, cx| {
         explorer.opened("shop", "customers", ObjectKind::Table, cx);
     });
-    cx.update(|window, cx| finder.update(cx, |finder, cx| finder.open("", window, cx)));
+    cx.update(|window, cx| finder.update(cx, |finder, cx| finder.open("", Mode::Go, window, cx)));
     cx.run_until_parked();
     let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
     assert_eq!(lines.first(), Some(&Line::Caption("Opened lately".into())));
@@ -316,4 +319,145 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
             &opened("customers", ObjectKind::Table, false),
         ]
     );
+}
+
+const LABELS: [&str; 4] = [
+    "Run the statement",
+    "Run them all",
+    "New query tab",
+    "Close tab",
+];
+
+#[test]
+fn commands_with_nothing_typed_list_the_most_used_then_what_ran() {
+    let (listing, catalog) = (listing(), catalog());
+    let labels = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let lines = command_lines(&labels, 1, &listing, "");
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Commands",
+            "> 0",
+            "> 1",
+            "> 2",
+            "> 3",
+            "> 4",
+            "> 5",
+            "(Type to find 2 more commands)",
+            "# Ran lately",
+            "recall 0",
+            "# Assistant",
+            "ask"
+        ]
+    );
+}
+
+#[test]
+fn commands_with_nothing_typed_list_every_command_then_asking() {
+    let (listing, catalog) = (listing(), catalog());
+    let lines = command_lines(&LABELS, 2, &listing, "");
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Commands",
+            "> 0",
+            "> 1",
+            "> 2",
+            "> 3",
+            "# Ran lately",
+            "recall 0",
+            "recall 1",
+            "# Assistant",
+            "ask"
+        ]
+    );
+}
+
+#[test]
+fn commands_typed_match_by_name_best_first_then_objects() {
+    let (listing, catalog) = (listing(), catalog());
+    let lines = command_lines(&LABELS, 0, &listing, "tab");
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["# Commands", "> 2", "> 3", "# Assistant", "ask"]
+    );
+    let lines = command_lines(&LABELS, 1, &listing, "orders");
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        [
+            "# Ran before",
+            "recall 0",
+            "# Objects",
+            "shop.orders",
+            "shop.order_summary",
+            "# Assistant",
+            "ask"
+        ]
+    );
+}
+
+#[test]
+fn the_assistant_line_cannot_be_picked_yet() {
+    assert!(!Line::Ask.pickable());
+    assert!(Line::Command(0).pickable());
+    assert!(Line::Recall(0).pickable());
+}
+
+fn ran(id: i64, sql: &str) -> HistoryEntry {
+    HistoryEntry {
+        id,
+        ran_at: id,
+        sql: sql.into(),
+        actor: Actor::Person,
+        duration_ms: 1,
+        rows: None,
+        error: None,
+    }
+}
+
+#[test]
+fn a_statement_run_again_is_recalled_once() {
+    let kept = distinct(
+        vec![
+            ran(4, "select 1"),
+            ran(3, "select 2"),
+            ran(2, "select 1"),
+            ran(1, "select 3"),
+        ],
+        2,
+    );
+    let ids: Vec<i64> = kept.iter().map(|e| e.id).collect();
+    assert_eq!(ids, [4, 3]);
+}
+
+#[test]
+fn a_recalled_statement_reads_on_one_line() {
+    assert_eq!(
+        one_line("select *\n  from orders\twhere id = 1"),
+        "select * from orders where id = 1"
+    );
+}
+
+#[gpui::test]
+fn commands_are_matched_as_typed_and_picked_by_index(cx: &mut TestAppContext) {
+    let (finder, events, cx) = bench(cx);
+    cx.update(|window, cx| {
+        finder.update(cx, |finder, cx| finder.open("", Mode::Commands, window, cx));
+    });
+    cx.simulate_input("run them");
+    cx.simulate_keystrokes("enter");
+    let events = events.read_with(cx, |events, _| events.clone());
+    let picked: Vec<&FinderEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, FinderEvent::Typed))
+        .collect();
+    let [FinderEvent::Command(index)] = picked[..] else {
+        panic!("one command picked, not {picked:?}");
+    };
+    let name = finder.read_with(cx, |finder, _| {
+        finder.command(*index).map(gpui::Action::name)
+    });
+    assert_eq!(name, Some("sql_editor::RunAll"));
 }

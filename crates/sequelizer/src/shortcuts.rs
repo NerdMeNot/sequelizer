@@ -37,6 +37,7 @@ fn sections() -> [Section; 6] {
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),
                 ("Go to a table, view, column…", Box::new(shell::GoToObject)),
+                ("Commands…", Box::new(shell::Commands)),
                 ("Show or hide the list", Box::new(shell::ToggleList)),
             ],
         ),
@@ -98,6 +99,50 @@ fn sections() -> [Section; 6] {
     ]
 }
 
+/// What ⌘K offers to do, by name: what makes sense from anywhere in a
+/// work window, most used first. Each acts where focus goes once the
+/// palette closes, the active tab's editor.
+pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        ("Run the statement", Box::new(editor::RunStatement)),
+        ("Run them all", Box::new(editor::RunAll)),
+        ("Stop it", Box::new(crate::Cancel)),
+        ("New query tab", Box::new(shell::NewTab)),
+        ("Go to a table, view, column…", Box::new(shell::GoToObject)),
+        ("Comment or uncomment", Box::new(editor::ToggleComment)),
+        ("Show or hide the list", Box::new(shell::ToggleList)),
+        ("Switch light or dark", Box::new(shell::ToggleAppearance)),
+        ("Next tab", Box::new(shell::NextTab)),
+        ("Previous tab", Box::new(shell::PreviousTab)),
+        ("Close tab", Box::new(shell::CloseTab)),
+        ("New connection", Box::new(crate::NewConnection)),
+        ("Show Connections", Box::new(crate::ShowConnections)),
+        ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
+    ]
+}
+
+/// `action`'s keys as the Mac writes them, read from the keymap the app
+/// runs with, each once.
+pub fn chords(action: &dyn Action, cx: &App) -> Vec<String> {
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    keymap
+        .bindings_for_action(action)
+        .filter_map(|binding| {
+            // Only single chords; none of ours is a sequence.
+            match binding.keystrokes() {
+                [one] => Some(chord(one.inner())),
+                _ => None,
+            }
+        })
+        .fold(Vec::new(), |mut chords: Vec<String>, chord| {
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+            chords
+        })
+}
+
 /// A key chord as the Mac writes it: ⌃⌥⇧⌘ then the key, "⌘⇧]".
 pub fn chord(keystroke: &Keystroke) -> String {
     let m = keystroke.modifiers;
@@ -149,31 +194,12 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     pub fn new(appearance: Appearance, cx: &App) -> Self {
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
         let rows = sections()
             .into_iter()
             .map(|(heading, actions)| {
                 let rows = actions
                     .into_iter()
-                    .map(|(label, action)| {
-                        let chords = keymap
-                            .bindings_for_action(action.as_ref())
-                            .filter_map(|binding| {
-                                // Only single chords; none of ours is a sequence.
-                                match binding.keystrokes() {
-                                    [one] => Some(chord(one.inner())),
-                                    _ => None,
-                                }
-                            })
-                            .fold(Vec::new(), |mut chords: Vec<String>, chord| {
-                                if !chords.contains(&chord) {
-                                    chords.push(chord);
-                                }
-                                chords
-                            });
-                        (label, chords)
-                    })
+                    .map(|(label, action)| (label, chords(action.as_ref(), cx)))
                     .filter(|(_, chords)| !chords.is_empty())
                     .collect();
                 (heading, rows)

@@ -84,6 +84,19 @@ pub fn statements(dialect: Dialect, text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// Where a `;` is needed to end the text's last statement, so that more
+/// added after it is a statement of its own: just after its last token
+/// that isn't a comment. `None` when it ends in one already, or there is
+/// no statement.
+#[must_use]
+pub fn unterminated(dialect: Dialect, text: &str) -> Option<usize> {
+    let last = tokens(dialect, text)
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .last()?;
+    let ended = last.kind == TokenKind::Punctuation && text.get(last.range.clone()) == Some(";");
+    (!ended).then_some(last.range.end)
+}
+
 /// The statement holding `offset`: the one it is inside, or, from the
 /// blank space after a statement, the statement just before it.
 #[must_use]

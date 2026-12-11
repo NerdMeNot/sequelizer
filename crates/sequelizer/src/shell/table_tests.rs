@@ -149,7 +149,10 @@ fn bench_with<'a>(
             window,
             cx,
         );
+        // A table opens on Structure; these benches test Data.
+        assert_eq!(view.shown, Sub::Structure);
         view.read = Read::Ready(Box::new(table));
+        view.shown = Sub::Data;
         view
     });
     let events = cx.new(|_| Vec::new());
@@ -1169,4 +1172,63 @@ fn profile_asks_for_the_statistics_once_and_draws_them_when_they_come(cx: &mut T
     click("sub-Structure", cx);
     click("sub-Profile", cx);
     assert_eq!(events.read_with(cx, |e, _| e.len()), 1);
+}
+
+/// On a real server: a table opens on its structure, and its rows are
+/// read only once Data is shown.
+#[cfg(feature = "server-tests")]
+#[gpui::test]
+fn a_table_reads_no_rows_until_data_is_shown(cx: &mut TestAppContext) {
+    use crate::db::server_tests::{target, wait};
+    use crate::db::{Connection, Credentials, Password};
+    use crate::io::Io;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let connection = wait(Connection::open(
+        &io,
+        target(),
+        Credentials::password(Password::Given("sqz".into())),
+    ))
+    .unwrap();
+    wait(connection.run(
+        "DROP TABLE IF EXISTS sqz_app_lazy; \
+         CREATE TABLE sqz_app_lazy (id int PRIMARY KEY, body text); \
+         INSERT INTO sqz_app_lazy SELECT g, 'row ' || g FROM generate_series(1, 300) g",
+        1,
+    ))
+    .unwrap();
+    let read = wait(connection.table("public", "sqz_app_lazy"))
+        .unwrap()
+        .unwrap();
+    let (view, _, cx) = bench_with(cx, read, None);
+    let rows = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| v.grid.read(cx).export_source().is_some())
+    };
+    view.update(cx, |view, cx| {
+        view.shown = Sub::Structure;
+        view.schema = "public".into();
+        view.name = "sqz_app_lazy".into();
+        view.load(&connection, cx);
+    });
+    let started = std::time::Instant::now();
+    while view.read_with(cx, |v, _| v.table().is_none()) {
+        assert!(started.elapsed().as_secs() < 10, "the table never came");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The structure is here; no row has been asked for.
+    cx.run_until_parked();
+    assert!(!rows(cx));
+    assert!(view.read_with(cx, |v, _| v.waiting.is_some()));
+
+    view.update(cx, |view, cx| view.show(Sub::Data, cx));
+    let started = std::time::Instant::now();
+    while !rows(cx) {
+        assert!(started.elapsed().as_secs() < 10, "rows never came");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(view.read_with(cx, |v, _| v.waiting.is_none()));
+    wait(connection.run("DROP TABLE sqz_app_lazy", 1)).unwrap();
 }

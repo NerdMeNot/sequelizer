@@ -350,11 +350,14 @@ impl SqlEditor {
     }
 
     /// Adds `text` after everything already written, a blank line
-    /// between, as one undoable edit, with the cursor at its end: nothing
-    /// that was there changes.
+    /// between, as one undoable edit, with the cursor at its end. Nothing
+    /// that was there changes, but a `;` to end its last statement.
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
         let current = self.editor.text();
         let end = current.len();
+        // The last statement there is ended first, or the two would run
+        // as one.
+        let unended = sequelizer_sql::unterminated(self.source.dialect, current);
         let gap = if current.trim().is_empty() || current.ends_with("\n\n") {
             ""
         } else if current.ends_with('\n') {
@@ -364,9 +367,15 @@ impl SqlEditor {
         };
         // The gap and the text typed as one edit.
         let added = format!("{gap}{}", text.trim_end());
+        // One edit, so one ⌘Z takes it all back: from the missing `;` (or
+        // the end) on, what was there is typed again unchanged.
+        let (from, typed) = match unended {
+            Some(at) => (at, format!(";{}{added}", current.get(at..).unwrap_or(""))),
+            None => (end, added),
+        };
         self.edit(cx, |editor| {
-            editor.set_selections(vec![Selection::new(end, end)]);
-            editor.type_text(&added);
+            editor.set_selections(vec![Selection::new(from, end)]);
+            editor.type_text(&typed);
         });
     }
 

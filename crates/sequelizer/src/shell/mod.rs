@@ -1662,7 +1662,7 @@ impl Shell {
             |shell, _, event: &AssistantEvent, window, cx| match event {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
                 AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
-                AssistantEvent::ApplySql(sql) => shell.apply_sql(sql, window, cx),
+                AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand => shell.open_thread_tab(window, cx),
                 AssistantEvent::Kept => shell.conversations_changed(cx),
                 AssistantEvent::AllConversations => {
@@ -2794,34 +2794,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Apply to Query N": an answer's SQL in place of the statement under
-    /// the cursor, shown as a change to keep or undo; on an empty tab, or
-    /// with the cursor past the statements, it is simply added.
-    fn apply_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Add to Query N": an answer's SQL added below everything in the
+    /// query tab in front, as its own statement; nothing there is replaced.
+    fn add_answer_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             self.close_edit(false, window, cx);
         }
-        let Some(editor) = self
-            .active_tab()
-            .filter(|tab| tab.object.is_none())
-            .map(|tab| Entity::clone(&tab.editor))
-        else {
-            return;
-        };
-        let replaces = {
-            let editor = editor.read(cx);
-            !editor.is_blank() && editor.statement().is_some()
-        };
-        if replaces {
-            self.edit_with_ai(window, cx);
-        }
-        match &self.editing {
-            Some((_, edit, _)) => edit.update(cx, |edit, cx| edit.offer(sql, cx)),
-            None => editor.update(cx, |editor, cx| {
-                editor.append(sql, cx);
-                editor.focus_handle(cx).focus(window, cx);
-            }),
-        }
+        self.add_to_query(sql, window, cx);
     }
 
     /// "Fix it": the inline edit on the statement that failed, asked to

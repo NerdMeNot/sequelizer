@@ -195,6 +195,18 @@ fn appending_keeps_what_is_written_and_undoes_in_one_step(cx: &mut TestAppContex
     });
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(&editor, cx), "SELECT 1;\n");
+    // A last statement without its `;` gets one, before its comment, so
+    // the two stay apart; one ⌘Z takes both back.
+    let (editor, _, cx) = bench("SELECT 1 -- first", cx);
+    editor.update(cx, |editor, cx| editor.append("SELECT 2;", cx));
+    assert_eq!(text(&editor, cx), "SELECT 1; -- first\n\nSELECT 2;");
+    cx.update(|window, cx| {
+        // A handle (a counted pointer): focusing needs `cx` mutably.
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&editor, cx), "SELECT 1 -- first");
     // An empty editor just takes it.
     let (editor, _, cx) = bench("", cx);
     editor.update(cx, |editor, cx| editor.append("SELECT 2;", cx));

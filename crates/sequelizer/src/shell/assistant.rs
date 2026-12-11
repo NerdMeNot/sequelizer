@@ -57,8 +57,8 @@ pub enum AssistantEvent {
     Ask(Box<str>),
     /// Open this SQL in a new tab.
     OpenSql(Box<str>),
-    /// Apply this SQL to the query tab in front, shown as a change.
-    ApplySql(Box<str>),
+    /// Add this SQL below what the query tab in front holds.
+    AddSql(Box<str>),
     /// Hide the panel.
     Close,
     /// Show the thread as a tab.

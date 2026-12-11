@@ -74,3 +74,21 @@ fn a_statement_that_changes_rows_is_told_from_one_that_reads() {
         assert!(!changes_rows(Dialect::Postgres, reads), "{reads}");
     }
 }
+
+#[test]
+fn a_last_statement_without_a_semicolon_is_found_before_its_comments() {
+    let pg = Dialect::Postgres;
+    assert_eq!(sequelizer_sql::unterminated(pg, "SELECT 1"), Some(8));
+    assert_eq!(sequelizer_sql::unterminated(pg, "SELECT 1;\n\n"), None);
+    // The `;` goes before a trailing comment, not inside it.
+    assert_eq!(
+        sequelizer_sql::unterminated(pg, "SELECT 1 -- the first\n"),
+        Some(8)
+    );
+    assert_eq!(
+        sequelizer_sql::unterminated(pg, "SELECT 1; -- done\n"),
+        None
+    );
+    assert_eq!(sequelizer_sql::unterminated(pg, "-- only a note\n"), None);
+    assert_eq!(sequelizer_sql::unterminated(pg, ""), None);
+}

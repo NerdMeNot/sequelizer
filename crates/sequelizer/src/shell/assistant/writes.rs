@@ -90,7 +90,7 @@ impl Assistant {
         }
     }
 
-    /// `SEQUELIZER_DEV_APPLY=1`: once an answer is in, presses Apply to
+    /// `SEQUELIZER_DEV_APPLY=1`: once an answer is in, presses Add to
     /// Query N on its first SQL, as the person would.
     pub(super) fn dev_apply(&self, cx: &mut Context<Self>) {
         if std::env::var("SEQUELIZER_DEV_APPLY").is_err() || self.target.is_none() {
@@ -105,7 +105,7 @@ impl Assistant {
                 })
         });
         if let Some(sql) = sql {
-            cx.emit(super::AssistantEvent::ApplySql(sql));
+            cx.emit(super::AssistantEvent::AddSql(sql));
         }
     }
 

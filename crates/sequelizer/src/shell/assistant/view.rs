@@ -641,14 +641,14 @@ fn sql_block(
                         .child("SQL · draft, not run"),
                 )
                 .children(target.map(|number| {
-                    Button::new(("apply-sql", ids.0), format!("Apply to Query {number}"))
+                    Button::new(("add-sql", ids.0), format!("Add to Query {number}"))
                         .kind(Kind::Quiet)
                         .small()
                         .render(palette)
                         .on_click(move |_, _, cx| {
                             let apply = apply.clone();
                             applier
-                                .update(cx, |_, cx| cx.emit(AssistantEvent::ApplySql(apply)))
+                                .update(cx, |_, cx| cx.emit(AssistantEvent::AddSql(apply)))
                                 .ok();
                         })
                 }))

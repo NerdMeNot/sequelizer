@@ -197,21 +197,6 @@ impl InlineEdit {
         }
     }
 
-    /// Shows `sql`, from the assistant's answer, as the change: no model
-    /// is asked, and words typed after refine it as usual.
-    pub fn offer(&mut self, sql: &str, cx: &mut Context<Self>) {
-        let after = keep_trailing(&self.before, sql);
-        self.stage = Stage::Ready {
-            asked: "".into(),
-            after: after.into(),
-            note: "From the assistant's answer. Type to change it further.".into(),
-            spend: Spend::default(),
-            model: "".into(),
-        };
-        self.propose(cx);
-        cx.notify();
-    }
-
     /// The change couldn't be shown: the statement changed meanwhile.
     pub fn stale(&mut self, cx: &mut Context<Self>) {
         self.stage = failed(
@@ -620,9 +605,7 @@ impl InlineEdit {
             Stage::Ready {
                 note, spend, model, ..
             } => row
-                .child(quiet.child(if model.is_empty() {
-                    note.to_string()
-                } else if note.is_empty() {
+                .child(quiet.child(if note.is_empty() {
                     source(spend, model)
                 } else {
                     format!("{note} · {}", source(spend, model))

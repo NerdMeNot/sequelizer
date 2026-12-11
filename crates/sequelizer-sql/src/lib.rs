@@ -18,7 +18,7 @@ pub use lex::{
     Highlight, LineState, StringKind, Token, TokenKind, Tokens, highlights, highlights_in,
     lex_line, line_tokens, tokens, tokens_from,
 };
-pub use split::{changes_rows, statement_at, statements};
+pub use split::{changes_rows, statement_at, statements, unterminated};
 
 /// Which SQL a text is written in. Defined with the engine facts so a
 /// connection's `Capabilities` can name it.

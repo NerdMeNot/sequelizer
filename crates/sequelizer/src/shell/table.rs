@@ -196,6 +196,10 @@ pub(super) struct TableView {
     menu: Option<DataMenu>,
     /// `SEQUELIZER_DEV_DATA_OPEN`: what to open once Data's rows come.
     dev_open: Option<String>,
+    /// The connection Data reads its rows on when it is first shown: a
+    /// table opens on Structure, and no row is read until Data is asked
+    /// for.
+    waiting: Option<Connection>,
 }
 
 /// The menus of Data's bar.
@@ -312,12 +316,19 @@ impl TableView {
                 _ => {}
             },
         );
-        // SEQUELIZER_DEV_SUBTAB: the sub-tab a table opens on, for
-        // screenshots. For development, never in normal use.
+        // A table opens on its structure; its rows are read only once
+        // Data is shown. SEQUELIZER_DEV_SUBTAB picks another, and Data's
+        // own switches open on Data, for screenshots.
         let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
             .ok()
             .and_then(|word| Sub::named(&word))
-            .unwrap_or(Sub::Data);
+            .unwrap_or_else(|| {
+                if dev_wants_data() {
+                    Sub::Data
+                } else {
+                    Sub::Structure
+                }
+            });
         Self {
             appearance,
             focus: cx.focus_handle(),
@@ -354,6 +365,7 @@ impl TableView {
             // SEQUELIZER_DEV_DATA_OPEN=export|row|copy-as opens that for
             // screenshots. For development, never in normal use.
             dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
+            waiting: None,
         }
     }
 
@@ -380,7 +392,13 @@ impl TableView {
                     Ok(None) => Read::Missing,
                     Err(error) => Read::Failed(error.to_string().into()),
                 };
-                view.start_data(&connection, cx);
+                // Rows are read now only if Data shows; else when it does.
+                if view.shown == Sub::Data {
+                    view.waiting = None;
+                    view.start_data(&connection, cx);
+                } else {
+                    view.waiting = Some(connection.clone());
+                }
                 view.ddl.script = None;
                 if view.shown == Sub::Ddl {
                     view.build_ddl(cx);
@@ -524,7 +542,7 @@ impl TableView {
 
     /// Narrows Data by `filters` too; the rows are read again.
     pub(super) fn add_filters(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
-        self.shown = Sub::Data;
+        self.show_data(cx);
         self.filters.update(cx, |bar, cx| bar.add(filters, cx));
         cx.notify();
     }
@@ -553,7 +571,18 @@ impl TableView {
         }
     }
 
+    /// Shows Data, reading its first rows if they haven't been.
+    fn show_data(&mut self, cx: &mut Context<Self>) {
+        self.shown = Sub::Data;
+        if let Some(connection) = self.waiting.take() {
+            self.start_data(&connection, cx);
+        }
+    }
+
     fn show(&mut self, sub: Sub, cx: &mut Context<Self>) {
+        if sub == Sub::Data {
+            self.show_data(cx);
+        }
         self.shown = sub;
         if sub == Sub::Ddl && self.ddl.script.is_none() {
             self.build_ddl(cx);
@@ -2579,6 +2608,20 @@ fn keyless_note(palette: &Palette) -> impl IntoElement {
              apart to page by: read through a cursor, in the order the server returns them, \
              and released after a minute idle.",
     )
+}
+
+/// Whether a development switch for Data is set: the table then opens on
+/// Data, as those switches expect. For development, never in normal use.
+fn dev_wants_data() -> bool {
+    [
+        "SEQUELIZER_DEV_DATA_FILTER",
+        "SEQUELIZER_DEV_CELL",
+        "SEQUELIZER_DEV_EDIT",
+        "SEQUELIZER_DEV_DATA_OPEN",
+        "SEQUELIZER_DEV_SEE_READABLE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
 }
 
 #[cfg(test)]

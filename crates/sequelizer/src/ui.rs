@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::theme::size::{
-    CONTROL, CONTROL_SMALL, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
+    CARVE, CONTROL, CONTROL_SMALL, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
@@ -24,6 +24,29 @@ pub fn icon(icon: Icon, size: f32, color: u32) -> Svg {
         .size(px(size))
         .flex_none()
         .text_color(rgb(color))
+}
+
+/// An icon pressed into its surface, lit from above: the same Phosphor
+/// icon three times, a hairline of shadow along its top edges, one of light
+/// along its bottom ones, and the icon in `ink` over both. For icons that
+/// stand on their own on the window's chrome; not inside filled buttons,
+/// nor under 16 px, where the hairlines would smudge the shape.
+pub fn carved(which: Icon, size: f32, ink: u32, palette: &Palette) -> Div {
+    div()
+        .relative()
+        .size(px(size))
+        .flex_none()
+        .child(
+            icon(which, size, palette.carve_shadow)
+                .absolute()
+                .top(px(-CARVE)),
+        )
+        .child(
+            icon(which, size, palette.carve_light)
+                .absolute()
+                .top(px(CARVE)),
+        )
+        .child(icon(which, size, ink).absolute().top_0())
 }
 
 /// What a button does, which decides how loud it is.
@@ -192,7 +215,7 @@ pub fn icon_button(
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(hover)))
         .active(move |s| s.bg(rgb(pressed)))
-        .child(icon(which, ICON, color))
+        .child(carved(which, ICON, color, palette))
 }
 
 /// A shortcut in a chip: "⌘↵". On a loud button the chip is a lighter

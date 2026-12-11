@@ -14,12 +14,14 @@ use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::launcher::Ask;
 use crate::theme::size::{
-    CARVE, ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3,
-    S4, STATUS, TABS, TITLE_BAR, TOOLBAR,
+    ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
+    STATUS, TABS, TITLE_BAR, TOOLBAR,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, badge, button_shadow, dot, icon, icon_button, keys_chip, tip};
+use crate::ui::{
+    Button, Kind, badge, button_shadow, carved, dot, icon, icon_button, keys_chip, tip,
+};
 use crate::units;
 
 /// A tab is no wider than this; its title is cut to fit.
@@ -65,7 +67,12 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.hover_side)))
             .tooltip(tip("Connections", Some("⇧⌘O"), self.appearance))
-            .child(icon(Icon::Database, ICON, marked.unwrap_or(palette.accent)))
+            .child(carved(
+                Icon::Database,
+                ICON,
+                marked.unwrap_or(palette.accent),
+                palette,
+            ))
             .child(match name {
                 Some(name) => div().body().semibold().child(name),
                 None => div()
@@ -443,7 +450,7 @@ impl Shell {
                 .items_center()
                 .gap(px(6.))
                 .text_color(rgb(palette.muted))
-                .child(icon(Icon::Alert, ICON, palette.staging))
+                .child(carved(Icon::Alert, ICON, palette.staging, palette))
                 .child("Not connected. Completion uses a sample catalog until you connect."),
         };
         div()
@@ -572,7 +579,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(S3))
-                .child(icon(which, ICON, palette.muted))
+                .child(carved(which, ICON, palette.muted, palette))
                 .child(text)
         };
         div()
@@ -930,30 +937,9 @@ fn section(
         .child(if active {
             div().child(icon(which, ICON_RAIL, ink))
         } else {
-            carved(which, palette)
+            carved(which, ICON_RAIL, palette.carve_ink, palette)
         })
         .child(label)
-}
-
-/// A rail icon pressed into the rail: the same Phosphor icon three times,
-/// its shadow a hairline above, its light a hairline below, the icon over
-/// both. The active section's card stands out of the rail instead.
-fn carved(which: Icon, palette: &Palette) -> Div {
-    div()
-        .relative()
-        .size(px(ICON_RAIL))
-        .flex_none()
-        .child(
-            icon(which, ICON_RAIL, palette.carve_shadow)
-                .absolute()
-                .top(px(-CARVE)),
-        )
-        .child(
-            icon(which, ICON_RAIL, palette.carve_light)
-                .absolute()
-                .top(px(CARVE)),
-        )
-        .child(icon(which, ICON_RAIL, palette.carve_ink).absolute().top_0())
 }
 
 /// One of the results panel's tabs: the shown one semibold over an

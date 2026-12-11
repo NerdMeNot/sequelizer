@@ -74,8 +74,7 @@ fn changes(shell: &Entity<Shell>, cx: &VisualTestContext) -> Vec<String> {
             .tabs
             .iter()
             .find_map(|t| t.object.as_ref()?.overview())
-            .map(|view| view.read(cx).changes())
-            .unwrap_or_default()
+            .map_or_default(|view| view.read(cx).changes())
     })
 }
 
@@ -136,9 +135,13 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
         saved: None,
     };
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    // Read, not only asked for: the listing's arrival redraws the explorer,
+    // and a click on its menu before then can land on nothing.
     until(cx, "the explorer's listing", |cx| {
         cx.debug_bounds("scope-database").is_some()
-            && shell.read_with(cx, |s, _| s.link.connection().is_some())
+            && shell.read_with(cx, |s, cx| {
+                s.link.connection().is_some() && s.explorer.read(cx).is_listed()
+            })
     });
 
     // The database menu's first item opens it. The listing may still be

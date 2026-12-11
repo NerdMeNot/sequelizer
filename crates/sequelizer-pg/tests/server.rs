@@ -4031,7 +4031,6 @@ async fn explains_without_running_and_runs_only_to_roll_back() {
 #[tokio::test]
 async fn the_overview_and_a_profile_read_statistics_only() {
     use sequelizer_engine::overview::{Busy, Standby};
-    use sequelizer_engine::profile::Spread;
     let admin = admin().await;
     // One at a time: a database is never made or dropped in a transaction.
     for sql in [
@@ -4117,7 +4116,24 @@ async fn the_overview_and_a_profile_read_statistics_only() {
         assert_eq!(overview.busy, Busy::NotInstalled);
     }
 
-    // Inside the person's transaction, the transaction survives it.
+    reads_inside_a_transaction(&mut server).await;
+    sees_who_blocks(&server).await;
+    profiles_read_statistics(&server).await;
+
+    a_limited_login_sees_less().await;
+
+    drop((server, db));
+    for sql in [
+        "DROP DATABASE sqz_overview WITH (FORCE)",
+        "DROP ROLE sqz_overview_ro",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+}
+
+/// Inside the person's transaction, the transaction survives it.
+#[cfg(test)]
+async fn reads_inside_a_transaction(server: &mut Server) {
     server.run("BEGIN", 10).await.unwrap();
     server
         .run("CREATE TABLE shop.mine (id int)", 10)
@@ -4130,7 +4146,31 @@ async fn the_overview_and_a_profile_read_statistics_only() {
         .await
         .unwrap();
     server.run("ROLLBACK", 10).await.unwrap();
+}
 
+/// A login that may read one column, and not others' sessions.
+#[cfg(test)]
+async fn a_limited_login_sees_less() {
+    let limited = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_overview_ro", "sqz_overview")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let overview = limited.overview().await.unwrap();
+    assert_eq!(overview.sessions.idle_in_transaction, None);
+    assert_eq!(overview.blocking, None);
+    let profile = limited.profile("shop", "orders").await.unwrap();
+    let names: Vec<&str> = profile.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["status"]);
+}
+
+/// A session others wait on shows in the overview, which never waits on
+/// the lock itself.
+#[cfg(test)]
+async fn sees_who_blocks(server: &Server) {
     // A session others wait on.
     let holder = admin_of("sqz_overview").await;
     holder
@@ -4170,6 +4210,12 @@ async fn the_overview_and_a_profile_read_statistics_only() {
     assert_eq!(&*blocker.state, "idle in transaction");
     holder.batch_execute("ROLLBACK").await.unwrap();
     waiting.await.unwrap();
+}
+
+/// A profile: commonest values, numbers, times, and text's ends.
+#[cfg(test)]
+async fn profiles_read_statistics(server: &Server) {
+    use sequelizer_engine::profile::Spread;
 
     // A profile: commonest values, numbers, times, and text's ends.
     let profile = server.profile("shop", "orders").await.unwrap();
@@ -4182,40 +4228,10 @@ async fn the_overview_and_a_profile_read_statistics_only() {
     assert!(matches!(&column("placed").spread, Spread::Times(b) if b.len() > 10));
     assert!(matches!(&column("note").spread, Spread::Ordered { .. }));
     assert!((column("note").null_fraction - 0.5).abs() < 0.05);
-    assert!(column("id").width == 4);
+    assert_eq!(column("id").width, 4);
     // A partitioned table's statistics are its partitions' together.
     let events = server.profile("shop", "events").await.unwrap();
     assert!(matches!(&events.columns[0].spread, Spread::Times(b) if !b.is_empty()));
-    assert!(
-        server
-            .profile("shop", "missing")
-            .await
-            .unwrap()
-            .columns
-            .is_empty()
-    );
-
-    // A login that may read one column, and not others' sessions.
-    let limited = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_overview_ro", "sqz_overview")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    let overview = limited.overview().await.unwrap();
-    assert_eq!(overview.sessions.idle_in_transaction, None);
-    assert_eq!(overview.blocking, None);
-    let profile = limited.profile("shop", "orders").await.unwrap();
-    let names: Vec<&str> = profile.columns.iter().map(|c| &*c.name).collect();
-    assert_eq!(names, ["status"]);
-
-    drop((server, limited, db, holder));
-    for sql in [
-        "DROP DATABASE sqz_overview WITH (FORCE)",
-        "DROP ROLE sqz_overview_ro",
-    ] {
-        admin.batch_execute(sql).await.unwrap();
-    }
+    let missing = server.profile("shop", "missing").await.unwrap();
+    assert!(missing.columns.is_empty(), "{:?}", missing.columns);
 }

@@ -318,6 +318,14 @@ impl Explorer {
         self.rebuild(cx);
     }
 
+    /// Whether the listing has been read: tests wait for it before using
+    /// the menus, which the listing's arrival redraws.
+    #[cfg(test)]
+    #[cfg(feature = "server-tests")]
+    pub(super) const fn is_listed(&self) -> bool {
+        matches!(self.state, State::Ready)
+    }
+
     /// The window's connection closed or failed: nothing to list.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;

@@ -1784,11 +1784,7 @@ mod server_tests {
     }
 
     /// Lets the grid's tasks run until `done` says so, for up to ten seconds.
-    fn until(
-        grid: &Entity<ResultGrid>,
-        cx: &mut TestAppContext,
-        done: impl Fn(&ResultGrid) -> bool,
-    ) {
+    fn until(grid: &Entity<ResultGrid>, cx: &TestAppContext, done: impl Fn(&ResultGrid) -> bool) {
         let started = Instant::now();
         while !grid.read_with(cx, |grid, _| done(grid)) {
             assert!(started.elapsed() < Duration::from_secs(10), "timed out");
@@ -1972,7 +1968,7 @@ mod server_tests {
     /// and committed through the connection; a stale one is refused and
     /// changes nothing.
     #[gpui::test]
-    fn edits_commit_through_the_connection(cx: &mut TestAppContext) {
+    fn edits_commit_through_the_connection(cx: &TestAppContext) {
         use sequelizer_engine::edit::{Edits, Refusal};
 
         use crate::db::{Applied, RowValue};

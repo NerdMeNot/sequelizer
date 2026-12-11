@@ -250,6 +250,10 @@ struct Rows {
     bench: Option<Bench>,
     /// When the person last scrolled or a page arrived.
     active: Instant,
+    /// When the rows in view last changed.
+    moved: Instant,
+    /// A far jump waiting for scrolling to settle before it fetches.
+    settling: Option<Task<()>>,
     /// Ends the cursor's transaction after [`IDLE`] without activity.
     idle: Task<()>,
     /// Why the server's cursor is gone, once it is: the pages held stay.
@@ -302,6 +306,8 @@ impl Rows {
             fetches: 0,
             bench: std::env::var_os("SEQUELIZER_BENCH_GRID").map(|_| Bench::default()),
             active: Instant::now(),
+            moved: Instant::now(),
+            settling: None,
             idle,
             released: None,
             counting: None,
@@ -366,6 +372,12 @@ pub enum Released {
     /// closed.
     Switched,
 }
+
+/// How long the rows in view must stay put before a page far from any
+/// held is fetched. Dragging the scroll thumb across a million rows passes
+/// thousands of pages; fetching each on the way would cost a round trip
+/// (and, on a server cursor, a move through the rows) for nothing.
+const SETTLE: Duration = Duration::from_millis(120);
 
 /// How often the running time is redrawn: tenths of a second show.
 const TICK: Duration = Duration::from_millis(100);
@@ -940,6 +952,15 @@ impl ResultGrid {
         let Some(index) = rows.pages.next(&rows.visible) else {
             return;
         };
+        // A far jump waits until the view stops moving; scrolling page by
+        // page doesn't.
+        let still = rows.moved.elapsed();
+        if still < SETTLE && !rows.pages.is_near(index) {
+            if rows.settling.is_none() {
+                rows.settling = Some(Self::settle(SETTLE.saturating_sub(still), cx));
+            }
+            return;
+        }
         rows.pages.begin(index);
         rows.fetches += 1;
         let fetch = match &rows.source {
@@ -993,12 +1014,30 @@ impl ResultGrid {
         }));
     }
 
+    /// Fetches once the view has been still for [`SETTLE`]; moved again
+    /// meanwhile, waits for the rest of it.
+    fn settle(wait: Duration, cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |grid, cx| {
+                let State::Rows(rows) = &mut grid.state else {
+                    return;
+                };
+                rows.settling = None;
+                grid.fetch_more(cx);
+            })
+            // The grid closed meanwhile: nothing to fetch for.
+            .ok();
+        })
+    }
+
     /// Called by the element each frame with the rows it drew.
     fn seen(&mut self, visible: Range<u64>, metrics: element::Metrics, cx: &Context<Self>) {
         if let State::Rows(rows) = &mut self.state {
             let moved = rows.visible != visible;
             if moved {
                 rows.active = Instant::now();
+                rows.moved = rows.active;
             }
             rows.visible = visible;
             rows.metrics = Some(metrics);

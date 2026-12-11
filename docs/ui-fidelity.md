@@ -367,3 +367,8 @@ One screen for views, materialized views, functions (and aggregates), sequences 
   - Pages are counted, not turned into bytes: the page size is the engine's, and the plan doesn't carry it.
   - Steps under a parallel gather share their loops between the workers and the leader: their time counts once, their rows over every loop.
   - Asking for a plan closes the connection's open result, as running another statement does; its rows stay, marked released.
+
+## Far jumps on the rows
+
+- [x] A page far from any held (a drag of the scroll thumb, a click on the track) is fetched only once the rows in view have stayed put for 120 ms; scrolling page by page fetches at once, as before. Until then the rows show as not yet read.
+- [x] Measured with the grid bench (1M rows × 50 columns, server cursor, 300 frames of random jumps among 900): 58 fetches before, 7 after; pages held 24 (16 MB, the whole cache) before, 8 (5 MB) after; peak memory 124 MB before, 112 MB after; layout p95 1.7 ms before, 1.5 ms after.

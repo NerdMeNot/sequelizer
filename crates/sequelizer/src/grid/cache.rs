@@ -119,6 +119,15 @@ impl Pages {
             .find(|i| !self.by_index.contains_key(i) && !self.pending.contains(i))
     }
 
+    /// Whether page `index` is held or on its way, or is next to one that
+    /// is: scrolling reaches it a page at a time, so it is fetched at once.
+    /// A page that is not near anything is a far jump.
+    pub fn is_near(&self, index: u64) -> bool {
+        let around = index.saturating_sub(1)..=index.saturating_add(1);
+        self.by_index.range(around.clone()).next().is_some()
+            || self.pending.range(around).next().is_some()
+    }
+
     /// Row and count to ask the server for, for page `index`.
     pub const fn request(index: u64) -> (u64, u32) {
         (index * PAGE_ROWS as u64, PAGE_ROWS)
@@ -195,6 +204,19 @@ mod tests {
             (0..rows).map(|_| Some("abcdefgh")),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_page_far_from_any_held_is_a_far_jump() {
+        let mut pages = Pages::new(page(0, PAGE_ROWS as usize), None);
+        assert!(pages.is_near(0));
+        assert!(pages.is_near(1));
+        assert!(!pages.is_near(2));
+        assert!(!pages.is_near(4_000));
+        pages.begin(4_000);
+        assert!(pages.is_near(3_999));
+        assert!(pages.is_near(4_001));
+        assert!(!pages.is_near(4_002));
     }
 
     #[test]

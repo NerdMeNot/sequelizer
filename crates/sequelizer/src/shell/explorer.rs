@@ -1436,6 +1436,7 @@ impl Explorer {
                 .border_color(rgb(palette.border))
                 .bg(rgb(palette.work))
                 .cursor_pointer()
+                .debug_selector(move || id.to_owned())
                 .child(letter(mark, color))
                 .child(div().min_w_0().truncate().body().semibold().child(text))
                 .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))

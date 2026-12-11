@@ -383,6 +383,14 @@ impl ObjectTab {
     const fn is_overview(&self) -> bool {
         matches!(self.view, Shown::Overview(_))
     }
+
+    /// The Overview's view, when the tab is the Overview.
+    const fn overview(&self) -> Option<&Entity<OverviewView>> {
+        match &self.view {
+            Shown::Overview(view) => Some(view),
+            Shown::Table(_) | Shown::Other(_) => None,
+        }
+    }
 }
 
 /// The results panel's tabs.
@@ -844,19 +852,18 @@ impl Shell {
             };
             let catalog = Arc::new(catalog);
             let kept = Arc::clone(&catalog);
-            cx.update(|cx| {
-                cx.global::<Local>().send(move |store| {
+            let noting = cx.update(|cx| {
+                cx.global::<Local>().ask(move |store| {
                     let scope = Scope {
                         connection: &label,
                         database: &database,
                     };
-                    // Only the Overview's "What changed" misses it.
+                    // A failure only costs the Overview's "What changed".
                     store
                         .note_catalog(scope, &fingerprint, &kept, SystemTime::now())
-                        .ok();
-                });
-            })
-            .ok();
+                        .unwrap_or_default()
+                })
+            });
             shell
                 .update(cx, |shell, cx| {
                     shell.explorer.update(cx, |explorer, cx| {
@@ -877,6 +884,22 @@ impl Shell {
                     }
                 })
                 .ok();
+            // An Overview already open read its changes before these were
+            // kept: it reads them again.
+            let Ok(noting) = noting else { return };
+            if noting.await.is_some_and(|lines| !lines.is_empty()) {
+                shell
+                    .update(cx, |shell, cx| {
+                        for view in shell
+                            .tabs
+                            .iter()
+                            .filter_map(|t| t.object.as_ref()?.overview())
+                        {
+                            view.update(cx, OverviewView::read_changes);
+                        }
+                    })
+                    .ok();
+            }
         })
         .detach();
     }
@@ -2296,6 +2319,10 @@ const fn has_screen(kind: ObjectKind) -> bool {
             | ObjectKind::Type
     )
 }
+
+#[cfg(test)]
+#[cfg(feature = "server-tests")]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

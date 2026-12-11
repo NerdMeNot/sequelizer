@@ -159,6 +159,51 @@ impl OverviewView {
         cx.notify();
     }
 
+    /// Reads the structure changes again, once a catalog read kept new
+    /// ones after this view read its own.
+    pub(super) fn read_changes(&mut self, cx: &mut Context<Self>) {
+        // The store job's own copies: it runs on the store's thread.
+        let (label, database): (Box<str>, Box<str>) =
+            (Box::clone(&self.label), self.database.as_ref().into());
+        let asked = cx.global::<Local>().ask(move |store| {
+            store
+                .structure_changes(
+                    Scope {
+                        connection: &label,
+                        database: &database,
+                    },
+                    6,
+                )
+                .ok()
+        });
+        cx.spawn(async move |view, cx| {
+            let Some(Some(changes)) = asked.await else {
+                return;
+            };
+            view.update(cx, |view, cx| {
+                if let Read::Ready(ready) = &mut view.read {
+                    ready.changes = changes;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The structure changes shown, a line each.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn changes(&self) -> Vec<String> {
+        match &self.read {
+            Read::Ready(ready) => ready
+                .changes
+                .iter()
+                .map(|(_, what)| what.to_string())
+                .collect(),
+            Read::Reading { .. } | Read::Failed(_) => Vec::new(),
+        }
+    }
+
     fn header(&self, subtitle: &str, palette: &Palette, cx: &Context<Self>) -> Div {
         let reading = matches!(self.read, Read::Reading { .. });
         div()

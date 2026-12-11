@@ -217,6 +217,42 @@ impl AiSession<'_> {
         tx.rollback().await?;
         Ok(prepared?.plan.into_boxed_slice())
     }
+
+    /// The plan with what each step took: the query runs, to its end,
+    /// inside the same read-only transaction, rolled back, after the same
+    /// checks as [`Self::read_as`] with `personal` (a query that filters on
+    /// a personal column could be timed to learn its values). Its rows
+    /// never leave the server: only the plan comes back. Ask the person
+    /// first: it does the query's whole work.
+    pub async fn explain_analyze(
+        &mut self,
+        sql: &str,
+        personal: Personal,
+    ) -> Result<Box<[Box<str>]>> {
+        let sql = sql.trim().trim_end_matches(';');
+        let tx = self
+            .server
+            .client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await?;
+        let timed = match prepare(&tx, sql, self.limits, personal).await {
+            Ok(_) => {
+                tx.query_typed(&format!("EXPLAIN (ANALYZE, VERBOSE) {sql}"), &[])
+                    .await
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        tx.rollback().await?;
+        Ok(timed?
+            .iter()
+            .filter_map(|line| line.try_get::<_, &str>(0).ok().map(Box::from))
+            .collect())
+    }
 }
 
 /// Sets the limits, plans the query, declares its cursor and checks the

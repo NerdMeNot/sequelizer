@@ -140,8 +140,57 @@ pub(super) enum Trace {
         sql: Box<str>,
         said: Box<str>,
         ok: bool,
-        plan: bool,
+        how: How,
     },
+}
+
+/// What the trace says of a timing the person refused: nothing ran.
+pub(super) const NOT_ALLOWED: &str = "not allowed by you";
+
+impl Trace {
+    /// A statement that reached the database (refused there or not).
+    pub(super) fn ran(&self) -> bool {
+        matches!(self, Self::Ran { said, .. } if &**said != NOT_ALLOWED)
+    }
+}
+
+/// How a statement was run for the AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum How {
+    /// Its rows read.
+    Read,
+    /// Planned, not run.
+    Plan,
+    /// Run to time its plan, once the person allowed it.
+    Timed,
+}
+
+impl How {
+    /// The tool's name, as the model called it.
+    pub(super) const fn tool(self) -> &'static str {
+        match self {
+            Self::Read => "run_query",
+            Self::Plan => "explain",
+            Self::Timed => "explain_analyze",
+        }
+    }
+}
+
+/// What the person said to running a query to time it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decision {
+    Once,
+    /// This and every later timing in the thread.
+    Thread,
+    Deny,
+}
+
+/// A timing waiting for the person.
+pub(super) struct Pending {
+    /// The turn it belongs to.
+    pub(super) turn: u64,
+    pub(super) sql: Box<str>,
+    decide: tokio::sync::oneshot::Sender<Decision>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +265,10 @@ pub struct Assistant {
     recent: Vec<sequelizer_store::ThreadSummary>,
     /// Reading Recent threads, or a thread to show.
     recent_task: Option<Task<()>>,
+    /// A timing waiting for the person; dropped, it counts as denied.
+    pending: Option<Pending>,
+    /// The person allowed timings for the rest of this thread.
+    timing_allowed: bool,
     loading: Option<Task<()>>,
     scroll: gpui::ScrollHandle,
     _events: Subscription,
@@ -262,6 +315,8 @@ impl Assistant {
             thread: None,
             recent: Vec::new(),
             recent_task: None,
+            pending: None,
+            timing_allowed: false,
             loading: None,
             scroll: gpui::ScrollHandle::new(),
             _events: events,
@@ -304,6 +359,8 @@ impl Assistant {
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
         self.thread = None;
+        self.pending = None;
+        self.timing_allowed = false;
         self.turns.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
@@ -399,6 +456,43 @@ impl Assistant {
             .filter(|chip| !chip.sql || rules.privacy.query_text)
             .map(|chip| (chip.label, &*chip.text))
             .collect()
+    }
+
+    /// The timing waiting for the person, if any.
+    pub(super) const fn pending(&self) -> Option<&Pending> {
+        self.pending.as_ref()
+    }
+
+    /// `SEQUELIZER_DEV_TIMING=once|thread|deny`: answers a timing after
+    /// three seconds, long enough to capture the question.
+    fn dev_decide(cx: &Context<Self>) {
+        let decision = match std::env::var("SEQUELIZER_DEV_TIMING").as_deref() {
+            Ok("once") => Decision::Once,
+            Ok("thread") => Decision::Thread,
+            Ok("deny") => Decision::Deny,
+            _ => return,
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            this.update(cx, |assistant, cx| assistant.decide(decision, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The person's answer to the timing waiting for them.
+    pub(super) fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if decision == Decision::Thread {
+            self.timing_allowed = true;
+        }
+        // The answer's task may have gone (the panel cleared); nothing waits then.
+        pending.decide.send(decision).ok();
+        cx.notify();
     }
 
     fn turn_mut(&mut self) -> Option<&mut Turn> {
@@ -777,36 +871,61 @@ async fn run_tool(
             Some(found) => found,
             None => return Err(format!("There is no tool called {name}.")),
         },
-        "run_query" | "explain" if asked.reads.is_some() => {
+        "run_query" | "explain" | "explain_analyze" if asked.reads.is_some() => {
             let Some(sql) = call.text("sql") else {
                 return Err("Give the query as `sql`.".to_owned());
             };
-            let plan = name == "explain";
+            let how = match name {
+                "explain" => How::Plan,
+                "explain_analyze" => How::Timed,
+                _ => How::Read,
+            };
+            let approved = if how == How::Timed {
+                let Some(approved) = wait_for_person(this, sql, cx).await else {
+                    set_state(this, cx, State::Working("Thinking…"));
+                    let trace = Trace::Ran {
+                        sql: sql.into(),
+                        said: NOT_ALLOWED.into(),
+                        ok: false,
+                        how,
+                    };
+                    this.update(cx, |assistant, cx| {
+                        assistant.update_turn(cx, |turn| turn.trace.push(trace));
+                    })
+                    .ok();
+                    return Err("The person did not allow running it to time it. Plan it with explain instead, which runs nothing.".to_owned());
+                };
+                Some(approved)
+            } else {
+                None
+            };
             set_state(
                 this,
                 cx,
-                State::Working(if plan {
-                    "Planning a query…"
-                } else {
-                    "Running a query…"
+                State::Working(match how {
+                    How::Plan => "Planning a query…",
+                    How::Read => "Running a query…",
+                    How::Timed => "Timing a query…",
                 }),
             );
-            let outcome = database_tool(this, asked, sql, plan, question, cx).await;
-            let said: Box<str> = match &outcome {
-                Ok((said, _)) => said.as_str().into(),
-                Err(error) => error.as_str().into(),
+            let outcome =
+                database_tool(this, asked, sql, how, approved.as_ref(), question, cx).await;
+            let said: Box<str> = match (&outcome, &approved) {
+                (Ok((said, _)), Some(approved)) => format!("{said} · {}", approved.said).into(),
+                (Ok((said, _)), None) => said.as_str().into(),
+                (Err(error), _) => error.as_str().into(),
             };
             (
                 Trace::Ran {
                     sql: sql.into(),
                     said,
                     ok: outcome.is_ok(),
-                    plan,
+                    how,
                 },
                 outcome.map(|(_, text)| text),
             )
         }
-        "run_query" | "explain" => (
+        "run_query" | "explain" | "explain_analyze" => (
             looked("refused", name),
             Err(
                 "This connection doesn't let you run queries. Write the SQL for the person to run."
@@ -858,7 +977,8 @@ async fn database_tool(
     this: &WeakEntity<Assistant>,
     asked: &Asked,
     sql: &str,
-    plan: bool,
+    how: How,
+    approved: Option<&Approved>,
     question: &str,
     cx: &mut AsyncApp,
 ) -> Result<(String, String), String> {
@@ -867,24 +987,7 @@ async fn database_tool(
     let personal = asked.rules.privacy.personal;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
     let started = std::time::Instant::now();
-    let result = if plan {
-        let planning = this
-            .update(cx, |assistant, _| {
-                assistant
-                    .reader
-                    .as_ref()
-                    .map(|reader| reader.explain(sql, access))
-            })
-            .ok()
-            .flatten();
-        match planning {
-            Some(planning) => planning
-                .await
-                .map(|lines| ("planned".to_owned(), lines.join("\n")))
-                .map_err(|error| error.to_string()),
-            None => Err("The AI's connection closed.".to_owned()),
-        }
-    } else {
+    let result = if how == How::Read {
         let reading = this
             .update(cx, |assistant, _| {
                 assistant.reader.as_ref().map(|reader| {
@@ -919,6 +1022,30 @@ async fn database_tool(
                 .map_err(|error| error.to_string()),
             None => Err("The AI's connection closed.".to_owned()),
         }
+    } else {
+        let planning = this
+            .update(cx, |assistant, _| {
+                assistant
+                    .reader
+                    .as_ref()
+                    .map(|reader| reader.plan(sql, access, (how == How::Timed).then_some(personal)))
+            })
+            .ok()
+            .flatten();
+        match planning {
+            Some(planning) => planning
+                .await
+                .map(|lines| {
+                    let said = if how == How::Timed {
+                        "timed"
+                    } else {
+                        "planned"
+                    };
+                    (said.to_owned(), lines.join("\n"))
+                })
+                .map_err(|error| error.to_string()),
+            None => Err("The AI's connection closed.".to_owned()),
+        }
     };
     let took = started.elapsed();
     let outcome: Box<str> = match &result {
@@ -927,11 +1054,12 @@ async fn database_tool(
     };
     // Every statement the AI runs goes to the audit log. A plan is
     // recorded as the EXPLAIN it was.
-    let audited: Box<str> = if plan {
-        format!("EXPLAIN {sql}").into()
-    } else {
-        sql.into()
+    let audited: Box<str> = match how {
+        How::Read => sql.into(),
+        How::Plan => format!("EXPLAIN {sql}").into(),
+        How::Timed => format!("EXPLAIN ANALYZE {sql}").into(),
     };
+    let approved_by: Option<Box<str>> = approved.map(|approved| approved.by.clone());
     let (label, database, question): (Box<str>, Box<str>, Box<str>) =
         (asked.label.clone(), asked.database.clone(), question.into());
     cx.update(|cx| {
@@ -946,7 +1074,7 @@ async fn database_tool(
                     surface: sequelizer_engine::Surface::Work,
                     sql: &audited,
                     question: Some(&question),
-                    approved_by: None,
+                    approved_by: approved_by.as_deref(),
                     outcome: &outcome,
                 })
                 .ok()
@@ -954,6 +1082,61 @@ async fn database_tool(
     })
     .await;
     result.map(|(said, text)| (format!("{said} · {} ms", took.as_millis()), text))
+}
+
+/// The person allowed a timing: who, and how it is said in the trace.
+struct Approved {
+    by: Box<str>,
+    said: &'static str,
+}
+
+/// Asks the person whether the query may run to be timed, unless they
+/// allowed it for this thread already. `None` if they said no, or the
+/// question went away (a new thread, the window closed).
+async fn wait_for_person(
+    this: &WeakEntity<Assistant>,
+    sql: &str,
+    cx: &mut AsyncApp,
+) -> Option<Approved> {
+    let (decide, decided) = tokio::sync::oneshot::channel();
+    let asked = this
+        .update(cx, |assistant, cx| {
+            let by: Box<str> = assistant.place.as_ref()?.connection.user().into();
+            if assistant.timing_allowed {
+                return Some(Err(by));
+            }
+            let turn = assistant.turns.last()?.id;
+            assistant.pending = Some(Pending {
+                turn,
+                sql: sql.into(),
+                decide,
+            });
+            assistant.update_turn(cx, |turn| turn.state = State::Working("Waiting for you…"));
+            Assistant::dev_decide(cx);
+            Some(Ok(by))
+        })
+        .ok()
+        .flatten()?;
+    let by = match asked {
+        Err(by) => {
+            return Some(Approved {
+                by,
+                said: "allowed for this thread by you",
+            });
+        }
+        Ok(by) => by,
+    };
+    match decided.await.unwrap_or(Decision::Deny) {
+        Decision::Once => Some(Approved {
+            by,
+            said: "allowed once by you",
+        }),
+        Decision::Thread => Some(Approved {
+            by,
+            said: "allowed for this thread by you",
+        }),
+        Decision::Deny => None,
+    }
 }
 
 /// Opens the AI's connection if it isn't open: as the AI's own login where

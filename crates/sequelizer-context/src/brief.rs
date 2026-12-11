@@ -47,12 +47,24 @@ pub const EXPLAIN: ToolSpec = ToolSpec {
     arguments: &[("sql", "One SELECT statement")],
 };
 
+pub const EXPLAIN_ANALYZE: ToolSpec = ToolSpec {
+    name: "explain_analyze",
+    description: "Runs one SELECT for real, read-only and rolled back, to time each step of its plan; only the plan comes back, never rows. The person is asked first and may refuse: use explain unless the timings matter.",
+    arguments: &[("sql", "One SELECT statement")],
+};
+
 /// The tools offered: the catalog's always, the database's only where the
 /// AI may run reads.
 #[must_use]
 pub fn tools(reads: bool) -> &'static [ToolSpec] {
     if reads {
-        &[DESCRIBE_TABLE, FIND_TABLES, RUN_QUERY, EXPLAIN]
+        &[
+            DESCRIBE_TABLE,
+            FIND_TABLES,
+            RUN_QUERY,
+            EXPLAIN,
+            EXPLAIN_ANALYZE,
+        ]
     } else {
         &[DESCRIBE_TABLE, FIND_TABLES]
     }
@@ -226,6 +238,7 @@ impl Brief<'_> {
                     "- You may run one SELECT at a time with run_query. It runs read-only, stops after {} s, and you see at most {} rows. Prefer counts and aggregates to listing rows.",
                     reads.timeout_secs, reads.rows
                 )?;
+                text.push_str("- explain plans a query without running it. explain_analyze runs it to time each step, and asks the person first: use it only when the timings matter, and if they say no, carry on with explain.\n");
                 if reads.withholds_personal {
                     text.push_str("- Columns marked personal are left out or redacted from what you see; don't try to work around that.\n");
                 }
@@ -537,7 +550,7 @@ mod tests {
         assert!(
             tools(false)
                 .iter()
-                .all(|t| t.name != "run_query" && t.name != "explain")
+                .all(|t| t.name != "run_query" && !t.name.starts_with("explain"))
         );
         assert!(tools(true).iter().any(|t| t.name == "run_query"));
     }

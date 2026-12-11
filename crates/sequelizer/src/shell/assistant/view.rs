@@ -12,7 +12,7 @@ use sequelizer_context::Part;
 use sequelizer_engine::AiAccess;
 
 use super::writes::{WriteStage, rows_said};
-use super::{Assistant, AssistantEvent, Chip, Rules, State, Trace, Turn, starters};
+use super::{Assistant, AssistantEvent, Chip, Decision, Rules, State, Trace, Turn, starters};
 use crate::assets::Icon;
 use crate::settings::Page;
 use crate::theme::Palette;
@@ -20,6 +20,7 @@ use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, S4,
 use crate::theme::ty::Type;
 use crate::ui::{Button, Kind, carved, icon, icon_button, tip};
 use crate::windows;
+use sequelizer_pg::Limits;
 
 /// The panel's width: room for a sentence and a short query side by side
 /// with the work, never more than a third of a laptop's window.
@@ -375,11 +376,7 @@ pub(super) fn turn_view(
     palette: &Palette,
     wide: bool,
 ) -> Div {
-    let queries = turn
-        .trace
-        .iter()
-        .filter(|trace| matches!(trace, Trace::Ran { .. }))
-        .count();
+    let queries = turn.trace.iter().filter(|trace| trace.ran()).count();
     div()
         .flex()
         .flex_col()
@@ -424,6 +421,12 @@ pub(super) fn turn_view(
                     })),
             )
         })
+        .children(
+            assistant
+                .pending()
+                .filter(|pending| pending.turn == turn.id)
+                .map(|pending| timing_card(assistant, this, &pending.sql, palette)),
+        )
         .children(
             sequelizer_context::parts(&turn.answer)
                 .into_iter()
@@ -489,28 +492,18 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
             .child(icon(Icon::Database, ICON_SMALL, palette.muted))
             .child(div().flex_none().mono().child(*tool))
             .child(div().min_w_0().truncate().child(what.to_string())),
-        Trace::Ran {
-            sql,
-            said,
-            ok,
-            plan,
-        } => row
+        Trace::Ran { sql, said, ok, how } => row
             .child(icon(
                 if *ok { Icon::Check } else { Icon::Alert },
                 ICON_SMALL,
                 if *ok { palette.ok } else { palette.danger },
             ))
-            .child(
-                div()
-                    .flex_none()
-                    .mono()
-                    .child(if *plan { "explain" } else { "run_query" }),
-            )
+            .child(div().flex_none().mono().child(how.tool()))
             .child(div().min_w_0().flex_1().truncate().mono().child(short(sql)))
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(140.))
+                    .max_w(px(200.))
                     .truncate()
                     .child(said.to_string()),
             ),
@@ -578,6 +571,86 @@ fn sql_block(
                 .small()
                 .mono()
                 .child(sql.to_owned()),
+        )
+}
+
+/// The model wants to run a query to time it: the person allows it once,
+/// for the rest of the thread, or not.
+fn timing_card(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    sql: &str,
+    palette: &Palette,
+) -> Div {
+    let database = assistant
+        .place
+        .as_ref()
+        .map_or("", |place| &*place.database);
+    let button = |id: &'static str, label: &'static str, kind: Kind, decision: Decision| {
+        let this = WeakEntity::clone(this);
+        Button::new(id, label)
+            .kind(kind)
+            .small()
+            .render(palette)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |assistant, cx| assistant.decide(decision, cx))
+                    .ok();
+            })
+    };
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.warning))
+        .bg(rgb(palette.work))
+        .child(
+            div()
+                .px(px(S2))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                .child("The assistant wants to run a query for real"),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .pt(px(S2))
+                .small()
+                .child(format!(
+                    "explain_analyze runs the query below on {database} to time each step: read-only, rolled back, stopped after {} s. Only its plan comes back.",
+                    Limits::default().statement_timeout.as_secs()
+                )),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .py(px(S2))
+                .small()
+                .mono()
+                .child(sql.to_owned()),
+        )
+        .child(
+            div()
+                .px(px(S2))
+                .pb(px(S2))
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .child(button("timing-once", "Allow once", Kind::Primary, Decision::Once))
+                .child(button(
+                    "timing-thread",
+                    "Allow for this thread",
+                    Kind::Secondary,
+                    Decision::Thread,
+                ))
+                .child(button("timing-deny", "Deny", Kind::Quiet, Decision::Deny)),
         )
 }
 

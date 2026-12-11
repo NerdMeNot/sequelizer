@@ -4613,3 +4613,55 @@ async fn a_drafted_write_runs_only_as_rows_and_only_at_draft_writes() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_timed_plan_runs_read_only_and_keeps_the_personal_checks() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_timed CASCADE;
+         CREATE SCHEMA sqz_timed;
+         CREATE TABLE sqz_timed.people (id int PRIMARY KEY, email text);
+         COMMENT ON COLUMN sqz_timed.people.email IS '[pii] their address';
+         INSERT INTO sqz_timed.people SELECT g, 'p' || g || '@x' FROM generate_series(1, 50) g;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+    let plan = ai
+        .explain_analyze("SELECT count(*) FROM sqz_timed.people", Personal::Never)
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().any(|line| line.contains("actual time")),
+        "{plan:?}"
+    );
+    // Timing a filter on a personal column would tell its values.
+    assert!(matches!(
+        ai.explain_analyze(
+            "SELECT count(*) FROM sqz_timed.people WHERE email LIKE 'p1%'",
+            Personal::Never
+        )
+        .await,
+        Err(Error::Refused(Refused::Condition(_)))
+    ));
+    // Still read-only: a write in disguise is refused by the server.
+    assert!(
+        ai.explain_analyze(
+            "WITH d AS (DELETE FROM sqz_timed.people RETURNING 1) SELECT count(*) FROM d",
+            Personal::Sent
+        )
+        .await
+        .is_err()
+    );
+    let left = db
+        .query_one("SELECT count(*) FROM sqz_timed.people", &[])
+        .await
+        .unwrap();
+    assert_eq!(left.get::<_, i64>(0), 50);
+    db.batch_execute("DROP SCHEMA sqz_timed CASCADE")
+        .await
+        .unwrap();
+}

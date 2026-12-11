@@ -39,6 +39,12 @@ enum Request {
         access: AiAccess,
         reply: oneshot::Sender<Result<Box<[Box<str>]>, Error>>,
     },
+    Timed {
+        sql: Box<str>,
+        access: AiAccess,
+        personal: Personal,
+        reply: oneshot::Sender<Result<Box<[Box<str>]>, Error>>,
+    },
 }
 
 /// The connection the AI's task holds.
@@ -122,17 +128,25 @@ impl AiReader {
         self.send(request, answer)
     }
 
-    /// One plan, as `AiSession::explain`.
-    pub fn explain(
+    /// One plan, as `AiSession::explain`; or, with `timed`, as
+    /// `AiSession::explain_analyze` with personal columns treated as it
+    /// says: the query runs, so only once the person allowed it.
+    pub fn plan(
         &self,
         sql: &str,
         access: AiAccess,
+        timed: Option<Personal>,
     ) -> impl Future<Output = Result<Box<[Box<str>]>, Error>> + use<> {
         let (reply, answer) = oneshot::channel();
-        let request = Request::Explain {
-            sql: sql.into(),
-            access,
-            reply,
+        let sql = sql.into();
+        let request = match timed {
+            Some(personal) => Request::Timed {
+                sql,
+                access,
+                personal,
+                reply,
+            },
+            None => Request::Explain { sql, access, reply },
         };
         self.send(request, answer)
     }
@@ -170,6 +184,18 @@ async fn serve(mut held: Held, mut queue: mpsc::Receiver<Request>) {
                 };
                 // The asker may have gone; the read is over either way.
                 reply.send(read).ok();
+            }
+            Request::Timed {
+                sql,
+                access,
+                personal,
+                reply,
+            } => {
+                let plan = match held.session(access, Limits::default()) {
+                    Ok(mut session) => session.explain_analyze(&sql, personal).await,
+                    Err(refused) => Err(refused.into()),
+                };
+                reply.send(plan).ok();
             }
             Request::Explain { sql, access, reply } => {
                 let plan = match held.session(access, Limits::default()) {

@@ -290,9 +290,9 @@ fn tools_said(assistant: &Assistant) -> String {
     let (looked, ran) = assistant.turns.iter().flat_map(|turn| &turn.trace).fold(
         (0_usize, 0_usize),
         |(looked, ran), trace| match trace {
-            Trace::Remembered { .. } => (looked, ran),
             Trace::Looked { .. } => (looked + 1, ran),
-            Trace::Ran { .. } => (looked, ran + 1),
+            Trace::Ran { .. } if trace.ran() => (looked, ran + 1),
+            Trace::Remembered { .. } | Trace::Ran { .. } => (looked, ran),
         },
     );
     let approved = assistant

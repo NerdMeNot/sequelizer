@@ -10,7 +10,7 @@ use gpui::Context;
 use sequelizer_ai::{Conversation, Spend};
 use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
-use super::{Assistant, State, Trace, Turn};
+use super::{Assistant, How, State, Trace, Turn};
 use crate::local::Local;
 
 /// How many threads Recent threads lists.
@@ -59,18 +59,13 @@ fn step_of(trace: &Trace) -> ThreadStep {
     match trace {
         Trace::Remembered { table, note } => step(StepKind::Memory, table, note, "", true),
         Trace::Looked { tool, what } => step(StepKind::Look, tool, what, "", true),
-        Trace::Ran {
-            sql,
-            said,
-            ok,
-            plan,
-        } => {
-            let (kind, name) = if *plan {
-                (StepKind::Plan, "explain")
-            } else {
-                (StepKind::Read, "run_query")
+        Trace::Ran { sql, said, ok, how } => {
+            let kind = match how {
+                How::Read => StepKind::Read,
+                How::Plan => StepKind::Plan,
+                How::Timed => StepKind::Timed,
             };
-            step(kind, name, sql, said, *ok)
+            step(kind, how.tool(), sql, said, *ok)
         }
     }
 }
@@ -93,7 +88,11 @@ fn trace_of(step: ThreadStep) -> Trace {
             sql: step.text,
             said: step.said,
             ok: step.ok,
-            plan: step.kind != StepKind::Read,
+            how: match step.kind {
+                StepKind::Plan => How::Plan,
+                StepKind::Timed => How::Timed,
+                StepKind::Memory | StepKind::Look | StepKind::Read => How::Read,
+            },
         },
     }
 }
@@ -250,13 +249,13 @@ mod tests {
                     sql: "SELECT count(*) FROM public.orders".into(),
                     said: "1 row · 3 ms".into(),
                     ok: true,
-                    plan: false,
+                    how: How::Read,
                 },
                 Trace::Ran {
                     sql: "SELECT 1".into(),
                     said: "refused".into(),
                     ok: false,
-                    plan: true,
+                    how: How::Timed,
                 },
             ],
             answer: "12.".to_owned(),
@@ -279,5 +278,23 @@ mod tests {
         assert_eq!(back.spend.input_tokens, Some(10));
         assert_eq!(back.spend.cost_usd, Some(0.5));
         assert!(matches!(back.state, State::Done));
+    }
+
+    #[test]
+    fn a_refused_timing_is_not_counted_as_run() {
+        let denied = Trace::Ran {
+            sql: "SELECT 1".into(),
+            said: super::super::NOT_ALLOWED.into(),
+            ok: false,
+            how: How::Timed,
+        };
+        let refused = Trace::Ran {
+            sql: "SELECT 1".into(),
+            said: "the query calls pg_sleep()".into(),
+            ok: false,
+            how: How::Read,
+        };
+        assert!(!denied.ran());
+        assert!(refused.ran());
     }
 }

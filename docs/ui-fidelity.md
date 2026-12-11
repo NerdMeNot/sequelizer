@@ -464,5 +464,14 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - Drafted writes follow the AiAccess board's approval panel, inside the assistant's answer: the SQL, Try it (run and rolled back: "1 row would change"), Approve and run, Open in editor, Discard. The board's before-and-after rows of a trial are not shown, only the count: showing the rows would need the statement rewritten with RETURNING, which is reading SQL, not the server. On production there is no Try it, as the board says; the plan and estimate are not shown yet.
 - Approve has no ⌘↵: in the panel, ↵ belongs to the composer.
 - The board's "Also refused" note (a schema change the AI suggested) is not separate: a schema change is drawn as a plain draft, and the brief tells the model it is the person's to run.
-- The AskThread window (a full-page thread, its history, "Allow once" for explain_analyze) is not built.
+
+## The assistant's thread (M7d)
+
+- The board's AskThread is a tab, not a window: the panel's expand button (the sidebar icon, as Phosphor has no ⤡ among the icons we ship) opens it in place of the panel, and "Back to side panel" closes it and opens the panel. The tab and the panel draw the same conversation; replying in either asks in both.
+- Each statement the AI ran is shown whole, with what came of it. The board's result tables are not: the rows the AI saw are never kept (the thread is written to disk), so a reopened thread could not show them either.
+- "Started from Visualize › weekly orders" is "Thread · connection · database": there is no Visualize screen yet.
+- The facts column: Connection (and who reads run as), Model, Data sent (from the connection's privacy), Tools (catalog looks, statements run, writes approved), Cost, Where this goes, Recent threads (the newest 8 on this database, with New thread). The board's "change" link on the model and "All threads →" (Library › Threads) wait for Questions' Library.
+- Threads are kept in Sequelizer's own file, not as Markdown files under ~/Sequelizer: they hold questions, the steps and the answers, never rows. A reopened thread is continued from its questions and answers; the steps are not sent again.
+- explain_analyze asks first, in the turn, as the board shows: Allow once, Allow for this thread, Deny. Denied, nothing runs and the model is told to plan instead. The timed run keeps the read's checks, personal columns included (timing a filter on one would tell its values), and only its plan comes back. Its audit entry carries who allowed it.
+- The board's "Open SQL in editor · Save as question · Pin chart" row: Open in editor is on each SQL block; saving and pinning wait for Questions and dashboards.
 

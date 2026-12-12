@@ -265,7 +265,7 @@ pub(super) struct Opened<'a> {
     pub(super) confirm: Option<SharedString>,
     /// Where its knowledge is kept: the connection's label and the
     /// database.
-    pub(super) scope: (Box<str>, Box<str>),
+    pub(super) scope: knowledge::KnowledgeScope,
 }
 
 impl TableView {

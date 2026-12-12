@@ -25,7 +25,7 @@ mod threads;
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
 pub use environment::{Environment, EnvironmentProblem};
-pub use group::{Group, Joining, Suggestion};
+pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
@@ -408,6 +408,16 @@ impl Store {
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
+        let before: Option<i64> = match id {
+            Some(id) => tx
+                .query_row(
+                    "SELECT group_id FROM saved_connection WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .ok(),
+            None => None,
+        };
         let key = route.and_then(|route| match &route.key {
             SshKey::Agent => None,
             SshKey::File(path) => Some(&**path),
@@ -458,6 +468,9 @@ impl Store {
             _ => error.into(),
         })?;
         group::forget_empty(&tx)?;
+        if let Some(before) = before {
+            group::carry_knowledge(&tx, before, group)?;
+        }
         tx.commit()?;
         Ok(saved)
     }

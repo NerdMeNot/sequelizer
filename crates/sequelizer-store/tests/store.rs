@@ -10,7 +10,7 @@ use sequelizer_engine::{
 };
 use sequelizer_store::{
     Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining, Ran, Scope,
-    Store, Write,
+    Store, Write, database_key,
 };
 
 const PROD: Scope<'static> = Scope {
@@ -1480,4 +1480,103 @@ fn a_lone_connection_is_asked_about_the_database_it_looks_like_until_kept_apart(
         .move_to_group(ro, Joining::Group(orders), true)
         .unwrap();
     assert_eq!(store.suggest_group(prod, &read).unwrap(), None);
+}
+
+#[test]
+fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let orders = store.connections().unwrap()[0].group.id;
+    let uat = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: 3,
+                ..settings("uat-orders")
+            },
+        )
+        .unwrap();
+    let alone = store
+        .connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == uat)
+        .unwrap()
+        .group
+        .id;
+    let name = Name::new("public", "orders");
+    let key = database_key(alone);
+    let scope = Scope {
+        connection: &key,
+        database: "",
+    };
+    store
+        .write_knowledge(scope, Some(&name), written("amounts are in cents"))
+        .unwrap();
+
+    store
+        .move_to_group(uat, Joining::Group(orders), false)
+        .unwrap();
+    let joined = database_key(orders);
+    let now = Scope {
+        connection: &joined,
+        database: "",
+    };
+    assert_eq!(
+        store.knowledge(now, Some(&name)).unwrap().unwrap().text,
+        "amounts are in cents".into()
+    );
+    assert_eq!(store.knowledge(scope, Some(&name)).unwrap(), None);
+}
+
+#[test]
+fn each_environment_has_the_table_its_last_catalog_had() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let orders = store.connections().unwrap()[0].group.id;
+    let staging = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: 3,
+                joining: Joining::Group(orders),
+                ..settings("staging-orders")
+            },
+        )
+        .unwrap();
+    store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                joining: Joining::Group(orders),
+                replica: true,
+                ..settings("prod-orders-ro")
+            },
+        )
+        .unwrap();
+    store
+        .save_catalog(
+            Scope {
+                connection: "staging-orders",
+                database: "orders",
+            },
+            "v1",
+            &catalog(),
+        )
+        .unwrap();
+    let name = Name::new("public", "orders");
+    let found = store.tables_elsewhere(orders, prod, &name).unwrap();
+    // Not itself, not the replica: staging alone.
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].connection, staging);
+    assert!(found[0].read && found[0].ahead);
+    assert_eq!(found[0].table.as_ref().unwrap().columns.len(), 3);
+    let missing = store
+        .tables_elsewhere(orders, prod, &Name::new("public", "nope"))
+        .unwrap();
+    assert!(missing[0].read && missing[0].table.is_none());
 }

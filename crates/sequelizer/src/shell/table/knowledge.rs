@@ -17,7 +17,7 @@ use gpui::{
 use sequelizer_context::knowledge::{self, Diff, KNOWLEDGE_TOKENS, Line};
 use sequelizer_context::{Change, Column, Name, Table};
 use sequelizer_engine::TableDetails;
-use sequelizer_store::{Knowledge, Proposal, Scope, Store, Write};
+use sequelizer_store::{Elsewhere, Knowledge, Proposal, Scope, Store, Write};
 
 use crate::field::FieldEvent;
 use crate::local::Local;
@@ -26,7 +26,7 @@ use crate::textarea::TextArea;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind};
+use crate::ui::{Button, Kind, dot};
 use crate::units;
 
 actions!(knowledge, [Save, Cancel, KeepChanges, UndoChanges]);
@@ -57,6 +57,20 @@ struct Ready {
     current: Option<Knowledge>,
     proposal: Option<Proposal>,
     versions: u32,
+    /// The table on the database's other environments, in pipeline order.
+    elsewhere: Vec<Elsewhere>,
+}
+
+/// Where a table's knowledge is kept, and what to compare it with.
+#[derive(Debug, Clone)]
+pub struct KnowledgeScope {
+    /// The store's keys: a database's (`database:<id>`, empty) for a saved
+    /// connection on its own database, else the connection's label and
+    /// the database.
+    pub key: (Box<str>, Box<str>),
+    /// The database and this connection, when the text is the database's:
+    /// to say how its other environments have the table.
+    pub group: Option<(i64, i64)>,
 }
 
 /// History, while open: the versions, newest first, and the one shown.
@@ -68,8 +82,8 @@ struct History {
 pub struct KnowledgeView {
     appearance: Appearance,
     focus: FocusHandle,
-    /// Where the text is kept: the connection's label and the database.
-    scope: (Box<str>, Box<str>),
+    /// Where the text is kept, and the database's other environments.
+    scope: KnowledgeScope,
     name: Name,
     /// The table's columns, once its details are read: to say what
     /// changed since the text was written, and what it doesn't mention.
@@ -125,7 +139,7 @@ fn size(text: &str) -> String {
 
 impl KnowledgeView {
     pub fn new(
-        scope: (Box<str>, Box<str>),
+        scope: KnowledgeScope,
         name: Name,
         appearance: Appearance,
         cx: &mut Context<Self>,
@@ -186,8 +200,8 @@ impl KnowledgeView {
     {
         // Owned by the store's job.
         let (label, database, name) = (
-            self.scope.0.clone(),
-            self.scope.1.clone(),
+            self.scope.key.0.clone(),
+            self.scope.key.1.clone(),
             self.name.clone(),
         );
         let asking = cx.try_global::<Local>().map(|local| {
@@ -210,11 +224,16 @@ impl KnowledgeView {
     /// Reads the text, its waiting proposal and how many versions there
     /// are.
     fn load(&mut self, cx: &Context<Self>) {
-        let asking = self.ask(cx, |store, scope, name| {
+        let group = self.scope.group;
+        let asking = self.ask(cx, move |store, scope, name| {
             Ok::<_, sequelizer_store::Error>(Ready {
                 current: store.knowledge(scope, Some(name))?,
                 proposal: store.knowledge_proposal(scope, Some(name))?,
                 versions: store.knowledge_version_count(scope, Some(name))?,
+                elsewhere: match group {
+                    Some((group, me)) => store.tables_elsewhere(group, me, name)?,
+                    None => Vec::new(),
+                },
             })
         });
         self.reading = Some(cx.spawn(async move |view, cx| {
@@ -256,6 +275,34 @@ impl KnowledgeView {
             return None;
         }
         knowledge::since(current.shape.as_deref()?, self.table.as_ref()?)
+    }
+
+    /// The columns the text was written against: kept beside it, or (for
+    /// a text older than that) this environment's.
+    fn written_shape(&self) -> Option<String> {
+        let current = self.ready()?.current.as_ref()?;
+        if current.text.trim().is_empty() {
+            return None;
+        }
+        match current.shape.as_deref() {
+            Some(shape) => Some(shape.to_owned()),
+            None => self.table.as_ref().map(knowledge::shape),
+        }
+    }
+
+    /// A change made to the table earlier in the pipeline, not here yet:
+    /// the first environment ahead whose table differs from the text,
+    /// while this one still matches it.
+    fn on_its_way(&self) -> Option<(&Elsewhere, Change)> {
+        if self.changed().is_some() {
+            return None;
+        }
+        let shape = self.written_shape()?;
+        self.ready()?
+            .elsewhere
+            .iter()
+            .filter(|e| e.ahead)
+            .find_map(|e| knowledge::since(&shape, e.table.as_ref()?).map(|change| (e, change)))
     }
 
     /// Keeps `text` as the newest version, then reads it back.
@@ -474,6 +521,28 @@ fn card(palette: &Palette) -> Div {
 
 /// A bar over the text: a proposal waiting, the table changed, a version
 /// shown.
+/// A change already made to the table earlier in the pipeline: the text
+/// still matches here, and will need it when it lands.
+fn on_its_way_bar(there: &Elsewhere, change: &Change, palette: &Palette) -> Div {
+    bar(palette, palette.chip, palette.accent).child(
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .child(div().semibold().child(format!(
+                "A change is on its way from {}",
+                there.environment.name
+            )))
+            .child(div().small().child(format!("{change}.")))
+            .child(
+                div().small().text_color(rgb(palette.muted)).child(
+                    "The text matches this environment. Update it when the change lands here.",
+                ),
+            ),
+    )
+}
+
 fn bar(palette: &Palette, tint: u32, edge: u32) -> Div {
     div()
         .flex()
@@ -553,10 +622,15 @@ impl KnowledgeView {
         if let Some(history) = &self.history {
             return column.child(self.version_card(history, palette, cx));
         }
-        let column = column.children(
-            self.changed()
-                .map(|change| self.stale_bar(&change, palette, cx)),
-        );
+        let column = column
+            .children(
+                self.changed()
+                    .map(|change| self.stale_bar(&change, palette, cx)),
+            )
+            .children(
+                self.on_its_way()
+                    .map(|(there, change)| on_its_way_bar(there, &change, palette)),
+            );
         if self.text().trim().is_empty() {
             return column.child(self.empty_card(palette, cx));
         }
@@ -907,48 +981,106 @@ impl KnowledgeView {
             .table
             .as_ref()
             .map_or_default(|table| knowledge::unmentioned(text, table));
-        side.child(
-            card(palette)
-                .p(px(S4))
-                .flex()
-                .flex_col()
-                .gap(px(S2))
-                .child(div().semibold().child("How the AI uses it"))
-                .child(div().small().child(format!(
-                    "Sent with any question that needs {}, before the catalog's facts.",
-                    self.name.table
-                )))
-                .child(
-                    div().h(px(6.)).rounded(px(3.)).bg(rgb(palette.line)).child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(share))
-                            .rounded(px(3.))
-                            .bg(rgb(palette.accent)),
-                    ),
-                )
-                .child(div().small().text_color(rgb(palette.muted)).child(format!(
-                    "{} of the {} k tokens one table may send.",
-                    size(text),
-                    KNOWLEDGE_TOKENS / 1_000
-                ))),
-        )
-        .when(!unmentioned.is_empty(), |side| {
-            side.child(
+        side.children(self.environments_card(palette))
+            .child(
                 card(palette)
                     .p(px(S4))
                     .flex()
                     .flex_col()
                     .gap(px(S2))
-                    .child(div().semibold().child("Not mentioned yet"))
+                    .child(div().semibold().child("How the AI uses it"))
+                    .child(div().small().child(format!(
+                        "Sent with any question that needs {}, before the catalog's facts.",
+                        self.name.table
+                    )))
                     .child(
-                        div().small().text_color(rgb(palette.muted)).child(
-                            "Columns the text doesn't name. Fine if their names say it all.",
+                        div().h(px(6.)).rounded(px(3.)).bg(rgb(palette.line)).child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(share))
+                                .rounded(px(3.))
+                                .bg(rgb(palette.accent)),
                         ),
                     )
-                    .child(div().small().mono().child(unmentioned.join(" · "))),
+                    .child(div().small().text_color(rgb(palette.muted)).child(format!(
+                        "{} of the {} k tokens one table may send.",
+                        size(text),
+                        KNOWLEDGE_TOKENS / 1_000
+                    ))),
             )
-        })
+            .when(!unmentioned.is_empty(), |side| {
+                side.child(
+                    card(palette)
+                        .p(px(S4))
+                        .flex()
+                        .flex_col()
+                        .gap(px(S2))
+                        .child(div().semibold().child("Not mentioned yet"))
+                        .child(div().small().text_color(rgb(palette.muted)).child(
+                            "Columns the text doesn't name. Fine if their names say it all.",
+                        ))
+                        .child(div().small().mono().child(unmentioned.join(" · "))),
+                )
+            })
+    }
+
+    /// How each of the database's other environments has the table,
+    /// against the columns the text was written for.
+    fn environments_card(&self, palette: &Palette) -> Option<Div> {
+        let elsewhere = &self.ready()?.elsewhere;
+        if elsewhere.is_empty() {
+            return None;
+        }
+        let shape = self.written_shape();
+        let rows = elsewhere.iter().map(|there| {
+            let (status, color) = match (&there.table, shape.as_deref()) {
+                _ if !there.read => ("Not opened there yet".to_owned(), palette.muted),
+                (None, _) => ("No such table there".to_owned(), palette.muted),
+                (Some(_), None) => ("Has the table".to_owned(), palette.muted),
+                (Some(table), Some(shape)) => match knowledge::since(shape, table) {
+                    None => ("Same columns as the text".to_owned(), palette.muted),
+                    Some(change) if there.ahead => {
+                        (format!("On its way: {change}"), palette.warning)
+                    }
+                    Some(change) => (format!("Differs: {change}"), palette.warning),
+                },
+            };
+            div()
+                .flex()
+                .items_start()
+                .gap(px(S2))
+                .child(
+                    div()
+                        .pt(px(5.))
+                        .child(dot(palette.hue(there.environment.hue), 8.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .small()
+                                .semibold()
+                                .child(there.environment.name.to_string()),
+                        )
+                        .child(div().small().text_color(rgb(color)).child(status)),
+                )
+        });
+        Some(
+            card(palette)
+                .p(px(S4))
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .child(div().semibold().child("Across environments"))
+                .child(div().small().text_color(rgb(palette.muted)).child(
+                    "One text for the whole database. Each environment's columns, as last read there.",
+                ))
+                .children(rows),
+        )
     }
 
     fn versions_card(history: &History, palette: &Palette, cx: &Context<Self>) -> Div {

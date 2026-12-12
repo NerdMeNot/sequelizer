@@ -1198,7 +1198,7 @@ impl Shell {
                 .protected()
                 .then(|| SharedString::from(label.to_string())),
             // The store's keys for the table's knowledge.
-            scope: (label.clone(), connection.database().into()),
+            scope: self.knowledge_scope(label, connection.database()),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);
@@ -2640,6 +2640,7 @@ impl Shell {
             // The assistant's place outlives this borrow of the window.
             environment: self.environment.clone(),
             saved: self.saved.clone(),
+            knowledge: self.knowledge_scope(label, connection.database()).key,
             connection: Connection::clone(connection),
         };
         Self::dev_remember(&place, cx);
@@ -2653,6 +2654,24 @@ impl Shell {
     /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` adds a line to the
     /// table's knowledge, as a person would on its Knowledge tab. The
     /// store's jobs run in order, so the assistant reads it straight after.
+    /// Where knowledge about `database` is kept: its database's, when it
+    /// is this saved connection's own; else this connection's.
+    fn knowledge_scope(&self, label: &str, database: &str) -> table::knowledge::KnowledgeScope {
+        match self.saved.as_ref().filter(|s| *s.database == *database) {
+            Some(saved) => table::knowledge::KnowledgeScope {
+                key: (
+                    sequelizer_store::database_key(saved.group.id).into(),
+                    Box::default(),
+                ),
+                group: Some((saved.group.id, saved.id)),
+            },
+            None => table::knowledge::KnowledgeScope {
+                key: (label.into(), database.into()),
+                group: None,
+            },
+        }
+    }
+
     fn dev_remember(place: &Place, cx: &App) {
         let Ok(given) = std::env::var("SEQUELIZER_DEV_REMEMBER") else {
             return;
@@ -2665,8 +2684,7 @@ impl Shell {
         };
         let name = sequelizer_context::Name::new(schema, table);
         // Owned by the store's job.
-        let (label, database, note) =
-            (place.label.clone(), place.database.clone(), note.to_owned());
+        let ((label, database), note) = (place.knowledge.clone(), note.to_owned());
         cx.global::<Local>().send(move |store| {
             let scope = Scope {
                 connection: &label,

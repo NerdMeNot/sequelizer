@@ -4,9 +4,9 @@
 //! each connection.
 
 use rusqlite::{Transaction, params};
-use sequelizer_context::{Catalog, Likeness, likeness};
+use sequelizer_context::{Catalog, Likeness, Name, Table, likeness};
 
-use crate::{Error, Result, Scope, Store};
+use crate::{Environment, Error, Result, Scope, Store};
 
 /// A database, as the person named it: "orders".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,29 @@ pub struct Suggestion {
     /// That database already has a connection in this one's environment:
     /// it would join as a replica.
     pub as_replica: bool,
+}
+
+/// Where what is known about database `group` is kept: the connection
+/// half of its knowledge's [`Scope`], with an empty database.
+#[must_use]
+pub fn database_key(group: i64) -> String {
+    format!("database:{group}")
+}
+
+/// A table as another environment of its database has it, from the
+/// catalog last cached there: never read from its server here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    pub connection: i64,
+    pub environment: Environment,
+    /// `None` when that environment has no such table.
+    pub table: Option<Table>,
+    /// Whether a catalog was cached there at all; without one, nothing is
+    /// known of it yet.
+    pub read: bool,
+    /// Earlier in the pipeline than the one asking: a change there is on
+    /// its way.
+    pub ahead: bool,
 }
 
 /// Which database a connection being saved belongs to.
@@ -73,6 +96,13 @@ impl Store {
     ) -> Result<i64> {
         let tx = self.db.transaction()?;
         let group = place(&tx, joining)?;
+        let before: i64 = tx
+            .query_row(
+                "SELECT group_id FROM saved_connection WHERE id = ?1",
+                [connection],
+                |row| row.get(0),
+            )
+            .unwrap_or(group);
         let changed = tx.execute(
             "UPDATE saved_connection SET group_id = ?2, replica = ?3 WHERE id = ?1",
             params![connection, group, replica],
@@ -83,6 +113,7 @@ impl Store {
             ));
         }
         forget_empty(&tx)?;
+        carry_knowledge(&tx, before, group)?;
         tx.commit()?;
         Ok(group)
     }
@@ -155,6 +186,42 @@ impl Store {
         }))
     }
 
+    /// Table `name` on each other environment of database `group` (not
+    /// `except`, the one asking, and not replicas, which copy another),
+    /// in pipeline order.
+    pub fn tables_elsewhere(&self, group: i64, except: i64, name: &Name) -> Result<Vec<Elsewhere>> {
+        let order = self.environments()?;
+        let at = |id: i64| order.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
+        let members: Vec<_> = self
+            .connections()?
+            .into_iter()
+            .filter(|c| c.group.id == group && !c.replica)
+            .collect();
+        let mine = members
+            .iter()
+            .find(|c| c.id == except)
+            .map_or(usize::MAX, |c| at(c.environment.id));
+        let mut found = members
+            .into_iter()
+            .filter(|c| c.id != except)
+            .map(|c| {
+                let cached = self.load_catalog(Scope {
+                    connection: &c.name,
+                    database: &c.database,
+                })?;
+                Ok(Elsewhere {
+                    connection: c.id,
+                    read: cached.is_some(),
+                    table: cached.and_then(|(_, catalog)| catalog.get(name).cloned()),
+                    ahead: at(c.environment.id) < mine,
+                    environment: c.environment,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        found.sort_by_key(|e| at(e.environment.id));
+        Ok(found)
+    }
+
     /// Never asks again whether `connection` belongs in database `group`.
     pub fn keep_apart(&self, connection: i64, group: i64) -> Result<()> {
         self.db.execute(
@@ -192,6 +259,35 @@ pub(crate) fn place(tx: &Transaction<'_>, joining: Joining<'_>) -> Result<i64> {
             Ok(tx.last_insert_rowid())
         }
     }
+}
+
+/// When database `from` is gone (its last connection joined `to`), what
+/// was known about it goes with it: every version, and its proposals
+/// where `to` has none waiting.
+pub(crate) fn carry_knowledge(tx: &Transaction<'_>, from: i64, to: i64) -> Result<()> {
+    let gone: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM database_group WHERE id = ?1)",
+        [from],
+        |row| row.get(0),
+    )?;
+    if !gone || from == to {
+        return Ok(());
+    }
+    let (from, to) = (database_key(from), database_key(to));
+    tx.execute(
+        "UPDATE knowledge SET connection = ?2 WHERE connection = ?1 AND database = ''",
+        params![from, to],
+    )?;
+    tx.execute(
+        "UPDATE OR IGNORE knowledge_proposal SET connection = ?2
+         WHERE connection = ?1 AND database = ''",
+        params![from, to],
+    )?;
+    tx.execute(
+        "DELETE FROM knowledge_proposal WHERE connection = ?1 AND database = ''",
+        [from],
+    )?;
+    Ok(())
 }
 
 /// Forgets databases no saved connection is in any more.

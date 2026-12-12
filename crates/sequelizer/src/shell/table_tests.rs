@@ -145,7 +145,10 @@ fn bench_with<'a>(
                 source: crate::editor::Source::default(),
                 appearance: Appearance::default(),
                 confirm: confirm.map(Into::into),
-                scope: ("dev".into(), "shop_db".into()),
+                scope: crate::shell::table::knowledge::KnowledgeScope {
+                    key: ("dev".into(), "shop_db".into()),
+                    group: None,
+                },
             },
             window,
             cx,

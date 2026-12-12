@@ -469,6 +469,28 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (connection, group_id)
     ) WITHOUT ROWID;
     ",
+    // 18: what is known about a database is its own, not one
+    // connection's: the texts written on a saved connection's database
+    // move to its database's key ('database:<id>'), shared by all its
+    // environments. Two texts for one table keep every version; the
+    // newest is today's.
+    "
+    UPDATE knowledge SET
+        connection = 'database:' || (SELECT c.group_id FROM saved_connection c
+                                     WHERE c.name = knowledge.connection
+                                       AND c.database = knowledge.database),
+        database = ''
+    WHERE EXISTS (SELECT 1 FROM saved_connection c
+                  WHERE c.name = knowledge.connection AND c.database = knowledge.database);
+    UPDATE OR REPLACE knowledge_proposal SET
+        connection = 'database:' || (SELECT c.group_id FROM saved_connection c
+                                     WHERE c.name = knowledge_proposal.connection
+                                       AND c.database = knowledge_proposal.database),
+        database = ''
+    WHERE EXISTS (SELECT 1 FROM saved_connection c
+                  WHERE c.name = knowledge_proposal.connection
+                    AND c.database = knowledge_proposal.database);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -631,6 +653,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(apart, 2, "never joined by their names alone");
+    }
+
+    #[test]
+    fn a_saved_connections_knowledge_becomes_its_databases_and_others_stay() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for (at, step) in MIGRATIONS.iter().take(17).enumerate() {
+            db.execute_batch(step).unwrap();
+            db.pragma_update(None, "user_version", i64::try_from(at + 1).unwrap())
+                .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO database_group (id, name, created_at) VALUES (7, 'orders', 1);
+             INSERT INTO saved_connection
+                 (name, engine, host, port, database, login, tls, environment_id, ai_access,
+                  created_at, group_id)
+             VALUES ('prod-orders', 'postgres', 'h', 5432, 'orders', 'u', 'verify', 4, 'suggest', 1, 7);
+             INSERT INTO knowledge (connection, database, schema, tbl, text, by_ai, what, at) VALUES
+                 ('prod-orders', 'orders', 'public', 'orders', 'cents', 0, 'w', 1),
+                 ('prod-orders', 'other_db', 'public', 'orders', 'elsewhere', 0, 'w', 1),
+                 ('dev/x', 'orders', 'public', 'orders', 'unsaved', 0, 'w', 1);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let keys: Vec<(String, String, String)> = db
+            .prepare("SELECT connection, database, text FROM knowledge ORDER BY text")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("database:7".into(), String::new(), "cents".into()),
+                ("prod-orders".into(), "other_db".into(), "elsewhere".into()),
+                ("dev/x".into(), "orders".into(), "unsaved".into()),
+            ]
+        );
     }
 
     #[test]

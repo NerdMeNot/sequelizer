@@ -111,6 +111,8 @@ pub struct Place {
     /// The engine and its version: "PostgreSQL 16.4".
     pub engine: Box<str>,
     pub environment: Option<Environment>,
+    /// Where what is known about the database is kept: the store's keys.
+    pub knowledge: (Box<str>, Box<str>),
     /// The saved connection, if it is one: its AI settings and Keychain
     /// items are kept under its id.
     pub saved: Option<SavedConnection>,
@@ -922,7 +924,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
         .as_ref()
         .map(|saved| (saved.id, saved.ai_access));
     // Owned by the store's job.
-    let (label, database) = (place.label.clone(), place.database.clone());
+    let (label, database) = place.knowledge.clone();
     cx.global::<Local>().ask(move |store| {
         let knowledge = store
             .all_knowledge(Scope {

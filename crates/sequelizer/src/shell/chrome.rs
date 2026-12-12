@@ -453,7 +453,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_tab(index, window, cx);
                 }))
-                .child(tab_mark(tab, palette))
+                .child(tab_mark(tab, palette, cx))
                 .child(
                     div().truncate().when(tab.preview, Styled::italic).child(
                         tab.title
@@ -968,14 +968,10 @@ impl Shell {
 /// What a tab is, before its title: a query's icon, quiet, in the accent
 /// while it runs and with a small red dot after it failed; a table's kind
 /// mark, as in the explorer.
-fn tab_mark(tab: &QueryTab, palette: &Palette) -> gpui::AnyElement {
-    if tab.object.is_some() {
-        return div()
-            .size(px(9.))
-            .flex_none()
-            .rounded(px(2.))
-            .bg(rgb(palette.kinds.table))
-            .into_any_element();
+fn tab_mark(tab: &QueryTab, palette: &Palette, cx: &gpui::App) -> gpui::AnyElement {
+    if let Some(object) = &tab.object {
+        let (which, ink) = object.mark(palette, cx);
+        return icon(which, ICON_SMALL, ink).into_any_element();
     }
     let running = tab.running.is_some();
     let failed = tab.last.is_some_and(|last| last.failed) && !running;

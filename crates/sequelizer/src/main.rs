@@ -19,6 +19,7 @@ mod secrets;
 mod settings;
 mod shell;
 mod shortcuts;
+mod sql_text;
 mod textarea;
 mod theme;
 mod ui;

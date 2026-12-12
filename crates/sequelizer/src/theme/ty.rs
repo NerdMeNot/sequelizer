@@ -46,6 +46,9 @@ pub const LH_SMALL: f32 = 16.;
 /// One line of `BODY`: the window's line.
 pub const LH: f32 = 18.;
 pub const LH_TITLE: f32 = 20.;
+/// One line of `BODY` in something to read rather than scan: an answer,
+/// a table's description. Room between lines so a paragraph reads easily.
+pub const LH_PROSE: f32 = 20.;
 pub const LH_HEADLINE: f32 = 28.;
 /// The editor's line: room between lines of code to find the cursor.
 pub const LH_CODE: f32 = 21.;
@@ -81,6 +84,10 @@ pub trait Type: Styled + Sized {
     }
     fn body(self) -> Self {
         self.text_size(px(BODY)).line_height(px(LH))
+    }
+    /// `BODY` set for reading: the same size, more room between lines.
+    fn prose(self) -> Self {
+        self.text_size(px(BODY)).line_height(px(LH_PROSE))
     }
     fn title(self) -> Self {
         self.text_size(px(TITLE))

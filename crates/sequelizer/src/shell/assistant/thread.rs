@@ -47,6 +47,7 @@ impl Turn {
             earlier: true,
             streaming: String::new(),
             ask: None,
+            shown: 0,
         }
     }
 }
@@ -223,6 +224,8 @@ impl Assistant {
                 Turn::from_kept(self.asked, turn)
             })
             .collect();
+        // Another thread's turns: every row is measured afresh.
+        self.list.reset(self.turns.len());
         self.conversation = Some(conversation);
         self.thread = Some(thread);
         self.recent_task = None;
@@ -275,6 +278,7 @@ mod tests {
             earlier: false,
             streaming: String::new(),
             ask: None,
+            shown: 0,
         };
         let back = Turn::from_kept(7, turn.kept());
         assert_eq!(back.id, 7);

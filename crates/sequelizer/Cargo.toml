@@ -21,6 +21,10 @@ sequelizer-store.workspace = true
 # (`sync`). Sockets and timers come through sequelizer-pg's driver.
 # `time` for the AI check's timeout; already built through tokio-postgres.
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# Today's date where the person is, for questions that say "last month":
+# `std` and `tz-system` (the Mac's own zone). Already built, with more
+# features, for gpui, so it adds no code.
+jiff = { workspace = true, features = ["std", "tz-system"] }
 
 # Passwords and keys in the system's credential store: Security.framework's
 # Keychain on macOS (already built for the TLS check, so it adds no code);

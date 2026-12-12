@@ -38,6 +38,7 @@ use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
 use crate::Cancel;
+use crate::assets::Icon;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
@@ -45,7 +46,7 @@ use crate::io::Io;
 use crate::launcher::Ask;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
-use crate::theme::{self, Appearance, size};
+use crate::theme::{Appearance, Palette, size};
 use crate::windows::{self, Opening};
 use admin::{AdminEvent, AdminView};
 use assistant::edit::{EditEvent, InlineEdit};
@@ -483,6 +484,19 @@ impl ObjectTab {
     /// Whether the tab is the database's own screen.
     const fn is_database(&self) -> bool {
         matches!(self.view, Shown::Database(_))
+    }
+
+    /// The tab's mark: an icon for what it shows, in the colour the
+    /// explorer gives that kind.
+    fn mark(&self, palette: &Palette, cx: &App) -> (Icon, u32) {
+        let kinds = &palette.kinds;
+        match &self.view {
+            Shown::Table(_) => (Icon::Table, kinds.table),
+            Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
+            Shown::Overview(_) => (Icon::Overview, kinds.database),
+            Shown::Database(_) => (Icon::Database, kinds.database),
+            Shown::Thread(_) => (Icon::Chat, palette.accent),
+        }
     }
 
     /// Whether the tab is the database's Overview.
@@ -3257,12 +3271,7 @@ impl Shell {
 
     /// Between the title and status bars: the rail, then Work's list and
     /// tabs or Admin in their place, then the assistant's dock.
-    fn middle(
-        &self,
-        work: impl IntoElement,
-        palette: &theme::Palette,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
+    fn middle(&self, work: impl IntoElement, palette: &Palette, cx: &Context<Self>) -> gpui::Div {
         let row = div()
             .flex()
             .flex_1()
@@ -3540,6 +3549,23 @@ const fn has_screen(kind: ObjectKind) -> bool {
 #[cfg(test)]
 #[cfg(feature = "server-tests")]
 mod window_tests;
+
+/// A kind of object's icon and colour, as its tab shows it.
+fn kind_mark(kind: ObjectKind, palette: &Palette) -> (Icon, u32) {
+    let kinds = &palette.kinds;
+    match kind {
+        ObjectKind::Table => (Icon::Table, kinds.table),
+        ObjectKind::View => (Icon::View, kinds.view),
+        ObjectKind::MaterializedView => (Icon::Stack, kinds.view),
+        ObjectKind::Function | ObjectKind::Aggregate | ObjectKind::EventTrigger => {
+            (Icon::Function, kinds.function)
+        }
+        ObjectKind::Sequence => (Icon::Sequence, kinds.sequence),
+        ObjectKind::Type => (Icon::Type, kinds.type_),
+        ObjectKind::ForeignTable => (Icon::Table, kinds.foreign),
+        _ => (Icon::Database, kinds.foreign),
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -45,6 +45,15 @@ const ICONS: &[(&str, &str)] = &[
     icon!("trash.svg"),
     icon!("arrow-up.svg"),
     icon!("arrow-down.svg"),
+    icon!("copy.svg"),
+    icon!("table.svg"),
+    icon!("eye.svg"),
+    icon!("stack.svg"),
+    icon!("function.svg"),
+    icon!("list-numbers.svg"),
+    icon!("brackets-curly.svg"),
+    icon!("squares-four.svg"),
+    icon!("chat-circle-text.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -76,6 +85,19 @@ pub enum Icon {
     /// Send: the assistant's question goes.
     ArrowUp,
     ArrowDown,
+    /// Copy what it sits beside.
+    Copy,
+    /// Tabs, by what they show: a table, a view, a materialized view (a
+    /// view kept), a function, a sequence, a type, the Overview, and a
+    /// conversation with the assistant.
+    Table,
+    View,
+    Stack,
+    Function,
+    Sequence,
+    Type,
+    Overview,
+    Chat,
 }
 
 impl Icon {
@@ -102,6 +124,15 @@ impl Icon {
             Self::Trash => "icons/trash.svg",
             Self::ArrowUp => "icons/arrow-up.svg",
             Self::ArrowDown => "icons/arrow-down.svg",
+            Self::Copy => "icons/copy.svg",
+            Self::Table => "icons/table.svg",
+            Self::View => "icons/eye.svg",
+            Self::Stack => "icons/stack.svg",
+            Self::Function => "icons/function.svg",
+            Self::Sequence => "icons/list-numbers.svg",
+            Self::Type => "icons/brackets-curly.svg",
+            Self::Overview => "icons/squares-four.svg",
+            Self::Chat => "icons/chat-circle-text.svg",
         }
     }
 }
@@ -174,6 +205,15 @@ mod tests {
             Icon::Chats,
             Icon::ArrowUp,
             Icon::ArrowDown,
+            Icon::Copy,
+            Icon::Table,
+            Icon::View,
+            Icon::Stack,
+            Icon::Function,
+            Icon::Sequence,
+            Icon::Type,
+            Icon::Overview,
+            Icon::Chat,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

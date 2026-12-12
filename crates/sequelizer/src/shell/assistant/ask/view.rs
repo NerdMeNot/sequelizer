@@ -523,7 +523,13 @@ fn permit(
                         .child(checked),
                 ),
         )
-        .child(sql_lines(this, index, sql, asking.sql_open, palette))
+        .child(sql_lines(
+            this,
+            index,
+            sql,
+            (asking.sql_open, assistant.dialect()),
+            palette,
+        ))
         .child(permit_actions(
             this,
             index,
@@ -550,31 +556,24 @@ fn sql_lines(
     this: &WeakEntity<Assistant>,
     index: usize,
     sql: &str,
-    open: bool,
+    (open, dialect): (bool, sequelizer_sql::Dialect),
     palette: &Palette,
 ) -> Div {
-    let lines: Vec<&str> = sql.lines().collect();
-    let shown = if open {
-        lines.len()
-    } else {
-        lines.len().min(SQL_LINES)
-    };
+    let lines = sql.lines().count();
+    let shown = if open { lines } else { lines.min(SQL_LINES) };
     let more = WeakEntity::clone(this);
     div()
         .px(px(S3))
         .py(px(S2))
         .small()
-        .mono()
         .bg(rgb(palette.input))
-        .overflow_hidden()
-        .children(
-            lines
-                .get(..shown)
-                .unwrap_or_default()
-                .iter()
-                .map(|line| div().whitespace_nowrap().truncate().child(line.to_string())),
+        .child(
+            div()
+                .id(("ask-sql-lines", index))
+                .overflow_x_scroll()
+                .children(crate::sql_text::lines(sql, dialect, shown, palette)),
         )
-        .when(lines.len() > SQL_LINES, |d| {
+        .when(lines > SQL_LINES, |d| {
             d.child(
                 div()
                     .id(("ask-sql-more", index))
@@ -585,7 +584,7 @@ fn sql_lines(
                     .child(if open {
                         "Show less".to_owned()
                     } else {
-                        format!("Show all {} lines", lines.len())
+                        format!("Show all {lines} lines")
                     })
                     .on_click(move |_, _, cx| {
                         more.update(cx, |assistant, cx| assistant.toggle_sql(index, cx))

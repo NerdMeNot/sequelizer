@@ -63,7 +63,7 @@ fn style_font(weight: FontWeight, italic: bool) -> Font {
     }
 }
 
-fn ink(code: &Code, highlight: Highlight) -> (u32, FontWeight, bool) {
+pub(crate) fn ink(code: &Code, highlight: Highlight) -> (u32, FontWeight, bool) {
     match highlight {
         Highlight::Keyword => (code.keyword, ty::REGULAR, false),
         Highlight::Type => (code.type_name, ty::REGULAR, false),

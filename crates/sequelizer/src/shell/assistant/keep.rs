@@ -65,8 +65,7 @@ impl Assistant {
     /// Whether turn `index` offers to keep its question, and for which
     /// table: a finished follow-up of this session, not yet answered.
     pub(super) fn keep_offer(&self, index: usize, turn: &Turn) -> Option<&Table> {
-        let follow_up = index > 0 && !turn.earlier && matches!(turn.state, State::Done);
-        if !follow_up || self.place.is_none() {
+        if !follow_up(index, turn) || self.place.is_none() {
             return None;
         }
         self.corrected_table(index)
@@ -257,4 +256,25 @@ pub(super) fn keep_card(
                         }),
                 ),
         )
+}
+
+/// A finished follow-up of this session, in words: a question for figures
+/// asks something new, it corrects nothing.
+fn follow_up(index: usize, turn: &Turn) -> bool {
+    index > 0 && !turn.earlier && matches!(turn.state, State::Done) && turn.ask.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_follow_up_in_words_may_correct() {
+        let mut turn = Turn::new(2, "No, refunded orders don't count");
+        turn.state = State::Done;
+        assert!(follow_up(1, &turn));
+        assert!(!follow_up(0, &turn));
+        turn.ask = Some(super::super::ask::Asking::new());
+        assert!(!follow_up(1, &turn));
+    }
 }

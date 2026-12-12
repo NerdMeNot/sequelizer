@@ -6,6 +6,7 @@
 mod completion;
 mod dragged;
 mod element;
+pub(crate) use element::ink;
 mod highlight;
 mod proposal;
 #[cfg(test)]

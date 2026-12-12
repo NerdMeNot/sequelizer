@@ -12,27 +12,50 @@ use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2};
 use crate::theme::ty::Type;
 
-/// `text` block by block, without its last `unsaid` blocks.
+/// `text` block by block, without its last `unsaid` blocks: set for
+/// reading, a list's items kept close together and apart from the
+/// paragraphs around them.
 pub fn view(text: &str, unsaid: usize, palette: &Palette) -> Div {
     let blocks = sequelizer_context::blocks(text);
     let said = blocks.len().saturating_sub(unsaid);
-    div().flex().flex_col().gap(px(S2)).children(
-        blocks
-            .into_iter()
-            .take(said)
-            .map(|block| block_view(&block, palette)),
-    )
+    let mut out: Vec<Div> = Vec::new();
+    let mut list: Vec<Div> = Vec::new();
+    for block in blocks.iter().take(said) {
+        if matches!(block, Block::Bullet(_) | Block::Numbered(..)) {
+            list.push(block_view(block, palette));
+            continue;
+        }
+        if !list.is_empty() {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .children(std::mem::take(&mut list)),
+            );
+        }
+        out.push(block_view(block, palette));
+    }
+    if !list.is_empty() {
+        out.push(div().flex().flex_col().gap(px(3.)).children(list));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S2 + 2.))
+        .prose()
+        .children(out)
 }
 
 /// One block, as [`view`] draws it.
 pub fn block_view(block: &Block<'_>, palette: &Palette) -> Div {
     match block {
-        Block::Heading(words) => div().semibold().child(prose(words, palette)),
+        Block::Heading(words) => div().mt(px(2.)).title().child(prose(words, palette)),
         Block::Paragraph(lines) => div().child(prose(&lines.join(" "), palette)),
         Block::Bullet(item) => list_item("•".to_owned(), item, palette),
         Block::Numbered(number, item) => list_item(format!("{number}."), item, palette),
         Block::Quote(words) => div()
-            .pl(px(S2))
+            .pl(px(S2 + 2.))
             .border_l_2()
             .border_color(rgb(palette.border))
             .text_color(rgb(palette.muted))
@@ -58,10 +81,27 @@ fn list_item(marker: String, item: &str, palette: &Palette) -> Div {
         .child(div().flex_1().min_w_0().child(prose(item, palette)))
 }
 
-/// A small table in an answer: the header row semibold, columns sharing
-/// the width, scrolling sideways when they don't fit.
+/// A small table in an answer: a quiet head, columns sharing the width,
+/// columns of figures on the right in figures of one width.
 fn table_view(rows: &[Vec<&str>], palette: &Palette) -> Div {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let figures: Vec<bool> = (0..columns)
+        .map(|column| {
+            let mut cells = rows
+                .iter()
+                .skip(1)
+                .filter_map(|row| row.get(column))
+                .peekable();
+            cells.peek().is_some()
+                && cells.all(|cell| {
+                    let cell = cell
+                        .trim()
+                        .trim_start_matches(['$', '€', '£'])
+                        .replace(',', "");
+                    cell.trim_end_matches('%').parse::<f64>().is_ok()
+                })
+        })
+        .collect();
     div()
         .rounded(px(RADIUS))
         .border_1()
@@ -72,13 +112,19 @@ fn table_view(rows: &[Vec<&str>], palette: &Palette) -> Div {
             div()
                 .flex()
                 .when(at > 0, |d| d.border_t_1().border_color(rgb(palette.line)))
-                .when(at == 0, |d| d.semibold().bg(rgb(palette.stripe)))
+                .when(at == 0, |d| {
+                    d.medium()
+                        .text_color(rgb(palette.muted))
+                        .bg(rgb(palette.stripe))
+                })
                 .children((0..columns).map(|column| {
+                    let right = figures.get(column).copied().unwrap_or(false);
                     div()
                         .flex_1()
                         .min_w_0()
                         .px(px(S2))
-                        .py(px(2.))
+                        .py(px(4.))
+                        .when(right, |d| d.text_right().tabular())
                         .child(prose(row.get(column).copied().unwrap_or_default(), palette))
                 }))
         }))
@@ -88,8 +134,8 @@ fn table_view(rows: &[Vec<&str>], palette: &Palette) -> Div {
 /// what was in backticks (a table, a column) set off as code.
 pub fn prose(text: &str, palette: &Palette) -> StyledText {
     let (plain, code, bold) = marked(text);
+    // Set off by a quiet ground, in the text's own colour: not a link.
     let code_style = HighlightStyle {
-        color: Some(rgb(palette.accent).into()),
         background_color: Some(rgb(palette.chip).into()),
         ..HighlightStyle::default()
     };

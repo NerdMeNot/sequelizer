@@ -87,7 +87,7 @@ pub(super) struct Asking {
 }
 
 impl Asking {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             reading: Reading::default(),
             phase: Phase::Reading,
@@ -154,12 +154,15 @@ impl Grounds {
     }
 }
 
-/// Today, as the calendar on the server's side of the world has it (UTC).
+/// Today, as the calendar on this Mac has it, in its own time zone.
 pub(super) fn today() -> Day {
-    let secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
-    Day::from_unix(secs)
+    let now = jiff::Zoned::now();
+    Day::new(
+        i32::from(now.year()),
+        u8::try_from(now.month()).unwrap_or(1),
+        u8::try_from(now.day()).unwrap_or(1),
+    )
+    .unwrap_or_else(|| Day::from_unix(now.timestamp().as_second()))
 }
 
 /// Everything the phases after the first need, kept while the newest
@@ -492,6 +495,25 @@ impl Assistant {
         }
         if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
             self.run_asked(cx);
+        }
+    }
+
+    /// The SQL dialect answers are drawn in: the connection's own.
+    pub(super) fn dialect(&self) -> sequelizer_sql::Dialect {
+        self.place
+            .as_ref()
+            .map_or(sequelizer_sql::Dialect::Postgres, |place| {
+                place.connection.capabilities().dialect
+            })
+    }
+
+    /// The query that is part `part` of answer `index`, read when a button
+    /// on it is pressed.
+    pub(super) fn answer_sql(&self, index: usize, part: usize) -> Option<&str> {
+        let turn = self.turns.get(index)?;
+        match sequelizer_context::parts(&turn.answer).get(part)? {
+            sequelizer_context::Part::Sql(sql) => Some(sql),
+            _ => None,
         }
     }
 

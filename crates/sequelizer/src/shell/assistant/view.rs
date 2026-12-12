@@ -16,7 +16,9 @@ use super::{
 use crate::assets::Icon;
 use crate::settings::Page;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, S4, TABS};
+use crate::theme::size::{
+    ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TABS,
+};
 use crate::theme::ty::Type;
 use crate::ui::{Button, Kind, icon, icon_button, tip};
 use crate::{markdown, units, windows};
@@ -29,32 +31,22 @@ pub const DOCK: f32 = 380.;
 /// The longest a tray item is shown; the whole of it is sent.
 const CHIP_CHARS: usize = 44;
 
+/// The room between one turn and the next.
+const TURN_GAP: f32 = 28.;
+
 /// Earlier conversations listed under the starters.
 const EARLIER: usize = 5;
 
 impl Render for Assistant {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let runnable = self.may_run(cx);
-        let body = if self.turns.is_empty() {
-            self.starters(palette, cx)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S4))
-                .children(self.turns.iter().enumerate().map(|(index, turn)| {
-                    turn_view(
-                        self,
-                        &cx.entity().downgrade(),
-                        index,
-                        turn,
-                        palette,
-                        false,
-                        runnable,
-                    )
-                }))
-        };
+        // Words that arrived are drawn a share a frame until they catch up;
+        // frames are asked for only while some wait.
+        if self.turns.last_mut().is_some_and(Turn::reveal) {
+            window.request_animation_frame();
+        }
+        self.sync_list();
+        let turns = self.turns_view(palette, cx);
         div()
             .w(px(DOCK))
             .flex_none()
@@ -75,31 +67,53 @@ impl Render for Assistant {
             .body()
             .child(self.header(palette, cx))
             .child(self.tray_view(palette, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .id("assistant-turns")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                            .px(px(S3))
-                            .py(px(S3))
-                            .child(body),
-                    )
-                    .when(!self.at_bottom() && !self.turns.is_empty(), |d| {
-                        d.child(self.jump_to_latest(palette, cx))
-                    }),
-            )
+            .child(turns)
             .child(self.footer(palette, window, cx))
     }
 }
 
 impl Assistant {
+    /// The conversation: the questions to start from before the first
+    /// turn; then the turns, in a list that draws only those in view.
+    fn turns_view(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let area = div().flex_1().min_h_0().relative();
+        if self.turns.is_empty() {
+            return area.child(
+                div()
+                    .id("assistant-starters")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .p(px(S3))
+                    .child(self.starters(palette, cx)),
+            );
+        }
+        let count = self.turns.len();
+        area.child(
+            gpui::list(
+                self.list.clone(),
+                cx.processor(move |assistant, index: usize, _, cx| {
+                    let palette = assistant.appearance.palette();
+                    let runnable = assistant.may_run(cx);
+                    let this = cx.entity().downgrade();
+                    let turn = assistant.turns.get(index);
+                    div()
+                        .px(px(S3))
+                        .pt(px(if index == 0 { S3 } else { 0. }))
+                        .pb(px(if index + 1 == count { S3 } else { TURN_GAP }))
+                        .children(turn.map(|turn| {
+                            turn_view(assistant, &this, index, turn, palette, false, runnable)
+                        }))
+                        .into_any_element()
+                }),
+            )
+            .size_full(),
+        )
+        .when(!self.following, |d| {
+            d.child(self.jump_to_latest(palette, cx))
+        })
+    }
+
     /// A round button over the conversation's foot, while the person is
     /// scrolled up: back to the newest words.
     fn jump_to_latest(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -128,10 +142,7 @@ impl Assistant {
                         .hover(|d| d.bg(rgb(palette.hover)))
                         .tooltip(tip("Jump to the newest", None, self.appearance))
                         .child(icon(Icon::ArrowDown, ICON_SMALL, palette.work_text))
-                        .on_click(cx.listener(|assistant, _, _, cx| {
-                            assistant.scroll.scroll_to_bottom();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|assistant, _, _, cx| assistant.follow(cx))),
                 ),
             ))
     }
@@ -414,43 +425,14 @@ impl Assistant {
     }
 
     fn footer(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let scope = self.place.as_ref().map_or("", |place| &*place.label);
-        let model = self
-            .rules
-            .as_ref()
-            .and_then(|rules| rules.model.as_deref())
-            .map_or("No model set up", |model| {
-                model.split_once('/').map_or(model, |(_, name)| name)
-            });
-        // Who the AI's reads run as: its own login, or the person's.
-        let as_who = self
-            .rules
-            .as_ref()
-            .and_then(|rules| rules.login.as_ref())
-            .map_or("your login", |login| &*login.role);
         div()
             .flex_none()
             .px(px(S3))
-            .py(px(S2))
+            .pt(px(S2))
+            .pb(px(S3))
             .flex()
             .flex_col()
             .gap(px(S1 + 2.))
-            .border_t_1()
-            .border_color(rgb(palette.border))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap(px(S2))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(div().truncate().child(format!("{scope} · as {as_who}")))
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(SharedString::from(model.to_owned())),
-                    ),
-            )
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
             .children(super::ask::view::glimpses(self, palette))
@@ -464,22 +446,19 @@ impl Assistant {
                     ))
             }))
             .child(self.composer_box(palette, window, cx))
-            .child(
-                div()
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(promise(self.rules.as_ref())),
-            )
     }
 
-    /// The question box: the text, growing with it, and beside its last
-    /// line the send button (Stop instead while an answer is written and
-    /// nothing is typed).
-    fn composer_box(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let focus = self.focus_handle(cx);
-        let focused = focus.is_focused(window);
-        let typed = !self.composer.read(cx).text().trim().is_empty();
-        let stop = self.busy() && !typed;
+    /// The question box, a card: the text on top, growing with it; under
+    /// it where questions go and as whom (what it may do there on hover),
+    /// the model, and the send button (Stop while an answer is written
+    /// and nothing is typed).
+    /// Send, or Stop while an answer is written and nothing is typed.
+    fn send_button(
+        &self,
+        palette: &Palette,
+        (typed, stop): (bool, bool),
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (fill, ink, words) = if stop {
             (palette.work_text, palette.work, "Stop the answer")
         } else if typed {
@@ -487,10 +466,10 @@ impl Assistant {
         } else {
             (palette.chip, palette.muted, "Type a question to ask it")
         };
-        let button = div()
+        div()
             .id("assistant-send")
             .flex_none()
-            .size(px(26.))
+            .size(px(28.))
             .rounded_full()
             .flex()
             .items_center()
@@ -509,39 +488,85 @@ impl Assistant {
                 } else {
                     assistant.submit(cx);
                 }
-            }));
+            }))
+    }
+
+    fn composer_box(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let focus = self.focus_handle(cx);
+        let focused = focus.is_focused(window);
+        let typed = !self.composer.read(cx).text().trim().is_empty();
+        let stop = self.busy() && !typed;
+        let button = self.send_button(palette, (typed, stop), cx);
+        let scope = self.place.as_ref().map_or("", |place| &*place.label);
+        let model = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.model.as_deref())
+            .map_or("No model set up", |model| {
+                model.split_once('/').map_or(model, |(_, name)| name)
+            });
+        // Who the AI's reads run as: its own login, or the person's.
+        let as_who = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.login.as_ref())
+            .map_or("your login", |login| &*login.role);
         div()
             .flex()
-            .items_end()
-            .gap(px(S2))
-            .pl(px(S3))
-            .pr(px(S1 + 2.))
-            .py(px(S1 + 2.))
-            .rounded(px(RADIUS))
+            .flex_col()
+            .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(if focused {
                 palette.accent
             } else {
                 palette.strong
             }))
-            .bg(rgb(if focused { palette.work } else { palette.input }))
-            .when(focused, |d| {
-                d.shadow(vec![gpui::BoxShadow {
-                    inset: false,
-                    color: gpui::rgba(palette.focus).into(),
-                    offset: gpui::point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(3.),
-                }])
-            })
+            .bg(rgb(palette.work))
+            .shadow(vec![gpui::BoxShadow {
+                inset: false,
+                color: gpui::rgba(if focused {
+                    palette.focus
+                } else {
+                    palette.shadow
+                })
+                .into(),
+                offset: gpui::point(px(0.), px(if focused { 0. } else { 1. })),
+                blur_radius: px(if focused { 0. } else { 3. }),
+                spread_radius: px(if focused { 3. } else { 0. }),
+            }])
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .py(px(2.))
+                    .px(px(S3))
+                    .pt(px(S2 + 2.))
+                    .pb(px(2.))
                     .child(self.composer.clone()),
             )
-            .child(button)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .pl(px(S3))
+                    .pr(px(S1 + 2.))
+                    .pb(px(S1 + 2.))
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        div()
+                            .id("assistant-scope")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
+                            .child(format!("{scope} · as {as_who}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(SharedString::from(model.to_owned())),
+                    )
+                    .child(button),
+            )
     }
 
     /// Over the composer, once most of the month's AI limit is spent: how
@@ -689,17 +714,19 @@ pub(super) fn turn_view(
     let parts = sequelizer_context::parts(&turn.answer);
     let last = parts.len().saturating_sub(1);
     div()
+        .group(turn_group(turn.id))
         .flex()
         .flex_col()
-        .gap(px(S2))
+        .gap(px(S2 + 2.))
         .child(
             div()
                 .self_end()
                 .max_w(px(300.))
                 .px(px(S3))
-                .py(px(S1 + 2.))
-                .rounded(px(RADIUS))
+                .py(px(S2))
+                .rounded(px(RADIUS_LARGE + 4.))
                 .bg(rgb(palette.chip))
+                .prose()
                 .child(turn.question.to_string()),
         )
         .children(turn.ask.as_ref().map(|asking| {
@@ -733,7 +760,7 @@ pub(super) fn turn_view(
                         .flex()
                         .flex_col()
                         .gap(px(S1))
-                        .child(sql_block(this, (index, part), sql, assistant.target(), palette))
+                        .child(sql_block(this, (index, part), sql, (assistant.target(), assistant.dialect()), palette))
                         .child(
                             div()
                                 .caption()
@@ -744,7 +771,7 @@ pub(super) fn turn_view(
                         write_card(assistant, this, (index, part), sql, palette, runnable)
                     }
                     Part::Sql(sql) => {
-                        sql_block(this, (index, part), sql, assistant.target(), palette)
+                        sql_block(this, (index, part), sql, (assistant.target(), assistant.dialect()), palette)
                     }
                     // A link that leads nowhere here shows nothing.
                     Part::Go(place) => match assistant.going(place) {
@@ -754,7 +781,7 @@ pub(super) fn turn_view(
                 }),
         )
         .when(!turn.streaming.is_empty(), |d| {
-            d.children(streaming_view(&turn.streaming, palette))
+            d.children(streaming_view(turn.revealed(), assistant.dialect(), palette))
         })
         .when(offered > 0, |d| {
             d.child(choice_buttons(this, &turn.answer, palette))
@@ -807,23 +834,79 @@ fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
 /// The words of the step being answered, as they arrive: drawn as the
 /// answer will be, except that SQL is shown and offers nothing until it
 /// is whole.
-fn streaming_view<'a>(streaming: &'a str, palette: &'a Palette) -> impl Iterator<Item = Div> + 'a {
-    sequelizer_context::parts(streaming)
+fn streaming_view(
+    streaming: &str,
+    dialect: sequelizer_sql::Dialect,
+    palette: &Palette,
+) -> Vec<gpui::AnyElement> {
+    // Words flow in; a query or a table is drawn only once whole, a quiet
+    // line standing in for it while it is written.
+    let (whole, writing) = sequelizer_context::drawable(streaming);
+    let parts = sequelizer_context::parts(whole);
+    let blocks = parts.len();
+    parts
         .into_iter()
-        .map(move |part| match part {
-            Part::Text(text) => words_view(text, 0, palette),
-            Part::Sql(sql) => div()
-                .px(px(S2))
-                .py(px(S2))
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.work))
-                .small()
-                .mono()
-                .child(sql.to_owned()),
-            Part::Go(_) => div(),
+        .enumerate()
+        .map(|(at, part)| match part {
+            Part::Text(text) => words_view(text, 0, palette).into_any_element(),
+            // A block that just became whole comes in once.
+            Part::Sql(sql) => super::ask::view::enter(
+                ("streamed-sql", blocks * 100 + at),
+                div()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.input))
+                    .px(px(S3))
+                    .py(px(S2))
+                    .small()
+                    .overflow_hidden()
+                    .children(crate::sql_text::lines(sql, dialect, usize::MAX, palette)),
+            )
+            .into_any_element(),
+            Part::Go(_) => div().into_any_element(),
         })
+        .chain(writing.map(|writing| writing_line(writing, palette).into_any_element()))
+        .collect()
+}
+
+/// Stands in for a block being written: its height kept, its words
+/// breathing.
+fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt as _};
+    let words = match writing {
+        sequelizer_context::Writing::Code => "Writing the query…",
+        sequelizer_context::Writing::Table => "Writing a table…",
+    };
+    div()
+        .h(px(36.))
+        .px(px(S3))
+        .flex()
+        .items_center()
+        .gap(px(S1 + 2.))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .bg(rgb(palette.work))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(icon(
+            if writing == sequelizer_context::Writing::Code {
+                Icon::Code
+            } else {
+                Icon::Database
+            },
+            ICON_SMALL,
+            palette.muted,
+        ))
+        .child(words)
+        .with_animation(
+            "writing-block",
+            Animation::new(std::time::Duration::from_millis(1_400))
+                .repeat()
+                .with_easing(gpui::pulsating_between(0.5, 1.)),
+            Styled::opacity,
+        )
 }
 
 /// An answer that asks which reading the person means: each reading a
@@ -918,15 +1001,17 @@ fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),
     sql: &str,
-    target: Option<u32>,
+    (target, dialect): (Option<u32>, sequelizer_sql::Dialect),
     palette: &Palette,
 ) -> Div {
-    let applier = WeakEntity::clone(this);
-    let this = WeakEntity::clone(this);
-    // Each button's handler owns the text it sends.
-    let (open, copy, apply): (Box<str>, String, Box<str>) =
-        (sql.into(), sql.to_owned(), sql.into());
-    let ids = (id.0 * 1_000 + id.1, id.0 * 1_000 + id.1 + 500);
+    let (index, part) = id;
+    let ids = (index * 1_000 + part, index * 1_000 + part + 500);
+    // Each button reads the query from the answer when pressed.
+    let (apply, open, copy) = (
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+    );
     div()
         .flex()
         .flex_col()
@@ -934,21 +1019,25 @@ fn sql_block(
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
+        .overflow_hidden()
         .child(
             div()
-                .px(px(S2))
-                .h(px(28.))
+                .pl(px(S3))
+                .pr(px(S1))
+                .h(px(30.))
                 .flex()
                 .items_center()
-                .gap(px(S1))
+                .gap(px(2.))
+                .bg(rgb(palette.stripe))
                 .border_b_1()
-                .border_color(rgb(palette.border))
+                .border_color(rgb(palette.line))
                 .child(
                     div()
                         .flex_1()
                         .caption()
+                        .medium()
                         .text_color(rgb(palette.muted))
-                        .child("SQL · draft, not run"),
+                        .child("SQL · not run"),
                 )
                 .children(target.map(|number| {
                     Button::new(("add-sql", ids.0), format!("Add to Query {number}"))
@@ -956,9 +1045,12 @@ fn sql_block(
                         .small()
                         .render(palette)
                         .on_click(move |_, _, cx| {
-                            let apply = apply.clone();
-                            applier
-                                .update(cx, |_, cx| cx.emit(AssistantEvent::AddSql(apply)))
+                            apply
+                                .update(cx, |assistant, cx| {
+                                    if let Some(sql) = assistant.answer_sql(index, part) {
+                                        cx.emit(AssistantEvent::AddSql(sql.into()));
+                                    }
+                                })
                                 .ok();
                         })
                 }))
@@ -975,9 +1067,12 @@ fn sql_block(
                     .small()
                     .render(palette)
                     .on_click(move |_, _, cx| {
-                        let open = open.clone();
-                        this.update(cx, |_, cx| cx.emit(AssistantEvent::OpenSql(open)))
-                            .ok();
+                        open.update(cx, |assistant, cx| {
+                            if let Some(sql) = assistant.answer_sql(index, part) {
+                                cx.emit(AssistantEvent::OpenSql(sql.into()));
+                            }
+                        })
+                        .ok();
                     }),
                 )
                 .child(
@@ -986,17 +1081,23 @@ fn sql_block(
                         .small()
                         .render(palette)
                         .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            if let Some(assistant) = copy.upgrade()
+                                && let Some(sql) = assistant.read(cx).answer_sql(index, part)
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(sql.to_owned()));
+                            }
                         }),
                 ),
         )
         .child(
             div()
-                .px(px(S2))
+                .id(("sql-lines", ids.0))
+                .overflow_x_scroll()
+                .px(px(S3))
                 .py(px(S2))
                 .small()
-                .mono()
-                .child(sql.to_owned()),
+                .bg(rgb(palette.input))
+                .children(crate::sql_text::lines(sql, dialect, usize::MAX, palette)),
         )
 }
 
@@ -1343,11 +1444,63 @@ fn state_view(
         State::Working(_) | State::Done if turn.ask.is_some() => div(),
         State::Working(doing) => quiet.child(*doing),
         State::Stopped(why) => quiet.child(why.to_string()),
-        State::Done => quiet.child(source_line(turn, queries)),
+        State::Done => answer_bar(turn, queries, palette, this, newest),
         State::Failed { trouble, settings } => {
             failure_view(trouble, *settings, palette, this, newest)
         }
     }
+}
+
+/// Under a finished answer: Copy, then where it came from. Always there
+/// on the newest answer; on earlier ones it shows when the turn is hovered,
+/// its room kept so nothing moves.
+fn answer_bar(
+    turn: &Turn,
+    queries: usize,
+    palette: &Palette,
+    this: &WeakEntity<Assistant>,
+    newest: bool,
+) -> Div {
+    let id = turn.id;
+    let this = WeakEntity::clone(this);
+    let hover = palette.hover_side;
+    div()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .gap(px(S1))
+        .caption()
+        .text_color(rgb(palette.muted))
+        .when(!newest, |d| {
+            d.opacity(0.).group_hover(turn_group(id), |s| s.opacity(1.))
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("copy-answer-{id}")))
+                .size(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(icon(Icon::Copy, ICON_SMALL, palette.muted))
+                .on_click(move |_, _, cx| {
+                    if let Some(assistant) = this.upgrade()
+                        && let Some(turn) = assistant.read(cx).turns.iter().find(|t| t.id == id)
+                    {
+                        // The clipboard keeps its own copy.
+                        cx.write_to_clipboard(ClipboardItem::new_string(turn.answer.clone()));
+                    }
+                }),
+        )
+        .child(div().min_w_0().truncate().child(source_line(turn, queries)))
+}
+
+/// The hover group a turn's own controls show in.
+fn turn_group(id: u64) -> SharedString {
+    format!("turn-{id}").into()
 }
 
 /// A failed answer: what went wrong in plain words, the provider's own

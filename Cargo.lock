@@ -6551,6 +6551,7 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "keyring-core",
  "security-framework",
  "sequelizer-ai",

@@ -21,8 +21,8 @@ pub use blocks::{Block, blocks, choices};
 mod card;
 pub use brief::{
     Brief, DESCRIBE_TABLE, EXPLAIN, EXPLAIN_ANALYZE, FACTS, FIND_TABLES, KNOWLEDGE_TOTAL_BYTES,
-    Known, LOOKING_AT_CHARS, Part, RUN_QUERY, Reads, ToolSpec, Used, describe, facts_about, find,
-    parts, result_text, tools,
+    Known, LOOKING_AT_CHARS, Part, RUN_QUERY, Reads, ToolSpec, Used, Writing, describe, drawable,
+    facts_about, find, parts, result_text, tools,
 };
 mod changes;
 pub use changes::{Change, changes};

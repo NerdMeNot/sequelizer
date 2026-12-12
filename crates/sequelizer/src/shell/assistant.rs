@@ -303,13 +303,41 @@ pub(super) struct Turn {
     streaming: String,
     /// Read in phases, when it asks for figures.
     ask: Option<ask::Asking>,
+    /// How much of `streaming` is drawn: it catches up with what arrived
+    /// a share at a time, a frame at a time, so words flow in rather than
+    /// landing in lumps.
+    shown: usize,
 }
 
 impl Turn {
+    /// Draws more of the words that arrived: an eighth of what waits each
+    /// frame, at least two bytes, so a long wait drains in about a tenth of
+    /// a second and a trickle reads as typing. Whether more is waiting.
+    fn reveal(&mut self) -> bool {
+        let arrived = self.streaming.len();
+        let waiting = arrived.saturating_sub(self.shown);
+        if waiting == 0 {
+            self.shown = arrived;
+            return false;
+        }
+        let mut to = (self.shown + (waiting / 8).max(2)).min(arrived);
+        while !self.streaming.is_char_boundary(to) {
+            to += 1;
+        }
+        self.shown = to;
+        self.shown < arrived
+    }
+
+    /// The words of the step being answered, as far as they are drawn.
+    fn revealed(&self) -> &str {
+        self.streaming.get(..self.shown).unwrap_or(&self.streaming)
+    }
+
     /// Words that arrived for a step that didn't end: they join the
     /// answer, so nothing read is taken away.
     fn keep_streamed(&mut self) {
         let streamed = std::mem::take(&mut self.streaming);
+        self.shown = 0;
         if streamed.trim().is_empty() {
             return;
         }
@@ -332,6 +360,7 @@ impl Turn {
             earlier: false,
             streaming: String::new(),
             ask: None,
+            shown: 0,
         }
     }
 }
@@ -385,7 +414,14 @@ pub struct Assistant {
     /// The person allowed timings for the rest of this thread.
     timing_allowed: bool,
     loading: Option<Task<()>>,
+    /// Scrolls the questions to start from, before the first turn.
     scroll: gpui::ScrollHandle,
+    /// The turns, drawn only where they are in view, following the newest
+    /// words while the person is at the end.
+    list: gpui::ListState,
+    /// Whether the list follows the newest words: the jump button shows
+    /// when it doesn't.
+    following: bool,
     /// The values kept for questions on this environment, and the task
     /// reading them.
     values: Arc<sequelizer_context::ask::Values>,
@@ -456,6 +492,8 @@ impl Assistant {
             timing_allowed: false,
             loading: None,
             scroll: gpui::ScrollHandle::new(),
+            list: Self::turn_list(cx),
+            following: true,
             values: Arc::default(),
             values_task: None,
             grounds: None,
@@ -841,7 +879,9 @@ impl Assistant {
             .ok();
         }));
         self.started = Some((Instant::now(), Self::tick(cx)));
-        self.scroll.scroll_to_bottom();
+        // A new question is followed from its start.
+        self.list.set_follow_mode(gpui::FollowMode::Tail);
+        self.following = true;
         cx.notify();
         true
     }
@@ -918,22 +958,49 @@ impl Assistant {
     }
 
     fn update_turn(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Turn)) {
-        // It follows the answer only while the person is at its end: one
+        // The list follows the answer while the person is at its end; one
         // who scrolled up to read is left where they are.
-        let following = self.at_bottom();
         if let Some(turn) = self.turn_mut() {
             change(turn);
-        }
-        if following {
-            self.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
 
-    /// Whether the conversation is scrolled to its end (or fits).
-    fn at_bottom(&self) -> bool {
-        let below = self.scroll.max_offset().y + self.scroll.offset().y;
-        below <= gpui::px(24.)
+    /// The turns' list: anchored to its end, following new words there.
+    fn turn_list(cx: &Context<Self>) -> gpui::ListState {
+        let list = gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(600.));
+        list.set_follow_mode(gpui::FollowMode::Tail);
+        let this = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            let following = event.is_following_tail;
+            this.update(cx, |assistant, cx| {
+                if assistant.following != following {
+                    assistant.following = following;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        list
+    }
+
+    /// Back to the newest words, following them again.
+    pub(super) fn follow(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(gpui::FollowMode::Tail);
+        self.following = true;
+        cx.notify();
+    }
+
+    /// Keeps the list's rows in step with the turns: a new turn is added
+    /// and the one before it measured again (it loses its buttons).
+    fn sync_list(&self) {
+        let (listed, count) = (self.list.item_count(), self.turns.len());
+        if count > listed {
+            let from = listed.saturating_sub(1);
+            self.list.splice(from..listed, count - from);
+        } else if count < listed {
+            self.list.reset(count);
+        }
     }
 }
 
@@ -1356,6 +1423,7 @@ async fn steps(
             assistant.conversation = conversation;
             assistant.update_turn(cx, |turn| {
                 turn.streaming.clear();
+                turn.shown = 0;
                 turn.spend = turn.spend.plus(spend);
                 if !text.trim().is_empty() {
                     if !turn.answer.is_empty() {

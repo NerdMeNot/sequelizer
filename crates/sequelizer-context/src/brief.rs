@@ -713,6 +713,67 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
     parts
 }
 
+/// A block still being written when an answer streams: drawn once whole,
+/// as a placeholder until then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writing {
+    /// A fenced block whose closing fence hasn't come.
+    Code,
+    /// Table rows with nothing after them yet.
+    Table,
+}
+
+/// How much of a streaming answer can be drawn as it will finally look:
+/// words flow in, but a fenced block or a table is held back until it is
+/// whole, so nothing is drawn half-built and then redrawn. A link still
+/// being written is held back too.
+#[must_use]
+pub fn drawable(streaming: &str) -> (&str, Option<Writing>) {
+    if streaming.matches("```").count() % 2 == 1 {
+        let open = streaming.rfind("```").unwrap_or(0);
+        return (
+            streaming.get(..open).unwrap_or_default(),
+            Some(Writing::Code),
+        );
+    }
+    // Start of each line, newest last.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(streaming.match_indices('\n').map(|(at, _)| at + 1))
+        .filter(|at| *at < streaming.len())
+        .collect();
+    let is_row = |at: &usize| {
+        streaming
+            .get(*at..)
+            .and_then(|rest| rest.lines().next())
+            .is_some_and(|line| line.trim_start().starts_with('|'))
+    };
+    let rows = starts.iter().rev().take_while(|at| is_row(at)).count();
+    if rows > 0 {
+        let first = starts.len().saturating_sub(rows);
+        let at = starts.get(first).copied().unwrap_or(0);
+        return (
+            streaming.get(..at).unwrap_or_default(),
+            Some(Writing::Table),
+        );
+    }
+    let last_line = starts.last().copied().unwrap_or(0);
+    let tail = streaming.get(last_line..).unwrap_or_default();
+    // A fence's first backticks, or a link's open bracket, not yet closed.
+    let held = if !tail.is_empty() && tail.trim().chars().all(|c| c == '`') {
+        Some(last_line)
+    } else {
+        tail.rfind('[')
+            .filter(|at| !tail.get(*at..).unwrap_or_default().contains(')'))
+            .map(|at| last_line + at)
+    };
+    (
+        streaming
+            .get(..held.unwrap_or(streaming.len()))
+            .unwrap_or(streaming),
+        None,
+    )
+}
+
 /// Words, split at each link to a place: `[Open it](sequelizer:admin/sessions)`
 /// becomes a `Go`. A link to anything else keeps only its words.
 fn words<'a>(text: &'a str, parts: &mut Vec<Part<'a>>) {

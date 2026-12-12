@@ -15,6 +15,7 @@ publish = false
 # only the features it uses: Cargo unifies features across the build, so a feature
 # turned on here is paid for by every crate.
 [workspace.dependencies]
+jiff = { version = "0.2.46", default-features = false }
 sequelizer-ai = { path = "crates/sequelizer-ai" }
 sequelizer-context = { path = "crates/sequelizer-context" }
 sequelizer-editor = { path = "crates/sequelizer-editor" }

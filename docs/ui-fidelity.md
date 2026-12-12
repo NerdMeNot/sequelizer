@@ -532,7 +532,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - The inline edit opens on an empty line too, and writes a new statement there. A reply that changes nothing says "No change". Closing the tab closes its bar.
 - One word for a conversation with the assistant: conversation (the rail's short label is Chats).
 - Answers draw their markdown: headings, bullet and numbered lists, quotes, small tables, **bold** in semibold and `code` set off. An answer that asks which reading you mean offers each reading as a button, in place of its list; a press asks it in the same conversation.
-- While an answer is written, the line over the composer counts its seconds (from 3 s). Replies arrive whole: streaming needs `futures-core` as a dependency of `sequelizer-ai`, not yet agreed.
+- Answers stream: the words are drawn as they arrive (at most 20 frames a second), under "Writing…"; SQL still arriving is shown plain, with its buttons only once the step ends. Stopped or failed part-way, what arrived stays. While an answer is written, the line over the composer counts its seconds (from 3 s).
 - The monthly limit: at 80% the footer says how much is spent; an answer or inline edit that reaches it part-way stops before another step and links to Settings › AI. Settings checks a typed limit and says what is wrong; an empty one removes it.
 - Sizes: a question over 8,000 characters stays in the composer with what to do; each thing in Looking at goes cut to 4,000 characters, and the model is told; a conversation sends again only its last 12 questions.
 

@@ -45,6 +45,7 @@ impl Turn {
             model: kept.model,
             writes: Vec::new(),
             earlier: true,
+            streaming: String::new(),
         }
     }
 }
@@ -270,6 +271,7 @@ mod tests {
             model: "ollama/qwen3:8b".into(),
             writes: Vec::new(),
             earlier: false,
+            streaming: String::new(),
         };
         let back = Turn::from_kept(7, turn.kept());
         assert_eq!(back.id, 7);

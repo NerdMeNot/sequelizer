@@ -5,11 +5,14 @@
 //! does, and its arguments, all text. The caller decides what each tool
 //! does and whether to run it; [`Gateway::step`] only carries the turns.
 
+use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_core::Stream;
 use rig_core::completion::{CompletionRequest, ToolDefinition};
 use rig_core::message::{Message, ToolCall, ToolName, ToolResult, ToolResultContent};
 use rig_core::serde_json::{Map, Value, json};
+use rig_core::streaming::{Item, StreamEvent};
 
 use crate::{Error, Gateway, Spend};
 
@@ -203,6 +206,40 @@ impl Gateway {
             return Err(Error::Turn("nothing has been asked".into()));
         }
         let response = self.model.call(conversation.request(turn)).await?;
+        Self::stepped(conversation, response)
+    }
+
+    /// As [`Self::step`], with the reply's words handed to `heard` as they
+    /// arrive, fragment by fragment, for the person to read while the rest
+    /// comes. What it returns is what `step` would: the whole reply.
+    pub async fn step_streaming(
+        &self,
+        conversation: &mut Conversation,
+        turn: Turn<'_>,
+        mut heard: impl FnMut(&str),
+    ) -> Result<Stepped, Error> {
+        if conversation.is_empty() {
+            return Err(Error::Turn("nothing has been asked".into()));
+        }
+        let mut streamed = self.model.stream(conversation.request(turn))?;
+        // An error ends the stream; `finish` then returns it.
+        while let Some(Ok(item)) =
+            std::future::poll_fn(|cx| Pin::new(&mut streamed).poll_next(cx)).await
+        {
+            if let Item::Event(StreamEvent::Text { text, .. }) = item {
+                heard(&text);
+            }
+        }
+        let response = streamed.finish().await?;
+        Self::stepped(conversation, response)
+    }
+
+    /// What one reply brings: its words, its calls and its cost; the reply
+    /// joins the conversation.
+    fn stepped(
+        conversation: &mut Conversation,
+        response: rig_core::completion::CompletionResponse,
+    ) -> Result<Stepped, Error> {
         if let Some(error) = response.error {
             return Err(Error::Turn(error.into_boxed_str()));
         }

@@ -6557,6 +6557,7 @@ dependencies = [
 name = "sequelizer-ai"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "rig-bedrock",
  "rig-core",
  "thiserror 2.0.21",

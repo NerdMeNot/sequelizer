@@ -428,8 +428,8 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
                 &gateway,
                 vendor,
                 conversation,
-                Arc::clone(&preamble),
-                Arc::clone(&tools),
+                (Arc::clone(&preamble), Arc::clone(&tools)),
+                None,
             )
         });
         let (back, stepped) = stepping.await;

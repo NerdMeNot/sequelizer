@@ -288,9 +288,25 @@ pub(super) struct Turn {
     /// session, whose trials and approvals weren't kept, so none runs
     /// from here.
     earlier: bool,
+    /// The words of the step being answered, as they arrive: joined to
+    /// `answer` when the step ends. Never kept.
+    streaming: String,
 }
 
 impl Turn {
+    /// Words that arrived for a step that didn't end: they join the
+    /// answer, so nothing read is taken away.
+    fn keep_streamed(&mut self) {
+        let streamed = std::mem::take(&mut self.streaming);
+        if streamed.trim().is_empty() {
+            return;
+        }
+        if !self.answer.is_empty() {
+            self.answer.push_str("\n\n");
+        }
+        self.answer.push_str(streamed.trim());
+    }
+
     fn new(id: u64, question: &str) -> Self {
         Self {
             id,
@@ -302,6 +318,7 @@ impl Turn {
             model: Box::default(),
             writes: Vec::new(),
             earlier: false,
+            streaming: String::new(),
         }
     }
 }
@@ -545,6 +562,7 @@ impl Assistant {
         self.pending = None;
         self.conversation = Some(Conversation::new());
         self.update_turn(cx, |turn| {
+            turn.keep_streamed();
             turn.state =
                 State::Stopped("Stopped. The next question starts a new conversation.".into());
         });
@@ -1162,24 +1180,16 @@ async fn steps(
         else {
             return State::Stopped("Stopped".into());
         };
-        let stepping = cx.update(|cx| {
-            ai::step(
-                cx.global::<Io>(),
-                gateway,
-                asked.vendor,
-                conversation,
-                Arc::clone(&asked.preamble),
-                Arc::clone(&asked.tools),
-            )
-        });
-        let (conversation, stepped) = stepping.await;
+        let (conversation, stepped) = send_step(this, asked, gateway, conversation, cx).await;
         let stepped = match stepped {
             Ok(stepped) => stepped,
             Err(trouble) => {
                 // The question is left without a reply: the next one
                 // starts afresh rather than send a broken conversation.
-                this.update(cx, |assistant, _| {
+                // What arrived before the failure stays on screen.
+                this.update(cx, |assistant, cx| {
                     assistant.conversation = Some(Conversation::new());
+                    assistant.update_turn(cx, Turn::keep_streamed);
                 })
                 .ok();
                 let settings = settings_for(&trouble, &asked.model);
@@ -1192,6 +1202,7 @@ async fn steps(
         let kept = this.update(cx, |assistant, cx| {
             assistant.conversation = conversation;
             assistant.update_turn(cx, |turn| {
+                turn.streaming.clear();
                 turn.spend = turn.spend.plus(spend);
                 if !text.trim().is_empty() {
                     if !turn.answer.is_empty() {
@@ -1295,6 +1306,66 @@ fn over_budget(
         ),
         Some(Page::Overview),
     ))
+}
+
+/// Sends one step, its words drawn in the turn as they arrive.
+async fn send_step(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    gateway: &Arc<Gateway>,
+    conversation: Conversation,
+    cx: &AsyncApp,
+) -> (
+    Option<Conversation>,
+    Result<sequelizer_ai::Stepped, Trouble>,
+) {
+    let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
+    let listening = listen(this, hearing, cx);
+    let stepping = cx.update(|cx| {
+        ai::step(
+            cx.global::<Io>(),
+            gateway,
+            asked.vendor,
+            conversation,
+            (Arc::clone(&asked.preamble), Arc::clone(&asked.tools)),
+            Some(heard),
+        )
+    });
+    let stepped = stepping.await;
+    // The step's sender is gone: the listener ends once it has drawn what
+    // is left.
+    listening.await;
+    stepped
+}
+
+/// Draws a step's words as they arrive on `hearing`: whatever came since
+/// the last frame at once, at most twenty times a second. Ends when the
+/// step's sender is dropped.
+fn listen(
+    this: &WeakEntity<Assistant>,
+    mut hearing: tokio::sync::mpsc::UnboundedReceiver<Box<str>>,
+    cx: &AsyncApp,
+) -> Task<()> {
+    const FRAME: Duration = Duration::from_millis(50);
+    let this = WeakEntity::clone(this);
+    cx.spawn(async move |cx| {
+        while let Some(first) = hearing.recv().await {
+            let mut heard = String::from(first);
+            while let Ok(more) = hearing.try_recv() {
+                heard.push_str(&more);
+            }
+            let drawn = this.update(cx, |assistant, cx| {
+                assistant.update_turn(cx, |turn| {
+                    turn.streaming.push_str(&heard);
+                    turn.state = State::Working("Writing…");
+                });
+            });
+            if drawn.is_err() {
+                return;
+            }
+            cx.background_executor().timer(FRAME).await;
+        }
+    })
 }
 
 /// Runs one call: the catalog's tools here, the database's through the
@@ -1770,6 +1841,19 @@ mod tests {
         assert!(rules(AiAccess::SuggestOnly, 50).reads().is_none());
         assert!(rules(AiAccess::Read, 0).reads().is_none());
         assert_eq!(rules(AiAccess::Read, 50).reads().map(|r| r.rows), Some(50));
+    }
+
+    #[test]
+    fn words_that_arrived_stay_when_a_step_doesnt_end() {
+        let mut turn = Turn::new(1, "How are orders?");
+        turn.answer.push_str("Looked at orders.");
+        turn.streaming.push_str("Most are delivered; ");
+        turn.keep_streamed();
+        assert_eq!(turn.answer, "Looked at orders.\n\nMost are delivered;");
+        assert_eq!(turn.streaming, "");
+        // Nothing arrived: the answer is as it was.
+        turn.keep_streamed();
+        assert_eq!(turn.answer, "Looked at orders.\n\nMost are delivered;");
     }
 
     #[test]

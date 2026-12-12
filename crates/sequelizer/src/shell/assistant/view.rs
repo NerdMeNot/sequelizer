@@ -655,6 +655,9 @@ pub(super) fn turn_view(
                     },
                 }),
         )
+        .when(!turn.streaming.is_empty(), |d| {
+            d.children(streaming_view(&turn.streaming, palette))
+        })
         .when(offered > 0, |d| {
             d.child(choice_buttons(this, &turn.answer, palette))
         })
@@ -665,6 +668,28 @@ pub(super) fn turn_view(
             this,
             index + 1 == assistant.turns.len(),
         ))
+}
+
+/// The words of the step being answered, as they arrive: drawn as the
+/// answer will be, except that SQL is shown and offers nothing until it
+/// is whole.
+fn streaming_view<'a>(streaming: &'a str, palette: &'a Palette) -> impl Iterator<Item = Div> + 'a {
+    sequelizer_context::parts(streaming)
+        .into_iter()
+        .map(move |part| match part {
+            Part::Text(text) => words_view(text, 0, palette),
+            Part::Sql(sql) => div()
+                .px(px(S2))
+                .py(px(S2))
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.work))
+                .small()
+                .mono()
+                .child(sql.to_owned()),
+            Part::Go(_) => div(),
+        })
 }
 
 /// An answer that asks which reading the person means: each reading a

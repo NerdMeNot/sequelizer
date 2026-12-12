@@ -5,7 +5,9 @@
 
 use std::future::Future;
 use std::sync::Arc;
+
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
 
 use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
@@ -162,14 +164,15 @@ pub fn connect(
 
 /// Sends `conversation` once and hands it back with what the model said.
 /// The conversation travels to the IO thread and back: no copy of it is
-/// kept while the step runs.
+/// kept while the step runs. With `heard`, the reply streams: its words
+/// are sent there as they arrive.
 pub fn step(
     io: &Io,
     gateway: &Arc<Gateway>,
     vendor: &'static str,
     conversation: Conversation,
-    preamble: Arc<str>,
-    tools: Arc<[Tool]>,
+    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    heard: Option<UnboundedSender<Box<str>>>,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     let gateway = Arc::clone(gateway);
     let task = io.spawn(async move {
@@ -179,7 +182,21 @@ pub fn step(
             tools: &tools,
             max_tokens: STEP_TOKENS,
         };
-        let stepped = match tokio::time::timeout(STEP_TIMEOUT, gateway.step(&mut conversation, turn)).await {
+        let stepping = async {
+            match &heard {
+                Some(heard) => {
+                    gateway
+                        .step_streaming(&mut conversation, turn, |fragment| {
+                            // A panel closed mid-answer reads no more; the
+                            // step still ends, to be counted.
+                            heard.send(fragment.into()).ok();
+                        })
+                        .await
+                }
+                None => gateway.step(&mut conversation, turn).await,
+            }
+        };
+        let stepped = match tokio::time::timeout(STEP_TIMEOUT, stepping).await {
             Ok(stepped) => stepped.map_err(|error| error.trouble(vendor)),
             Err(_) => Err(trouble(
                 format!("No answer in {} s", STEP_TIMEOUT.as_secs()),

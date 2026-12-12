@@ -423,6 +423,20 @@ fn choices(this: &WeakEntity<Assistant>, asking: &Asking, palette: &Palette) -> 
                             ))
                             .when(asking.year_open && part.role == Role::Time, |d| {
                                 d.child(months(this, palette))
+                            })
+                            .when(asking.doubted.contains(&at), |d| {
+                                let this = WeakEntity::clone(this);
+                                d.child(
+                                    Button::new(("ask-else", at), "Something else…")
+                                        .small()
+                                        .render(palette)
+                                        .on_click(move |_, _, cx| {
+                                            this.update(cx, |assistant, cx| {
+                                                assistant.unsure(at, cx);
+                                            })
+                                            .ok();
+                                        }),
+                                )
                             }),
                     )
                 }),
@@ -496,10 +510,14 @@ fn missing(
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
-        .child(div().child(format!(
-            "I couldn't find “{}” in this database, so I haven't guessed.",
-            part.words
-        )))
+        .child(div().child(if asking.doubted.contains(&at) {
+            format!("What does “{}” mean here?", part.words)
+        } else {
+            format!(
+                "I couldn't find “{}” in this database, so I haven't guessed.",
+                part.words
+            )
+        }))
         .children(
             assistant
                 .meaning

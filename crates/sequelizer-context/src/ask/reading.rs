@@ -219,12 +219,17 @@ impl Reading {
         let Outcome::Assumed { meaning, others } = &part.outcome else {
             return false;
         };
-        part.outcome = if others.is_empty() {
-            Outcome::Missing
-        } else {
-            Outcome::Several(std::iter::once(meaning).chain(others).cloned().collect())
-        };
+        // What was assumed stays first, so one press confirms it.
+        part.outcome = Outcome::Several(std::iter::once(meaning).chain(others).cloned().collect());
         true
+    }
+
+    /// None of part `part`'s readings is it: the person's own words are
+    /// asked for.
+    pub fn unsure(&mut self, part: usize) {
+        if let Some(part) = self.parts.get_mut(part) {
+            part.outcome = Outcome::Missing;
+        }
     }
 
     /// The person put their own words to part `part`: read again.
@@ -755,10 +760,13 @@ mod tests {
                 .lines()
                 .contains("measure: public.orders.total_cents")
         );
-        // Doubted with nothing else to offer, the person's words are asked for.
+        // Doubted, what was assumed is offered to confirm; none of it, and
+        // the person's words are asked for.
         assert!(reading.doubt(0));
-        assert_eq!(reading.missing().len(), 1);
+        assert!(matches!(&reading.parts[0].outcome, Outcome::Several(m) if m.len() == 1));
         assert!(!reading.doubt(0), "only an assumption is doubted");
+        reading.unsure(0);
+        assert_eq!(reading.missing().len(), 1);
         // People are counted from the table that holds them, if there is one.
         let people = read(&split("customers", "clothing", "last month"), &ground);
         assert_eq!(people.parts[0].outcome, Outcome::Missing);

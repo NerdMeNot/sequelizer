@@ -120,6 +120,9 @@ pub(super) struct Asking {
     pub(super) why: Option<Box<str>>,
     /// A table's overview, when that was asked for: laid out by code.
     pub(super) overview: Option<Box<Profiled>>,
+    /// Parts whose assumed meaning the person pressed to change: what
+    /// they pick for one is confirmed.
+    pub(super) doubted: Vec<usize>,
 }
 
 /// A table's overview as read, and the questions it suggests next.
@@ -145,6 +148,7 @@ impl Asking {
             year_open: false,
             why: None,
             overview: None,
+            doubted: Vec::new(),
         }
     }
 
@@ -338,12 +342,52 @@ impl Assistant {
             Some(Outcome::Several(meanings))
                 if matches!(meanings.get(pick).map(|m| &m.source), Some(Source::YearStart))
         );
+        let term = asking
+            .doubted
+            .contains(&part)
+            .then(|| {
+                let chosen = asking.reading.parts.get(part)?;
+                match &chosen.outcome {
+                    Outcome::Several(meanings) => ask::as_term(chosen, meanings.get(pick)?),
+                    _ => None,
+                }
+            })
+            .flatten();
         if year {
             asking.year_open = true;
         } else {
             asking.reading.choose(part, pick);
         }
+        if let Some(term) = term {
+            self.keep_term(term, cx);
+        }
         self.settle_reading(cx);
+    }
+
+    /// A measure the person confirmed becomes the team's term, so the next
+    /// question that says it is read the same way; kept in the database's
+    /// facts, where Database › About shows and changes it.
+    fn keep_term(&mut self, term: facts::Term, cx: &Context<Self>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut about = session.grounds.about.clone().unwrap_or_default();
+        about.terms.retain(|kept| kept.name != term.name);
+        let said = format!("Kept “{}” as the team's term: {}", term.name, term.sql);
+        about.terms.push(term);
+        session.grounds = Arc::new(Grounds {
+            facts: session.grounds.facts.clone(),
+            about: Some(about.clone()),
+            values: Arc::clone(&session.grounds.values),
+        });
+        if let Some(asking) = self.asking_mut() {
+            asking.trail.push(Step {
+                what: said.into(),
+                ms: 0,
+                tokens: 0,
+            });
+        }
+        self.keep_about(&about, "You confirmed what a word means", cx);
     }
 
     /// The person said when their year starts: the quarter or year is
@@ -377,12 +421,12 @@ impl Assistant {
                 asking.reading.reword(at, &words, &ground);
             }
         }
-        self.keep_year(&about, cx);
+        self.keep_about(&about, "You said when the year starts", cx);
         self.settle_reading(cx);
     }
 
-    /// Writes the database's facts with the year's start.
-    fn keep_year(&self, about: &DatabaseFacts, cx: &Context<Self>) {
+    /// Writes the database's facts, as the person changed them here.
+    fn keep_about(&self, about: &DatabaseFacts, what: &'static str, cx: &Context<Self>) {
         let (Some(place), Some(local)) = (&self.place, cx.try_global::<Local>()) else {
             return;
         };
@@ -402,7 +446,7 @@ impl Assistant {
                             text: &text,
                             shape: None,
                             by_ai: false,
-                            what: "You said when the year starts",
+                            what,
                             at: SystemTime::now(),
                         },
                     )
@@ -473,11 +517,25 @@ impl Assistant {
         if asking.working() || !asking.reading.doubt(part) {
             return;
         }
+        asking.doubted.push(part);
         asking.sql = None;
         asking.written = None;
         asking.ran = None;
         asking.summary.clear();
         asking.why = None;
+        self.settle_reading(cx);
+    }
+
+    /// The person said none of a doubted part's readings is it: their own
+    /// words are asked for.
+    pub(super) fn unsure(&mut self, part: usize, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        if asking.working() {
+            return;
+        }
+        asking.reading.unsure(part);
         self.settle_reading(cx);
     }
 
@@ -539,6 +597,7 @@ impl Assistant {
     /// `SEQUELIZER_DEV_ASK_RUN=1`: presses Run once a query waits for it.
     /// `SEQUELIZER_DEV_ASK_PICK=<n>|year:<month>`: presses the nth choice of
     /// the first part read several ways, or says when the year starts.
+    /// `SEQUELIZER_DEV_ASK_DOUBT=1`: presses the first assumed chip, once.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
         if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
@@ -557,6 +616,21 @@ impl Assistant {
                     cx,
                 ),
             }
+            return;
+        }
+        if std::env::var_os("SEQUELIZER_DEV_ASK_DOUBT").is_some()
+            && let Some(asking) = self.asking_mut()
+            && asking.phase == Phase::Ready
+            && asking.doubted.is_empty()
+            && let Some(part) = asking
+                .reading
+                .parts
+                .iter()
+                .position(|p| matches!(p.outcome, Outcome::Assumed { .. }))
+        {
+            self.doubt(part, cx);
+            // The choices are open now: ASK_PICK may press one.
+            self.dev_run_asked(cx);
             return;
         }
         if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {

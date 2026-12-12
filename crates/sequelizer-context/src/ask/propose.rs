@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use super::reading::{Ground, Meaning, Part, Role, Source};
 use super::text::words;
 use super::values::How;
-use crate::facts::holds_number;
+use crate::facts::{Line, Term, holds_number};
 use crate::{Budget, Column, Name, Table, select};
 
 /// Words people use for money taken.
@@ -151,6 +151,28 @@ fn people(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
             source: Source::Table(table.name.clone()),
         })
         .collect()
+}
+
+/// A measure the person confirmed, as the team's term, so the next
+/// question that says it is read the same way: a column added up. `None`
+/// for anything else (a value is never written into a term: terms go to
+/// the model) or words too long for a term's name.
+#[must_use]
+pub fn as_term(part: &Part, meaning: &Meaning) -> Option<Term> {
+    let Source::Column { table, column } = &meaning.source else {
+        return None;
+    };
+    if part.role != Role::Measure {
+        return None;
+    }
+    let words = part.words.trim();
+    let mut chars = words.chars();
+    let name: String = chars.next()?.to_uppercase().chain(chars).collect();
+    Some(Term {
+        name: Line::new(&name).ok()?,
+        sql: format!("SUM({table}.{column})").into(),
+        means: Line::new(&format!("{table}.{column} added up; picked in a question.")).ok()?,
+    })
 }
 
 /// What the model is told when words match nothing here and the
@@ -355,6 +377,36 @@ mod tests {
                 ],
             ),
         ])
+    }
+
+    #[test]
+    fn a_confirmed_measure_becomes_a_term_and_a_value_never_does() {
+        let sales = Part {
+            role: Role::Measure,
+            words: "sales".into(),
+            outcome: Outcome::Missing,
+        };
+        let column = Meaning {
+            chip: "sales → orders.total".into(),
+            tip: "".into(),
+            source: Source::Column {
+                table: Name::new("public", "orders"),
+                column: "total".into(),
+            },
+        };
+        let term = as_term(&sales, &column).unwrap();
+        assert_eq!(
+            (term.name.as_str(), &*term.sql),
+            ("Sales", "SUM(public.orders.total)")
+        );
+        let value = Proposal {
+            part: 0,
+            table: Name::new("public", "customers"),
+            column: "country".into(),
+            value: Some("DE".into()),
+        }
+        .meaning("German", true);
+        assert_eq!(as_term(&sales, &value), None);
     }
 
     #[test]

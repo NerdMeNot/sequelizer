@@ -23,12 +23,33 @@ impl Turn {
         ThreadTurn {
             question: self.question.clone(),
             steps: self.trace.iter().map(step_of).collect(),
-            answer: self.answer.as_str().into(),
+            answer: self.kept_answer().into(),
             model: self.model.clone(),
             input_tokens: self.spend.input_tokens,
             output_tokens: self.spend.output_tokens,
             cost_usd: self.spend.cost_usd,
         }
+    }
+
+    /// The answer's words as kept: the model's, or for a turn read in
+    /// phases its sentences and its query, values as `:v1` (a reopened
+    /// thread's answers go back to the model, and values never do), never
+    /// its rows.
+    pub(super) fn kept_answer(&self) -> String {
+        let Some(asking) = self.ask.as_ref().filter(|_| self.answer.trim().is_empty()) else {
+            return self.answer.clone();
+        };
+        let summary = Some(asking.summary.trim()).filter(|s| !s.is_empty());
+        let sql = asking
+            .written
+            .as_deref()
+            .map(|sql| format!("```sql\n{sql}\n```"));
+        summary
+            .map(str::to_owned)
+            .into_iter()
+            .chain(sql)
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     fn from_kept(id: u64, kept: ThreadTurn) -> Self {
@@ -123,10 +144,10 @@ impl Assistant {
     pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {
         let place = self.place.as_ref()?;
         let turn = self.turns.last()?;
-        if turn.answer.trim().is_empty() {
+        let kept = turn.kept();
+        if kept.answer.trim().is_empty() {
             return None;
         }
-        let kept = turn.kept();
         let (turn_id, kept_as) = (turn.id, turn.again.kept_as);
         let thread = self.thread;
         // The store's job owns its copies.
@@ -307,6 +328,24 @@ mod tests {
         assert_eq!(back.spend.input_tokens, Some(10));
         assert_eq!(back.spend.cost_usd, Some(0.5));
         assert!(matches!(back.state, State::Done));
+    }
+
+    #[test]
+    fn a_turn_read_in_phases_is_kept_with_its_words_and_query() {
+        let mut asking = super::super::ask::Asking::new();
+        asking.summary = "Sales were €41,380.".to_owned();
+        asking.sql = Some("SELECT 1 WHERE c = 'DE'".into());
+        asking.written = Some("SELECT 1 WHERE c = :v1".into());
+        let turn = Turn {
+            ask: Some(asking),
+            ..Turn::new(1, "Sales from Germany?")
+        };
+        let kept = turn.kept();
+        assert_eq!(
+            &*kept.answer,
+            "Sales were €41,380.\n\n```sql\nSELECT 1 WHERE c = :v1\n```"
+        );
+        assert!(!kept.answer.contains("DE"));
     }
 
     #[test]

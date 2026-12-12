@@ -526,6 +526,15 @@ pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncA
         assistant.dev_run_asked(cx);
     })
     .ok();
+    // Kept again now its rows are in: the version waiting for Run had
+    // only the query.
+    let keeping = this
+        .update(cx, |assistant, cx| assistant.keep_turn(cx))
+        .ok()
+        .flatten();
+    if let Some(keeping) = keeping {
+        cx.spawn(async move |_| keeping.await).detach();
+    }
 }
 
 /// Sends one request on its own, with `rules` as the preamble and no tools.

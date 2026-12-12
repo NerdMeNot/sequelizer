@@ -114,23 +114,38 @@ impl Store {
             turn.cost_usd
         ])?;
         let id = tx.last_insert_rowid();
-        {
-            let mut step = tx.prepare(
-                "INSERT INTO thread_step (turn, kind, name, text, said, ok) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for each in &turn.steps {
-                step.execute(params![
-                    id,
-                    each.kind.key(),
-                    &*each.name,
-                    &*each.text,
-                    &*each.said,
-                    each.ok
-                ])?;
-            }
-        }
+        add_steps(&tx, id, turn)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Puts `turn` in the place of kept turn `id` (asked again, or asked
+    /// another way): the thread keeps the version the person last saw.
+    /// Whether there was such a turn.
+    pub fn replace_thread_turn(&mut self, id: i64, turn: &ThreadTurn) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let changed = tx
+            .prepare(
+                "UPDATE thread_turn SET question = ?2, answer = ?3, model = ?4,
+                 input_tokens = ?5, output_tokens = ?6, cost_usd = ?7 WHERE id = ?1",
+            )?
+            .execute(params![
+                id,
+                &*turn.question,
+                &*turn.answer,
+                &*turn.model,
+                turn.input_tokens.map(stored),
+                turn.output_tokens.map(stored),
+                turn.cost_usd
+            ])?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.prepare("DELETE FROM thread_step WHERE turn = ?1")?
+            .execute(params![id])?;
+        add_steps(&tx, id, turn)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// The newest threads of `scope`, newest first.
@@ -215,4 +230,22 @@ impl Store {
             .execute([thread])?;
         Ok(changed > 0)
     }
+}
+
+/// Writes `turn`'s steps under kept turn `id`.
+fn add_steps(tx: &rusqlite::Transaction<'_>, id: i64, turn: &ThreadTurn) -> Result<()> {
+    let mut step = tx.prepare(
+        "INSERT INTO thread_step (turn, kind, name, text, said, ok) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for each in &turn.steps {
+        step.execute(params![
+            id,
+            each.kind.key(),
+            &*each.name,
+            &*each.text,
+            &*each.said,
+            each.ok
+        ])?;
+    }
+    Ok(())
 }

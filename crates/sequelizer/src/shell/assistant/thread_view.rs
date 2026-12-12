@@ -6,16 +6,18 @@
 //! It draws the panel's own `Assistant`: asking here asks there.
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, ScrollHandle, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FollowMode, IntoElement,
+    ListAlignment, ListState, ParentElement, Render, Styled, Subscription, Window, div, prelude::*,
+    px, rgb,
 };
 use sequelizer_engine::Personal;
 
-use super::view::turn_view;
+use super::view::{composer_card, send_disc, turn_view};
 use super::writes::WriteStage;
-use super::{Assistant, Rules, Trace};
+use super::{Assistant, AssistantEvent, Rules, Trace};
 use crate::assets::Icon;
-use crate::field::{FieldEvent, TextField};
+use crate::field::FieldEvent;
+use crate::textarea::TextArea;
 use crate::theme::size::{S1, S2, S3, S4};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
@@ -24,8 +26,9 @@ use crate::units;
 
 /// The facts column's width.
 const FACTS: f32 = 300.;
-/// The conversation's widest, so lines stay readable on a wide window.
-const READING: f32 = 760.;
+/// The conversation's column: centred, wide enough for a table and a
+/// query, narrow enough that a line of prose reads in one sweep.
+const READING: f32 = 720.;
 
 pub enum ThreadEvent {
     /// Back to the side panel: the shell closes the tab and opens it.
@@ -35,10 +38,19 @@ pub enum ThreadEvent {
 pub struct ThreadView {
     assistant: Entity<Assistant>,
     appearance: Appearance,
-    reply: Entity<TextField>,
-    scroll: ScrollHandle,
+    reply: Entity<TextArea>,
+    /// The header, then the turns: drawn only where in view, following the
+    /// newest words while the person is at the end.
+    list: ListState,
+    following: bool,
+    /// The first and newest turns' ids when last drawn: another thread
+    /// opened in its place is measured afresh, another version of the
+    /// newest turn again.
+    first: Option<u64>,
+    newest: Option<u64>,
     _assistant: Subscription,
     _reply: Subscription,
+    _edits: Subscription,
 }
 
 impl EventEmitter<ThreadEvent> for ThreadView {}
@@ -51,7 +63,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Self {
         let reply = cx.new(|cx| {
-            TextField::new("", cx)
+            TextArea::new("", cx)
                 .with_placeholder("Reply…")
                 .with_appearance(appearance)
         });
@@ -60,17 +72,38 @@ impl ThreadView {
                 view.send(cx);
             }
         });
-        let observed = cx.observe(&assistant, |view, _, cx| {
-            view.scroll.scroll_to_bottom();
-            cx.notify();
+        let observed = cx.observe(&assistant, |_, _, cx| cx.notify());
+        // Edit on the newest question puts it in this tab's reply box too.
+        let edits = cx.subscribe(&assistant, |view, _, event: &AssistantEvent, cx| {
+            if let AssistantEvent::Edit(question) = event {
+                view.reply
+                    .update(cx, |field, cx| field.set_text(question, cx));
+            }
+        });
+        let list = ListState::new(0, ListAlignment::Top, px(800.));
+        list.set_follow_mode(FollowMode::Tail);
+        let this = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            let following = event.is_following_tail;
+            this.update(cx, |view, cx| {
+                if view.following != following {
+                    view.following = following;
+                    cx.notify();
+                }
+            })
+            .ok();
         });
         Self {
             assistant,
             appearance,
             reply,
-            scroll: ScrollHandle::new(),
+            list,
+            following: true,
+            first: None,
+            newest: None,
             _assistant: observed,
             _reply: replies,
+            _edits: edits,
         }
     }
 
@@ -82,16 +115,22 @@ impl ThreadView {
     }
 
     /// Asks what the reply box holds, in the panel's conversation.
-    fn send(&self, cx: &mut Context<Self>) {
+    fn send(&mut self, cx: &mut Context<Self>) {
         let question: Box<str> = self.reply.read(cx).text().trim().into();
         if question.is_empty() {
             return;
         }
-        let asked = self
-            .assistant
-            .update(cx, |assistant, cx| assistant.ask(&question, cx));
+        let asked = self.assistant.update(cx, |assistant, cx| {
+            if assistant.editing() {
+                assistant.retry(Some(&question), cx);
+                true
+            } else {
+                assistant.ask(&question, cx)
+            }
+        });
         if asked {
             self.reply.update(cx, |field, cx| field.set_text("", cx));
+            self.follow(cx);
         }
     }
 
@@ -270,17 +309,149 @@ impl Focusable for ThreadView {
     }
 }
 
-impl Render for ThreadView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl ThreadView {
+    /// Back to the newest words, following them again.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.following = true;
+        cx.notify();
+    }
+
+    /// The header and the turns, each in the centred column.
+    fn conversation(&self, cx: &Context<Self>) -> impl IntoElement {
+        gpui::list(
+            self.list.clone(),
+            cx.processor(|view, index: usize, _, cx| {
+                let palette = view.appearance.palette();
+                let assistant = view.assistant.read(cx);
+                let this = view.assistant.downgrade();
+                let runnable = assistant.may_run(cx);
+                let last = assistant.turns.len();
+                let row = match index.checked_sub(1) {
+                    None => Some(Self::header(assistant, palette, cx)),
+                    Some(at) => assistant
+                        .turns
+                        .get(at)
+                        .map(|turn| turn_view(assistant, &this, at, turn, palette, true, runnable)),
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(READING))
+                            .px(px(S4))
+                            .pt(px(if index == 0 { S4 } else { 0. }))
+                            .pb(px(if index == last { S4 } else { 32. }))
+                            .children(row),
+                    )
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+    }
+
+    /// The reply box, the panel's card in the centred column.
+    fn composer(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.appearance.palette();
         let assistant = self.assistant.read(cx);
-        let this = self.assistant.downgrade();
-        let runnable = assistant.may_run(cx);
-        let turns =
-            assistant.turns.iter().enumerate().map(|(index, turn)| {
-                turn_view(assistant, &this, index, turn, palette, true, runnable)
-            });
-        let waiting = assistant.answering.is_some();
+        let typed = !self.reply.read(cx).text().trim().is_empty();
+        let stop = assistant.busy() && !typed;
+        let focused = self.reply.read(cx).focus_handle(cx).is_focused(window);
+        let button = send_disc("thread-send", (typed, stop), palette, self.appearance).on_click(
+            cx.listener(move |view, _, _, cx| {
+                if stop {
+                    view.assistant.update(cx, Assistant::stop);
+                } else {
+                    view.send(cx);
+                }
+            }),
+        );
+        div().flex_none().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(READING))
+                .px(px(S4))
+                .pt(px(S2))
+                .pb(px(S4))
+                .flex()
+                .flex_col()
+                .gap(px(S1 + 2.))
+                .when(assistant.editing(), |d| {
+                    d.child(super::again::editing_line(
+                        &self.assistant.downgrade(),
+                        palette,
+                    ))
+                })
+                .child(composer_card(
+                    self.reply.clone(),
+                    (
+                        assistant.scope_label("thread-scope"),
+                        assistant.model_name(),
+                    ),
+                    button,
+                    focused,
+                    palette,
+                )),
+        )
+    }
+
+    /// A round button over the conversation's foot while scrolled up.
+    fn jump(&self, cx: &Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let hover = palette.hover;
+        div()
+            .absolute()
+            .bottom(px(S3))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("thread-jump")
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.work))
+                    .shadow_md()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(hover)))
+                    .child(crate::ui::icon(
+                        Icon::ArrowDown,
+                        crate::theme::size::ICON_SMALL,
+                        palette.work_text,
+                    ))
+                    .on_click(cx.listener(|view, _, _, cx| view.follow(cx))),
+            )
+    }
+}
+
+impl Render for ThreadView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        // The panel is hidden while the thread is a tab: the arriving
+        // words are drawn from here.
+        if self.assistant.update(cx, |assistant, _| assistant.reveal()) {
+            window.request_animation_frame();
+        }
+        let assistant = self.assistant.read(cx);
+        let first = assistant.turns.first().map(|turn| turn.id);
+        let rows = assistant.turns.len() + 1;
+        let newest = assistant.turns.last().map(|turn| turn.id);
+        if first == self.first {
+            super::sync_rows(&self.list, rows, (newest, &mut self.newest));
+        } else {
+            self.first = first;
+            self.newest = newest;
+            self.list.reset(rows);
+        }
         div()
             .size_full()
             .flex()
@@ -296,49 +467,14 @@ impl Render for ThreadView {
                     .flex_col()
                     .child(
                         div()
-                            .id("thread-turns")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(
-                                div()
-                                    .max_w(px(READING))
-                                    .mx_auto()
-                                    .p(px(S4))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(S4))
-                                    .child(Self::header(assistant, palette, cx))
-                                    .children(turns),
-                            ),
+                            .relative()
+                            .child(self.conversation(cx))
+                            .when(!self.following, |d| d.child(self.jump(cx))),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(rgb(palette.border))
-                            .child(
-                                div()
-                                    .max_w(px(READING))
-                                    .mx_auto()
-                                    .px(px(S4))
-                                    .py(px(S2))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S2))
-                                    .child(div().flex_1().child(self.reply.clone()))
-                                    .child(
-                                        Button::new("thread-reply", "Reply")
-                                            .kind(Kind::Primary)
-                                            .small()
-                                            .disabled(waiting)
-                                            .render(palette)
-                                            .on_click(cx.listener(|view, _, _, cx| view.send(cx))),
-                                    ),
-                            ),
-                    ),
+                    .child(self.composer(window, cx)),
             )
-            .child(Self::facts(assistant, palette))
+            .child(Self::facts(self.assistant.read(cx), palette))
     }
 }

@@ -295,16 +295,12 @@ fn working_line(phase: Phase, key: usize, palette: &Palette) -> impl IntoElement
         .items_center()
         .gap(px(S1 + 2.))
         .small()
-        .text_color(rgb(palette.muted))
         .child(icon(Icon::Sparkle, ICON_SMALL, palette.accent))
-        .child(words)
-        .with_animation(
+        .child(crate::shell::assistant::view::shimmer(
             ("ask-working", key),
-            Animation::new(Duration::from_millis(1_400))
-                .repeat()
-                .with_easing(gpui::pulsating_between(0.45, 1.)),
-            Styled::opacity,
-        )
+            words,
+            palette,
+        ))
 }
 
 /// The parts with several readings, each a row of short choices.

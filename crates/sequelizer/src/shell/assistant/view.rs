@@ -42,7 +42,7 @@ impl Render for Assistant {
         let palette = self.appearance.palette();
         // Words that arrived are drawn a share a frame until they catch up;
         // frames are asked for only while some wait.
-        if self.turns.last_mut().is_some_and(Turn::reveal) {
+        if self.reveal() {
             window.request_animation_frame();
         }
         self.sync_list();
@@ -433,6 +433,9 @@ impl Assistant {
             .flex()
             .flex_col()
             .gap(px(S1 + 2.))
+            .when(self.editing(), |d| {
+                d.child(super::again::editing_line(&cx.entity().downgrade(), palette))
+            })
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
             .children(super::ask::view::glimpses(self, palette))
@@ -459,52 +462,34 @@ impl Assistant {
         (typed, stop): (bool, bool),
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (fill, ink, words) = if stop {
-            (palette.work_text, palette.work, "Stop the answer")
-        } else if typed {
-            (palette.accent, palette.on_accent, "Ask (↵) · new line ⇧↵")
-        } else {
-            (palette.chip, palette.muted, "Type a question to ask it")
-        };
-        div()
-            .id("assistant-send")
-            .flex_none()
-            .size(px(28.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(fill))
-            .when(stop || typed, Styled::cursor_pointer)
-            .tooltip(tip(words, None, self.appearance))
-            .child(icon(
-                if stop { Icon::Stop } else { Icon::ArrowUp },
-                ICON_SMALL,
-                ink,
-            ))
-            .on_click(cx.listener(move |assistant, _, _, cx| {
+        send_disc("assistant-send", (typed, stop), palette, self.appearance).on_click(cx.listener(
+            move |assistant, _, _, cx| {
                 if stop {
                     assistant.stop(cx);
                 } else {
                     assistant.submit(cx);
                 }
-            }))
+            },
+        ))
     }
 
     fn composer_box(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let focus = self.focus_handle(cx);
-        let focused = focus.is_focused(window);
+        let focused = self.focus_handle(cx).is_focused(window);
         let typed = !self.composer.read(cx).text().trim().is_empty();
         let stop = self.busy() && !typed;
-        let button = self.send_button(palette, (typed, stop), cx);
+        composer_card(
+            self.composer.clone(),
+            (self.scope_label("assistant-scope"), self.model_name()),
+            self.send_button(palette, (typed, stop), cx),
+            focused,
+            palette,
+        )
+    }
+
+    /// Where questions go and as whom; what the assistant may do there on
+    /// hover.
+    pub(super) fn scope_label(&self, id: &'static str) -> impl IntoElement {
         let scope = self.place.as_ref().map_or("", |place| &*place.label);
-        let model = self
-            .rules
-            .as_ref()
-            .and_then(|rules| rules.model.as_deref())
-            .map_or("No model set up", |model| {
-                model.split_once('/').map_or(model, |(_, name)| name)
-            });
         // Who the AI's reads run as: its own login, or the person's.
         let as_who = self
             .rules
@@ -512,61 +497,24 @@ impl Assistant {
             .and_then(|rules| rules.login.as_ref())
             .map_or("your login", |login| &*login.role);
         div()
-            .flex()
-            .flex_col()
-            .rounded(px(RADIUS_LARGE))
-            .border_1()
-            .border_color(rgb(if focused {
-                palette.accent
-            } else {
-                palette.strong
-            }))
-            .bg(rgb(palette.work))
-            .shadow(vec![gpui::BoxShadow {
-                inset: false,
-                color: gpui::rgba(if focused {
-                    palette.focus
-                } else {
-                    palette.shadow
-                })
-                .into(),
-                offset: gpui::point(px(0.), px(if focused { 0. } else { 1. })),
-                blur_radius: px(if focused { 0. } else { 3. }),
-                spread_radius: px(if focused { 3. } else { 0. }),
-            }])
-            .child(
-                div()
-                    .px(px(S3))
-                    .pt(px(S2 + 2.))
-                    .pb(px(2.))
-                    .child(self.composer.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .pl(px(S3))
-                    .pr(px(S1 + 2.))
-                    .pb(px(S1 + 2.))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(
-                        div()
-                            .id("assistant-scope")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
-                            .child(format!("{scope} · as {as_who}")),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(SharedString::from(model.to_owned())),
-                    )
-                    .child(button),
-            )
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
+            .child(format!("{scope} · as {as_who}"))
+    }
+
+    /// The answers model's name, without its provider.
+    pub(super) fn model_name(&self) -> SharedString {
+        let model = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.model.as_deref())
+            .map_or("No model set up", |model| {
+                model.split_once('/').map_or(model, |(_, name)| name)
+            });
+        SharedString::from(model.to_owned())
     }
 
     /// Over the composer, once most of the month's AI limit is spent: how
@@ -718,17 +666,7 @@ pub(super) fn turn_view(
         .flex()
         .flex_col()
         .gap(px(S2 + 2.))
-        .child(
-            div()
-                .self_end()
-                .max_w(px(300.))
-                .px(px(S3))
-                .py(px(S2))
-                .rounded(px(RADIUS_LARGE + 4.))
-                .bg(rgb(palette.chip))
-                .prose()
-                .child(turn.question.to_string()),
-        )
+        .child(question_row(assistant, this, index, turn, palette))
         .children(turn.ask.as_ref().map(|asking| {
             super::ask::view::asking_view(
                 this,
@@ -740,7 +678,7 @@ pub(super) fn turn_view(
             )
         }))
         .when(turn.ask.is_none() && !turn.trace.is_empty(), |d| {
-            d.child(trace_view(turn, palette, wide))
+            d.child(steps_view(this, index, turn, palette, wide))
         })
         .children(
             assistant
@@ -791,13 +729,146 @@ pub(super) fn turn_view(
                 .keep_offer(index, turn)
                 .map(|table| super::keep::keep_card(assistant, this, turn, table, palette)),
         )
-        .child(state_view(
-            turn,
-            queries,
-            palette,
-            this,
-            index + 1 == assistant.turns.len(),
-        ))
+        .children(state_and_again(assistant, this, (index, turn), queries, palette).into_iter().flatten())
+}
+
+/// How the turn ended, and on the newest its versions and Retry: in the
+/// bar of an answer in words, else in a row of their own.
+fn state_and_again(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    (index, turn): (usize, &Turn),
+    queries: usize,
+    palette: &Palette,
+) -> [Option<Div>; 2] {
+    let newest = index + 1 == assistant.turns.len();
+    let may = assistant.may_retry();
+    let failed = matches!(turn.state, State::Failed { .. });
+    let controls = (newest
+        && ((may && !failed) || turn.again.count() > 1)
+        && !matches!(turn.state, State::Working(_)))
+    .then(|| super::again::again_controls(this, turn, palette, may, assistant.appearance));
+    let in_bar = matches!(turn.state, State::Done) && turn.ask.is_none();
+    let (bar, row) = if in_bar {
+        (controls, None)
+    } else {
+        (None, controls)
+    };
+    [
+        Some(state_view(turn, queries, palette, this, (newest, bar))),
+        row,
+    ]
+}
+
+/// The person's question, on the right; the newest offers Edit on hover,
+/// and is outlined while it is asked another way.
+fn question_row(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    turn: &Turn,
+    palette: &Palette,
+) -> Div {
+    let newest = index + 1 == assistant.turns.len();
+    let editing = newest && assistant.editing();
+    div()
+        .self_end()
+        .flex()
+        .items_center()
+        .gap(px(S1))
+        .when(newest && !editing && assistant.may_retry(), |d| {
+            d.child(
+                div()
+                    .opacity(0.)
+                    .group_hover(turn_group(turn.id), |s| s.opacity(1.))
+                    .child(super::again::edit_button(
+                        this,
+                        turn.id,
+                        palette,
+                        assistant.appearance,
+                    )),
+            )
+        })
+        .child(
+            div()
+                .max_w(px(300.))
+                .px(px(S3))
+                .py(px(S2))
+                .rounded(px(RADIUS_LARGE + 4.))
+                .border_1()
+                .border_color(rgb(if editing {
+                    palette.accent
+                } else {
+                    palette.chip
+                }))
+                .bg(rgb(palette.chip))
+                .prose()
+                .child(turn.question.to_string()),
+        )
+}
+
+/// The steps an answer took, in one line: while it works, the newest
+/// step; once it ends, how long it worked and how many steps, opening to
+/// each.
+fn steps_view(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    turn: &Turn,
+    palette: &Palette,
+    wide: bool,
+) -> Div {
+    let steps = turn.trace.len();
+    let counted = format!("{steps} step{}", if steps == 1 { "" } else { "s" });
+    if matches!(turn.state, State::Working(_)) && !turn.steps_open {
+        return div().children(turn.trace.last().map(|trace| trace_row(trace, palette)));
+    }
+    let said = match (&turn.state, turn.took) {
+        (State::Working(_), _) => format!("Working · {counted}"),
+        (State::Stopped(_), _) => format!("Stopped · {counted}"),
+        (_, Some(secs)) if secs > 0 => format!("Worked for {} · {counted}", units::secs_said(secs)),
+        _ => counted,
+    };
+    let this = WeakEntity::clone(this);
+    let open = turn.steps_open;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .child(
+            div()
+                .id(("steps", index))
+                .flex()
+                .items_center()
+                .gap(px(S1))
+                .small()
+                .text_color(rgb(palette.muted))
+                .cursor_pointer()
+                .hover(|d| d.text_color(rgb(palette.work_text)))
+                .child(said)
+                .child(
+                    icon(Icon::ChevronDown, ICON_SMALL - 2., palette.muted).with_transformation(
+                        gpui::Transformation::rotate(gpui::radians(if open {
+                            0.
+                        } else {
+                            -std::f32::consts::FRAC_PI_2
+                        })),
+                    ),
+                )
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |assistant, cx| assistant.toggle_steps(index, cx))
+                        .ok();
+                }),
+        )
+        .when(open, |d| {
+            d.child(super::ask::view::enter(
+                ("steps-open", index),
+                div()
+                    .pl(px(S2 + 2.))
+                    .border_l_2()
+                    .border_color(rgb(palette.line))
+                    .child(trace_view(turn, palette, wide)),
+            ))
+        })
 }
 
 /// The steps an answer took, each on a line; in the thread tab, each
@@ -1436,15 +1507,15 @@ fn state_view(
     queries: usize,
     palette: &Palette,
     this: &WeakEntity<Assistant>,
-    newest: bool,
+    (newest, controls): (bool, Option<Div>),
 ) -> Div {
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
         // A turn read in phases says its own steps and spend in one line.
         State::Working(_) | State::Done if turn.ask.is_some() => div(),
-        State::Working(doing) => quiet.child(*doing),
+        State::Working(doing) => quiet.child(shimmer(("working", turn.id), doing, palette)),
         State::Stopped(why) => quiet.child(why.to_string()),
-        State::Done => answer_bar(turn, queries, palette, this, newest),
+        State::Done => answer_bar(turn, queries, palette, this, newest).children(controls),
         State::Failed { trouble, settings } => {
             failure_view(trouble, *settings, palette, this, newest)
         }
@@ -1622,9 +1693,173 @@ pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
     )
 }
 
+/// The round send button: Send when something is typed, Stop while an
+/// answer is written and nothing is.
+pub(super) fn send_disc(
+    id: &'static str,
+    (typed, stop): (bool, bool),
+    palette: &Palette,
+    appearance: crate::theme::Appearance,
+) -> gpui::Stateful<Div> {
+    let (fill, ink, words) = if stop {
+        (palette.work_text, palette.work, "Stop the answer")
+    } else if typed {
+        (palette.accent, palette.on_accent, "Ask (↵) · new line ⇧↵")
+    } else {
+        (palette.chip, palette.muted, "Type a question to ask it")
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(fill))
+        .when(stop || typed, Styled::cursor_pointer)
+        .tooltip(tip(words, None, appearance))
+        .child(icon(
+            if stop { Icon::Stop } else { Icon::ArrowUp },
+            ICON_SMALL,
+            ink,
+        ))
+}
+
+/// The question box as a card: the text on top, growing with it; under
+/// it where questions go, the model and the send button.
+pub(super) fn composer_card(
+    input: impl IntoElement,
+    (scope, model): (impl IntoElement, SharedString),
+    button: impl IntoElement,
+    focused: bool,
+    palette: &Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(if focused {
+            palette.accent
+        } else {
+            palette.strong
+        }))
+        .bg(rgb(palette.work))
+        .shadow(vec![gpui::BoxShadow {
+            inset: false,
+            color: gpui::rgba(if focused {
+                palette.focus
+            } else {
+                palette.shadow
+            })
+            .into(),
+            offset: gpui::point(px(0.), px(if focused { 0. } else { 1. })),
+            blur_radius: px(if focused { 0. } else { 3. }),
+            spread_radius: px(if focused { 3. } else { 0. }),
+        }])
+        .child(div().px(px(S3)).pt(px(S2 + 2.)).pb(px(2.)).child(input))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .pl(px(S3))
+                .pr(px(S1 + 2.))
+                .pb(px(S1 + 2.))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(scope)
+                .child(div().flex_none().child(model))
+                .child(button),
+        )
+}
+
+/// Words that shine while something works: a soft band of light passes
+/// over them, left to right, every 1.6 s. Only while drawn; nothing runs
+/// once the work ends.
+pub(super) fn shimmer(
+    id: impl Into<gpui::ElementId>,
+    words: &'static str,
+    palette: &Palette,
+) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt as _};
+    let (dim, lit) = (palette.muted, palette.work_text);
+    div().with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(1_600)).repeat(),
+        move |line, t| {
+            line.child(gpui::StyledText::new(words).with_highlights(shine(words, t, dim, lit)))
+        },
+    )
+}
+
+/// Each character's colour as the band, centred at `t` (0 to 1, with room
+/// to enter and leave), passes over it.
+fn shine(
+    words: &str,
+    t: f32,
+    dim: u32,
+    lit: u32,
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    const BAND: f32 = 0.18;
+    let count = words.chars().count().max(1);
+    let centre = t * (1. + 2. * BAND) - BAND;
+    words
+        .char_indices()
+        .enumerate()
+        .map(|(at, (byte, c))| {
+            let place = (units::px_of(at) + 0.5) / units::px_of(count);
+            let light = (1. - (place - centre).abs() / BAND).clamp(0., 1.);
+            let style = gpui::HighlightStyle {
+                color: Some(rgb(blend(dim, lit, light * light * (3. - 2. * light))).into()),
+                ..gpui::HighlightStyle::default()
+            };
+            (byte..byte + c.len_utf8(), style)
+        })
+        .collect()
+}
+
+/// `from` moved toward `to` by `share` (0 to 1), channel by channel.
+fn blend(from: u32, to: u32, share: f32) -> u32 {
+    let channel = |shift: u32| {
+        let (a, b) = ((from >> shift) & 0xFF, (to >> shift) & 0xFF);
+        let wide = |c: u32| units::px_of(usize::try_from(c).unwrap_or(0));
+        let (a, b) = (wide(a), wide(b));
+        let mixed = units::index_of((a + (b - a) * share).round(), 255);
+        u32::try_from(mixed).unwrap_or(0) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shine_passes_and_blends_between_the_two_colours() {
+        assert_eq!(blend(0x00_0000, 0xFF_FFFF, 0.), 0x00_0000);
+        assert_eq!(blend(0x00_0000, 0xFF_FFFF, 1.), 0xFF_FFFF);
+        assert_eq!(blend(0x10_2030, 0x10_2030, 0.5), 0x10_2030);
+        // Before the band enters, every letter is dim; at its middle, the
+        // middle letter is lit and the ends are not.
+        let dim = |t| shine("Working", t, 0x00_0000, 0xFF_FFFF);
+        assert!(
+            dim(0.)
+                .iter()
+                .all(|(_, s)| s.color == Some(rgb(0x00_0000).into()))
+        );
+        let middle = dim(0.5);
+        assert_eq!(middle.len(), 7);
+        assert_eq!(
+            middle.get(3).and_then(|(_, s)| s.color),
+            Some(rgb(0xFF_FFFF).into())
+        );
+        assert_eq!(
+            middle.first().and_then(|(_, s)| s.color),
+            Some(rgb(0x00_0000).into())
+        );
+    }
 
     #[test]
     fn chips_are_cut_and_flattened() {

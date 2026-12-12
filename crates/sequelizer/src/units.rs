@@ -26,6 +26,15 @@ pub fn index_of(value: f32, max: usize) -> usize {
     }
 }
 
+/// A short wait in words: "4 s", "1 min 5 s", "3 min".
+pub fn secs_said(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
 /// `n` and the word for it, grouped: "1 row", "4,812 rows".
 pub fn count(n: u64, one: &str, many: &str) -> String {
     let word = if n == 1 { one } else { many };
@@ -294,6 +303,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn waits_are_said_briefly() {
+        assert_eq!(secs_said(4), "4 s");
+        assert_eq!(secs_said(65), "1 min 5 s");
+        assert_eq!(secs_said(180), "3 min");
+    }
 
     #[test]
     fn counts_are_grouped_in_thousands() {

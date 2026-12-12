@@ -54,6 +54,8 @@ const ICONS: &[(&str, &str)] = &[
     icon!("brackets-curly.svg"),
     icon!("squares-four.svg"),
     icon!("chat-circle-text.svg"),
+    icon!("pencil-simple.svg"),
+    icon!("arrow-clockwise.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -98,6 +100,8 @@ pub enum Icon {
     Type,
     Overview,
     Chat,
+    Edit,
+    Retry,
 }
 
 impl Icon {
@@ -133,6 +137,8 @@ impl Icon {
             Self::Type => "icons/brackets-curly.svg",
             Self::Overview => "icons/squares-four.svg",
             Self::Chat => "icons/chat-circle-text.svg",
+            Self::Edit => "icons/pencil-simple.svg",
+            Self::Retry => "icons/arrow-clockwise.svg",
         }
     }
 }
@@ -214,6 +220,8 @@ mod tests {
             Icon::Type,
             Icon::Overview,
             Icon::Chat,
+            Icon::Edit,
+            Icon::Retry,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

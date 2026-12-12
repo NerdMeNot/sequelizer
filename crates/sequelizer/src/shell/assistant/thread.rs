@@ -10,6 +10,7 @@ use gpui::Context;
 use sequelizer_ai::{Conversation, Spend};
 use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
+use super::again::Again;
 use super::{Assistant, How, State, Trace, Turn};
 use crate::local::Local;
 
@@ -18,7 +19,7 @@ const RECENT: u32 = 8;
 
 impl Turn {
     /// The turn as a thread keeps it. The store's job owns the copy.
-    fn kept(&self) -> ThreadTurn {
+    pub(super) fn kept(&self) -> ThreadTurn {
         ThreadTurn {
             question: self.question.clone(),
             steps: self.trace.iter().map(step_of).collect(),
@@ -48,6 +49,10 @@ impl Turn {
             streaming: String::new(),
             ask: None,
             shown: 0,
+            again: Again::default(),
+            began: std::time::Instant::now(),
+            took: None,
+            steps_open: false,
         }
     }
 }
@@ -122,6 +127,7 @@ impl Assistant {
             return None;
         }
         let kept = turn.kept();
+        let (turn_id, kept_as) = (turn.id, turn.again.kept_as);
         let thread = self.thread;
         // The store's job owns its copies.
         let (label, database) = (place.label.clone(), place.database.clone());
@@ -136,18 +142,25 @@ impl Assistant {
                     .start_thread(scope, &kept.question, SystemTime::now())
                     .ok()?,
             };
-            store.add_thread_turn(thread, &kept).ok()?;
+            // Asked again: the new version takes the kept one's place.
+            let row = match kept_as {
+                Some(row) if store.replace_thread_turn(row, &kept).ok()? => row,
+                _ => store.add_thread_turn(thread, &kept).ok()?,
+            };
             let recent = store.threads(scope, RECENT).unwrap_or_default();
-            Some((thread, recent))
+            Some((thread, row, recent))
         });
         let this = cx.entity().downgrade();
         let mut cx = cx.to_async();
         Some(async move {
-            let Some((thread, recent)) = writing.await.flatten() else {
+            let Some((thread, row, recent)) = writing.await.flatten() else {
                 return;
             };
             this.update(&mut cx, |assistant, cx| {
                 assistant.thread = Some(thread);
+                if let Some(turn) = assistant.turns.iter_mut().find(|turn| turn.id == turn_id) {
+                    turn.again.kept_as = Some(row);
+                }
                 assistant.recent = recent;
                 cx.notify();
             })
@@ -279,6 +292,10 @@ mod tests {
             streaming: String::new(),
             ask: None,
             shown: 0,
+            began: std::time::Instant::now(),
+            took: None,
+            steps_open: false,
+            again: Again::default(),
         };
         let back = Turn::from_kept(7, turn.kept());
         assert_eq!(back.id, 7);

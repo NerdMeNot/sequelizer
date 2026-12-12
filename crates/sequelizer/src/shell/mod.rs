@@ -1818,6 +1818,8 @@ impl Shell {
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand => shell.open_thread_tab(window, cx),
                 AssistantEvent::Kept => shell.conversations_changed(cx),
+                // The thread tab takes it; the panel's composer has it.
+                AssistantEvent::Edit(_) => {}
                 AssistantEvent::AllConversations => {
                     if !(shell.side == Side::Conversations && shell.list_open) {
                         shell.show_side(Side::Conversations, window, cx);

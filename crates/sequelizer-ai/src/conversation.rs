@@ -138,6 +138,16 @@ impl Conversation {
             .collect();
     }
 
+    /// Forgets the last question with its steps and answer: the person
+    /// asks it again, or asks it another way. Whether there was one.
+    pub fn forget_last(&mut self) -> bool {
+        let Some(from) = self.questions.pop() else {
+            return false;
+        };
+        self.history.truncate(from);
+        true
+    }
+
     /// A question asked and answered before, as a thread kept on disk
     /// holds it: the person's words and the model's last answer. The
     /// steps in between are not sent again; the answer says what they
@@ -301,6 +311,21 @@ mod tests {
         assert_eq!(conversation.len(), 1);
         conversation.keep_last(0);
         assert!(conversation.is_empty());
+    }
+
+    #[test]
+    fn the_last_question_is_forgotten_with_its_answer() {
+        let mut conversation = Conversation::new();
+        conversation.answered("one?", "1");
+        conversation.answered("two?", "2");
+        assert!(conversation.forget_last());
+        assert_eq!(conversation.len(), 2, "one? and its answer stay");
+        conversation.ask("two, put another way?");
+        assert_eq!(conversation.len(), 3);
+        assert!(conversation.forget_last());
+        assert!(conversation.forget_last());
+        assert!(conversation.is_empty());
+        assert!(!conversation.forget_last());
     }
 
     use rig_core::message::{CallId, ToolFunction};

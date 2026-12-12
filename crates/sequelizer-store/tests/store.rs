@@ -1073,7 +1073,7 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
         output_tokens: None,
         cost_usd: None,
     };
-    store.add_thread_turn(first, &turn).unwrap();
+    let kept = store.add_thread_turn(first, &turn).unwrap();
     let again = ThreadTurn {
         question: "And the fix?".into(),
         steps: Vec::new(),
@@ -1088,7 +1088,21 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
         (&*listed[0].title, listed[0].turns),
         ("Why are orders slow?", 2)
     );
-    assert_eq!(store.thread(first).unwrap(), vec![turn, again]);
+    assert_eq!(
+        store.thread(first).unwrap(),
+        vec![turn.clone(), again.clone()]
+    );
+
+    // Asked again: the kept turn becomes the version last seen, its steps
+    // with it, in its place.
+    let retried = ThreadTurn {
+        answer: "An index on placed_at would help.".into(),
+        steps: Vec::new(),
+        ..turn.clone()
+    };
+    assert!(store.replace_thread_turn(kept, &retried).unwrap());
+    assert_eq!(store.thread(first).unwrap(), vec![retried, again]);
+    assert!(!store.replace_thread_turn(i64::MAX, &turn).unwrap());
 
     assert!(store.forget_thread(first).unwrap());
     assert_eq!(store.thread(first).unwrap().len(), 0);

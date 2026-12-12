@@ -13,6 +13,7 @@
 //! IO thread (the model's steps, the reads) and to the store (setup, audit,
 //! spend). The conversation travels to the IO thread for each step and back.
 
+mod again;
 mod ask;
 pub mod draft;
 pub mod edit;
@@ -84,6 +85,8 @@ pub enum AssistantEvent {
     Kept,
     /// Show every conversation: the rail's list.
     AllConversations,
+    /// The newest question, to be asked another way (empty: no longer).
+    Edit(Box<str>),
 }
 
 /// A place an answer's link leads to, checked against this window: owned,
@@ -303,6 +306,13 @@ pub(super) struct Turn {
     streaming: String,
     /// Read in phases, when it asks for figures.
     ask: Option<ask::Asking>,
+    /// When it was asked, and how long its answer took once it ended.
+    began: Instant,
+    took: Option<u64>,
+    /// Its steps shown one by one, or as one line.
+    steps_open: bool,
+    /// Its other versions, asked again or another way.
+    again: again::Again,
     /// How much of `streaming` is drawn: it catches up with what arrived
     /// a share at a time, a frame at a time, so words flow in rather than
     /// landing in lumps.
@@ -361,6 +371,10 @@ impl Turn {
             streaming: String::new(),
             ask: None,
             shown: 0,
+            began: Instant::now(),
+            took: None,
+            steps_open: false,
+            again: again::Again::default(),
         }
     }
 }
@@ -374,6 +388,10 @@ pub struct Assistant {
     /// A question asked while another was answered, or before the tables
     /// were read: asked as soon as it can be.
     queued: Option<Box<str>>,
+    /// The newest turn's id when the list was last kept in step.
+    listed_newest: Option<u64>,
+    /// The turn whose question the composer holds, to be asked another way.
+    editing: Option<u64>,
     tray: Vec<Chip>,
     /// The query tab an answer's SQL is applied to: the one in front.
     target: Option<u32>,
@@ -470,6 +488,8 @@ impl Assistant {
             catalog: Arc::default(),
             tables: Tables::Reading,
             queued: None,
+            listed_newest: None,
+            editing: None,
             tray: Vec::new(),
             target: None,
             removed: Vec::new(),
@@ -672,12 +692,9 @@ impl Assistant {
         cx.notify();
     }
 
-    /// Asks the newest turn's question again, as a new turn.
+    /// Asks the newest turn's question again, in its place.
     pub(super) fn try_again(&mut self, cx: &mut Context<Self>) {
-        let Some(question) = self.turns.last().map(|turn| turn.question.clone()) else {
-            return;
-        };
-        self.ask(&question, cx);
+        self.retry(None, cx);
     }
 
     /// What the person is looking at now.
@@ -757,7 +774,12 @@ impl Assistant {
             cx.notify();
         } else if !question.is_empty() {
             self.composer.update(cx, |field, cx| field.set_text("", cx));
-            cx.emit(AssistantEvent::Ask(question));
+            if self.editing() {
+                self.retry(Some(&question), cx);
+            } else {
+                self.editing = None;
+                cx.emit(AssistantEvent::Ask(question));
+            }
         }
     }
 
@@ -838,9 +860,9 @@ impl Assistant {
     /// ends or the tables are read: the newest question waits, replacing
     /// one that was waiting. `false` only without a connection.
     pub fn ask(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
-        let Some(place) = &self.place else {
+        if self.place.is_none() {
             return false;
-        };
+        }
         if self.answering.is_some()
             || self.conversation.is_none()
             || matches!(self.tables, Tables::Reading)
@@ -851,6 +873,16 @@ impl Assistant {
         }
         self.asked += 1;
         self.turns.push(Turn::new(self.asked, question));
+        self.editing = None;
+        self.start(question, cx);
+        true
+    }
+
+    /// Answers the newest turn's `question`.
+    fn start(&mut self, question: &str, cx: &mut Context<Self>) {
+        let Some(place) = &self.place else {
+            return;
+        };
         let reading = read_rules(place, cx);
         // Owned by the task, which outlives this call.
         let question: Box<str> = question.into();
@@ -873,6 +905,7 @@ impl Assistant {
                 assistant.dev_write(cx);
                 assistant.dev_go(cx);
                 assistant.dev_apply(cx);
+                assistant.dev_again(cx);
                 assistant.ask_queued(cx);
                 cx.notify();
             })
@@ -883,7 +916,6 @@ impl Assistant {
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         self.following = true;
         cx.notify();
-        true
     }
 
     /// Redraws the panel each second, for the answer's elapsed time; ends
@@ -991,17 +1023,52 @@ impl Assistant {
         cx.notify();
     }
 
-    /// Keeps the list's rows in step with the turns: a new turn is added
-    /// and the one before it measured again (it loses its buttons).
-    fn sync_list(&self) {
-        let (listed, count) = (self.list.item_count(), self.turns.len());
-        if count > listed {
-            let from = listed.saturating_sub(1);
-            self.list.splice(from..listed, count - from);
-        } else if count < listed {
-            self.list.reset(count);
+    /// Keeps the list's rows in step with the turns.
+    fn sync_list(&mut self) {
+        let newest = self.turns.last().map(|turn| turn.id);
+        sync_rows(
+            &self.list,
+            self.turns.len(),
+            (newest, &mut self.listed_newest),
+        );
+    }
+
+    /// Opens or closes a turn's steps.
+    pub(super) fn toggle_steps(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(turn) = self.turns.get_mut(index) {
+            turn.steps_open = !turn.steps_open;
+            cx.notify();
         }
     }
+
+    /// Draws more of the newest answer's arriving words; whether more wait,
+    /// so whoever draws it asks for another frame.
+    pub(super) fn reveal(&mut self) -> bool {
+        self.turns.last_mut().is_some_and(Turn::reveal)
+    }
+}
+
+/// Keeps a list's rows in step with `count` items: a new one is added and
+/// the one before it measured again (it loses its buttons); fewer start
+/// the list afresh; a newest row that became another (a version asked
+/// again, or shown in its place) is measured again.
+pub(super) fn sync_rows(
+    list: &gpui::ListState,
+    count: usize,
+    (newest, seen): (Option<u64>, &mut Option<u64>),
+) {
+    let listed = list.item_count();
+    if count > listed {
+        let from = listed.saturating_sub(1);
+        list.splice(from..listed, count - from);
+    } else if count < listed {
+        list.reset(count);
+    } else if newest != *seen
+        && let Some(last) = count.checked_sub(1)
+    {
+        list.splice(last..count, 1);
+    }
+    *seen = newest;
 }
 
 /// `SEQUELIZER_DEV_AI_ACCESS=<suggest|read|draft-writes>`: the AI access of
@@ -1238,6 +1305,9 @@ async fn answer(
     this.update(cx, |assistant, _| {
         if let Some(conversation) = &mut assistant.conversation {
             conversation.ask(question);
+            if let Some(turn) = assistant.turns.last_mut() {
+                turn.again.told = true;
+            }
         }
     })
     .ok();
@@ -1248,7 +1318,10 @@ async fn answer(
                 .turn_mut()
                 .map_or_else(Spend::default, |turn| turn.spend);
             let done = matches!(ended, State::Done);
-            assistant.update_turn(cx, |turn| turn.state = ended);
+            assistant.update_turn(cx, |turn| {
+                turn.state = ended;
+                turn.took = Some(turn.began.elapsed().as_secs());
+            });
             if done {
                 assistant.dev_keep(cx);
             }

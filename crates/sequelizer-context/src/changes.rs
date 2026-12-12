@@ -63,7 +63,7 @@ pub fn changes(before: &Catalog, after: &Catalog) -> Vec<Change> {
     found
 }
 
-fn altered(before: &Table, after: &Table) -> Option<Change> {
+pub(crate) fn altered(before: &Table, after: &Table) -> Option<Change> {
     fn find<'a>(columns: &'a [Column], name: &str) -> Option<&'a Column> {
         columns.iter().find(|c| *c.name == *name)
     }

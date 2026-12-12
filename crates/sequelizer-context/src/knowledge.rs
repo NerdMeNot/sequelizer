@@ -1,0 +1,362 @@
+//! What people (and the AI, with their say) have written about a table:
+//! one plain text per table, and one for the database. Here is what is
+//! decided about such a text without IO: how two versions differ, a
+//! change at a time, so each can be kept or undone; which columns the
+//! table had when the text was written, so a later change to the table
+//! marks the text out of date; and how much of it a question may take.
+
+use crate::changes::altered;
+use crate::{Change, Column, Table};
+
+/// The most of one text that goes with a question, in tokens (estimated
+/// at 4 bytes each, as [`crate::Budget`] does).
+pub const KNOWLEDGE_TOKENS: usize = 4_000;
+
+/// [`KNOWLEDGE_TOKENS`] in bytes.
+pub const KNOWLEDGE_BYTES: usize = KNOWLEDGE_TOKENS * 4;
+
+/// A text's size in estimated tokens.
+#[must_use]
+pub const fn tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
+}
+
+/// The part of `text` a question may take: all of it, or as much as fits
+/// in [`KNOWLEDGE_BYTES`], cut after a whole line where there is one. The
+/// flag says whether anything was cut.
+#[must_use]
+pub fn within(text: &str) -> (&str, bool) {
+    if text.len() <= KNOWLEDGE_BYTES {
+        return (text, false);
+    }
+    let end = text.floor_char_boundary(KNOWLEDGE_BYTES);
+    let head = text.get(..end).unwrap_or_default();
+    let head = head
+        .rfind('\n')
+        .and_then(|at| head.get(..at))
+        .unwrap_or(head);
+    (head, true)
+}
+
+/// The table's columns as a text is written against them: one
+/// `name<TAB>type` line each, kept beside the text.
+#[must_use]
+pub fn shape(table: &Table) -> String {
+    table.columns.iter().fold(String::new(), |shape, column| {
+        shape + &column.name + "\t" + &column.type_name + "\n"
+    })
+}
+
+/// How `table` changed since a text was written against `shape`: columns
+/// added, dropped or given another type. `None` while it is the same.
+#[must_use]
+pub fn since(shape: &str, table: &Table) -> Option<Change> {
+    let columns = shape
+        .lines()
+        .filter_map(|line| {
+            let (name, type_name) = line.split_once('\t')?;
+            Some(Column::new(name, type_name))
+        })
+        .collect();
+    altered(&Table::new(table.name.clone(), columns), table)
+}
+
+/// Whether `word` appears in `line` as a whole word: not inside a longer
+/// name (`reason` isn't in `reason_note`).
+fn names(line: &str, word: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(word).any(|(at, _)| {
+        let before = line.get(..at).and_then(|s| s.chars().next_back());
+        let after = line.get(at + word.len()..).and_then(|s| s.chars().next());
+        !before.is_some_and(part) && !after.is_some_and(part)
+    })
+}
+
+/// The lines of `text` (counted from 0) that name one of `columns`: after
+/// a change, the ones that speak of a column that is gone.
+#[must_use]
+pub fn naming(text: &str, columns: &[Box<str>]) -> Vec<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| columns.iter().any(|column| names(line, column)))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The columns of `table` that `text` never names.
+#[must_use]
+pub fn unmentioned<'a>(text: &str, table: &'a Table) -> Vec<&'a str> {
+    table
+        .columns
+        .iter()
+        .map(|column| &*column.name)
+        .filter(|name| !text.lines().any(|line| names(line, name)))
+        .collect()
+}
+
+/// One line of a [`Diff`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line<'a> {
+    /// In both versions.
+    Same(&'a str),
+    /// Only in the earlier version; part of change `n`.
+    Removed(&'a str, usize),
+    /// Only in the later version; part of change `n`.
+    Added(&'a str, usize),
+}
+
+/// How a later version of a text differs from an earlier one, a line at
+/// a time. Lines added or removed next to each other make one change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diff<'a> {
+    pub lines: Vec<Line<'a>>,
+    /// How many changes there are.
+    pub changes: usize,
+}
+
+/// Past this many line pairs the diff is not worked out line by line:
+/// the whole text reads as one change. The table it needs is 4 bytes a
+/// pair, so this holds it to 4 MB; a text that fits [`KNOWLEDGE_BYTES`]
+/// has a few hundred lines, far below it.
+const MOST_PAIRS: usize = 1_000_000;
+
+/// The diff from `before` to `after`.
+#[must_use]
+pub fn diff<'a>(before: &'a str, after: &'a str) -> Diff<'a> {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let steps = if old.len().saturating_mul(new.len()) > MOST_PAIRS {
+        old.iter()
+            .map(|_| Step::Remove)
+            .chain(new.iter().map(|_| Step::Add))
+            .collect()
+    } else {
+        steps(&old, &new)
+    };
+    let (mut at_old, mut at_new) = (0, 0);
+    let (mut changes, mut open) = (0, false);
+    let mut lines = Vec::with_capacity(steps.len());
+    for step in steps {
+        let line = match step {
+            Step::Keep => {
+                open = false;
+                at_old += 1;
+                at_new += 1;
+                Line::Same(new.get(at_new - 1).copied().unwrap_or_default())
+            }
+            Step::Remove | Step::Add => {
+                if !open {
+                    open = true;
+                    changes += 1;
+                }
+                if step == Step::Remove {
+                    at_old += 1;
+                    Line::Removed(
+                        old.get(at_old - 1).copied().unwrap_or_default(),
+                        changes - 1,
+                    )
+                } else {
+                    at_new += 1;
+                    Line::Added(
+                        new.get(at_new - 1).copied().unwrap_or_default(),
+                        changes - 1,
+                    )
+                }
+            }
+        };
+        lines.push(line);
+    }
+    Diff { lines, changes }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Keep,
+    Remove,
+    Add,
+}
+
+/// The shortest edit from `old` to `new`, by the longest common
+/// subsequence of their lines. Within a change, removed lines come before
+/// added ones.
+fn steps(old: &[&str], new: &[&str]) -> Vec<Step> {
+    let width = new.len() + 1;
+    // common[i * width + j]: the longest common run of old[i..] and new[j..].
+    let mut common = vec![0_u32; (old.len() + 1) * width];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            let value = if old.get(i) == new.get(j) {
+                common.get((i + 1) * width + j + 1).copied().unwrap_or(0) + 1
+            } else {
+                let down = common.get((i + 1) * width + j).copied().unwrap_or(0);
+                let right = common.get(i * width + j + 1).copied().unwrap_or(0);
+                down.max(right)
+            };
+            if let Some(cell) = common.get_mut(i * width + j) {
+                *cell = value;
+            }
+        }
+    }
+    let at = |i: usize, j: usize| common.get(i * width + j).copied().unwrap_or(0);
+    let (mut i, mut j) = (0, 0);
+    let mut steps = Vec::with_capacity(old.len() + new.len());
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old.get(i) == new.get(j) {
+            steps.push(Step::Keep);
+            i += 1;
+            j += 1;
+        } else if i < old.len() && (j == new.len() || at(i + 1, j) >= at(i, j + 1)) {
+            steps.push(Step::Remove);
+            i += 1;
+        } else {
+            steps.push(Step::Add);
+            j += 1;
+        }
+    }
+    steps
+}
+
+impl Diff<'_> {
+    /// The text with the changes `kept` says yes to (by number) and the
+    /// rest undone. Keeping all gives the later version; none, the
+    /// earlier.
+    #[must_use]
+    pub fn apply(&self, kept: &[bool]) -> String {
+        let keeps = |change: usize| kept.get(change).copied().unwrap_or(false);
+        let mut text = self
+            .lines
+            .iter()
+            .filter_map(|line| match *line {
+                Line::Same(line) => Some(line),
+                Line::Removed(line, change) => (!keeps(change)).then_some(line),
+                Line::Added(line, change) => keeps(change).then_some(line),
+            })
+            .fold(String::new(), |text, line| text + line + "\n");
+        text.pop();
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Name;
+
+    fn refunds(columns: &[(&str, &str)]) -> Table {
+        Table::new(
+            Name::new("billing", "refunds"),
+            columns.iter().map(|(n, t)| Column::new(n, t)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_renamed_column_reads_as_dropped_and_added_since_the_text() {
+        let then = refunds(&[("id", "bigint"), ("reason", "text")]);
+        let now = refunds(&[
+            ("id", "bigint"),
+            ("reason_note", "text"),
+            ("reason_code", "text"),
+        ]);
+        assert_eq!(since(&shape(&then), &then), None);
+        let Some(Change::Altered { added, dropped, .. }) = since(&shape(&then), &now) else {
+            panic!("the table changed");
+        };
+        assert_eq!(&*dropped, [Box::from("reason")]);
+        assert_eq!(
+            &*added,
+            [Box::from("reason_note"), Box::from("reason_code")]
+        );
+    }
+
+    #[test]
+    fn a_retyped_column_is_a_change_too() {
+        let then = refunds(&[("amount", "integer")]);
+        let now = refunds(&[("amount", "bigint")]);
+        assert!(
+            matches!(since(&shape(&then), &now), Some(Change::Altered { retyped, .. }) if retyped.len() == 1)
+        );
+    }
+
+    #[test]
+    fn only_lines_naming_a_gone_column_as_a_word_are_found() {
+        let text = "## Columns\n- reason: what the agent typed\n- reason_note: later\n- amount (not the reason)";
+        assert_eq!(naming(text, &[Box::from("reason")]), [1, 3]);
+    }
+
+    #[test]
+    fn columns_the_text_never_names_are_listed() {
+        let table = refunds(&[
+            ("id", "bigint"),
+            ("amount_cents", "bigint"),
+            ("meta", "jsonb"),
+        ]);
+        assert_eq!(
+            unmentioned("- amount_cents: in cents\n- id is the key", &table),
+            ["meta"]
+        );
+    }
+
+    #[test]
+    fn a_long_text_is_cut_after_a_whole_line() {
+        let line = "x".repeat(99);
+        let text = vec![line.as_str(); 200].join("\n");
+        let (head, cut) = within(&text);
+        assert!(cut);
+        assert!(head.len() <= KNOWLEDGE_BYTES);
+        assert!(head.ends_with('x'));
+        assert_eq!(head.len() % 100, 99);
+        assert_eq!(within("short"), ("short", false));
+    }
+
+    #[test]
+    fn a_long_line_without_breaks_is_cut_at_a_character() {
+        let text = "é".repeat(KNOWLEDGE_BYTES);
+        let (head, cut) = within(&text);
+        assert!(cut);
+        assert!(head.len() <= KNOWLEDGE_BYTES && !head.is_empty());
+    }
+
+    #[test]
+    fn changes_are_numbered_and_kept_one_at_a_time() {
+        let before = "a\nold revenue\nc\nd";
+        let after = "a\nnew revenue\nc\nd\nadded line";
+        let diff = diff(before, after);
+        assert_eq!(diff.changes, 2);
+        assert_eq!(
+            diff.lines,
+            [
+                Line::Same("a"),
+                Line::Removed("old revenue", 0),
+                Line::Added("new revenue", 0),
+                Line::Same("c"),
+                Line::Same("d"),
+                Line::Added("added line", 1),
+            ]
+        );
+        assert_eq!(diff.apply(&[true, true]), after);
+        assert_eq!(diff.apply(&[false, false]), before);
+        assert_eq!(
+            diff.apply(&[false, true]),
+            "a\nold revenue\nc\nd\nadded line"
+        );
+        assert_eq!(diff.apply(&[true]), "a\nnew revenue\nc\nd");
+    }
+
+    #[test]
+    fn a_first_draft_is_one_change_and_the_same_text_none() {
+        let draft = diff("", "## What it is\nOne row per parcel.");
+        assert_eq!(draft.changes, 1);
+        assert_eq!(draft.apply(&[true]), "## What it is\nOne row per parcel.");
+        assert_eq!(draft.apply(&[]), "");
+        assert_eq!(diff("a\nb", "a\nb").changes, 0);
+    }
+
+    #[test]
+    fn texts_past_the_pair_limit_read_as_one_change() {
+        let old = vec!["o"; 1_100].join("\n");
+        let new = vec!["n"; 1_100].join("\n");
+        let diff = diff(&old, &new);
+        assert_eq!(diff.changes, 1);
+        assert_eq!(diff.apply(&[true]), new);
+    }
+}

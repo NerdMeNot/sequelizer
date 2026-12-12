@@ -75,6 +75,25 @@ impl Assistant {
         cx.notify();
     }
 
+    /// `SEQUELIZER_DEV_KEEP=1` presses Keep on the newest turn's offer, as
+    /// soon as it finishes.
+    pub(super) fn dev_keep(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("SEQUELIZER_DEV_KEEP").is_none() {
+            return;
+        }
+        let Some(index) = self.turns.len().checked_sub(1) else {
+            return;
+        };
+        let offer = self
+            .turns
+            .get(index)
+            .and_then(|turn| Some((turn.id, self.keep_offer(index, turn)?)));
+        // The job's own copy of the columns, as the button's click has.
+        if let Some((id, table)) = offer.map(|(id, table)| (id, table.clone())) {
+            self.keep(id, table, cx);
+        }
+    }
+
     /// Adds the question of `turn` to `name`'s text, as the person's own.
     fn keep(&mut self, turn: u64, table: Table, cx: &mut Context<Self>) {
         let (Some(place), Some(asked)) = (

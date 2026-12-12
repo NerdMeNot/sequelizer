@@ -17,8 +17,11 @@ use crate::theme::size::{S4, S6};
 use crate::theme::ty::{LH_SMALL, Type as _};
 use crate::theme::{Appearance, Palette};
 
-/// The notices, as `scripts/licences.py` wrote them.
+/// The notices of this platform's build, as `scripts/licences.py` wrote them.
+#[cfg(not(windows))]
 const TEXT: &str = include_str!("../assets/licences.txt");
+#[cfg(windows)]
+const TEXT: &str = include_str!("../assets/licences-windows.txt");
 
 pub struct Licences {
     appearance: Appearance,

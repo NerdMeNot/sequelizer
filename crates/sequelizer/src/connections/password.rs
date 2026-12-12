@@ -31,6 +31,7 @@ pub(super) struct PasswordSource {
 impl PasswordSource {
     pub(super) fn new(
         saved: Option<&SavedConnection>,
+        password: &Entity<TextField>,
         appearance: Appearance,
         cx: &mut Context<ConnectionForm>,
     ) -> Self {
@@ -40,6 +41,9 @@ impl PasswordSource {
             Some(PasswordFrom::Libpq) => (Source::Libpq, ""),
             Some(PasswordFrom::Command(command)) => (Source::Command, &**command),
         };
+        password.update(cx, |field, _| {
+            field.set_placeholder(hint(source, saved.is_some()));
+        });
         Self {
             source,
             command: mono_field(command, "op read op://Team/orders/password", appearance, cx),
@@ -91,6 +95,11 @@ impl ConnectionForm {
             cx,
             |form: &mut Self, source, _, cx| {
                 form.password_source.source = source;
+                let editing = form.editing.is_some();
+                form.password.update(cx, |field, cx| {
+                    field.set_placeholder(hint(source, editing));
+                    cx.notify();
+                });
                 form.edited(cx);
                 cx.notify();
             },
@@ -122,4 +131,24 @@ fn capitalised(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+/// What the password field says, empty, for each source.
+fn hint(source: Source, editing: bool) -> String {
+    match source {
+        Source::System => kept_hint(editing),
+        Source::Ask => "Only to test or connect now; never kept".to_owned(),
+        Source::Libpq => "Leave empty: read from PGPASSWORD or .pgpass".to_owned(),
+        Source::Command => "Leave empty: the command gives it".to_owned(),
+    }
+}
+
+/// The field's hint when the system's store keeps the password.
+pub(super) fn kept_hint(editing: bool) -> String {
+    let store = crate::secrets::STORE_NAME;
+    if editing {
+        format!("Unchanged: kept in {store}")
+    } else {
+        format!("Kept in {store}")
+    }
 }

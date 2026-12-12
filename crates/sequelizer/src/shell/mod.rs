@@ -933,6 +933,9 @@ impl Shell {
                     shell.load_conversations(cx);
                 }
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
+                if std::env::var_os("SEQUELIZER_DEV_ASKED").is_some() {
+                    shell.connect_asked(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -2324,7 +2327,10 @@ impl Shell {
         }
         let appearance = self.appearance;
         let field = cx.new(|cx| {
-            let mut field = crate::field::TextField::new("", cx)
+            // `SEQUELIZER_DEV_ASKED=<password>` types it, and Connect is
+            // pressed once the first attempt fails.
+            let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
+            let mut field = crate::field::TextField::new(&typed, cx)
                 .secret()
                 .with_placeholder("Password, not kept");
             field.set_appearance(appearance, cx);

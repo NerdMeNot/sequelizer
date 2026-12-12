@@ -270,7 +270,7 @@ impl ConnectionForm {
             cx,
         );
 
-        let password_source = password::PasswordSource::new(saved, appearance, cx);
+        let password_source = password::PasswordSource::new(saved, &password, appearance, cx);
         let mut subscriptions: Vec<Subscription> = [
             &name,
             &host,
@@ -456,10 +456,10 @@ impl ConnectionForm {
                 read.push(format!("TLS {}", self.tls.display_name().to_lowercase()));
                 if let Some(password) = &url.password {
                     self.password.update(cx, |f, cx| f.set_text(password, cx));
-                    read.push(
-                        "a password, which goes to the Keychain and is not saved with the rest"
-                            .into(),
-                    );
+                    read.push(format!(
+                        "a password, which goes to {} and is not saved with the rest",
+                        crate::secrets::STORE_NAME
+                    ));
                 }
                 self.url_note = Some(Ok(read.join(" · ").into()));
             }
@@ -706,7 +706,8 @@ impl ConnectionForm {
                     account: db::account_for(saved.id),
                     password,
                 },
-                (PasswordFrom::Ask, Some(password)) => Password::Given(password),
+                // Typed for another source: used now, never kept.
+                (_, Some(password)) => Password::Given(password),
                 (_, _) => stored.password,
             };
             let credentials = Credentials {
@@ -765,7 +766,7 @@ impl ConnectionForm {
             form.update(cx, |form, cx| match (password, removed) {
                 (Ok(()), Some(Ok(_))) => cx.emit(FormEvent::Forgotten),
                 (Err(error), _) => {
-                    form.invalid(format!("The Keychain entry stays: {error}").into(), cx);
+                    form.invalid(format!("The saved password stays: {error}").into(), cx);
                 }
                 (_, Some(Err(error))) => form.invalid(error.to_string().into(), cx),
                 (_, None) => form.invalid("Sequelizer's own file is not available.".into(), cx),
@@ -799,11 +800,7 @@ fn secret(field: &Entity<TextField>, stored: Option<Box<str>>, cx: &App) -> Pass
 
 /// A field for a secret: dots, and a hint saying where it is kept.
 fn secret_field(appearance: Appearance, editing: bool, cx: &mut App) -> Entity<TextField> {
-    let hint = if editing {
-        "Unchanged: stored in the Keychain"
-    } else {
-        "Stored in the macOS Keychain"
-    };
+    let hint = password::kept_hint(editing);
     cx.new(|cx| {
         let mut field = TextField::new("", cx).secret().with_placeholder(hint);
         field.set_appearance(appearance, cx);
@@ -833,7 +830,7 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ),
         ConnectProblem::PasswordNeeded => (
             "This server needs a password".into(),
-            "Type it in the Password field. It is kept in the macOS Keychain, never in Sequelizer’s own files.",
+            "Type it in the Password field, or choose under Password from where Sequelizer finds it. It is never kept in Sequelizer’s own files.",
         ),
         ConnectProblem::PasswordRefused => (
             "The password was refused".into(),
@@ -872,7 +869,7 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ),
         ConnectProblem::SshPassphraseNeeded => (
             "The key file needs its passphrase".into(),
-            "It is locked with one. Type it in the Passphrase field: it is kept in the macOS Keychain, never in Sequelizer’s own files.",
+            "It is locked with one. Type it in the Passphrase field: it is kept in the system’s password store, never in Sequelizer’s own files.",
         ),
         ConnectProblem::SshPassphraseRefused => (
             "The passphrase doesn’t unlock the key file".into(),
@@ -1074,7 +1071,7 @@ impl ConnectionForm {
                     .children(note)
                     .child(note_text(
                         palette,
-                        "A password inside the URL goes to the Keychain and is left out of what is saved.",
+                        format!("A password inside the URL goes to {} and is left out of what is saved.", crate::secrets::STORE_NAME),
                     ))
                     .into_any_element()
             }
@@ -1151,7 +1148,7 @@ impl ConnectionForm {
                 1.,
                 note_text(
                     palette,
-                    "The bastion’s key is checked against ~/.ssh/known_hosts and the keys you trusted here. A key file is read only while signing in, and its passphrase is kept in the macOS Keychain.",
+                    format!("The bastion’s key is checked against ~/.ssh/known_hosts and the keys you trusted here. A key file is read only while signing in, and its passphrase is kept in {}.", crate::secrets::STORE_NAME),
                 )
                 .into_any_element(),
             )]))

@@ -553,6 +553,9 @@ impl Render for KnowledgeView {
             .on_action(cx.listener(|view, _: &UndoChanges, _, cx| view.undo_all(cx)))
             .flex_1()
             .min_h_0()
+            // Narrower than its text, the text wraps and the aside stays in
+            // view, rather than the row growing past the window's edge.
+            .min_w_0()
             .overflow_y_scroll()
             .p(px(S6))
             .flex()
@@ -718,8 +721,10 @@ impl KnowledgeView {
                     .border_b_1()
                     .border_color(rgb(palette.line))
                     .child(
+                        // Narrow, the status wraps; the buttons keep their size.
                         div()
                             .flex_1()
+                            .min_w_0()
                             .small()
                             .text_color(rgb(palette.muted))
                             .child(status),

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Writes crates/sequelizer/assets/licences.txt: the notices of everything the
-app ships that someone else made. It is what Help > Licences shows.
+"""Writes crates/sequelizer/assets/licences.txt (macOS) and licences-windows.txt
+(Windows): the notices of everything the app ships there that someone else
+made. It is what Help > Licences shows; each build includes its own.
 
-The crates are the app's own dependency graph on macOS, from `cargo metadata`
+The crates are the app's own dependency graph on each platform, from `cargo metadata`
 (normal dependencies only: build tools and test crates don't ship). Each
 crate's own licence, copying and notice files are read from its source, and
 each distinct text is written once with the crates that carry it. The fonts
 and icons the app bundles come first.
 
 Run it after any dependency change; `licences_are_current` (a test in the app,
-which runs it with --check) fails until you do:
+which runs it with --check) fails until you do. The Windows graph's sources
+must be on this Mac: `cargo fetch --locked --target x86_64-pc-windows-msvc`.
 
     python3 scripts/licences.py
 
@@ -24,8 +26,11 @@ import sys
 import textwrap
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "crates/sequelizer/assets/licences.txt"
-TARGET = "aarch64-apple-darwin"
+# Each platform's file, and the target whose graph it lists.
+OUTPUTS = [
+    (ROOT / "crates/sequelizer/assets/licences.txt", "aarch64-apple-darwin"),
+    (ROOT / "crates/sequelizer/assets/licences-windows.txt", "x86_64-pc-windows-msvc"),
+]
 # Characters a line may take before it wraps: the window's width in Plex Mono.
 WIDTH = 96
 NOTICE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
@@ -53,12 +58,12 @@ BUNDLED = [
 ]
 
 
-def shipped():
-    """The packages compiled into the app on macOS, as (name, version, licence, repository, dir)."""
+def shipped(target):
+    """The packages compiled into the app for `target`, as (name, version, licence, repository, dir)."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-             "--filter-platform", TARGET],
+             "--filter-platform", target],
             cwd=ROOT, check=True, capture_output=True, text=True,
         ).stdout
     )
@@ -169,17 +174,21 @@ def write(crates):
 
 
 def main():
-    crates = shipped()
-    text, distinct, bare = write(crates)
-    if "--check" in sys.argv[1:]:
-        if OUT.read_text() != text:
-            print(f"{OUT.relative_to(ROOT)} is out of date: run python3 scripts/licences.py")
-            return 1
-        return 0
-    OUT.write_text(text)
-    print(f"{OUT.relative_to(ROOT)}: {len(crates)} crates, {distinct} distinct texts, "
-          f"{len(bare)} without a licence file, {len(text.encode()) // 1024} KB")
-    return 0
+    stale = 0
+    for out, target in OUTPUTS:
+        # APACHE's first full copy is per file: each stands alone.
+        APACHE.clear()
+        crates = shipped(target)
+        text, distinct, bare = write(crates)
+        if "--check" in sys.argv[1:]:
+            if not out.exists() or out.read_text() != text:
+                print(f"{out.relative_to(ROOT)} is out of date: run python3 scripts/licences.py")
+                stale += 1
+            continue
+        out.write_text(text)
+        print(f"{out.relative_to(ROOT)}: {len(crates)} crates, {distinct} distinct texts, "
+              f"{len(bare)} without a licence file, {len(text.encode()) // 1024} KB")
+    return 1 if stale else 0
 
 
 if __name__ == "__main__":

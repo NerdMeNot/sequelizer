@@ -504,6 +504,9 @@ impl Assistant {
     /// here and no model: for tests of what an answer offers.
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn show_answer(&mut self, answer: &str, access: AiAccess, cx: &mut Context<Self>) {
+        // A read of the rules still under way would land after these and
+        // put back the connection's own (on a busy machine, it did).
+        self.loading = None;
         self.rules = Some(Rules {
             model: None,
             key: KeyFrom::None,
@@ -1100,7 +1103,11 @@ async fn answer(
             let spend = assistant
                 .turn_mut()
                 .map_or_else(Spend::default, |turn| turn.spend);
+            let done = matches!(ended, State::Done);
             assistant.update_turn(cx, |turn| turn.state = ended);
+            if done {
+                assistant.dev_keep(cx);
+            }
             spend
         })
         .unwrap_or_default();

@@ -30,6 +30,8 @@ pub(super) struct AboutForm {
     time: Entity<TextField>,
     reported: Entity<TextField>,
     money: Option<Unit>,
+    /// The month the business's year starts in, 1 to 12.
+    year_starts: Option<u8>,
     currency: Entity<TextField>,
     tests: Vec<[Entity<TextField>; 3]>,
     terms: Vec<[Entity<TextField>; 3]>,
@@ -114,6 +116,7 @@ impl AboutForm {
             time,
             reported,
             money: form.money,
+            year_starts: form.year_starts,
             currency,
             tests,
             terms,
@@ -126,6 +129,7 @@ impl AboutForm {
         // Each field's text is copied into the form's own values.
         let text = |field: &Entity<TextField>| field.read(cx).text().to_owned();
         DatabaseForm {
+            year_starts: self.year_starts,
             time: text(&self.time),
             reported: text(&self.reported),
             money: self.money,
@@ -384,6 +388,13 @@ impl DatabaseView {
             .flex_col()
             .children(time.map(|t| pair("Times", div().child(t), palette)))
             .children(money.map(|m| pair("Money", div().child(m), palette)))
+            .children(facts.year_starts.and_then(month_word).map(|month| {
+                pair(
+                    "Year",
+                    div().child(format!("Starts in {month}: quarters and years follow it.")),
+                    palette,
+                )
+            }))
             .children(facts.test_data.iter().map(|t| {
                 pair(
                     "Test data",
@@ -524,7 +535,55 @@ impl DatabaseView {
                         )))
                     }),
             )
+            .child(Self::rest(form, palette, cx))
+    }
+
+    /// The form below its times and money: the year, and the lists.
+    fn rest(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::year_row(form, palette, cx))
             .child(Self::about_lists(form, palette, cx))
+    }
+
+    /// When the business's year starts: the usual months, and the one
+    /// said if it is another.
+    fn year_row(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+        const USUAL: [u8; 5] = [1, 2, 4, 7, 10];
+        let picked = form.year_starts;
+        let extra = picked.filter(|m| !USUAL.contains(m));
+        let choices = std::iter::once((None, "Not said".to_owned(), None)).chain(
+            USUAL
+                .into_iter()
+                .chain(extra)
+                .filter_map(|m| Some((Some(m), short_month(m)?, None))),
+        );
+        div()
+            .px(px(S4))
+            .pb(px(S3))
+            .flex()
+            .items_start()
+            .gap(px(S3))
+            .child(
+                div()
+                    .w(px(110.))
+                    .text_color(rgb(palette.muted))
+                    .child("Year starts in"),
+            )
+            .child(segmented(
+                palette,
+                "about-year",
+                choices,
+                picked,
+                cx,
+                |view: &mut Self, month, _, cx| {
+                    if let Some(form) = &mut view.about {
+                        form.year_starts = month;
+                    }
+                    cx.notify();
+                },
+            ))
     }
 
     fn about_lists(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -794,4 +853,17 @@ fn remove_button(
             }
             cx.notify();
         }))
+}
+
+/// A month's name as a sentence has it: "April".
+fn month_word(month: u8) -> Option<String> {
+    let name = facts::month_name(month)?;
+    let mut letters = name.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
+/// A month's first three letters: "Apr".
+fn short_month(month: u8) -> Option<String> {
+    Some(month_word(month)?.chars().take(3).collect())
 }

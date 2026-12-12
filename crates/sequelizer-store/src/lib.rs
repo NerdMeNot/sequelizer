@@ -21,6 +21,8 @@ mod health;
 mod knowledge;
 mod schema;
 mod threads;
+mod values;
+mod verified;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
@@ -28,6 +30,8 @@ pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
+pub use values::{KeptColumn, ValueWord};
+pub use verified::Verified;
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

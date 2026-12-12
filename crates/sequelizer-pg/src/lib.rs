@@ -41,6 +41,7 @@ pub mod table;
 mod tls;
 pub mod upkeep;
 mod url;
+pub mod values;
 
 use std::fmt;
 use std::sync::Arc;

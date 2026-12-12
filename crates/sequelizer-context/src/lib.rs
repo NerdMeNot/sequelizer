@@ -14,6 +14,7 @@
 //! structure, not meaning: words in the question matched against names and
 //! comments, then one hop along foreign keys, then real usage as a tiebreak.
 
+pub mod ask;
 mod blocks;
 mod brief;
 pub use blocks::{Block, blocks, choices};

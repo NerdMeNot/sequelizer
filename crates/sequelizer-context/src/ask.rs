@@ -1,0 +1,30 @@
+//! Asking for figures in the person's words, read in phases so the model
+//! sees only what each phase needs:
+//!
+//! 1. The model splits the question into parts, in the person's words
+//!    ([`split`]): it is sent the question alone.
+//! 2. Each part is matched here ([`reading`]) against the team's terms, the
+//!    tables, the facts' codes, the values kept for questions ([`values`])
+//!    and the calendar ([`period`]). One match settles a part; several are
+//!    asked about; none is said plainly. Nothing is guessed.
+//! 3. Once settled, the model writes the query from the reading and the
+//!    facts of the tables it touches ([`write`]), values named `:v1`…
+//!    and filled in here.
+//!
+//! [`glance`] reads a question while it is typed, by lookups alone.
+//! No IO: the app does the sending, the planning and the running.
+
+pub mod glance;
+pub mod period;
+pub mod reading;
+pub mod split;
+pub mod text;
+pub mod values;
+pub mod write;
+
+pub use glance::{Glimpse, glance};
+pub use period::{Day, Period};
+pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source, read};
+pub use split::{SPLIT_RULES, Split, read_split, split_request};
+pub use values::{Indexed, Values};
+pub use write::{SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, sql_of, write_request};

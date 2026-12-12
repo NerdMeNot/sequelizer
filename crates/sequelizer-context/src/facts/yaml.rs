@@ -491,6 +491,9 @@ fn write_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Res
             writeln!(out, "currency: {currency}")?;
         }
     }
+    if let Some(month) = facts.year_starts.and_then(super::month_name) {
+        writeln!(out, "year_starts: {month}")?;
+    }
     if !facts.test_data.is_empty() {
         writeln!(out, "test_data:")?;
         for TestData { table, filter } in &facts.test_data {

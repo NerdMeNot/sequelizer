@@ -507,6 +507,41 @@ pub struct Term {
     pub means: Line,
 }
 
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// A month's name, lower case, for its number (1 to 12).
+#[must_use]
+pub fn month_name(month: u8) -> Option<&'static str> {
+    MONTHS.get(usize::from(month).checked_sub(1)?).copied()
+}
+
+/// A month's number (1 to 12) for its name or its first three letters,
+/// in any case.
+#[must_use]
+pub fn month_number(name: &str) -> Option<u8> {
+    let name = name.trim().to_lowercase();
+    if name.chars().count() < 3 {
+        return None;
+    }
+    MONTHS
+        .iter()
+        .position(|month| month.starts_with(&name))
+        .and_then(|at| u8::try_from(at + 1).ok())
+}
+
 /// What is known about the whole database, for every table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DatabaseFacts {
@@ -516,6 +551,9 @@ pub struct DatabaseFacts {
     pub money: Option<(Unit, Option<Currency>)>,
     pub test_data: Vec<TestData>,
     pub terms: Vec<Term>,
+    /// The month (1 to 12) the business's year starts in, when it was
+    /// said: "this quarter" and "this year" follow it.
+    pub year_starts: Option<u8>,
 }
 
 impl DatabaseFacts {
@@ -525,6 +563,7 @@ impl DatabaseFacts {
             && self.money.is_none()
             && self.test_data.is_empty()
             && self.terms.is_empty()
+            && self.year_starts.is_none()
     }
 
     #[must_use]

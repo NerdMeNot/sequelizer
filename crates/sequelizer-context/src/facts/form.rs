@@ -516,6 +516,8 @@ pub struct DatabaseForm {
     pub currency: String,
     pub test_data: Vec<TestForm>,
     pub terms: Vec<TermForm>,
+    /// The month the year starts in, 1 to 12; `None` when not said.
+    pub year_starts: Option<u8>,
 }
 
 /// A field of the database's form.
@@ -568,6 +570,7 @@ impl DatabaseForm {
                     means: t.means.to_string(),
                 })
                 .collect(),
+            year_starts: facts.year_starts,
         }
     }
 
@@ -620,6 +623,7 @@ impl DatabaseForm {
                 money: self.money.map(|unit| (unit, currency)),
                 test_data,
                 terms,
+                year_starts: self.year_starts.filter(|m| (1..=12).contains(m)),
             })
         } else {
             Err(wrong)
@@ -860,6 +864,7 @@ mod tests {
                 sql: "SUM(total_cents)".into(),
                 means: "What came in.".into(),
             }],
+            year_starts: Some(4),
         };
         let facts = form.build().unwrap();
         assert_eq!(DatabaseForm::of(&facts), form);

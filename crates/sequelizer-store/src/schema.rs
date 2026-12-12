@@ -496,6 +496,47 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE saved_connection ADD COLUMN password_from TEXT NOT NULL DEFAULT 'system';
     ",
+    // 20: values kept for questions, a column at a time, switched on by a
+    // person for one environment (its connection and database); other
+    // words for those values, the team's, kept under the database's key
+    // and meaning one value each across it; and verified queries, kept
+    // by a person under the database's key, for every environment.
+    "
+    CREATE TABLE value_column (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        col        TEXT    NOT NULL,
+        vals       TEXT    NOT NULL,
+        complete   INTEGER NOT NULL,
+        by_who     TEXT    NOT NULL,
+        built_at   INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, schema, tbl, col)
+    ) WITHOUT ROWID;
+    CREATE TABLE value_word (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        word       TEXT    NOT NULL COLLATE NOCASE,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        col        TEXT    NOT NULL,
+        value      TEXT    NOT NULL,
+        PRIMARY KEY (connection, database, word)
+    ) WITHOUT ROWID;
+    CREATE TABLE verified_query (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        name       TEXT    NOT NULL,
+        phrasings  TEXT    NOT NULL,
+        sql        TEXT    NOT NULL,
+        by_who     TEXT    NOT NULL,
+        at         INTEGER NOT NULL,
+        uses       INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX verified_by_database ON verified_query (connection, database);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -5721,3 +5721,71 @@ async fn grantable_by_version(admin: &tokio_postgres::Client) {
     }
     drop(creator);
 }
+
+#[tokio::test]
+async fn a_columns_values_are_listed_from_statistics_and_read_bounded() {
+    let setup = admin().await;
+    setup
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS sqz_values CASCADE;
+             CREATE SCHEMA sqz_values;
+             CREATE TABLE sqz_values.categories (id int, name text, note varchar(20));
+             INSERT INTO sqz_values.categories
+                 SELECT g, CASE g % 3 WHEN 0 THEN 'Clothing' WHEN 1 THEN 'Shoes' ELSE 'Kids'' wear' END, NULL
+                 FROM generate_series(1, 300) g;
+             CREATE TABLE sqz_values.secret (code text);
+             ALTER TABLE sqz_values.secret ENABLE ROW LEVEL SECURITY;
+             CREATE VIEW sqz_values.names AS SELECT name FROM sqz_values.categories;
+             ANALYZE sqz_values.categories;",
+        )
+        .await
+        .unwrap();
+    let mut server = server().await;
+    let columns: Vec<_> = server
+        .value_columns()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| &*c.schema == "sqz_values")
+        .collect();
+    let named = |table: &str, column: &str| {
+        columns
+            .iter()
+            .find(|c| &*c.table == table && &*c.column == column)
+            .cloned()
+    };
+    let name = named("categories", "name").unwrap();
+    assert_eq!(name.distinct, Some(3));
+    assert!(!name.secured);
+    assert!(named("secret", "code").unwrap().secured);
+    assert!(named("names", "name").is_none(), "views are never listed");
+    assert!(named("categories", "id").is_none(), "only text columns");
+
+    let read = server
+        .column_values(
+            ("sqz_values", "categories", "name"),
+            2,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        read.values,
+        vec![Box::from("Clothing"), Box::from("Kids' wear")]
+    );
+    assert!(read.more);
+    let all = server
+        .column_values(
+            ("sqz_values", "categories", "name"),
+            10,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(all.values.len(), 3);
+    assert!(!all.more);
+    setup
+        .batch_execute("DROP SCHEMA sqz_values CASCADE")
+        .await
+        .unwrap();
+}

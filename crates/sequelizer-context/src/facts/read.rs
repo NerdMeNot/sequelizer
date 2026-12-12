@@ -85,6 +85,12 @@ pub fn read_database(text: &str) -> Result<DatabaseFacts, ReadError> {
             "currency" => currency = Some(currency_of(at, value)?),
             "test_data" => facts.test_data = items(at, value, test_data)?,
             "terms" => facts.terms = items(at, value, term)?,
+            "year_starts" => {
+                let Some(month) = super::month_number(text_of(at, value)?) else {
+                    return fail(at, "isn't a month, such as april");
+                };
+                facts.year_starts = Some(month);
+            }
             _ => return fail(at, "isn't a fact a database has"),
         }
     }
@@ -532,8 +538,11 @@ mod tests {
                 sql: "SUM(o.total_cents) FILTER (WHERE o.status = 'delivered')".into(),
                 means: Line::new("Delivered orders' totals.").unwrap(),
             }],
+            year_starts: Some(2),
         };
+        assert!(facts.to_yaml().contains("year_starts: february"));
         assert_eq!(read_database(&facts.to_yaml()).unwrap(), facts);
+        assert!(read_database("year_starts: smarch").is_err());
     }
 
     #[test]

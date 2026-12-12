@@ -13,7 +13,9 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Protection, Route, SshKey, TlsMode};
-use sequelizer_store::{ConnectionSettings, Environment, Group, Joining, SavedConnection};
+use sequelizer_store::{
+    ConnectionSettings, Environment, Group, Joining, PasswordFrom, SavedConnection,
+};
 
 use crate::assets::Icon;
 use crate::checks::TestRequest;
@@ -26,6 +28,8 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, icon, segmented};
 use crate::windows;
+
+mod password;
 
 /// What the screen tells the shell.
 pub enum FormEvent {
@@ -107,6 +111,7 @@ pub struct ConnectionForm {
     group: Option<i64>,
     /// A read replica of another connection in that database.
     replica: bool,
+    password_source: password::PasswordSource,
     state: State,
     /// What Test asked for, until the window takes it.
     pending_test: Option<TestRequest>,
@@ -127,10 +132,11 @@ struct Typed {
     route: Option<Route>,
     group: Option<i64>,
     replica: bool,
+    password: PasswordFrom,
 }
 
 impl Typed {
-    const fn settings(&self, engine: Engine) -> ConnectionSettings<'_> {
+    fn settings(&self, engine: Engine) -> ConnectionSettings<'_> {
         ConnectionSettings {
             name: &self.name,
             engine,
@@ -148,6 +154,7 @@ impl Typed {
                 None => Joining::New(&self.database),
             },
             replica: self.replica,
+            password: &self.password,
         }
     }
 
@@ -263,6 +270,7 @@ impl ConnectionForm {
             cx,
         );
 
+        let password_source = password::PasswordSource::new(saved, appearance, cx);
         let mut subscriptions: Vec<Subscription> = [
             &name,
             &host,
@@ -275,6 +283,7 @@ impl ConnectionForm {
             &ssh_user,
             &ssh_key,
             &ssh_passphrase,
+            &password_source.command,
         ]
         .into_iter()
         .map(|field| {
@@ -302,6 +311,7 @@ impl ConnectionForm {
             environments: environments.into(),
             group: saved.map(|s| s.group.id),
             replica: saved.is_some_and(|s| s.replica),
+            password_source,
             groups: groups.into(),
             reach: if route.is_some() {
                 Reach::Ssh
@@ -508,6 +518,7 @@ impl ConnectionForm {
             route: self.route(cx)?,
             group: self.group,
             replica: self.replica && self.group.is_some(),
+            password: self.password_source.chosen(cx)?,
         })
     }
 
@@ -555,8 +566,23 @@ impl ConnectionForm {
     /// ones when editing, else none. Nothing typed is stored.
     fn credentials(&self, cx: &App) -> Credentials {
         let editing = self.editing.as_ref().map(|saved| saved.id);
+        let text = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
+        let typed = self.password.read(cx).text();
+        let wanted = db::LibpqFor {
+            host: text(&self.host),
+            port: text(&self.port)
+                .parse()
+                .unwrap_or_else(|_| self.engine.default_port()),
+            database: text(&self.database),
+            user: text(&self.user),
+        };
         Credentials {
-            password: secret(&self.password, editing.map(db::account_for), cx),
+            password: if typed.is_empty() {
+                self.password_source
+                    .untyped(editing.map(db::account_for), wanted, cx)
+            } else {
+                Password::Given(typed.into())
+            },
             passphrase: secret(
                 &self.ssh_passphrase,
                 editing.map(db::passphrase_account_for),
@@ -672,19 +698,26 @@ impl ConnectionForm {
                     .ok();
                 return;
             }
-            // Typed ones are stored once accepted; otherwise the stored ones.
-            let stored = Credentials::saved(saved.id);
-            let typed_or = |typed: Option<Box<str>>, account: Box<str>, stored| match typed {
-                Some(password) => Password::Remember { account, password },
-                None => stored,
+            // Typed ones are stored once accepted (asked ones never are);
+            // otherwise from where the connection says.
+            let stored = Credentials::of(&saved);
+            let password = match (&saved.password, typed_password) {
+                (PasswordFrom::System, Some(password)) => Password::Remember {
+                    account: db::account_for(saved.id),
+                    password,
+                },
+                (PasswordFrom::Ask, Some(password)) => Password::Given(password),
+                (_, _) => stored.password,
             };
             let credentials = Credentials {
-                password: typed_or(typed_password, db::account_for(saved.id), stored.password),
-                passphrase: typed_or(
-                    typed_passphrase,
-                    db::passphrase_account_for(saved.id),
-                    stored.passphrase,
-                ),
+                password,
+                passphrase: match typed_passphrase {
+                    Some(password) => Password::Remember {
+                        account: db::passphrase_account_for(saved.id),
+                        password,
+                    },
+                    None => stored.passphrase,
+                },
             };
             let ready = cx.update(|cx| windows::with_trusted_hosts(windows::target_of(&saved), cx));
             let target = ready.await;
@@ -1050,6 +1083,7 @@ impl ConnectionForm {
             .child(div().title().child("How do you reach it?"))
             .child(div().flex().child(tabs))
             .child(reach)
+            .child(self.password_picker(palette, cx))
     }
 
     /// The SSH tunnel tab: the bastion, how to sign in to it, and the

@@ -187,6 +187,49 @@ pub struct ConnectionSettings<'a> {
     pub joining: Joining<'a>,
     /// A read replica of another connection in its database.
     pub replica: bool,
+    pub password: &'a PasswordFrom,
+}
+
+/// Where a saved connection's password comes from, as the person chose.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PasswordFrom {
+    /// The system's credential store: the Keychain, Credential Manager.
+    #[default]
+    System,
+    /// Asked each time the connection opens; never kept.
+    Ask,
+    /// libpq's own: `PGPASSWORD`, the password file (`~/.pgpass`), or a
+    /// service file entry for the same server, read when it opens.
+    Libpq,
+    /// The first line a command prints, run when it opens:
+    /// `op read op://Team/orders/password`.
+    Command(Box<str>),
+}
+
+impl PasswordFrom {
+    /// As the store keeps it.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::System => "system".to_owned(),
+            Self::Ask => "ask".to_owned(),
+            Self::Libpq => "libpq".to_owned(),
+            Self::Command(command) => format!("command:{command}"),
+        }
+    }
+
+    /// From [`Self::key`].
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "system" => Some(Self::System),
+            "ask" => Some(Self::Ask),
+            "libpq" => Some(Self::Libpq),
+            _ => key
+                .strip_prefix("command:")
+                .map(|command| Self::Command(command.into())),
+        }
+    }
 }
 
 /// A saved connection read back.
@@ -207,6 +250,7 @@ pub struct SavedConnection {
     pub group: Group,
     /// A read replica of another connection in its database.
     pub replica: bool,
+    pub password: PasswordFrom,
     /// The server's version when it was last opened, as it reported it.
     pub server_version: Option<Box<str>>,
     /// Unix seconds, when it was last opened.
@@ -405,6 +449,7 @@ impl Store {
             route,
             joining,
             replica,
+            password,
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
@@ -439,6 +484,7 @@ impl Store {
             id,
             group,
             replica,
+            password.key(),
         ];
         let saved = match id {
             None => tx
@@ -446,9 +492,10 @@ impl Store {
                     // ?14, the id, is NULL here: SQLite picks one.
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
-                      ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, created_at)
+                      ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, password_from,
+                      created_at)
                      VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
-                             unixepoch())",
+                             ?17, unixepoch())",
                     values,
                 )
                 .map(|_| tx.last_insert_rowid()),
@@ -457,7 +504,7 @@ impl Store {
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
                      database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
                      ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13,
-                     group_id = ?15, replica = ?16
+                     group_id = ?15, replica = ?16, password_from = ?17
                      WHERE id = ?14",
                     values,
                 )
@@ -480,7 +527,7 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
-                    e.name, e.protection, e.hue, g.id, g.name, c.replica
+                    e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from
              FROM saved_connection c JOIN environment e ON e.id = c.environment_id
                   JOIN database_group g ON g.id = c.group_id
              ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
@@ -514,6 +561,7 @@ impl Store {
                     row.get::<_, i64>(19)?,
                     row.get::<_, String>(20)?,
                     row.get::<_, bool>(21)?,
+                    row.get::<_, String>(22)?,
                 ),
             ))
         })?;
@@ -532,7 +580,7 @@ impl Store {
                 last_used_at,
                 (ssh_host, ssh_port, ssh_user, ssh_key),
                 server_version,
-                (group_id, group_name, replica),
+                (group_id, group_name, replica, password),
             ) = row?;
             let unreadable =
                 |what: &str, value: &str| Error::Unreadable(format!("{what} {value:?}").into());
@@ -559,6 +607,8 @@ impl Store {
                     name: group_name.into(),
                 },
                 replica,
+                password: PasswordFrom::from_key(&password)
+                    .ok_or_else(|| unreadable("password source", &password))?,
             })
         })
         .collect()

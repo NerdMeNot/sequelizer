@@ -366,7 +366,7 @@ pub fn open_work(opening: Opening, cx: &mut App) -> Task<Option<WindowHandle<She
 /// With `statement`, the window then opens it in a new tab, unrun: a
 /// statement picked from "Pick up where you left off".
 pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App) {
-    let id = saved.id;
+    let credentials = Credentials::of(&saved);
     let target = target_of(&saved);
     let label = saved.name.clone();
     let ready = with_trusted_hosts(target, cx);
@@ -374,7 +374,7 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
         let target = ready.await;
         let opening = Opening::Connect {
             target,
-            credentials: Box::new(Credentials::saved(id)),
+            credentials: Box::new(credentials),
             label,
             saved: Some(saved),
         };

@@ -491,6 +491,11 @@ const MIGRATIONS: &[&str] = &[
                   WHERE c.name = knowledge_proposal.connection
                     AND c.database = knowledge_proposal.database);
     ",
+    // 19: where each saved connection's password comes from: the system's
+    // store (as before), asked each time, libpq's files, or a command.
+    "
+    ALTER TABLE saved_connection ADD COLUMN password_from TEXT NOT NULL DEFAULT 'system';
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

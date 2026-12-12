@@ -504,6 +504,30 @@ impl Shell {
 
     /// Run, or Cancel while running; then what Run will do, or why it
     /// can't.
+    /// Not connected: Reconnect, or for a connection that asks for its
+    /// password each time, the field to type it in and Connect.
+    fn connect_again(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        match &self.asked {
+            Some((field, _)) => div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(div().w(px(220.)).child(field.clone()))
+                .child(
+                    Button::new("connect-asked", "Connect")
+                        .kind(Kind::Primary)
+                        .render(palette)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.connect_asked(cx))),
+                ),
+            None => div().child(
+                Button::new("reconnect", "Reconnect")
+                    .kind(Kind::Secondary)
+                    .render(palette)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.reconnect(cx))),
+            ),
+        }
+    }
+
     fn toolbar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let running = self.active_tab().is_some_and(|tab| tab.running.is_some());
         let connected = self.link.connection().is_some();
@@ -592,12 +616,7 @@ impl Shell {
                 )
             })
             .when(matches!(self.link, Link::Failed { .. }), |bar| {
-                bar.child(
-                    Button::new("reconnect", "Reconnect")
-                        .kind(Kind::Secondary)
-                        .render(palette)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.reconnect(cx))),
-                )
+                bar.child(self.connect_again(palette, cx))
             })
             .child(div().flex_1())
             .children(context.map(|context| {

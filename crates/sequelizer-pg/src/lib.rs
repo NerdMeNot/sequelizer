@@ -30,6 +30,7 @@ pub mod keyset;
 pub mod object;
 mod objects;
 mod overview;
+pub mod passfile;
 mod personal;
 mod problem;
 pub mod results;
@@ -73,6 +74,10 @@ pub enum Error {
     Unexpected(Box<str>),
     #[error("the system's secure random number generator failed")]
     Random,
+    /// The password couldn't be had where the connection says it is: none
+    /// typed, nothing in libpq's files, or its command failed.
+    #[error("{0}")]
+    Password(Box<str>),
     /// Finding or reaching the host failed, or it took too long.
     #[error("{0}")]
     Network(Box<std::io::Error>),

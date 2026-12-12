@@ -183,6 +183,9 @@ pub struct Shell {
     saved: Option<SavedConnection>,
     /// The saved database this connection looks like, while asking.
     group_suggestion: Option<sequelizer_store::Suggestion>,
+    /// For a connection that asks for its password each time: the field
+    /// it is typed in, while not connected.
+    asked: Option<(Entity<crate::field::TextField>, Subscription)>,
     /// The other environments and replicas of this connection's database,
     /// with it, in pipeline order: the title bar's switcher.
     switcher: grouping::Switcher,
@@ -683,6 +686,7 @@ impl Shell {
                 .or_else(dev_environment),
             saved,
             group_suggestion: None,
+            asked: None,
             switcher: grouping::Switcher::default(),
             unsaved_target,
             list_open: true,
@@ -695,6 +699,7 @@ impl Shell {
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
         shell.place_assistant(cx);
         shell.load_siblings(cx);
+        shell.asked = shell.ask_field(cx);
         shell
     }
 
@@ -2300,9 +2305,60 @@ impl Shell {
     /// connection's, so there is always one.
     fn credentials(&self) -> Option<Credentials> {
         match &self.saved {
-            Some(saved) => Some(Credentials::saved(saved.id)),
+            Some(saved) => Some(Credentials::of(saved)),
             None => dev_target().map(|(_, password)| Credentials::password(password)),
         }
+    }
+
+    /// The password field of a connection that asks each time.
+    fn ask_field(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
+        let asks = self
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.password == sequelizer_store::PasswordFrom::Ask);
+        if !asks {
+            return None;
+        }
+        let appearance = self.appearance;
+        let field = cx.new(|cx| {
+            let mut field = crate::field::TextField::new("", cx)
+                .secret()
+                .with_placeholder("Password, not kept");
+            field.set_appearance(appearance, cx);
+            field
+        });
+        let events = cx.subscribe(&field, |shell, _, event: &crate::field::FieldEvent, cx| {
+            if *event == crate::field::FieldEvent::Submit {
+                shell.connect_asked(cx);
+            }
+        });
+        Some((field, events))
+    }
+
+    /// Connects with the password just typed; it is used once, never kept.
+    pub(super) fn connect_asked(&mut self, cx: &mut Context<Self>) {
+        let (Link::Failed { label, target, .. }, Some(saved), Some((field, _))) =
+            (&self.link, &self.saved, &self.asked)
+        else {
+            return;
+        };
+        let typed = field.read(cx).text();
+        if typed.is_empty() {
+            return;
+        }
+        let credentials = Credentials {
+            // Used for this connection only, then dropped with it.
+            password: Password::Given(typed.into()),
+            passphrase: Credentials::of(saved).passphrase,
+        };
+        // The new attempt's own copies: the failed link is replaced.
+        let (target, label, id) = (target.clone(), label.clone(), saved.id);
+        field.update(cx, |field, cx| field.set_text("", cx));
+        self.link = Self::connect(target, credentials, label, Some(id), cx);
+        cx.notify();
     }
 
     /// Tries the failed connection again, where it tried before.
@@ -2333,7 +2389,7 @@ impl Shell {
         let (target, credentials, label, id) = if let Some(saved) = &self.saved {
             (
                 windows::target_of(saved),
-                like.unwrap_or_else(|| Credentials::saved(saved.id)),
+                like.unwrap_or_else(|| Credentials::of(saved)),
                 // The new link's own copy of the name.
                 saved.name.clone(),
                 Some(saved.id),

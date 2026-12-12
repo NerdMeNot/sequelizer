@@ -135,6 +135,22 @@ pub enum Password {
     /// The one an open connection signed in with, asked of its task: a
     /// second connection as the same login reads no Keychain item again.
     Like(Spare, Secret),
+    /// Asked of the person each time: until it is typed there is none.
+    Ask,
+    /// libpq's own: `PGPASSWORD`, the password file, or a service file
+    /// entry for this server, database and login.
+    Libpq(Box<LibpqFor>),
+    /// The first line this command prints, run in the login shell.
+    Command(Box<str>),
+}
+
+/// The connection libpq's files are searched for, owned for the IO thread.
+#[derive(Debug, Clone)]
+pub struct LibpqFor {
+    pub host: Box<str>,
+    pub port: u16,
+    pub database: Box<str>,
+    pub user: Box<str>,
 }
 
 /// Which of a connection's secrets.
@@ -181,6 +197,32 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    /// A saved connection's, from where the person chose: the system's
+    /// store, libpq's files, a command; one that asks each time has none
+    /// until it is typed. `SEQUELIZER_DEV_PASSWORD` overrides it, as for
+    /// [`Self::saved`].
+    pub fn of(saved: &sequelizer_store::SavedConnection) -> Self {
+        use sequelizer_store::PasswordFrom;
+        let stored = Self::saved(saved.id);
+        let password = match (&saved.password, stored.password) {
+            (_, given @ Password::Given(_)) | (PasswordFrom::System, given) => given,
+            (PasswordFrom::Ask, _) => Password::Ask,
+            (PasswordFrom::Libpq, _) => Password::Libpq(Box::new(LibpqFor {
+                // The IO thread's own copies.
+                host: saved.host.clone(),
+                port: saved.port,
+                database: saved.database.clone(),
+                user: saved.user.clone(),
+            })),
+            // The IO thread's own copy.
+            (PasswordFrom::Command(command), _) => Password::Command(command.clone()),
+        };
+        Self {
+            password,
+            passphrase: stored.passphrase,
+        }
+    }
+
     /// A saved connection's, from the Keychain. For development,
     /// `SEQUELIZER_DEV_PASSWORD` gives the password for one run instead,
     /// so a window opens without reading the Keychain (which may ask).
@@ -845,6 +887,20 @@ pub(crate) async fn read_password(
         Password::Given(password) => (Some(password), None),
         Password::Remember { account, password } => (Some(password), Some(account)),
         Password::Like(spare, which) => (spare.secret(which).await?, None),
+        Password::Ask => {
+            return Err(Error::Password(
+                "this connection asks for its password each time: type it above, then Connect"
+                    .into(),
+            ));
+        }
+        Password::Libpq(wanted) => {
+            let read = tokio::task::spawn_blocking(move || libpq_password(&wanted));
+            (Some(read.await.map_err(|_| gone())??), None)
+        }
+        Password::Command(command) => {
+            let ran = tokio::task::spawn_blocking(move || password_command(&command));
+            (Some(ran.await.map_err(|_| gone())??), None)
+        }
         Password::Keychain(account) => {
             let read = tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
             let stored = read
@@ -854,6 +910,107 @@ pub(crate) async fn read_password(
             (stored, None)
         }
     })
+}
+
+/// The password libpq would use: `PGPASSWORD`, then the password file
+/// (`PGPASSFILE` or `~/.pgpass`, ignored when others may read it, as libpq
+/// does), then the service file (`PGSERVICEFILE` or `~/.pg_service.conf`).
+/// Blocking: run on the blocking pool.
+fn libpq_password(wanted: &LibpqFor) -> Result<Box<str>, Error> {
+    use sequelizer_pg::passfile::{Wanted, from_pgpass, from_service_file};
+    if let Ok(password) = std::env::var("PGPASSWORD") {
+        return Ok(password.into());
+    }
+    let looking = Wanted {
+        host: &wanted.host,
+        port: wanted.port,
+        database: &wanted.database,
+        user: &wanted.user,
+    };
+    let home = std::env::home_dir();
+    let file = |variable: &str, default: &str| {
+        std::env::var_os(variable)
+            .map(std::path::PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(default)))
+    };
+    let pgpass = file("PGPASSFILE", ".pgpass")
+        .filter(|path| private(path))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| from_pgpass(&text, &looking));
+    let found = pgpass.or_else(|| {
+        file("PGSERVICEFILE", ".pg_service.conf")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| from_service_file(&text, &looking))
+    });
+    found.ok_or_else(|| {
+        Error::Password(
+            format!(
+                "no password for {}@{}:{} in PGPASSWORD, the password file or the service file",
+                wanted.user, wanted.host, wanted.port
+            )
+            .into(),
+        )
+    })
+}
+
+/// Whether only its owner may read `path`: libpq ignores a password file
+/// others can.
+#[cfg(unix)]
+fn private(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    // No group or other bits: the mode's lowest six bits are clear.
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode().trailing_zeros() >= 6)
+}
+
+#[cfg(not(unix))]
+fn private(path: &std::path::Path) -> bool {
+    path.exists()
+}
+
+/// Runs `command` in the person's login shell (so `op` and friends are on
+/// its path) and takes the first line it prints. Blocking: run on the
+/// blocking pool.
+fn password_command(command: &str) -> Result<Box<str>, Error> {
+    #[cfg(windows)]
+    let output = std::process::Command::new("cmd")
+        .args(["/C", command])
+        .output();
+    #[cfg(not(windows))]
+    let output = {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+        std::process::Command::new(shell)
+            .args(["-lc", command])
+            .output()
+    };
+    let output = output.map_err(|error| {
+        Error::Password(format!("the password command couldn't start: {error}").into())
+    })?;
+    let first = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    if !output.status.success() {
+        return Err(Error::Password(
+            match first(&output.stderr) {
+                said if said.is_empty() => {
+                    format!("the password command failed ({})", output.status)
+                }
+                said => format!("the password command failed: {said}"),
+            }
+            .into(),
+        ));
+    }
+    let password = first(&output.stdout);
+    if password.is_empty() {
+        return Err(Error::Password(
+            "the password command printed nothing".into(),
+        ));
+    }
+    Ok(password.into())
 }
 
 /// The key file's passphrase, when the route signs in with a key file;

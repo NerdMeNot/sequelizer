@@ -15,6 +15,9 @@ pub struct Secrets {
     service: &'static str,
 }
 
+/// The system's credential store, as people call it: "the Keychain".
+pub const STORE_NAME: &str = platform::NAME;
+
 /// The credential store refused, with its own reason.
 #[derive(Debug)]
 pub struct KeychainError(Box<str>);

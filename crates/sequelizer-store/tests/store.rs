@@ -9,8 +9,8 @@ use sequelizer_engine::{
     STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
-    Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining, Ran, Scope,
-    Store, Write, database_key,
+    Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining,
+    PasswordFrom, Ran, Scope, Store, Write, database_key,
 };
 
 const PROD: Scope<'static> = Scope {
@@ -340,6 +340,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         route: None,
         joining: Joining::New("orders"),
         replica: false,
+        password: &PasswordFrom::System,
     }
 }
 
@@ -1579,4 +1580,39 @@ fn each_environment_has_the_table_its_last_catalog_had() {
         .tables_elsewhere(orders, prod, &Name::new("public", "nope"))
         .unwrap();
     assert!(missing[0].read && missing[0].table.is_none());
+}
+
+#[test]
+fn each_connection_keeps_where_its_password_comes_from() {
+    let mut store = Store::open_in_memory().unwrap();
+    let command = PasswordFrom::Command("op read op://Team/orders/password".into());
+    let id = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                password: &command,
+                ..settings("prod-orders")
+            },
+        )
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].password, command);
+    store
+        .save_connection(
+            Some(id),
+            &ConnectionSettings {
+                password: &PasswordFrom::Ask,
+                ..settings("prod-orders")
+            },
+        )
+        .unwrap();
+    assert_eq!(store.connections().unwrap()[0].password, PasswordFrom::Ask);
+    for from in [
+        PasswordFrom::System,
+        PasswordFrom::Ask,
+        PasswordFrom::Libpq,
+        command,
+    ] {
+        assert_eq!(PasswordFrom::from_key(&from.key()), Some(from));
+    }
+    assert_eq!(PasswordFrom::from_key("keychain-ish"), None);
 }

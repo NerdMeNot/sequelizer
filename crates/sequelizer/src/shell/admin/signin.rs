@@ -56,6 +56,10 @@ pub(in crate::shell) enum Own {
     Keychain(Box<str>),
     /// Given for this run (development).
     Given(Box<str>),
+    /// Found again where the saved connection says: libpq's files or a
+    /// command.
+    Libpq(Box<crate::db::LibpqFor>),
+    Command(Box<str>),
     /// Typed when the window opened and not kept.
     Nothing,
 }
@@ -71,7 +75,9 @@ impl Own {
                 spare,
                 or: Box::new(Self::Nothing),
             },
-            Password::None => Self::Nothing,
+            Password::Libpq(wanted) => Self::Libpq(wanted),
+            Password::Command(command) => Self::Command(command),
+            Password::None | Password::Ask => Self::Nothing,
         }
     }
 
@@ -93,6 +99,11 @@ impl Own {
                 // A password given for this run, signed in with again.
                 Box::clone(password),
             ))),
+            // Read again where it was found, for each connection.
+            Self::Libpq(wanted) => Some(Credentials::password(Password::Libpq(Box::clone(wanted)))),
+            Self::Command(command) => Some(Credentials::password(Password::Command(Box::clone(
+                command,
+            )))),
             Self::Nothing => None,
         }
     }
@@ -829,6 +840,7 @@ mod tests {
                 name: "orders".into(),
             },
             replica: false,
+            password: sequelizer_store::PasswordFrom::System,
         }
     }
 

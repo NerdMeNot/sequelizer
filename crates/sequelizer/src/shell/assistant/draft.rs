@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use gpui::{AsyncApp, Context, WeakEntity};
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
+use sequelizer_context::facts;
 use sequelizer_context::knowledge::{self, DraftFrom};
 use sequelizer_context::{Name, Table};
 use sequelizer_engine::AiAccess;
@@ -30,9 +31,11 @@ pub struct DraftAsk {
     pub current: Option<Box<str>>,
     /// Read sample rows on this environment; else the catalog alone.
     pub values: bool,
+    /// What the person said to work in, when they told the AI something.
+    pub note: Option<Box<str>>,
 }
 
-/// The draft, or why there is none.
+/// The drafted facts as the store keeps them, or why there are none.
 pub type Drafted = Result<Box<str>, Trouble>;
 
 impl Assistant {
@@ -129,6 +132,7 @@ async fn draft(
         current: ask.current.as_deref(),
         samples: samples.as_deref(),
         environment: place.environment.as_ref().map(|e| &*e.name),
+        note: ask.note.as_deref(),
     })
     .into();
     let connecting = cx.update(|cx| {
@@ -142,7 +146,7 @@ async fn draft(
     let gateway = connecting.await?;
     let mut conversation = Conversation::new();
     conversation.ask(&format!(
-        "Write the note about {} now: markdown under ## What it is, ## Columns, ## Watch out for and ## How we count, and nothing else.",
+        "Write the facts about {} now, as YAML in the shape given, and nothing else.",
         ask.table.name
     ));
     let tools: Arc<[Tool]> = Arc::from(Vec::new());
@@ -172,7 +176,22 @@ async fn draft(
             "Try again, or pick another model in Settings › AI.",
         ));
     }
-    Ok(text.into())
+    let read = facts::read_table(text).map_err(|error| {
+        refused(
+            "The model's facts couldn't be read",
+            &format!("{error}. Try again, or pick another model in Settings › AI."),
+        )
+    })?;
+    // Facts about columns the table doesn't have are dropped: the person
+    // keeps or undoes each of the rest.
+    let (fitted, _) = read.fitted(&ask.table);
+    if fitted.is_empty() {
+        return Err(refused(
+            "The model found nothing to say",
+            "Try again with sample rows, or fill the fields in yourself.",
+        ));
+    }
+    Ok(fitted.to_yaml().into())
 }
 
 /// Up to [`SAMPLE_ROWS`] rows of `name`, read as the AI and audited.

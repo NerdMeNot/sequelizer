@@ -1,8 +1,10 @@
 //! "Keep this for next time?": after a person corrects an answer (a
 //! question that follows another in the same thread), the panel offers to
-//! add their words to the table's text, under Watch out for. The line is
-//! theirs, not learned from data, and goes to every environment of the
-//! database, which the offer says before anything is kept.
+//! keep their words as a warning in the table's facts, on the columns
+//! they name, cut to one line. The words are theirs, not learned from
+//! data, and go to every environment of the database, which the offer says
+//! before anything is kept. A table still described in prose (from before
+//! facts) gets the line under Watch out for, as it did.
 
 use std::time::SystemTime;
 
@@ -10,6 +12,7 @@ use gpui::{
     Context, Div, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, div, px, rgb,
 };
+use sequelizer_context::facts::{self, Facts, Watch};
 use sequelizer_context::knowledge;
 use sequelizer_context::{Name, Table};
 use sequelizer_store::{Scope, Write};
@@ -102,6 +105,7 @@ impl Assistant {
         ) else {
             return;
         };
+        // The store's job owns its copy of the words.
         let line = asked.question.trim().to_owned();
         // Owned by the store's job.
         let (label, database) = place.knowledge.clone();
@@ -114,24 +118,43 @@ impl Assistant {
             let before = store
                 .knowledge(scope, Some(name))?
                 .map_or_default(|known| known.text);
-            let text = knowledge::with_line(&before, HEADING, &line);
+            let kept = if before.trim().is_empty() {
+                Watch::from_words(&line, &table)
+                    .map(|watch| Facts::default().with_watch(watch).to_yaml())
+            } else if facts::is_facts(&before) {
+                // Facts that don't read are left as they are, never replaced.
+                facts::read_table(&before)
+                    .ok()
+                    .zip(Watch::from_words(&line, &table))
+                    .map(|(today, watch)| today.with_watch(watch).to_yaml())
+            } else {
+                Some(knowledge::with_line(&before, HEADING, &line))
+            };
+            let Some(text) = kept else {
+                return Ok(None);
+            };
             let shape = knowledge::shape(&table);
-            store.write_knowledge(
-                scope,
-                Some(name),
-                Write {
-                    text: &text,
-                    shape: Some(&shape),
-                    by_ai: false,
-                    what: "You kept a correction from a conversation",
-                    at: SystemTime::now(),
-                },
-            )
+            store
+                .write_knowledge(
+                    scope,
+                    Some(name),
+                    Write {
+                        text: &text,
+                        shape: Some(&shape),
+                        by_ai: false,
+                        what: "You kept a correction from a conversation",
+                        at: SystemTime::now(),
+                    },
+                )
+                .map(Some)
         });
         self.settle(turn, Offer::Keeping, cx);
         cx.spawn(async move |this, cx| {
             let kept = match asking.await {
-                Some(Ok(_)) => Offer::Kept,
+                Some(Ok(Some(_))) => Offer::Kept,
+                Some(Ok(None)) => Offer::Failed(
+                    "the table's facts couldn't be read, so nothing was added to them".into(),
+                ),
                 Some(Err(error)) => Offer::Failed(error.to_string().into()),
                 None => Offer::Failed("Sequelizer's own file isn't open.".into()),
             };
@@ -178,7 +201,7 @@ pub(super) fn keep_card(
     match state {
         Some(Offer::Kept) => {
             return shell.child(div().small().text_color(rgb(palette.muted)).child(format!(
-                "Kept in the text on {}, under Watch out for. Every environment of {database} has it now.",
+                "Kept on {}, under Watch out for. Every environment of {database} has it now.",
                 table.name.table
             )));
         }
@@ -200,7 +223,7 @@ pub(super) fn keep_card(
     shell
         .child(div().small().semibold().child("Keep this for next time?"))
         .child(div().small().child(format!(
-            "Adds to the text on {}, under Watch out for: “{}”",
+            "Adds a warning to {}'s facts, under Watch out for: “{}”",
             table.name.table,
             turn.question.trim()
         )))

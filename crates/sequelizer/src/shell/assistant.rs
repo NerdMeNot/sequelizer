@@ -1464,6 +1464,15 @@ async fn run_tool(
             Some(found) => found,
             None => return Err(format!("There is no tool called {name}.")),
         },
+        "facts" => {
+            let table = call.text("table").unwrap_or_default();
+            let columns = call.text("columns").unwrap_or_default();
+            let (_, knowledge) = known(&asked.rules.knowledge);
+            (
+                looked("facts", table),
+                sequelizer_context::facts_about(&knowledge, table, columns),
+            )
+        }
         "run_query" | "explain" | "explain_analyze" if asked.reads.is_some() => {
             let Some(sql) = call.text("sql") else {
                 return Err("Give the query as `sql`.".to_owned());

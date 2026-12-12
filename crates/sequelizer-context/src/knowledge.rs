@@ -237,22 +237,53 @@ impl Diff<'_> {
     }
 }
 
-/// What a draft of a table's text is made from.
+/// What a draft of a table's facts is made from.
 #[derive(Debug, Clone, Copy)]
 pub struct DraftFrom<'a> {
     pub table: &'a Table,
-    /// The text kept today, which the draft improves rather than replaces.
+    /// The text kept today: facts the draft keeps and adds to, or a note
+    /// written before facts existed, which it turns into facts.
     pub current: Option<&'a str>,
     /// Sample rows as `result_text` writes them, when values may be sent;
     /// personal columns already withheld or redacted.
     pub samples: Option<&'a str>,
     /// Where the samples came from: "staging".
     pub environment: Option<&'a str>,
+    /// What a person said to change ("refunds moved to billing.refunds
+    /// in March"), when the draft is to work it in.
+    pub note: Option<&'a str>,
 }
 
-/// The preamble that asks a model for a table's text: the headings to
-/// write under, the table's facts, and the samples if any. The model
-/// answers with the whole text, in markdown, and nothing else.
+/// The shape a draft answers in, with every limit.
+const SHAPE: &str = "row: \"What one row is\"\n\
+per: [the columns that make a row unique, only where the primary key doesn't say it]\n\
+deprecated: \"What to use instead\"   # only for a table no longer used\n\
+leave_out:   # rows any answer should leave out unless asked\n\
+  - keep: \"an SQL condition true for the rows to keep: customer_id > 50\"\n\
+    why: \"why the others are left out\"\n\
+columns:\n\
+  column_name:\n\
+    means: \"what it holds, only where the name doesn't say it\"\n\
+    unit: cents   # one of: cents, money, seconds, milliseconds, microseconds, days, bytes, grams, metres, percent, fraction, count\n\
+    currency: EUR   # with cents or money\n\
+    time: UTC   # the zone a time is stored in\n\
+    reported: Europe/Berlin   # the zone the business reports in, if another\n\
+    codes:\n\
+      \"value\": \"what it means\"\n\
+    personal: yes   # it holds something about a person\n\
+    avoid: yes   # kept for history; nothing should read it\n\
+watch:\n\
+  - kind: history   # one of: duplicates, means-something, history, counting, slow, personal, other\n\
+    columns: [the columns it is about]\n\
+    line: \"one line\"\n\
+joins:   # only joins no foreign key declares\n\
+  - column: this table's column\n\
+    to: schema.table.column\n";
+
+/// The preamble that asks a model for a table's facts: the YAML shape and
+/// its limits, the table from the catalog, the samples if any, today's
+/// text, and what a person said to change. The model answers with the
+/// YAML alone.
 #[must_use]
 pub fn draft_preamble(from: &DraftFrom<'_>) -> String {
     let table = from.table;
@@ -272,14 +303,15 @@ pub fn draft_preamble(from: &DraftFrom<'_>) -> String {
         )
     });
     let head = format!(
-        "You write the note a team keeps about one database table, for people and for an AI \
-         that writes SQL against it. Write in markdown under these headings, in this order: \
-         ## What it is, ## Columns, ## Watch out for, ## How we count. Be short and concrete: \
-         a line per column only where its name doesn't say it all; units, codes and their \
-         meanings, how rows relate, and traps. Say only what the facts below show; where you \
-         guess, say \"probably\". Never copy a data value that names or identifies a person. \
-         Answer with the note alone.\n\n\
+        "You record what a team knows about one database table, for people and for an AI \
+         that writes SQL against it, as facts in YAML. Answer with the YAML alone, in this \
+         shape, leaving out every field you have nothing for:\n\n{SHAPE}\n\
+         Every text is one line of at most {} characters, in double quotes. Name only the \
+         table's columns listed below. Say only what the facts below show; where you guess, \
+         say \"probably\" in the line. List codes only from values you have seen. Never copy \
+         a value that names or identifies a person.\n\n\
          Table {}{}\n",
+        crate::facts::LINE_CHARS,
         table.name,
         table
             .row_estimate
@@ -304,20 +336,31 @@ pub fn draft_preamble(from: &DraftFrom<'_>) -> String {
         .current
         .filter(|c| !c.trim().is_empty())
         .map_or_else(String::new, |current| {
-            format!(
-                "\nThe note kept today. Keep what is still right, and its wording, and add to it:\n{current}\n"
-            )
+            if crate::facts::is_facts(current) {
+                format!(
+                    "\nThe facts kept today. Keep them and their wording unless they are wrong, and add to them:\n{current}\n"
+                )
+            } else {
+                format!("\nA note written before facts were kept. Turn what it says into facts:\n{current}\n")
+            }
         });
-    format!("{head}{comment}Columns:\n{columns}{references}{samples}{current}")
+    let note = from.note.map_or_else(String::new, |note| {
+        format!(
+            "\nA person says: \"{}\"\nChange the facts as it says, and keep the rest exactly as they are.\n",
+            note.trim()
+        )
+    });
+    format!("{head}{comment}Columns:\n{columns}{references}{samples}{current}{note}")
 }
 
-/// A model's answer as a note: without the code fence some models wrap
-/// it in.
+/// A model's answer without the code fence some models wrap it in.
 #[must_use]
 pub fn unfenced(answer: &str) -> &str {
     let trimmed = answer.trim();
     trimmed
         .strip_prefix("```markdown")
+        .or_else(|| trimmed.strip_prefix("```yaml"))
+        .or_else(|| trimmed.strip_prefix("```yml"))
         .or_else(|| trimmed.strip_prefix("```md"))
         .or_else(|| trimmed.strip_prefix("```"))
         .and_then(|inner| inner.strip_suffix("```"))
@@ -525,18 +568,36 @@ mod tests {
             current: Some("## What it is\nOne row per order."),
             samples: Some("id | total\n1 | 1250"),
             environment: Some("staging"),
+            note: Some("total excludes VAT"),
         };
         let preamble = draft_preamble(&from);
+        assert!(preamble.contains("Answer with the YAML alone"));
+        assert!(preamble.contains("at most 140 characters"));
+        assert!(
+            preamble.contains("Turn what it says into facts"),
+            "today's text is prose"
+        );
+        assert!(preamble.contains("A person says: \"total excludes VAT\""));
         assert!(preamble.contains("Table public.orders, about 400000 rows"));
         assert!(preamble.contains("- total integer -- cents"));
         assert!(preamble.contains("Sample rows from staging"));
         assert!(preamble.contains("One row per order."));
+        let facts = draft_preamble(&DraftFrom {
+            current: Some("# sequelizer facts 1\nrow: \"One order.\""),
+            ..from
+        });
+        assert!(facts.contains("The facts kept today"));
         let bare = draft_preamble(&DraftFrom {
             samples: None,
             current: None,
+            note: None,
             ..from
         });
-        assert!(!bare.contains("Sample rows") && !bare.contains("kept today"));
+        assert!(
+            !bare.contains("Sample rows")
+                && !bare.contains("kept today")
+                && !bare.contains("A person says")
+        );
     }
 
     #[test]
@@ -546,6 +607,7 @@ mod tests {
             "## What it is\nx"
         );
         assert_eq!(unfenced("  ## Columns\n"), "## Columns");
+        assert_eq!(unfenced("```yaml\nrow: x\n```"), "row: x");
     }
 
     #[test]

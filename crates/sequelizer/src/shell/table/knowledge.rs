@@ -1,8 +1,12 @@
-//! A table's Knowledge tab: the one text people (and the AI, with their
-//! say) keep about the table, which goes with every question that needs
-//! it. Read it, edit it, see each version and bring one back, and keep or
-//! undo a change the AI proposes, a change at a time. When the table's
-//! columns changed since the text was written it says what changed.
+//! A table's Knowledge tab: what people (and the AI, with their say)
+//! know about the table, as facts, which go with every question that
+//! needs it. Read them, fill them in on a form (never free text), tell the
+//! AI something for it to turn into facts, see each version field by field
+//! and bring one back, and keep or undo each fact the AI proposes. A fact
+//! about a column the table lost is marked, and offered to move or drop.
+//!
+//! A text written before facts existed is shown as it was, with a way to
+//! turn it into facts.
 //!
 //! Everything here is Sequelizer's own file: nothing is read from the
 //! database to show it.
@@ -14,6 +18,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions, div,
     prelude::*, px, rgb,
 };
+use sequelizer_context::facts::{self, Facts, FieldChange};
 use sequelizer_context::knowledge::{self, Diff, KNOWLEDGE_TOKENS, Line};
 use sequelizer_context::{Change, Column, Name, Table};
 use sequelizer_engine::TableDetails;
@@ -22,10 +27,9 @@ use sequelizer_store::{
     ConnectionAi, Elsewhere, Environment, Knowledge, Proposal, Scope, Store, Write,
 };
 
-use crate::field::FieldEvent;
+use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::markdown;
-use crate::textarea::TextArea;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
@@ -33,6 +37,10 @@ use crate::ui::{Button, Kind, dot};
 use crate::units;
 
 mod draft;
+mod form;
+mod sheet;
+
+use form::FormFields;
 
 actions!(knowledge, [Save, Cancel, KeepChanges, UndoChanges]);
 
@@ -47,9 +55,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The headings a new text starts with: what helps the AI most.
-const OUTLINE: &str = "## What it is\n\n\n## Columns\n\n\n## Watch out for\n\n\n## How we count\n";
-
 /// What the tab has read from the store.
 enum Read {
     Reading,
@@ -60,6 +65,8 @@ enum Read {
 
 struct Ready {
     current: Option<Knowledge>,
+    /// Today's facts, read once: `None` for prose or nothing.
+    facts: Option<Facts>,
     proposal: Option<Proposal>,
     versions: u32,
     /// The table on the database's other environments, in pipeline order.
@@ -84,15 +91,16 @@ pub struct KnowledgeScope {
     pub access: AiAccess,
 }
 
-/// "Draft with AI", from the card before anything is sent to the answer.
+/// "Fill in with AI", from the card before anything is sent to the
+/// answer.
 #[derive(Debug, Clone, PartialEq)]
 enum Drafting {
     /// The card: what will be read, and where from.
-    Choosing {
-        values: bool,
-    },
+    Choosing { values: bool },
     Working {
         values: bool,
+        /// What the person told the AI, to turn into facts.
+        note: Option<Box<str>>,
     },
     Failed {
         said: SharedString,
@@ -106,18 +114,65 @@ struct History {
     picked: usize,
 }
 
+/// What a waiting proposal changes: facts a field at a time, or (for one
+/// written before facts existed) lines.
+enum Proposed<'a> {
+    Facts {
+        before: Box<Facts>,
+        after: Box<Facts>,
+        changes: Vec<FieldChange>,
+    },
+    Prose(Diff<'a>),
+}
+
+impl Proposed<'_> {
+    fn count(&self) -> usize {
+        match self {
+            Self::Facts { changes, .. } => changes.len(),
+            Self::Prose(diff) => diff.changes,
+        }
+    }
+}
+
+/// The facts of a text, if it is facts that read.
+fn facts_of(text: &str) -> Option<Facts> {
+    facts::is_facts(text)
+        .then(|| facts::read_table(text).ok())
+        .flatten()
+}
+
+fn proposed<'a>(current: Option<&'a Knowledge>, proposal: &'a Proposal) -> Proposed<'a> {
+    match facts_of(&proposal.text) {
+        Some(after) => {
+            let before = current.and_then(|c| facts_of(&c.text)).unwrap_or_default();
+            let changes = facts::changes(&before, &after);
+            Proposed::Facts {
+                before: Box::new(before),
+                after: Box::new(after),
+                changes,
+            }
+        }
+        None => Proposed::Prose(knowledge::diff(
+            current.map_or("", |c| &c.text),
+            &proposal.text,
+        )),
+    }
+}
+
 pub struct KnowledgeView {
     appearance: Appearance,
     focus: FocusHandle,
     /// Where the text is kept, and the database's other environments.
     scope: KnowledgeScope,
     name: Name,
-    /// The table's columns, once its details are read: to say what
-    /// changed since the text was written, and what it doesn't mention.
+    /// The table's columns, once its details are read: to check the facts
+    /// against, and what a form lists.
     table: Option<Table>,
     read: Read,
-    editor: Entity<TextArea>,
-    editing: bool,
+    /// The form, while the person fills it in.
+    form: Option<FormFields>,
+    /// "Tell the AI something".
+    note: Entity<TextField>,
     history: Option<History>,
     /// For the waiting proposal: which of its changes are kept.
     kept: Vec<bool>,
@@ -125,7 +180,7 @@ pub struct KnowledgeView {
     failed: Option<SharedString>,
     drafting: Option<Drafting>,
     reading: Option<Task<()>>,
-    _editor_events: Subscription,
+    _note_events: Subscription,
 }
 
 impl Focusable for KnowledgeView {
@@ -139,16 +194,11 @@ impl Focusable for KnowledgeView {
 pub enum KnowledgeEvent {
     /// The text changed: what the assistant knows did too.
     Changed,
-    /// Draft the text with the AI: see [`KnowledgeView::draft_ask`].
+    /// Draft the facts with the AI: see [`KnowledgeView::draft_ask`].
     Draft,
 }
 
 impl EventEmitter<KnowledgeEvent> for KnowledgeView {}
-
-/// The diff from the text kept to the one proposed.
-fn diff_of<'a>(current: Option<&'a Knowledge>, proposal: &'a Proposal) -> Diff<'a> {
-    knowledge::diff(current.map_or("", |c| &c.text), &proposal.text)
-}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -161,9 +211,9 @@ fn seconds(at: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A text's size as people read it: "1.1 k tokens".
-fn size(text: &str) -> String {
-    let tokens = u64::try_from(knowledge::tokens(text)).unwrap_or(u64::MAX);
+/// A size in tokens as people read it: "1.1 k tokens".
+fn tokens_words(tokens: usize) -> String {
+    let tokens = u64::try_from(tokens).unwrap_or(u64::MAX);
     format!("{} tokens", units::compact(tokens))
 }
 
@@ -174,16 +224,14 @@ impl KnowledgeView {
         appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            TextArea::new("", cx)
+        let note = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_placeholder("Refunds moved to billing.refunds in March…")
                 .with_appearance(appearance)
-                .with_rows(16., 36.)
-                .with_enter_newline()
         });
-        let events = cx.subscribe(&editor, |_, _, event: &FieldEvent, cx| {
-            if *event == FieldEvent::Changed {
-                cx.notify();
-            }
+        let events = cx.subscribe(&note, |view, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Changed => cx.notify(),
+            FieldEvent::Submit => view.turn_note(cx),
         });
         let mut view = Self {
             appearance,
@@ -192,14 +240,14 @@ impl KnowledgeView {
             name,
             table: None,
             read: Read::Reading,
-            editor,
-            editing: false,
+            form: None,
+            note,
             history: None,
             kept: Vec::new(),
             failed: None,
             drafting: None,
             reading: None,
-            _editor_events: events,
+            _note_events: events,
         };
         view.load(cx);
         view
@@ -207,8 +255,8 @@ impl KnowledgeView {
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        self.editor
-            .update(cx, |editor, cx| editor.set_appearance(appearance, cx));
+        self.note
+            .update(cx, |note, cx| note.set_appearance(appearance, cx));
     }
 
     /// The table's columns, from its details.
@@ -220,10 +268,18 @@ impl KnowledgeView {
             .collect();
         let first = self.table.is_none();
         self.table = Some(Table::new(self.name.clone(), columns));
-        // SEQUELIZER_DEV_DRAFT=1: the draft card, once the columns are
-        // read; `catalog!` or `values!` presses Draft from that source. For
-        // development, never in normal use.
-        if let (true, Ok(given)) = (first, std::env::var("SEQUELIZER_DEV_DRAFT")) {
+        if first {
+            self.dev_start(cx);
+        }
+        cx.notify();
+    }
+
+    /// For development, never in normal use, once the columns are read.
+    /// `SEQUELIZER_DEV_DRAFT=1`: the draft card; `catalog!` or `values!`
+    /// presses Draft from that source. `SEQUELIZER_DEV_FACTS=edit` opens
+    /// the form, `history` History, `note:<text>` tells the AI that.
+    fn dev_start(&mut self, cx: &mut Context<Self>) {
+        if let Ok(given) = std::env::var("SEQUELIZER_DEV_DRAFT") {
             self.choose_draft(cx);
             match given.as_str() {
                 "catalog!" => self.start_draft(false, cx),
@@ -231,9 +287,18 @@ impl KnowledgeView {
                 _ => {}
             }
         }
-        cx.notify();
+        match std::env::var("SEQUELIZER_DEV_FACTS").as_deref() {
+            Ok("edit") => self.open_form(cx),
+            Ok("history") => self.open_history(cx),
+            Ok(other) => {
+                if let Some(note) = other.strip_prefix("note:") {
+                    self.note.update(cx, |field, cx| field.set_text(note, cx));
+                    self.turn_note(cx);
+                }
+            }
+            Err(_) => {}
+        }
     }
-
     /// Runs `job` with the store and this table's scope, on the store's
     /// thread.
     fn ask<T, F>(&self, cx: &App, job: F) -> impl Future<Output = Option<T>> + use<T, F>
@@ -274,8 +339,10 @@ impl KnowledgeView {
             .as_ref()
             .map_or(Protection::Protected, |e| e.protection);
         let asking = self.ask(cx, move |store, scope, name| {
+            let current = store.knowledge(scope, Some(name))?;
             Ok::<_, sequelizer_store::Error>(Ready {
-                current: store.knowledge(scope, Some(name))?,
+                facts: current.as_ref().and_then(|c| facts_of(&c.text)),
+                current,
                 proposal: store.knowledge_proposal(scope, Some(name))?,
                 versions: store.knowledge_version_count(scope, Some(name))?,
                 elsewhere: match group {
@@ -294,7 +361,7 @@ impl KnowledgeView {
                 view.read = match read {
                     Some(Ok(ready)) => {
                         view.kept = ready.proposal.as_ref().map_or_else(Vec::new, |p| {
-                            vec![true; diff_of(ready.current.as_ref(), p).changes]
+                            vec![true; proposed(ready.current.as_ref(), p).count()]
                         });
                         Read::Ready(Box::new(ready))
                     }
@@ -318,6 +385,11 @@ impl KnowledgeView {
         self.ready()
             .and_then(|ready| ready.current.as_ref())
             .map_or("", |current| &current.text)
+    }
+
+    /// Today's facts, when the text is facts.
+    fn facts(&self) -> Option<&Facts> {
+        self.ready()?.facts.as_ref()
     }
 
     /// How the table changed since the text was written, if it did.
@@ -378,7 +450,7 @@ impl KnowledgeView {
                     Some(Err(error)) => Some(error.to_string().into()),
                     None => Some("Sequelizer's own file isn't open.".into()),
                 };
-                view.editing = false;
+                view.form = None;
                 view.history = None;
                 view.load(cx);
                 cx.emit(KnowledgeEvent::Changed);
@@ -388,37 +460,23 @@ impl KnowledgeView {
         .detach();
     }
 
-    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match self.text() {
-            "" => OUTLINE.to_owned(),
-            // The editor takes its own copy to change.
-            text => text.to_owned(),
+    /// The form on today's facts, without moving the keyboard.
+    fn open_form(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table.clone() else {
+            return;
         };
-        self.editor
-            .update(cx, |editor, cx| editor.set_text(&text, cx));
-        self.editing = true;
+        let facts = self.facts().cloned().unwrap_or_default();
+        self.form = Some(FormFields::new(&facts, &table, self.appearance, cx));
         self.history = None;
-        window.focus(&self.editor.focus_handle(cx), cx);
+        self.drafting = None;
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.editing {
-            return;
-        }
-        // Copied out of the editor, to the store's thread.
-        let text = self.editor.read(cx).text().trim_end().to_owned();
-        if text == self.text() || text == OUTLINE.trim_end() {
-            self.editing = false;
-            cx.notify();
-            return;
-        }
-        self.write(text, "You edited it".to_owned(), false, cx);
-    }
-
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.editing {
-            self.editing = false;
+        if let Some(form) = &mut self.form {
+            if form.menu.take().is_none() {
+                self.form = None;
+            }
         } else if self.drafting.is_some() {
             self.drafting = None;
         } else if self.history.is_some() {
@@ -441,6 +499,44 @@ impl KnowledgeView {
         );
     }
 
+    /// Moves the facts about a renamed column to its new name.
+    fn move_facts(&self, from: &str, to: &str, cx: &Context<Self>) {
+        let Some(facts) = self.facts() else {
+            return;
+        };
+        let text = facts.renamed(from, to).to_yaml();
+        self.write(text, format!("You moved {from}'s facts to {to}"), false, cx);
+    }
+
+    /// Drops the facts about columns the table no longer has.
+    fn drop_gone(&self, cx: &Context<Self>) {
+        let (Some(facts), Some(table)) = (self.facts(), self.table.as_ref()) else {
+            return;
+        };
+        let (fitted, dropped) = facts.fitted(table);
+        let what = match dropped {
+            1 => "You removed a fact about a column that's gone".to_owned(),
+            n => format!("You removed {n} facts about columns that are gone"),
+        };
+        self.write(fitted.to_yaml(), what, false, cx);
+    }
+
+    /// Sends what the person told the AI, to come back as facts to keep.
+    fn turn_note(&mut self, cx: &mut Context<Self>) {
+        let note = self.note.read(cx).text().trim();
+        if note.is_empty() || matches!(self.drafting, Some(Drafting::Working { .. })) {
+            return;
+        }
+        // The draft's own copy of the words.
+        let note: Box<str> = note.into();
+        self.drafting = Some(Drafting::Working {
+            values: false,
+            note: Some(note),
+        });
+        cx.emit(KnowledgeEvent::Draft);
+        cx.notify();
+    }
+
     fn open_history(&self, cx: &Context<Self>) {
         let asking = self.ask(cx, |store, scope, name| {
             store.knowledge_versions(scope, Some(name))
@@ -448,7 +544,7 @@ impl KnowledgeView {
         cx.spawn(async move |view, cx| {
             let versions = asking.await.and_then(Result::ok).unwrap_or_default();
             view.update(cx, |view, cx| {
-                view.editing = false;
+                view.form = None;
                 // The newest is today's text: show the one before it.
                 view.history = Some(History {
                     picked: usize::from(versions.len() > 1),
@@ -501,19 +597,25 @@ impl KnowledgeView {
         let Some(proposal) = &ready.proposal else {
             return;
         };
-        let diff = diff_of(ready.current.as_ref(), proposal);
+        let proposed = proposed(ready.current.as_ref(), proposal);
+        let changes = proposed.count();
         let kept = self.kept.iter().filter(|kept| **kept).count();
         if kept == 0 {
             self.undo_all(cx);
             return;
         }
-        let text = diff.apply(&self.kept);
-        let what = if kept == diff.changes {
+        let text = match &proposed {
+            Proposed::Facts { before, after, .. } => {
+                facts::apply(before, after, &self.kept).to_yaml()
+            }
+            Proposed::Prose(diff) => diff.apply(&self.kept),
+        };
+        let what = if kept == changes {
             format!("You kept the AI's changes: {}", proposal.why)
         } else {
             format!(
-                "You kept {kept} of the AI's {} changes: {}",
-                diff.changes, proposal.why
+                "You kept {kept} of the AI's {changes} changes: {}",
+                proposal.why
             )
         };
         self.write(text, what, true, cx);
@@ -537,9 +639,9 @@ impl Render for KnowledgeView {
         let main = match &self.read {
             Read::Reading => div()
                 .text_color(rgb(palette.muted))
-                .child("Reading what's written…"),
+                .child("Reading what's known…"),
             Read::Failed(why) => div().text_color(rgb(palette.danger)).child(format!(
-                "What's written about this table couldn't be read: {why}"
+                "What's known about this table couldn't be read: {why}"
             )),
             Read::Ready(_) => self.main(palette, cx),
         };
@@ -561,8 +663,11 @@ impl Render for KnowledgeView {
             .flex()
             .items_start()
             .gap(px(S6))
-            .child(div().flex_1().min_w_0().max_w(px(820.)).child(main))
-            .children(matches!(self.read, Read::Ready(_)).then(|| self.aside(palette, cx)))
+            .child(div().flex_1().min_w_0().max_w(px(860.)).child(main))
+            .children(
+                (matches!(self.read, Read::Ready(_)) && self.form.is_none())
+                    .then(|| self.aside(palette, cx)),
+            )
     }
 }
 
@@ -576,8 +681,6 @@ fn card(palette: &Palette) -> Div {
         .overflow_hidden()
 }
 
-/// A bar over the text: a proposal waiting, the table changed, a version
-/// shown.
 /// A change already made to the table earlier in the pipeline: the text
 /// still matches here, and will need it when it lands.
 fn on_its_way_bar(there: &Elsewhere, change: &Change, palette: &Palette) -> Div {
@@ -592,14 +695,14 @@ fn on_its_way_bar(there: &Elsewhere, change: &Change, palette: &Palette) -> Div 
                 there.environment.name
             )))
             .child(div().small().child(format!("{change}.")))
-            .child(
-                div().small().text_color(rgb(palette.muted)).child(
-                    "The text matches this environment. Update it when the change lands here.",
-                ),
-            ),
+            .child(div().small().text_color(rgb(palette.muted)).child(
+                "The facts match this environment. Update them when the change lands here.",
+            )),
     )
 }
 
+/// A bar over the facts: a proposal waiting, the table changed, a
+/// version shown.
 fn bar(palette: &Palette, tint: u32, edge: u32) -> Div {
     div()
         .flex()
@@ -614,7 +717,7 @@ fn bar(palette: &Palette, tint: u32, edge: u32) -> Div {
         .text_color(rgb(palette.work_text))
 }
 
-/// One line of a text as its markdown draws it.
+/// One line of a prose text as its markdown draws it.
 fn line_view(line: &str, palette: &Palette) -> Div {
     match sequelizer_context::blocks(line).first() {
         Some(block) => markdown::block_view(block, palette),
@@ -623,7 +726,7 @@ fn line_view(line: &str, palette: &Palette) -> Div {
     }
 }
 
-/// A diff's line: its sign in a narrow column, the line drawn as the
+/// A prose diff's line: its sign in a narrow column, the line drawn as the
 /// text draws it, tinted green when added and struck through when removed
 /// (or the other way round when the change is undone).
 fn diff_line(sign: &str, line: &str, added: bool, undone: bool, palette: &Palette) -> Div {
@@ -657,6 +760,27 @@ fn diff_line(sign: &str, line: &str, added: bool, undone: bool, palette: &Palett
         )
 }
 
+fn prose_diff(diff: &Diff<'_>, kept: Option<&[bool]>, palette: &Palette) -> Div {
+    let rows: Vec<Div> = diff
+        .lines
+        .iter()
+        .map(|line| match *line {
+            Line::Same(text) => line_view(text, palette).px(px(S2) + px(12.) + px(S2)),
+            Line::Removed(text, change) | Line::Added(text, change) => {
+                let added = matches!(line, Line::Added(..));
+                let undone = kept.is_some_and(|kept| !kept.get(change).copied().unwrap_or(true));
+                diff_line(if added { "+" } else { "−" }, text, added, undone, palette)
+            }
+        })
+        .collect();
+    card(palette)
+        .p(px(S3))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(rows)
+}
+
 impl KnowledgeView {
     fn main(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let Some(ready) = self.ready() else {
@@ -668,13 +792,20 @@ impl KnowledgeView {
                 .text_color(rgb(palette.danger))
                 .child(format!("That wasn't kept: {why}"))
         }));
-        if self.editing {
-            return column.child(self.editor_card(palette, cx));
+        if let Some(fields) = &self.form {
+            return column.child(self.form_card(fields, palette, cx));
         }
         if let Some(proposal) = &ready.proposal {
+            let proposed = proposed(ready.current.as_ref(), proposal);
+            let body = match &proposed {
+                Proposed::Facts { changes, .. } => {
+                    Self::changes_card(changes, Some(&self.kept), palette, cx)
+                }
+                Proposed::Prose(diff) => prose_diff(diff, Some(&self.kept), palette),
+            };
             return column
-                .child(self.proposal_bar(ready, proposal, palette, cx))
-                .child(self.proposal_card(ready, proposal, palette, cx));
+                .child(self.proposal_bar(proposal, proposed.count(), palette, cx))
+                .child(body);
         }
         if let Some(history) = &self.history {
             return column.child(self.version_card(history, palette, cx));
@@ -682,77 +813,145 @@ impl KnowledgeView {
         if let Some(drafting) = &self.drafting {
             return column.child(self.draft_card(drafting, ready, palette, cx));
         }
-        let column = column
-            .children(
-                self.changed()
-                    .map(|change| self.stale_bar(&change, palette, cx)),
-            )
-            .children(
-                self.on_its_way()
-                    .map(|(there, change)| on_its_way_bar(there, &change, palette)),
-            );
+        let column = column.children(self.stale_bar(palette, cx)).children(
+            self.on_its_way()
+                .map(|(there, change)| on_its_way_bar(there, &change, palette)),
+        );
         if self.text().trim().is_empty() {
             return column.child(self.empty_card(palette, cx));
         }
-        column.child(self.text_card(ready, palette, cx))
+        match &ready.facts {
+            Some(facts) => column.child(self.facts_card(ready, facts, palette, cx)),
+            None => column.child(self.prose_card(ready, palette, cx)),
+        }
     }
 
-    fn text_card(&self, ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {
+    /// The card's top: when and by whom, and what can be done.
+    fn status_row(
+        &self,
+        ready: &Ready,
+        status: String,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .px(px(S4))
+            .py(px(S2))
+            .border_b_1()
+            .border_color(rgb(palette.line))
+            .child(
+                // Narrow, the status wraps; the buttons keep their size.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(status),
+            )
+            .child(
+                Button::new("knowledge-history", format!("History · {}", ready.versions))
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.open_history(cx))),
+            )
+            .child(
+                Button::new("knowledge-improve", "Fill in with AI…")
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
+            )
+            .child(
+                Button::new("knowledge-edit", "Edit")
+                    .small()
+                    .disabled(self.table.is_none())
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+            )
+    }
+
+    fn who(current: &Knowledge) -> String {
+        let who = if current.by_ai {
+            "the AI, kept by you"
+        } else {
+            "you"
+        };
+        format!(
+            "Changed {} by {who}",
+            units::ago(now(), seconds(current.at))
+        )
+    }
+
+    fn facts_card(
+        &self,
+        ready: &Ready,
+        facts: &Facts,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let status = ready.current.as_ref().map_or_else(String::new, |current| {
-            let who = if current.by_ai {
-                "the AI, kept by you"
-            } else {
-                "you"
-            };
+            let most = facts::render(&self.name, facts, &facts::Touch::All);
             format!(
-                "Changed {} by {who} · {}",
-                units::ago(now(), seconds(current.at)),
-                size(&current.text)
+                "{} · {} at most",
+                Self::who(current),
+                tokens_words(knowledge::tokens(&most))
             )
         });
         card(palette)
+            .child(self.status_row(ready, status, palette, cx))
+            .child(self.sheet(facts, palette))
+    }
+
+    /// A text written before facts existed: shown as it was, with a way to
+    /// turn it into facts.
+    fn prose_card(&self, ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {
+        let status = ready.current.as_ref().map_or_else(String::new, |current| {
+            format!(
+                "{} · {}",
+                Self::who(current),
+                tokens_words(knowledge::tokens(&current.text))
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S4))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .px(px(S4))
-                    .py(px(S2))
-                    .border_b_1()
-                    .border_color(rgb(palette.line))
+                bar(palette, palette.chip, palette.accent)
                     .child(
-                        // Narrow, the status wraps; the buttons keep their size.
                         div()
                             .flex_1()
                             .min_w_0()
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child(status),
+                            .flex()
+                            .flex_col()
+                            .gap(px(S1))
+                            .child(div().semibold().child("Written before knowledge became facts"))
+                            .child(div().small().child(
+                                "Questions still get this text whole. As facts, each goes only with the questions that touch its columns, and is checked against the table.",
+                            )),
                     )
                     .child(
-                        Button::new("knowledge-history", format!("History · {}", ready.versions))
-                            .kind(Kind::Quiet)
-                            .small()
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.open_history(cx))),
-                    )
-                    .child(
-                        Button::new("knowledge-improve", "Improve with AI…")
+                        Button::new("knowledge-convert", "Turn into facts with AI…")
+                            .kind(Kind::Primary)
                             .small()
                             .render(palette)
                             .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
                     )
                     .child(
-                        Button::new("knowledge-edit", "Edit")
+                        Button::new("knowledge-fill", "Fill in yourself")
                             .small()
+                            .disabled(self.table.is_none())
                             .render(palette)
                             .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
                     ),
             )
             .child(
-                div()
-                    .p(px(S4))
-                    .child(markdown::view(self.text(), 0, palette)),
+                card(palette)
+                    .child(self.status_row(ready, status, palette, cx))
+                    .child(div().p(px(S4)).child(markdown::view(self.text(), 0, palette))),
             )
     }
 
@@ -771,10 +970,10 @@ impl KnowledgeView {
             .child(
                 div()
                     .semibold()
-                    .child(format!("Nothing written about {} yet", self.name.table)),
+                    .child(format!("Nothing described about {} yet", self.name.table)),
             )
             .child(div().text_color(rgb(palette.muted)).child(
-                "What you write here goes with every question that needs this table: what a row is, what the columns mean, what to leave out.",
+                "A few fields go a long way: what a row is, what to leave out, what each unclear column means and in what unit, and what to watch out for. They go with every question that needs this table.",
             ))
             .child(div().small().text_color(rgb(palette.muted)).child(has))
             .child(
@@ -782,124 +981,104 @@ impl KnowledgeView {
                     .flex()
                     .gap(px(S2))
                     .child(
-                        Button::new("knowledge-draft", "Draft with AI…")
+                        Button::new("knowledge-draft", "Fill in with AI…")
                             .kind(Kind::Primary)
                             .render(palette)
                             .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
                     )
                     .child(
-                        Button::new("knowledge-write", "Write it yourself")
+                        Button::new("knowledge-write", "Fill in yourself")
+                            .disabled(self.table.is_none())
                             .render(palette)
                             .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
                     ),
             )
     }
 
-    fn editor_card(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let written = self.editor.read(cx).text();
-        let tokens = knowledge::tokens(written);
-        let over = tokens > KNOWLEDGE_TOKENS;
-        card(palette)
-            .border_color(rgb(palette.focus))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .px(px(S4))
-                    .py(px(S2))
-                    .border_b_1()
-                    .border_color(rgb(palette.line))
-                    .child(div().semibold().child("Editing"))
-                    .child(div().flex_1().small().text_color(rgb(palette.muted)).child(
-                        "Plain text: ## starts a heading, - a list item.",
-                    ))
-                    .child(
-                        Button::new("knowledge-cancel", "Cancel")
-                            .kind(Kind::Quiet)
-                            .small()
-                            .keys("esc")
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
-                    )
-                    .child(
-                        Button::new("knowledge-save", "Save")
-                            .kind(Kind::Primary)
-                            .small()
-                            .keys("⌘S")
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
-                    ),
-            )
-            .child(div().px(px(S4)).py(px(S3)).child(self.editor.clone()))
-            .child(
-                div()
-                    .flex()
-                    .px(px(S4))
-                    .py(px(S2))
-                    .border_t_1()
-                    .border_color(rgb(palette.line))
+    /// The table changed since the text was kept: for facts, only those
+    /// naming a column it lost are out of date, offered to move or drop.
+    fn stale_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let change = self.changed()?;
+        let (dropped, added): (&[Box<str>], &[Box<str>]) = match &change {
+            Change::Altered { dropped, added, .. } => (dropped, added),
+            Change::Added(_) | Change::Dropped(_) => (&[], &[]),
+        };
+        let gone = match (self.facts(), self.table.as_ref()) {
+            (Some(facts), Some(table)) => facts.gone_columns(table),
+            _ => Vec::new(),
+        };
+        let facts = self.facts().is_some();
+        let title = match (facts, gone.len()) {
+            (true, 0) => "The table changed; the facts still fit".to_owned(),
+            (true, _) => format!(
+                "▲ Facts name {} the table no longer has",
+                if gone.len() == 1 {
+                    format!("a column, {},", gone.join(""))
+                } else {
+                    format!("columns {}", gone.join(", "))
+                }
+            ),
+            (false, _) => "The table changed after this was written".to_owned(),
+        };
+        let under = match (facts, gone.is_empty()) {
+            (true, true) => "Say they're still right to stop this showing.",
+            (true, false) => {
+                "Until you move or remove them, those facts aren't sent; every other fact still is."
+            }
+            (false, _) => "Questions still get this text, with a note that it is out of date.",
+        };
+        let rename = sheet::renamed_to(&gone, dropped, added);
+        let bar = bar(palette, palette.pending, palette.warning).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(S1))
+                .child(div().semibold().child(title))
+                .child(div().small().child(format!("{change}.")))
+                .child(div().small().text_color(rgb(palette.muted)).child(under)),
+        );
+        let bar = match rename {
+            Some((from, to)) => {
+                // The button's own copies of the two names.
+                let (from_name, to_name) = (from.to_string(), to.to_owned());
+                bar.child(
+                    Button::new("knowledge-move", format!("Move them to {to}"))
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.move_facts(&from_name, &to_name, cx);
+                        })),
+                )
+            }
+            None => bar,
+        };
+        Some(if facts && !gone.is_empty() {
+            bar.child(
+                Button::new("knowledge-drop-gone", "Remove them")
                     .small()
-                    .text_color(rgb(if over { palette.warning } else { palette.muted }))
-                    .child(div().flex_1().child(if over {
-                        format!("{} of {KNOWLEDGE_TOKENS} tokens: questions get the first {KNOWLEDGE_TOKENS}", units::grouped(u64::try_from(tokens).unwrap_or(u64::MAX)))
-                    } else {
-                        format!("{} of {KNOWLEDGE_TOKENS} tokens", units::grouped(u64::try_from(tokens).unwrap_or(u64::MAX)))
-                    }))
-                    .child("Saved as a new version; the old one stays in History."),
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.drop_gone(cx))),
             )
-    }
-
-    fn stale_bar(&self, change: &Change, palette: &Palette, cx: &Context<Self>) -> Div {
-        let gone: &[Box<str>] = match change {
-            Change::Altered { dropped, .. } => dropped,
-            Change::Added(_) | Change::Dropped(_) => &[],
-        };
-        let naming = knowledge::naming(self.text(), gone).len();
-        let lines = match naming {
-            0 => String::new(),
-            1 => " One line names a column that is gone.".to_owned(),
-            n => format!(" {n} lines name columns that are gone."),
-        };
-        bar(palette, palette.pending, palette.warning)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(
-                        div()
-                            .semibold()
-                            .child("The table changed after this was written"),
-                    )
-                    .child(div().small().child(format!("{change}.{lines}")))
-                    .child(div().small().text_color(rgb(palette.muted)).child(
-                        "Questions still get this text, with a note that it is out of date.",
-                    )),
-            )
-            .child(
+        } else {
+            bar.child(
                 Button::new("knowledge-still-right", "It's still right")
                     .small()
                     .render(palette)
                     .on_click(cx.listener(|view, _, _, cx| view.still_right(cx))),
             )
-            .child(
-                Button::new("knowledge-fix", "Edit")
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
-            )
+        })
     }
 
     fn proposal_bar(
         &self,
-        ready: &Ready,
         proposal: &Proposal,
+        changes: usize,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let changes = diff_of(ready.current.as_ref(), proposal).changes;
         let kept = self.kept.iter().filter(|kept| **kept).count();
         let title = match changes {
             1 => "The AI proposes a change".to_owned(),
@@ -942,65 +1121,20 @@ impl KnowledgeView {
             )
     }
 
-    fn proposal_card(
-        &self,
-        ready: &Ready,
-        proposal: &Proposal,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let diff = diff_of(ready.current.as_ref(), proposal);
-        let mut shown = Vec::new();
-        let rows = diff.lines.iter().map(|line| match *line {
-            Line::Same(text) => line_view(text, palette).px(px(S2) + px(12.) + px(S2)),
-            Line::Removed(text, change) | Line::Added(text, change) => {
-                let added = matches!(line, Line::Added(..));
-                let undone = !self.kept.get(change).copied().unwrap_or(true);
-                let row = diff_line(if added { "+" } else { "−" }, text, added, undone, palette);
-                if shown.contains(&change) {
-                    return row;
-                }
-                // A change's first line carries its own keep or undo.
-                shown.push(change);
-                row.child(
-                    Button::new(
-                        ("knowledge-toggle", change),
-                        if undone { "Keep this" } else { "Undo this" },
-                    )
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(move |view, _, _, cx| view.toggle(change, cx))),
-                )
-            }
-        });
-        let rows: Vec<Div> = rows.collect();
-        card(palette)
-            .p(px(S3))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(rows)
-    }
-
     fn version_card(&self, history: &History, palette: &Palette, cx: &Context<Self>) -> Div {
         let Some(version) = history.versions.get(history.picked) else {
             return div();
         };
         let today = self.text();
-        // From today's text to the version: green is what bringing it
-        // back adds, struck what it takes away.
-        let diff = knowledge::diff(today, &version.text);
-        let rows: Vec<Div> = diff
-            .lines
-            .iter()
-            .map(|line| match *line {
-                Line::Same(text) => line_view(text, palette).px(px(S2) + px(12.) + px(S2)),
-                Line::Removed(text, _) => diff_line("−", text, false, false, palette),
-                Line::Added(text, _) => diff_line("+", text, true, false, palette),
-            })
-            .collect();
         let newest = history.picked == 0;
+        // From today's text to the version: green is what bringing it back
+        // adds, struck what it takes away.
+        let body = match (facts_of(today), facts_of(&version.text)) {
+            (Some(now), Some(then)) => {
+                Self::changes_card(&facts::changes(&now, &then), None, palette, cx)
+            }
+            _ => prose_diff(&knowledge::diff(today, &version.text), None, palette),
+        };
         div()
             .flex()
             .flex_col()
@@ -1017,9 +1151,9 @@ impl KnowledgeView {
                                 units::ago(now(), seconds(version.at))
                             )))
                             .child(div().small().text_color(rgb(palette.muted)).child(if newest {
-                                "Today's text."
+                                "Today's facts."
                             } else {
-                                "Against today's text: green is what bringing it back adds, struck what it takes away."
+                                "Against today's: green is what bringing it back adds, struck what it takes away."
                             })),
                     )
                     .when(!newest, |d| {
@@ -1039,7 +1173,7 @@ impl KnowledgeView {
                             .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
                     ),
             )
-            .child(card(palette).p(px(S3)).flex().flex_col().gap(px(2.)).children(rows))
+            .child(body)
     }
 
     fn aside(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -1051,14 +1185,33 @@ impl KnowledgeView {
         if text.trim().is_empty() {
             return side.child(helps(palette));
         }
-        let tokens = knowledge::tokens(text);
-        let share = f32::from(u16::try_from(tokens.min(KNOWLEDGE_TOKENS)).unwrap_or(u16::MAX))
+        let (most, always) = match self.facts() {
+            Some(facts) => (
+                knowledge::tokens(&facts::render(&self.name, facts, &facts::Touch::All)),
+                knowledge::tokens(&facts::render(
+                    &self.name,
+                    facts,
+                    &facts::Touch::Columns(Vec::new()),
+                )),
+            ),
+            None => (knowledge::tokens(text), knowledge::tokens(text)),
+        };
+        let share = f32::from(u16::try_from(most.min(KNOWLEDGE_TOKENS)).unwrap_or(u16::MAX))
             / f32::from(u16::try_from(KNOWLEDGE_TOKENS).unwrap_or(u16::MAX));
-        let unmentioned = self
-            .table
-            .as_ref()
-            .map_or_default(|table| knowledge::unmentioned(text, table));
-        side.children(self.environments_card(palette))
+        let uses = if self.facts().is_some() {
+            format!(
+                "When a question needs {}: what a row is, what to leave out and the warnings always ({}); a column's facts only when the question touches the column.",
+                self.name.table,
+                tokens_words(always)
+            )
+        } else {
+            format!(
+                "Sent whole with any question that needs {}.",
+                self.name.table
+            )
+        };
+        side.child(self.note_card(palette, cx))
+            .children(self.environments_card(palette))
             .child(
                 card(palette)
                     .p(px(S4))
@@ -1066,10 +1219,7 @@ impl KnowledgeView {
                     .flex_col()
                     .gap(px(S2))
                     .child(div().semibold().child("How the AI uses it"))
-                    .child(div().small().child(format!(
-                        "Sent with any question that needs {}, before the catalog's facts.",
-                        self.name.table
-                    )))
+                    .child(div().small().child(uses))
                     .child(
                         div().h(px(6.)).rounded(px(3.)).bg(rgb(palette.line)).child(
                             div()
@@ -1080,27 +1230,39 @@ impl KnowledgeView {
                         ),
                     )
                     .child(div().small().text_color(rgb(palette.muted)).child(format!(
-                        "{} of the {} k tokens one table may send.",
-                        size(text),
+                        "{} at most, of the {} k tokens one table may send.",
+                        tokens_words(most),
                         KNOWLEDGE_TOKENS / 1_000
                     ))),
             )
-            .when(!unmentioned.is_empty(), |side| {
-                side.child(
-                    card(palette)
-                        .p(px(S4))
-                        .flex()
-                        .flex_col()
-                        .gap(px(S2))
-                        .child(div().semibold().child("Not mentioned yet"))
-                        .child(div().small().text_color(rgb(palette.muted)).child(
-                            "Columns the text doesn't name. Fine if their names say it all.",
-                        ))
-                        .child(div().small().mono().child(unmentioned.join(" · "))),
-                )
-            })
     }
 
+    /// "Tell the AI something": a sentence the AI turns into facts, each
+    /// kept or undone.
+    fn note_card(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let working = matches!(self.drafting, Some(Drafting::Working { .. }));
+        let empty = self.note.read(cx).text().trim().is_empty();
+        card(palette)
+            .p(px(S4))
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .child(div().semibold().child("Tell the AI something"))
+            .child(div().small().text_color(rgb(palette.muted)).child(
+                "A sentence is enough. The AI turns it into facts, new or changed, each kept or undone by you.",
+            ))
+            // An entity handle is a cheap reference.
+            .child(self.note.clone())
+            .child(
+                div().flex().child(
+                    Button::new("knowledge-note", if working { "Working…" } else { "Turn into facts" })
+                        .small()
+                        .disabled(working || empty)
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.turn_note(cx))),
+                ),
+            )
+    }
     /// How each of the database's other environments has the table,
     /// against the columns the text was written for.
     fn environments_card(&self, palette: &Palette) -> Option<Div> {
@@ -1115,7 +1277,7 @@ impl KnowledgeView {
                 (None, _) => ("No such table there".to_owned(), palette.muted),
                 (Some(_), None) => ("Has the table".to_owned(), palette.muted),
                 (Some(table), Some(shape)) => match knowledge::since(shape, table) {
-                    None => ("Same columns as the text".to_owned(), palette.muted),
+                    None => ("Same columns as the facts".to_owned(), palette.muted),
                     Some(change) if there.ahead => {
                         (format!("On its way: {change}"), palette.warning)
                     }
@@ -1154,7 +1316,7 @@ impl KnowledgeView {
                 .gap(px(S2))
                 .child(div().semibold().child("Across environments"))
                 .child(div().small().text_color(rgb(palette.muted)).child(
-                    "One text for the whole database. Each environment's columns, as last read there.",
+                    "One set of facts for the whole database. Each environment's columns, as last read there.",
                 ))
                 .children(rows),
         )
@@ -1169,7 +1331,7 @@ impl KnowledgeView {
             .children(history.versions.iter().enumerate().map(|(at, version)| {
                 let picked = at == history.picked;
                 let who = match (at, version.by_ai) {
-                    (0, _) => "Today's text".to_owned(),
+                    (0, _) => "Today's facts".to_owned(),
                     (_, true) => format!("{} (the AI's, kept by you)", version.what),
                     (_, false) => version.what.to_string(),
                 };
@@ -1210,9 +1372,9 @@ fn helps(palette: &Palette) -> Div {
             "What one row is.",
             "Getting the grain right stops most wrong counts.",
         ),
-        ("What the columns mean,", "with units and time zones."),
         ("What to leave out:", "test rows, soft deletes, old data."),
-        ("How you count things:", "revenue, active, lost."),
+        ("Units and time zones", "for money and time columns."),
+        ("What codes mean:", "status, type, kind."),
         ("How it joins", "where there is no foreign key."),
     ];
     card(palette)

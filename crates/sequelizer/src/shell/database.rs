@@ -12,14 +12,15 @@
 //! server; opening one opens its window.
 
 use gpui::{
-    Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Task, Window, div, prelude::*, px, rgb,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Name;
 use sequelizer_context::drift::{Cell, Drift, Standing, drift};
 use sequelizer_store::{Error, SavedConnection, Scope, Store};
 
 use super::table::card;
+use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
@@ -27,6 +28,7 @@ use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, dot, segmented};
 use crate::windows;
 
+mod about;
 mod known;
 
 /// The tab's two pages.
@@ -58,6 +60,9 @@ struct Ready {
     /// The tables that differ, a cell per compared member.
     drift: Vec<Drift>,
     known: known::Knowledge,
+    /// The catalog last read on this window's own connection: what Try a
+    /// question picks from.
+    catalog: Option<sequelizer_context::Catalog>,
 }
 
 enum Read {
@@ -74,6 +79,13 @@ pub(super) struct DatabaseView {
     here: i64,
     page: Page,
     read: Read,
+    /// The database's own facts, while their form is open.
+    about: Option<about::AboutForm>,
+    /// Why the last save of them failed.
+    about_failed: Option<SharedString>,
+    /// Try a question's question.
+    trying: Entity<TextField>,
+    _trying_events: Subscription,
 }
 
 impl EventEmitter<DatabaseEvent> for DatabaseView {}
@@ -86,7 +98,7 @@ impl Focusable for DatabaseView {
 }
 
 /// Reads the database's members and compares their cached catalogs.
-fn read(store: &Store, group: i64) -> Result<Ready, Error> {
+fn read(store: &Store, group: i64, here: i64) -> Result<Ready, Error> {
     let order = store.environments()?;
     let at = |id: i64| order.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
     let mut members: Vec<SavedConnection> = store
@@ -122,19 +134,23 @@ fn read(store: &Store, group: i64) -> Result<Ready, Error> {
         })?,
         &compared_catalogs,
     );
+    let mine = members.iter().position(|m| m.id == here);
+    let tables: Vec<Option<usize>> = catalogs
+        .iter()
+        .map(|c| c.as_ref().map(sequelizer_context::Catalog::len))
+        .collect();
+    let catalog = mine.and_then(|at| catalogs.into_iter().nth(at)).flatten();
     let members = members
         .into_iter()
-        .zip(&catalogs)
-        .map(|(saved, catalog)| Member {
-            saved,
-            tables: catalog.as_ref().map(sequelizer_context::Catalog::len),
-        })
+        .zip(tables)
+        .map(|(saved, tables)| Member { saved, tables })
         .collect();
     Ok(Ready {
         members,
         compared,
         drift,
         known,
+        catalog,
     })
 }
 
@@ -144,8 +160,20 @@ impl DatabaseView {
         here: i64,
         page: Page,
         appearance: Appearance,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Self {
+        // SEQUELIZER_DEV_TRY=<question> types it into Try a question.
+        let asked = std::env::var("SEQUELIZER_DEV_TRY").unwrap_or_default();
+        let trying = cx.new(|cx| {
+            TextField::new(&asked, cx)
+                .with_placeholder("What was revenue last week by channel, after refunds?")
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe(&trying, |_, _, event: &FieldEvent, cx| {
+            if *event == FieldEvent::Changed {
+                cx.notify();
+            }
+        });
         let mut view = Self {
             appearance,
             focus: cx.focus_handle(),
@@ -153,6 +181,10 @@ impl DatabaseView {
             here,
             page,
             read: Read::Failed("Not read yet.".into()),
+            about: None,
+            about_failed: None,
+            trying,
+            _trying_events: events,
         };
         view.load(cx);
         view
@@ -160,6 +192,8 @@ impl DatabaseView {
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        self.trying
+            .update(cx, |field, cx| field.set_appearance(appearance, cx));
         cx.notify();
     }
 
@@ -175,8 +209,8 @@ impl DatabaseView {
             self.read = Read::Failed("Sequelizer's own file isn't open.".into());
             return;
         };
-        let group = self.group.0;
-        let asking = local.ask(move |store| read(store, group));
+        let (group, here) = (self.group.0, self.here);
+        let asking = local.ask(move |store| read(store, group, here));
         let task = cx.spawn(async move |view, cx| {
             let read = asking.await;
             view.update(cx, |view, cx| {
@@ -535,7 +569,8 @@ impl Render for DatabaseView {
                         .child(self.members_card(ready, palette, cx))
                         .child(Self::drift_card(ready, palette, cx)),
                     Page::Knowledge => body
-                        .child(Self::about_card(ready, palette))
+                        .child(self.about_card(ready, palette, cx))
+                        .child(self.try_card(ready, palette, cx))
                         .child(Self::tables_card(ready, palette, cx)),
                 })
                 .child(

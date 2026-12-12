@@ -3,7 +3,7 @@
 use crate::card::Card;
 use std::cmp::Reverse;
 
-use crate::{Catalog, Table};
+use crate::{Catalog, Name, Table};
 
 /// How much context a model call may spend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,9 @@ pub struct Selection<'c> {
     pub left_out: usize,
     /// No word in the question matched; these are the most-used tables.
     pub fallback: bool,
+    /// The question, so what else goes with the tables (their facts) can
+    /// be cut to what it touches.
+    pub question: Box<str>,
 }
 
 /// Words that say nothing about which table is meant.
@@ -59,27 +62,144 @@ const STOP: &[&str] = &[
 /// `budget`. Deterministic: the same catalog and question give the same text.
 #[must_use]
 pub fn select<'c>(catalog: &'c Catalog, question: &str, budget: Budget) -> Selection<'c> {
-    let words = words(question);
-    let scored = {
-        let mut scored: Vec<(u32, &Table)> = catalog
-            .tables()
-            .iter()
-            .map(|t| (score(t, &words), t))
-            .filter(|&(s, _)| s > 0)
-            .collect();
-        scored.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then(b.uses.cmp(&a.uses)));
-        scored
-    };
-    let fallback = scored.is_empty();
-    let seeds: Vec<&Table> = if fallback {
-        let mut used: Vec<&Table> = catalog.tables().iter().filter(|t| t.uses > 0).collect();
-        used.sort_by_key(|t| Reverse(t.uses));
-        used
-    } else {
-        scored.into_iter().map(|(_, t)| t).collect()
-    };
+    select_with(catalog, question, budget, &[])
+}
+
+/// As [`select`], with what people recorded about some tables
+/// (`described`: a table and its facts' words) counted too: a word of the
+/// question in a table's facts counts more than one in its comment.
+#[must_use]
+pub fn select_with<'c>(
+    catalog: &'c Catalog,
+    question: &str,
+    budget: Budget,
+    described: &[(&Name, &str)],
+) -> Selection<'c> {
+    let (seeds, fallback) = seeds(catalog, &words(question), described);
+    let seeds: Vec<&Table> = seeds.into_iter().map(|(_, t)| t).collect();
     let chosen = expand(catalog, &seeds, budget.max_tables);
-    pack(&chosen, budget.tokens, fallback)
+    Selection {
+        // A copy: the selection outlives the borrowed question.
+        question: question.into(),
+        ..pack(&chosen, budget.tokens, fallback)
+    }
+}
+
+/// The tables the words match, best first, with their points; or, when
+/// none does, the most used, and `true`.
+fn seeds<'c>(
+    catalog: &'c Catalog,
+    words: &[Box<str>],
+    described: &[(&Name, &str)],
+) -> (Vec<(u32, &'c Table)>, bool) {
+    let facts_of = |t: &Table| {
+        described
+            .iter()
+            .find(|(name, _)| **name == t.name)
+            .map(|(_, words)| *words)
+    };
+    let mut scored: Vec<(u32, &Table)> = catalog
+        .tables()
+        .iter()
+        .map(|t| (score_with(t, words, facts_of(t)), t))
+        .filter(|&(s, _)| s > 0)
+        .collect();
+    scored.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then(b.uses.cmp(&a.uses)));
+    if !scored.is_empty() {
+        return (scored, false);
+    }
+    let mut used: Vec<&Table> = catalog.tables().iter().filter(|t| t.uses > 0).collect();
+    used.sort_by_key(|t| Reverse(t.uses));
+    (used.into_iter().map(|t| (0, t)).collect(), true)
+}
+
+/// Why a table was picked for a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// A word is its name.
+    Name(Box<str>),
+    /// A word is part of its name.
+    NamePart(Box<str>),
+    /// A word is part of a column's name: the word, the column.
+    Column(Box<str>, Box<str>),
+    /// A word is in its comment or a column's.
+    Comment(Box<str>),
+    /// A word is in what people recorded about it.
+    Facts(Box<str>),
+    /// A table picked for the question references it, or it references
+    /// one.
+    Neighbour(Name),
+    /// Nothing matched: it is among the most used.
+    MostUsed,
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(w) => write!(f, "\u{201c}{w}\u{201d} is its name"),
+            Self::NamePart(w) => write!(f, "\u{201c}{w}\u{201d} is in its name"),
+            Self::Column(w, c) => write!(f, "\u{201c}{w}\u{201d}: its column {c}"),
+            Self::Comment(w) => write!(f, "\u{201c}{w}\u{201d} is in its comments"),
+            Self::Facts(w) => write!(f, "\u{201c}{w}\u{201d} is in what's recorded about it"),
+            Self::Neighbour(n) => write!(f, "a foreign key joins it to {n}"),
+            Self::MostUsed => f.write_str("nothing matched; it is among the most used"),
+        }
+    }
+}
+
+/// One table a question would pick, as the Try a question preview shows
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub name: Name,
+    /// Its points against the question; 0 for a neighbour or a fallback.
+    pub points: u32,
+    pub why: Vec<Why>,
+    /// Its card fit the budget and goes with the question.
+    pub sent: bool,
+}
+
+/// What [`select_with`] would pick for `question`, and why each.
+#[must_use]
+pub fn picks(
+    catalog: &Catalog,
+    question: &str,
+    budget: Budget,
+    described: &[(&Name, &str)],
+) -> Vec<Pick> {
+    let words = words(question);
+    let (seeds, fallback) = seeds(catalog, &words, described);
+    let tables: Vec<&Table> = seeds.iter().map(|(_, t)| *t).collect();
+    let chosen = expand(catalog, &tables, budget.max_tables);
+    let sent = pack(&chosen, budget.tokens, fallback).tables;
+    chosen
+        .iter()
+        .map(|t| {
+            let seed = seeds.iter().find(|(_, s)| s.name == t.name);
+            let facts = described
+                .iter()
+                .find(|(name, _)| **name == t.name)
+                .map(|(_, words)| *words);
+            let why = match seed {
+                Some(_) if fallback => vec![Why::MostUsed],
+                Some(_) => words.iter().filter_map(|w| reason(t, w, facts)).collect(),
+                None => tables
+                    .iter()
+                    .take(budget.max_tables)
+                    .find(|s| {
+                        s.references.iter().any(|r| r.target == t.name)
+                            || t.references.iter().any(|r| r.target == s.name)
+                    })
+                    .map_or_default(|s| vec![Why::Neighbour(s.name.clone())]),
+            };
+            Pick {
+                name: t.name.clone(),
+                points: seed.map_or(0, |(points, _)| *points),
+                why,
+                sent: sent.iter().any(|s| s.name == t.name),
+            }
+        })
+        .collect()
 }
 
 /// The best seeds first, then their neighbours one foreign key away (either
@@ -128,6 +248,7 @@ fn pack<'c>(chosen: &[&'c Table], tokens: usize, fallback: bool) -> Selection<'c
         tables,
         text,
         fallback,
+        question: Box::default(),
     }
 }
 
@@ -144,31 +265,23 @@ fn words(question: &str) -> Vec<Box<str>> {
 }
 
 /// Points for how well `table` matches `words`: a word naming the table
-/// counts most, then a column, then the comments. Real usage breaks ties
-/// between tables that matched.
+/// counts most, then a column, then what people recorded about it, then
+/// the comments. Real usage breaks ties between tables that matched.
+#[cfg(test)]
 fn score(table: &Table, words: &[Box<str>]) -> u32 {
+    score_with(table, words, None)
+}
+
+fn score_with(table: &Table, words: &[Box<str>], facts: Option<&str>) -> u32 {
     let base: u32 = words
         .iter()
-        .map(|w| {
-            if same(&table.name.table, w) {
-                12
-            } else if parts(&table.name.table).any(|p| same(p, w)) {
-                8
-            } else if table
-                .columns
-                .iter()
-                .any(|c| parts(&c.name).any(|p| same(p, w)))
-            {
-                3
-            } else {
-                u32::from(
-                    mentions(table.comment.as_deref(), w)
-                        || table
-                            .columns
-                            .iter()
-                            .any(|c| mentions(c.comment.as_deref(), w)),
-                )
-            }
+        .filter_map(|w| reason(table, w, facts))
+        .map(|why| match why {
+            Why::Name(_) => 12,
+            Why::NamePart(_) => 8,
+            Why::Column(..) => 3,
+            Why::Facts(_) => 2,
+            Why::Comment(_) | Why::Neighbour(_) | Why::MostUsed => 1,
         })
         .sum();
     if base == 0 {
@@ -176,6 +289,32 @@ fn score(table: &Table, words: &[Box<str>]) -> u32 {
     } else {
         base + table.uses.checked_ilog2().unwrap_or(0)
     }
+}
+
+/// The strongest reason `word` points to `table`, if it does.
+fn reason(table: &Table, word: &str, facts: Option<&str>) -> Option<Why> {
+    if same(&table.name.table, word) {
+        return Some(Why::Name(word.into()));
+    }
+    if parts(&table.name.table).any(|p| same(p, word)) {
+        return Some(Why::NamePart(word.into()));
+    }
+    if let Some(column) = table
+        .columns
+        .iter()
+        .find(|c| parts(&c.name).any(|p| same(p, word)))
+    {
+        return Some(Why::Column(word.into(), column.name.clone()));
+    }
+    if mentions(facts, word) {
+        return Some(Why::Facts(word.into()));
+    }
+    let commented = mentions(table.comment.as_deref(), word)
+        || table
+            .columns
+            .iter()
+            .any(|c| mentions(c.comment.as_deref(), word));
+    commented.then(|| Why::Comment(word.into()))
 }
 
 fn parts(identifier: &str) -> impl Iterator<Item = &str> {
@@ -233,5 +372,39 @@ mod tests {
         let w = words("refunds");
         assert!(score(&named, &w) > score(&column, &w));
         assert_eq!(score(&Table::new(Name::new("a", "b"), vec![]), &w), 0);
+    }
+
+    #[test]
+    fn what_is_recorded_about_a_table_helps_pick_it_and_says_so() {
+        let shipments = Table::new(
+            Name::new("public", "shipments"),
+            vec![crate::Column::new("delivered_at", "timestamptz")],
+        );
+        let orders = Table::new(
+            Name::new("public", "orders"),
+            vec![crate::Column::new("id", "bigint")],
+        )
+        .with_references(vec![]);
+        let catalog = Catalog::new(vec![shipments, orders]);
+        let lost = Name::new("public", "shipments");
+        let described = [(
+            &lost,
+            "Still empty 30 days after shipping means the parcel was lost.",
+        )];
+        let found = select_with(&catalog, "lost parcels", Budget::default(), &described);
+        assert_eq!(found.tables.len(), 1);
+        assert_eq!(found.tables[0].name, lost);
+        assert!(select(&catalog, "lost parcels", Budget::default()).fallback);
+        let picked = picks(&catalog, "lost parcels", Budget::default(), &described);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(
+            picked[0].why,
+            vec![Why::Facts("lost".into()), Why::Facts("parcels".into())]
+        );
+        assert!(picked[0].sent);
+        assert_eq!(
+            picked[0].why[0].to_string(),
+            "\u{201c}lost\u{201d} is in what's recorded about it"
+        );
     }
 }

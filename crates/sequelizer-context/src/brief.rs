@@ -6,12 +6,14 @@
 //! database, and it runs reads only when the connection allows it. The
 //! rules are told so the model doesn't try; they are enforced elsewhere.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::card::Card;
+use crate::facts;
 use crate::knowledge::{self, KNOWLEDGE_BYTES};
 use crate::place::{Place, write_places};
-use crate::{Budget, Catalog, Change, Name, Selection, Table, select};
+use crate::{Budget, Catalog, Change, Name, Selection, Table, select, select_with};
 
 /// A tool the assistant may call: its name, what it does, and its text
 /// arguments with what each is for.
@@ -35,6 +37,18 @@ pub const FIND_TABLES: ToolSpec = ToolSpec {
     name: "find_tables",
     description: "Tables whose names, columns or comments match some words, best first, from the catalog. Runs nothing on the database.",
     arguments: &[("words", "A few words describing what you are looking for")],
+};
+
+pub const FACTS: ToolSpec = ToolSpec {
+    name: "facts",
+    description: "What people recorded about some columns of one table: meanings, units, time zones and codes. Use it for the columns listed as \"Also described\". Runs nothing on the database.",
+    arguments: &[
+        ("table", "The table's name, schema-qualified (sales.orders)"),
+        (
+            "columns",
+            "Column names, separated by commas; empty for every described column",
+        ),
+    ],
 };
 
 pub const RUN_QUERY: ToolSpec = ToolSpec {
@@ -63,12 +77,13 @@ pub fn tools(reads: bool) -> &'static [ToolSpec] {
         &[
             DESCRIBE_TABLE,
             FIND_TABLES,
+            FACTS,
             RUN_QUERY,
             EXPLAIN,
             EXPLAIN_ANALYZE,
         ]
     } else {
-        &[DESCRIBE_TABLE, FIND_TABLES]
+        &[DESCRIBE_TABLE, FIND_TABLES, FACTS]
     }
 }
 
@@ -109,6 +124,18 @@ pub struct Used {
     pub changed: Option<Change>,
     /// Only its first [`KNOWLEDGE_BYTES`] went.
     pub cut: bool,
+}
+
+/// Tables' facts as words, owned while a question is matched.
+struct Described<'a>(Vec<(&'a Name, String)>);
+
+impl Described<'_> {
+    fn refs(&self) -> Vec<(&Name, &str)> {
+        self.0
+            .iter()
+            .map(|(name, words)| (*name, words.as_str()))
+            .collect()
+    }
 }
 
 /// The most of all tables' texts that goes with one question, in bytes:
@@ -162,7 +189,8 @@ impl Brief<'_> {
         question: &str,
         budget: Budget,
     ) -> (String, Vec<Used>) {
-        let selection = select(catalog, question, budget);
+        let described = self.described();
+        let selection = select_with(catalog, question, budget, &described.refs());
         (
             self.write(catalog, &selection),
             self.used(catalog, &selection),
@@ -183,9 +211,13 @@ impl Brief<'_> {
                         && !known.text.trim().is_empty()
                 })?;
                 let known = self.knowledge.get(at)?;
-                let (sent, cut) = knowledge::within(known.text);
-                room = room.checked_sub(sent.len())?;
                 let now = catalog.tables().iter().find(|t| t.name == table.name);
+                let sent = self.sent(known, &selection.question, now);
+                if sent.trim().is_empty() {
+                    return None;
+                }
+                let (sent, cut) = knowledge::within(&sent);
+                room = room.checked_sub(sent.len())?;
                 let changed = known
                     .shape
                     .zip(now)
@@ -195,12 +227,75 @@ impl Brief<'_> {
             .collect()
     }
 
+    /// Each table's facts, as words a question is matched against.
+    fn described(&self) -> Described<'_> {
+        Described(
+            self.knowledge
+                .iter()
+                .filter(|known| facts::is_facts(known.text))
+                .filter_map(|known| {
+                    Some((known.table, facts::read_table(known.text).ok()?.words()))
+                })
+                .collect(),
+        )
+    }
+
+    /// The tables `question` would pick and why, without sending anything:
+    /// what Database › Knowledge's Try a question shows.
+    #[must_use]
+    pub fn picks(&self, catalog: &Catalog, question: &str, budget: Budget) -> Vec<crate::Pick> {
+        crate::picks(catalog, question, budget, &self.described().refs())
+    }
+
+    /// The database's facts, when its text is facts that read.
+    fn database_facts(&self) -> Option<facts::DatabaseFacts> {
+        self.about
+            .filter(|about| facts::is_facts(about))
+            .and_then(|about| facts::read_database(about).ok())
+    }
+
+    /// What goes with `question` of one table's text: its facts as far as
+    /// the question (and the terms it uses) reaches, or the text as
+    /// written before facts existed.
+    ///
+    /// Facts naming a column `now` (the table as the catalog has it) lacks
+    /// aren't sent: they are out of date until a person moves or drops
+    /// them.
+    fn sent<'k>(&self, known: &Known<'k>, question: &str, now: Option<&Table>) -> Cow<'k, str> {
+        if !facts::is_facts(known.text) {
+            return Cow::Borrowed(known.text);
+        }
+        // Facts that don't read aren't sent: the Knowledge tab says so.
+        let Ok(table) = facts::read_table(known.text) else {
+            return Cow::Borrowed("");
+        };
+        let table = match now {
+            Some(now) => table.fitted(now).0,
+            None => table,
+        };
+        let database = self.database_facts().unwrap_or_default();
+        let terms = facts::terms_in(&database, question);
+        let texts: Vec<&str> = std::iter::once(question)
+            .chain(terms.iter().map(|term| &*term.sql))
+            .collect();
+        let touch = facts::touched(&table, &texts);
+        Cow::Owned(facts::render(known.table, &table, &touch))
+    }
+
     /// What people wrote about the database, if anything.
     fn write_about(&self, text: &mut String) {
         let Some(about) = self.about.filter(|about| !about.trim().is_empty()) else {
             return;
         };
-        let (sent, cut) = knowledge::within(about);
+        let about: Cow<'_, str> = match self.database_facts() {
+            Some(database) => Cow::Owned(facts::render_database(&database)),
+            None if facts::is_facts(about) => return,
+            None => Cow::Borrowed(about),
+        };
+        if about.trim().is_empty() {
+            return;
+        }
+        let (sent, cut) = knowledge::within(&about);
         text.push_str(
             "\nWhat people wrote about this database (kept by a person; trust it over guesses):\n",
         );
@@ -227,7 +322,9 @@ impl Brief<'_> {
             let Some(known) = self.knowledge.get(one.at) else {
                 continue;
             };
-            let (sent, _) = knowledge::within(known.text);
+            let now = catalog.tables().iter().find(|t| t.name == *known.table);
+            let sent = self.sent(known, &selection.question, now);
+            let (sent, _) = knowledge::within(&sent);
             writeln!(
                 text,
                 "\n### {}.{}\n{}",
@@ -262,7 +359,8 @@ impl Brief<'_> {
         // The tables are picked from both: the statement names some, the
         // request others.
         let wanted = format!("{instruction}\n{sql}");
-        let selection = select(catalog, &wanted, budget);
+        let described = self.described();
+        let selection = select_with(catalog, &wanted, budget, &described.refs());
         let mut text = String::with_capacity(selection.text.len() + sql.len() + 1_000);
         // Writing to a String cannot fail.
         self.write_edit(&mut text, catalog, &selection, sql)
@@ -438,6 +536,56 @@ pub fn describe(catalog: &Catalog, name: &str) -> Result<String, String> {
                 .join(", ")
         )),
     }
+}
+
+/// `facts`: what people recorded about `columns` (comma-separated; empty
+/// for all) of the table `name`, or why there is nothing.
+///
+/// # Errors
+/// No facts are kept for the table, or they don't name those columns.
+pub fn facts_about(knowledge: &[Known<'_>], name: &str, columns: &str) -> Result<String, String> {
+    let name = name.trim().trim_matches('"');
+    let (schema, table) = match name.rsplit_once('.') {
+        Some((schema, table)) => (Some(schema.trim_matches('"')), table.trim_matches('"')),
+        None => (None, name),
+    };
+    let found = knowledge.iter().find(|known| {
+        known.table.table.eq_ignore_ascii_case(table)
+            && schema.is_none_or(|schema| known.table.schema.eq_ignore_ascii_case(schema))
+            && facts::is_facts(known.text)
+    });
+    let Some(known) = found else {
+        return Err(format!(
+            "Nothing is recorded about {name}'s columns. Use describe_table for what the catalog says."
+        ));
+    };
+    let Ok(recorded) = facts::read_table(known.text) else {
+        return Err(format!(
+            "What is recorded about {name} can't be read right now."
+        ));
+    };
+    let wanted: Vec<Box<str>> = columns
+        .split(',')
+        .map(|c| c.trim().trim_matches('"'))
+        .filter(|c| !c.is_empty())
+        .filter_map(|c| {
+            recorded
+                .columns
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(c))
+                .map(|f| f.name.clone())
+        })
+        .collect();
+    let touch = if columns.trim().is_empty() {
+        facts::Touch::All
+    } else if wanted.is_empty() {
+        return Err(format!(
+            "Nothing is recorded about those columns of {name}."
+        ));
+    } else {
+        facts::Touch::Columns(wanted)
+    };
+    Ok(facts::render(known.table, &recorded, &touch))
 }
 
 /// `find_tables`: the best matches' names, with each one's comment.
@@ -750,6 +898,106 @@ mod tests {
             admin: false,
             unread: None,
         }
+    }
+
+    #[test]
+    fn facts_go_cut_to_what_the_question_touches() {
+        let orders = Name::new("sales", "orders");
+        let shop = Catalog::new(vec![Table::new(
+            orders.clone(),
+            vec![
+                Column::new("id", "bigint"),
+                Column::new("total", "numeric"),
+                Column::new("status", "text"),
+            ],
+        )]);
+        let text = "# sequelizer facts 1\nrow: \"One checkout.\"\ncolumns:\n  total:\n    means: \"Including VAT.\"\n  status:\n    codes:\n      lost: \"Never arrived.\"\n";
+        let knowledge = [Known {
+            table: &orders,
+            text,
+            shape: None,
+        }];
+        let about = "# sequelizer facts 1\ntime: UTC\nterms:\n  - name: \"Takings\"\n    sql: \"SUM(total)\"\n    means: \"What came in.\"\n";
+        let brief = knowing(Some(about), &knowledge);
+        let (text, used) = brief.preamble_noticing(&shop, "lost orders", Budget::default());
+        assert_eq!(used.len(), 1);
+        assert!(
+            text.contains("### sales.orders\nA row: One checkout."),
+            "{text}"
+        );
+        assert!(text.contains("- status: codes: 'lost' = Never arrived."));
+        assert!(
+            !text.contains("Including VAT"),
+            "total wasn't touched: {text}"
+        );
+        assert!(text.contains(
+            "Also described (call facts with sales.orders and the columns to read them): total"
+        ));
+        assert!(
+            text.contains("Times are stored in UTC") && text.contains("- Takings: What came in.")
+        );
+        assert!(
+            !text.contains("sequelizer facts"),
+            "the YAML itself never goes"
+        );
+        // A term the question uses brings the columns its SQL names.
+        let text = brief.preamble(&shop, "takings from orders", Budget::default());
+        assert!(text.contains("- total: Including VAT."), "{text}");
+        // A fact about a column the table lost isn't sent.
+        let gone = "# sequelizer facts 1\ncolumns:\n  legacy_status:\n    means: \"Where it was.\"\n  total:\n    means: \"Including VAT.\"\n";
+        let stale = [Known {
+            table: &orders,
+            text: gone,
+            shape: None,
+        }];
+        let text = knowing(None, &stale).preamble(
+            &shop,
+            "orders legacy status and total",
+            Budget::default(),
+        );
+        assert!(
+            text.contains("Including VAT") && !text.contains("Where it was"),
+            "{text}"
+        );
+        // Facts that don't read go as nothing, never as raw text.
+        let broken = [Known {
+            table: &orders,
+            text: "# sequelizer facts 1\nrow: \"open",
+            shape: None,
+        }];
+        let (text, used) =
+            knowing(None, &broken).preamble_noticing(&shop, "orders", Budget::default());
+        assert_eq!(used, []);
+        assert!(!text.contains("open"));
+    }
+
+    #[test]
+    fn the_facts_tool_reads_the_columns_asked_for() {
+        let orders = Name::new("sales", "orders");
+        let text = "# sequelizer facts 1\ncolumns:\n  total:\n    means: \"Including VAT.\"\n  status:\n    means: \"Where it is.\"\n";
+        let knowledge = [Known {
+            table: &orders,
+            text,
+            shape: None,
+        }];
+        let one = facts_about(&knowledge, "sales.orders", "TOTAL").unwrap();
+        assert!(
+            one.contains("- total: Including VAT.") && !one.contains("Where it is"),
+            "{one}"
+        );
+        let all = facts_about(&knowledge, "orders", "").unwrap();
+        assert!(all.contains("Where it is") && all.contains("Including VAT"));
+        assert!(facts_about(&knowledge, "orders", "colour").is_err());
+        assert!(facts_about(&knowledge, "customers", "").is_err());
+        let prose = [Known {
+            table: &orders,
+            text: "status 9 means lost",
+            shape: None,
+        }];
+        assert!(
+            facts_about(&prose, "orders", "").is_err(),
+            "prose went whole already"
+        );
     }
 
     #[test]

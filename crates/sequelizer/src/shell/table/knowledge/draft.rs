@@ -62,7 +62,7 @@ impl KnowledgeView {
 
     /// What the assistant is asked to draft.
     pub(in crate::shell) fn draft_ask(&self) -> Option<DraftAsk> {
-        let Some(Drafting::Working { values }) = self.drafting else {
+        let Some(Drafting::Working { values, note }) = &self.drafting else {
             return None;
         };
         let text = self.text();
@@ -70,12 +70,14 @@ impl KnowledgeView {
             // The assistant's task owns its copy of the columns.
             table: self.table.clone()?,
             current: (!text.trim().is_empty()).then(|| text.into()),
-            values,
+            values: *values,
+            // The assistant's task owns its copy of the words.
+            note: note.clone(),
         })
     }
 
     pub(super) fn start_draft(&mut self, values: bool, cx: &mut Context<Self>) {
-        self.drafting = Some(Drafting::Working { values });
+        self.drafting = Some(Drafting::Working { values, note: None });
         cx.emit(KnowledgeEvent::Draft);
         cx.notify();
     }
@@ -83,7 +85,11 @@ impl KnowledgeView {
     /// The draft came back: kept as the proposal waiting for the person,
     /// or why there is none.
     pub(in crate::shell) fn drafted(&mut self, drafted: Drafted, cx: &mut Context<Self>) {
-        let values = matches!(self.drafting, Some(Drafting::Working { values: true }));
+        let (values, note) = match &self.drafting {
+            // The proposal's own copy of what was said.
+            Some(Drafting::Working { values, note }) => (*values, note.clone()),
+            _ => (false, None),
+        };
         let text = match drafted {
             Ok(text) => text,
             Err(trouble) => {
@@ -96,8 +102,9 @@ impl KnowledgeView {
             }
         };
         let base = self.ready().and_then(|r| r.current.as_ref()).map(|c| c.id);
-        let why: Box<str> = match (values, self.scope.environment.as_ref()) {
-            (true, Some(e)) => {
+        let why: Box<str> = match (note, values, self.scope.environment.as_ref()) {
+            (Some(note), _, _) => format!("From your note: \u{201c}{note}\u{201d}").into(),
+            (None, true, Some(e)) => {
                 format!("Drafted by the AI from the catalog and {}'s rows", e.name).into()
             }
             _ => "Drafted by the AI from the catalog".into(),
@@ -135,7 +142,7 @@ impl KnowledgeView {
     ) -> Div {
         let (values, working) = match drafting {
             Drafting::Choosing { values } => (*values, false),
-            Drafting::Working { values } => (*values, true),
+            Drafting::Working { values, .. } => (*values, true),
             Drafting::Failed { said, fix } => return Self::draft_failed(said, fix, palette, cx),
         };
         let here = self
@@ -377,6 +384,7 @@ fn estimate(table: &Table, current: &str, rows: Option<u16>) -> u64 {
         current: Some(current),
         samples: None,
         environment: None,
+        note: None,
     });
     let base = u64::try_from(knowledge::tokens(&preamble)).unwrap_or(u64::MAX);
     let values = rows.map_or(0, |rows| {

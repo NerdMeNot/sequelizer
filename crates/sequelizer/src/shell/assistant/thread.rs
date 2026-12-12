@@ -82,6 +82,7 @@ fn trace_of(step: ThreadStep) -> Trace {
             tool: match &*step.name {
                 "describe_table" => "describe_table",
                 "find_tables" => "find_tables",
+                "facts" => "facts",
                 _ => "catalog",
             },
             what: step.text,

@@ -69,6 +69,9 @@ tokio = { version = "1.54.1", default-features = false }
 # certificate check (via rustls-platform-verifier), so this adds no code;
 # the passwords module needs no extra features.
 security-framework = { version = "3.7.0", default-features = false }
+# Windows Credential Manager for the same passwords and keys (Windows only).
+keyring-core = { version = "1.1.0", default-features = false }
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -824,6 +824,11 @@ mod tests {
             route: None,
             server_version: None,
             last_used_at: None,
+            group: sequelizer_store::Group {
+                id: 1,
+                name: "orders".into(),
+            },
+            replica: false,
         }
     }
 

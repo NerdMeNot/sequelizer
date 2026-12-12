@@ -443,6 +443,23 @@ const MIGRATIONS: &[&str] = &[
     UPDATE saved_connection SET environment_id = 4 WHERE environment_id IS NULL;
     ALTER TABLE saved_connection DROP COLUMN environment;
     ",
+    // 16: a database people work with (orders) is a group of saved
+    // connections, one per environment, and any read replicas. Each saved
+    // connection is in exactly one; those saved before stand alone, each
+    // in its own, named after its database: Sequelizer never joins two by
+    // their names alone.
+    "
+    CREATE TABLE database_group (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT    NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    ALTER TABLE saved_connection ADD COLUMN group_id INTEGER REFERENCES database_group (id);
+    ALTER TABLE saved_connection ADD COLUMN replica INTEGER NOT NULL DEFAULT 0;
+    INSERT INTO database_group (id, name, created_at)
+        SELECT id, database, created_at FROM saved_connection;
+    UPDATE saved_connection SET group_id = id;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -560,6 +577,51 @@ mod tests {
                 ("c".into(), "production".into()),
             ]
         );
+    }
+
+    #[test]
+    fn each_connection_saved_before_groups_stands_alone_named_after_its_database() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for (at, step) in MIGRATIONS.iter().take(15).enumerate() {
+            db.execute_batch(step).unwrap();
+            db.pragma_update(None, "user_version", i64::try_from(at + 1).unwrap())
+                .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO saved_connection
+                 (name, engine, host, port, database, login, tls, environment_id, ai_access, created_at)
+             VALUES ('prod-orders', 'postgres', 'h', 5432, 'orders', 'u', 'verify', 4, 'suggest', 1),
+                    ('staging-orders', 'postgres', 'h', 5432, 'orders', 'u', 'verify', 3, 'read', 1);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let groups: Vec<(String, String, bool)> = db
+            .prepare(
+                "SELECT c.name, g.name, c.replica FROM saved_connection c
+                 JOIN database_group g ON g.id = c.group_id ORDER BY c.name",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("prod-orders".into(), "orders".into(), false),
+                ("staging-orders".into(), "orders".into(), false),
+            ]
+        );
+        let apart: i64 = db
+            .query_row(
+                "SELECT count(DISTINCT group_id) FROM saved_connection",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(apart, 2, "never joined by their names alone");
     }
 
     #[test]

@@ -9,8 +9,8 @@ use sequelizer_engine::{
     STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
-    Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Ran, Scope, Store,
-    Write,
+    Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining, Ran, Scope,
+    Store, Write,
 };
 
 const PROD: Scope<'static> = Scope {
@@ -338,12 +338,14 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         environment: PRODUCTION,
         ai_access: AiAccess::SuggestOnly,
         route: None,
+        joining: Joining::New("orders"),
+        replica: false,
     }
 }
 
 #[test]
 fn connections_are_saved_edited_listed_by_use_and_forgotten() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     assert_eq!(store.connections().unwrap(), []);
 
     let prod = store
@@ -406,7 +408,7 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
 
 #[test]
 fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let agent = Route::new("bastion.example.com", "deploy");
     let filed = Route::new("bastion.example.com", "deploy")
         .with_port(2222)
@@ -441,7 +443,7 @@ fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
 
 #[test]
 fn an_opened_connection_remembers_the_servers_version() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let id = store.save_connection(None, &settings("v")).unwrap();
     assert_eq!(store.connections().unwrap()[0].server_version, None);
     store.connection_opened(id, "16.4").unwrap();
@@ -481,7 +483,7 @@ fn host_keys_are_trusted_per_server_once_each() {
 
 #[test]
 fn a_second_connection_with_the_same_name_is_refused_by_name() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let first = store.save_connection(None, &settings("orders")).unwrap();
     let error = store
         .save_connection(None, &settings("orders"))
@@ -503,7 +505,7 @@ fn a_second_connection_with_the_same_name_is_refused_by_name() {
 fn a_saved_value_this_build_does_not_know_is_an_error_not_a_guess() {
     let file = TempFile::new("unknown-engine");
     {
-        let store = Store::open(&file.0).unwrap();
+        let mut store = Store::open(&file.0).unwrap();
         store.save_connection(None, &settings("orders")).unwrap();
     }
     // As a newer Sequelizer with another engine might leave it.
@@ -894,7 +896,7 @@ fn change<'a>(sql: &'a str, login: &'a str) -> Audit<'a> {
 
 #[test]
 fn a_connection_without_ai_settings_has_its_environments_defaults() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let prod = store
         .save_connection(None, &settings("prod-orders"))
         .unwrap();
@@ -958,7 +960,7 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
 
 #[test]
 fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let prod = store
         .save_connection(None, &settings("prod-orders"))
         .unwrap();
@@ -1095,7 +1097,7 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
 
 #[test]
 fn admin_signs_in_as_its_own_login_until_forgotten_with_the_connection() {
-    let store = Store::open_in_memory().unwrap();
+    let mut store = Store::open_in_memory().unwrap();
     let id = store
         .save_connection(None, &settings("prod-orders"))
         .unwrap();
@@ -1326,5 +1328,92 @@ fn becoming_protected_lowers_its_connections_and_leaving_it_raises_nothing() {
     assert_eq!(
         store.connections().unwrap()[0].ai_access,
         AiAccess::SuggestOnly
+    );
+}
+
+#[test]
+fn environments_of_one_database_share_it_and_an_emptied_database_is_forgotten() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let orders = store.connections().unwrap()[0].group.id;
+    let staging = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: 3,
+                joining: Joining::Group(orders),
+                ..settings("staging-orders")
+            },
+        )
+        .unwrap();
+    let replica = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                joining: Joining::Group(orders),
+                replica: true,
+                ..settings("prod-orders-ro")
+            },
+        )
+        .unwrap();
+    let billing = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                joining: Joining::New("billing"),
+                database: "billing",
+                ..settings("prod-billing")
+            },
+        )
+        .unwrap();
+    let names: Vec<_> = store
+        .groups()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.name)
+        .collect();
+    assert_eq!(names, ["billing".into(), "orders".into()] as [Box<str>; 2]);
+    let all = store.connections().unwrap();
+    let in_orders: Vec<i64> = all
+        .iter()
+        .filter(|c| c.group.id == orders)
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(in_orders.len(), 3);
+    assert!(in_orders.contains(&prod) && in_orders.contains(&staging));
+    assert!(all.iter().find(|c| c.id == replica).unwrap().replica);
+
+    // Joining orders leaves billing with nothing: it is forgotten.
+    store
+        .move_to_group(billing, Joining::Group(orders), false)
+        .unwrap();
+    assert_eq!(store.groups().unwrap().len(), 1);
+    // Standing alone again makes a database of its own.
+    let alone = store
+        .move_to_group(billing, Joining::New("billing"), false)
+        .unwrap();
+    assert_ne!(alone, orders);
+    assert!(store.rename_group(orders, "Orders ").unwrap());
+    assert!(!store.rename_group(orders, "  ").unwrap());
+    assert!(store.groups().unwrap().iter().any(|g| &*g.name == "Orders"));
+
+    for id in [prod, staging, replica] {
+        store.forget_connection(id).unwrap();
+    }
+    assert_eq!(
+        store
+            .groups()
+            .unwrap()
+            .into_iter()
+            .map(|g| g.id)
+            .collect::<Vec<_>>(),
+        [alone]
+    );
+    assert!(
+        store
+            .move_to_group(billing, Joining::Group(orders), false)
+            .is_err()
     );
 }

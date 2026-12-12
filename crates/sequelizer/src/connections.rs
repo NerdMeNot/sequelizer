@@ -13,7 +13,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Protection, Route, SshKey, TlsMode};
-use sequelizer_store::{ConnectionSettings, Environment, SavedConnection};
+use sequelizer_store::{ConnectionSettings, Environment, Group, Joining, SavedConnection};
 
 use crate::assets::Icon;
 use crate::checks::TestRequest;
@@ -101,6 +101,12 @@ pub struct ConnectionForm {
     /// The person's environments, in pipeline order, and the one picked.
     environments: Box<[Environment]>,
     environment: Environment,
+    /// The databases saved so far, by name.
+    groups: Box<[Group]>,
+    /// The database it is another environment of; `None` makes a new one.
+    group: Option<i64>,
+    /// A read replica of another connection in that database.
+    replica: bool,
     state: State,
     /// What Test asked for, until the window takes it.
     pending_test: Option<TestRequest>,
@@ -119,6 +125,8 @@ struct Typed {
     environment: Environment,
     ai_access: AiAccess,
     route: Option<Route>,
+    group: Option<i64>,
+    replica: bool,
 }
 
 impl Typed {
@@ -134,6 +142,12 @@ impl Typed {
             environment: self.environment.id,
             ai_access: self.ai_access,
             route: self.route.as_ref(),
+            // A new database is named after the one it connects to.
+            joining: match self.group {
+                Some(id) => Joining::Group(id),
+                None => Joining::New(&self.database),
+            },
+            replica: self.replica,
         }
     }
 
@@ -151,24 +165,6 @@ impl Typed {
             trusted_hosts: Box::default(),
         }
     }
-
-    fn saved(self, id: i64, engine: Engine) -> SavedConnection {
-        SavedConnection {
-            id,
-            name: self.name,
-            engine,
-            host: self.host,
-            port: self.port,
-            database: self.database,
-            user: self.user,
-            tls: self.tls,
-            environment: self.environment,
-            ai_access: self.ai_access,
-            route: self.route,
-            server_version: None,
-            last_used_at: None,
-        }
-    }
 }
 
 impl EventEmitter<FormEvent> for ConnectionForm {}
@@ -177,6 +173,22 @@ impl Focusable for ConnectionForm {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.host.read(cx).focus_handle(cx)
     }
+}
+
+/// A field for code: a path or a URL.
+fn mono_field(
+    text: &str,
+    placeholder: &'static str,
+    appearance: Appearance,
+    cx: &mut Context<ConnectionForm>,
+) -> Entity<TextField> {
+    cx.new(|cx| {
+        let mut field = TextField::new(text, cx)
+            .mono()
+            .with_placeholder(placeholder);
+        field.set_appearance(appearance, cx);
+        field
+    })
 }
 
 /// Where a new connection starts: the first shared environment, else the
@@ -210,6 +222,7 @@ impl ConnectionForm {
     pub fn new(
         editing: Option<SavedConnection>,
         environments: Vec<Environment>,
+        groups: Vec<Group>,
         appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -241,21 +254,14 @@ impl ConnectionForm {
             Some(SshKey::File(path)) => (KeyFrom::File, &**path),
             _ => (KeyFrom::Agent, ""),
         };
-        let ssh_key = cx.new(|cx| {
-            let mut field = TextField::new(key_path, cx)
-                .mono()
-                .with_placeholder("~/.ssh/id_ed25519");
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let ssh_key = mono_field(key_path, "~/.ssh/id_ed25519", appearance, cx);
         let ssh_passphrase = secret_field(appearance, saved.is_some(), cx);
-        let url = cx.new(|cx| {
-            let mut field = TextField::new("", cx)
-                .mono()
-                .with_placeholder("postgres://user@host:5432/database?sslmode=verify-full");
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let url = mono_field(
+            "",
+            "postgres://user@host:5432/database?sslmode=verify-full",
+            appearance,
+            cx,
+        );
 
         let mut subscriptions: Vec<Subscription> = [
             &name,
@@ -294,6 +300,9 @@ impl ConnectionForm {
             environment: saved
                 .map_or_else(|| first_shared(&environments), |s| s.environment.clone()),
             environments: environments.into(),
+            group: saved.map(|s| s.group.id),
+            replica: saved.is_some_and(|s| s.replica),
+            groups: groups.into(),
             reach: if route.is_some() {
                 Reach::Ssh
             } else {
@@ -497,6 +506,8 @@ impl ConnectionForm {
             environment: self.environment.clone(),
             ai_access,
             route: self.route(cx)?,
+            group: self.group,
+            replica: self.replica && self.group.is_some(),
         })
     }
 
@@ -630,13 +641,19 @@ impl ConnectionForm {
                 // The settings are owned by the job on the store's thread.
                 let local = cx.global::<Local>();
                 local.ask(move |store| {
+                    let id = store.save_connection(id, &typed.settings(engine))?;
+                    // Read back: the store decides its database's id.
                     store
-                        .save_connection(id, &typed.settings(engine))
-                        .map(|id| (id, typed))
+                        .connections()?
+                        .into_iter()
+                        .find(|saved| saved.id == id)
+                        .ok_or_else(|| {
+                            sequelizer_store::Error::Unreadable("the connection just saved".into())
+                        })
                 })
             });
             let saved = match saving.await {
-                Some(Ok((id, typed))) => typed.saved(id, engine),
+                Some(Ok(saved)) => saved,
                 Some(Err(error)) => {
                     form.update(cx, |form, cx| form.invalid(error.to_string().into(), cx))
                         .ok();
@@ -1132,7 +1149,8 @@ impl ConnectionForm {
             "The assistant may run reads here, in a read-only session. You can change that for this connection later."
         };
         card(palette)
-            .child(div().title().child("Name and environment"))
+            .child(div().title().child("What is this connection?"))
+            .child(self.database_picker(palette, cx))
             .child(labeled(palette, "Name", &self.name))
             .child(
                 div()
@@ -1143,6 +1161,85 @@ impl ConnectionForm {
                     .child(div().flex().child(environment)),
             )
             .child(note_text(palette, note))
+    }
+
+    /// A new database, or another environment (or a replica) of one
+    /// saved: what it will share and what stays its own.
+    fn database_picker(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let joining = self.group.is_some();
+        let which = segmented(
+            palette,
+            "form-joining",
+            [
+                (false, "A new database", None),
+                (true, "Another environment of one you have", None),
+            ]
+            .into_iter()
+            .filter(|(joins, ..)| !joins || !self.groups.is_empty()),
+            joining,
+            cx,
+            |form, joins, _, cx| {
+                form.group = joins.then(|| form.groups.first().map(|g| g.id)).flatten();
+                form.edited(cx);
+                cx.notify();
+            },
+        );
+        let group = self
+            .group
+            .and_then(|id| self.groups.iter().find(|g| g.id == id));
+        let summary = match group {
+            Some(group) if self.replica => format!(
+                "A read replica in {}: it shares {}'s knowledge, saved SQL and history, and is read like the connection it copies. Its login and settings stay its own.",
+                group.name, group.name
+            ),
+            Some(group) => format!(
+                "Joins {} as {}: it shares {}'s knowledge, saved SQL and history. Its login, safety and AI settings stay its own.",
+                group.name, self.environment.name, group.name
+            ),
+            None => "A database of its own, named after the database below. Add its other environments to it later, and they share what is learned about it.".to_owned(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S3))
+            .child(div().flex().child(which))
+            .when(joining, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(label(palette, "Database"))
+                        .child(div().flex().child(segmented(
+                            palette,
+                            "form-group",
+                            self.groups.iter().map(|g| (g.id, g.name.to_string(), None)),
+                            self.group.unwrap_or_default(),
+                            cx,
+                            |form, id, _, cx| {
+                                form.group = Some(id);
+                                form.edited(cx);
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .child(div().flex().child(segmented(
+                    palette,
+                    "form-replica",
+                    [
+                        (false, "An environment", None),
+                        (true, "A read replica", None),
+                    ],
+                    self.replica,
+                    cx,
+                    |form, replica, _, cx| {
+                        form.replica = replica;
+                        form.edited(cx);
+                        cx.notify();
+                    },
+                )))
+            })
+            .child(note_text(palette, summary))
     }
 
     fn tls_picker(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {

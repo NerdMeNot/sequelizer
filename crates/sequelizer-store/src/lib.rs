@@ -16,6 +16,7 @@ mod catalog;
 mod connection_admin;
 mod connection_ai;
 mod environment;
+mod group;
 mod health;
 mod knowledge;
 mod schema;
@@ -24,6 +25,7 @@ mod threads;
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
 pub use environment::{Environment, EnvironmentProblem};
+pub use group::{Group, Joining};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
@@ -181,6 +183,10 @@ pub struct ConnectionSettings<'a> {
     pub ai_access: AiAccess,
     /// The SSH bastion it is reached through, if any.
     pub route: Option<&'a Route>,
+    /// The database it is an environment (or replica) of.
+    pub joining: Joining<'a>,
+    /// A read replica of another connection in its database.
+    pub replica: bool,
 }
 
 /// A saved connection read back.
@@ -197,6 +203,10 @@ pub struct SavedConnection {
     pub environment: Environment,
     pub ai_access: AiAccess,
     pub route: Option<Route>,
+    /// The database it is an environment (or replica) of.
+    pub group: Group,
+    /// A read replica of another connection in its database.
+    pub replica: bool,
     /// The server's version when it was last opened, as it reported it.
     pub server_version: Option<Box<str>>,
     /// Unix seconds, when it was last opened.
@@ -378,7 +388,7 @@ impl Store {
     /// Saves a connection: a new one when `id` is `None`, else replaces
     /// the settings of `id`. Returns its id. Names are unique.
     pub fn save_connection(
-        &self,
+        &mut self,
         id: Option<i64>,
         settings: &ConnectionSettings<'_>,
     ) -> Result<i64> {
@@ -393,7 +403,11 @@ impl Store {
             environment,
             ai_access,
             route,
+            joining,
+            replica,
         } = *settings;
+        let tx = self.db.transaction()?;
+        let group = group::place(&tx, joining)?;
         let key = route.and_then(|route| match &route.key {
             SshKey::Agent => None,
             SshKey::File(path) => Some(&**path),
@@ -413,34 +427,39 @@ impl Store {
             route.map(|route| &*route.user),
             key,
             id,
+            group,
+            replica,
         ];
         let saved = match id {
-            None => self
-                .db
+            None => tx
                 .execute(
                     // ?14, the id, is NULL here: SQLite picks one.
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
-                      ssh_host, ssh_port, ssh_user, ssh_key, created_at)
-                     VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, unixepoch())",
+                      ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, created_at)
+                     VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
+                             unixepoch())",
                     values,
                 )
-                .map(|_| self.db.last_insert_rowid()),
-            Some(id) => self
-                .db
+                .map(|_| tx.last_insert_rowid()),
+            Some(id) => tx
                 .execute(
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
                      database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
-                     ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13
+                     ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13,
+                     group_id = ?15, replica = ?16
                      WHERE id = ?14",
                     values,
                 )
                 .map(|_| id),
         };
-        saved.map_err(|error| match error.sqlite_error_code() {
+        let saved = saved.map_err(|error| match error.sqlite_error_code() {
             Some(rusqlite::ErrorCode::ConstraintViolation) => Error::NameTaken(name.into()),
             _ => error.into(),
-        })
+        })?;
+        group::forget_empty(&tx)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     /// Every saved connection, the most recently used first.
@@ -448,8 +467,9 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
-                    e.name, e.protection, e.hue
+                    e.name, e.protection, e.hue, g.id, g.name, c.replica
              FROM saved_connection c JOIN environment e ON e.id = c.environment_id
+                  JOIN database_group g ON g.id = c.group_id
              ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
         )?;
         let rows = statement.query_map([], |row| {
@@ -477,6 +497,11 @@ impl Store {
                     row.get::<_, Option<String>>(14)?,
                 ),
                 row.get::<_, Option<String>>(15)?,
+                (
+                    row.get::<_, i64>(19)?,
+                    row.get::<_, String>(20)?,
+                    row.get::<_, bool>(21)?,
+                ),
             ))
         })?;
         rows.map(|row| {
@@ -494,6 +519,7 @@ impl Store {
                 last_used_at,
                 (ssh_host, ssh_port, ssh_user, ssh_key),
                 server_version,
+                (group_id, group_name, replica),
             ) = row?;
             let unreadable =
                 |what: &str, value: &str| Error::Unreadable(format!("{what} {value:?}").into());
@@ -515,6 +541,11 @@ impl Store {
                 route: route(ssh_host, ssh_port, ssh_user, ssh_key)?,
                 server_version: server_version.map(String::into_boxed_str),
                 last_used_at,
+                group: Group {
+                    id: group_id,
+                    name: group_name.into(),
+                },
+                replica,
             })
         })
         .collect()
@@ -736,10 +767,11 @@ impl Store {
 
     /// Forgets a saved connection. Its Keychain entry is the caller's to
     /// remove. Returns whether there was one.
-    pub fn forget_connection(&self, id: i64) -> Result<bool> {
-        let changed = self
-            .db
-            .execute("DELETE FROM saved_connection WHERE id = ?1", [id])?;
+    pub fn forget_connection(&mut self, id: i64) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let changed = tx.execute("DELETE FROM saved_connection WHERE id = ?1", [id])?;
+        group::forget_empty(&tx)?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 

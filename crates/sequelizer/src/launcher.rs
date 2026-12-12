@@ -12,7 +12,7 @@ use gpui::{
     WindowControlArea, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::AiAccess;
-use sequelizer_store::{Environment, HistoryEntry, SavedConnection, Scope};
+use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope};
 
 use crate::assets::Icon;
 use crate::checks::{TestEvent, TestScreen};
@@ -68,6 +68,8 @@ pub struct Launcher {
     saved: Option<Vec<SavedConnection>>,
     /// The person's environments, in pipeline order, read with `saved`.
     environments: Vec<Environment>,
+    /// The databases, by name, read with `saved`.
+    groups: Vec<Group>,
     /// Whether the Welcome screen was seen; `None` until read.
     welcomed: Option<bool>,
     filter: Entity<TextField>,
@@ -148,6 +150,7 @@ impl Launcher {
             focus: cx.focus_handle(),
             saved: None,
             environments: Vec::new(),
+            groups: Vec::new(),
             welcomed: None,
             filter,
             selected: None,
@@ -166,13 +169,17 @@ impl Launcher {
     /// selection) and shows what was asked meanwhile.
     fn reload(select: Option<i64>, window: &Window, cx: &Context<Self>) {
         let loading = cx.global::<Local>().ask(|store| {
-            Ok::<_, sequelizer_store::Error>((store.connections()?, store.environments()?))
+            Ok::<_, sequelizer_store::Error>((
+                store.connections()?,
+                store.environments()?,
+                store.groups()?,
+            ))
         });
         cx.spawn_in(window, async move |launcher, cx| {
-            let (saved, environments) = match loading.await {
+            let (saved, environments, groups) = match loading.await {
                 Some(Ok(read)) => read,
                 // An unreadable file lists nothing; the store said why on stderr.
-                _ => (Vec::new(), Vec::new()),
+                _ => (Vec::new(), Vec::new(), Vec::new()),
             };
             launcher
                 .update_in(cx, |launcher, window, cx| {
@@ -187,6 +194,7 @@ impl Launcher {
                     }
                     launcher.saved = Some(saved);
                     launcher.environments = environments;
+                    launcher.groups = groups;
                     if let Some(ask) = launcher.pending.take() {
                         launcher.show(ask, window, cx);
                     }
@@ -268,8 +276,9 @@ impl Launcher {
         let appearance = self.appearance;
         // The form keeps its own list to pick from while it is open.
         let environments = self.environments.clone();
+        let groups = self.groups.clone();
         let view = cx.new(|cx| {
-            let mut form = ConnectionForm::new(editing, environments, appearance, cx);
+            let mut form = ConnectionForm::new(editing, environments, groups, appearance, cx);
             if copy {
                 form.make_copy(cx);
             }

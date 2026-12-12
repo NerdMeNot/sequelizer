@@ -537,3 +537,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 - The monthly limit: at 80% the footer says how much is spent; an answer or inline edit that reaches it part-way stops before another step and links to Settings › AI. Settings checks a typed limit and says what is wrong; an empty one removes it.
 - Sizes: a question over 8,000 characters stays in the composer with what to do; each thing in Looking at goes cut to 4,000 characters, and the model is told; a conversation sends again only its last 12 questions.
 
+
+## What can take the app down (2026-12-12)
+
+- A query's results: each long value (text, JSON, bytea, arrays, `numeric`, records, extension types) is cut to 4,096 characters on the server, so a page of 256 rows holds at most 256 × 4,097 characters per long column (about 4 MiB in four-byte UTF-8, 1 MiB in ASCII) whatever the rows hold; short columns (numbers, times, ids) come as they are. A cut cell keeps its marker. The query is described first (one more round trip) and read as `SELECT … FROM (<query>) AS q(c0, c1, …)`, so its own column names, duplicates included, stay; a query that can't sit in a subquery (a data-modifying WITH) runs as written. A table's Data was already cut this way, and its peek reads a cut value whole by the row's key; a query's peek shows the cut value as the grid holds it.

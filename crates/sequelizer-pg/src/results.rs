@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
-use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow};
+use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow, Statement};
 
 use crate::{Error, Result, Server};
 
@@ -265,6 +265,105 @@ fn skip_block_comment(text: &str) -> &str {
     ""
 }
 
+/// Whether a value of `ty` is short whatever it holds, so its column is
+/// sent as it is: numbers that aren't `numeric`, times, identifiers and
+/// the like. Everything else (text, JSON, bytea, arrays, composites,
+/// `numeric`, types from extensions) may be long, and is cut on the server.
+fn short(ty: &Type) -> bool {
+    use tokio_postgres::types::Kind;
+    match ty.kind() {
+        Kind::Enum(_) => true,
+        // `void` and the like have no text worth cutting; a record may hold
+        // anything.
+        Kind::Pseudo => *ty != Type::RECORD,
+        _ => [
+            Type::BOOL,
+            Type::CHAR,
+            Type::NAME,
+            Type::INT2,
+            Type::INT4,
+            Type::INT8,
+            Type::FLOAT4,
+            Type::FLOAT8,
+            Type::OID,
+            Type::MONEY,
+            Type::DATE,
+            Type::TIME,
+            Type::TIMETZ,
+            Type::TIMESTAMP,
+            Type::TIMESTAMPTZ,
+            Type::INTERVAL,
+            Type::UUID,
+            Type::INET,
+            Type::CIDR,
+            Type::MACADDR,
+            Type::MACADDR8,
+            Type::PG_LSN,
+            Type::XID,
+            Type::CID,
+            Type::TID,
+            Type::REGCLASS,
+            Type::REGTYPE,
+            Type::REGPROC,
+            Type::REGPROCEDURE,
+            Type::REGOPER,
+            Type::REGOPERATOR,
+            Type::REGNAMESPACE,
+            Type::REGROLE,
+        ]
+        .contains(ty),
+    }
+}
+
+/// What the cursor reads for `sql`, whose result columns are `types`: the
+/// query itself when every column is [`short`], else the query with each
+/// long column cut on the server to [`CELL_LIMIT`] characters and one more
+/// (so a cut is seen), NULL kept NULL. The columns are renamed by
+/// position, so duplicate and unnamed ones are told apart; their names and
+/// types are the query's own, from describing it. The query sits on lines
+/// of its own, so a trailing `--` comment can't swallow what follows.
+fn cut_on_server(sql: &str, types: &[&Type]) -> Option<String> {
+    if types.iter().all(|ty| short(ty)) {
+        return None;
+    }
+    let limit = CELL_LIMIT + 1;
+    // A subquery can't end in `;`, though a statement may.
+    let sql = sql.trim_end().trim_end_matches(';');
+    let mut select = String::with_capacity(sql.len() + types.len() * 96 + 64);
+    select.push_str("SELECT ");
+    for (at, ty) in types.iter().enumerate() {
+        if at > 0 {
+            select.push_str(", ");
+        }
+        let column = format!("q.c{at}");
+        if short(ty) {
+            select.push_str(&column);
+        } else {
+            write!(
+                select,
+                "CASE WHEN {column} IS NULL THEN NULL ELSE pg_catalog.left(pg_catalog.format('%s', {column}), {limit}) END"
+            )
+            .ok()?;
+        }
+    }
+    let names: Vec<String> = (0..types.len()).map(|at| format!("c{at}")).collect();
+    write!(select, " FROM (\n{sql}\n) AS q({})", names.join(", ")).ok()?;
+    Some(select)
+}
+
+/// A described statement's result columns, as the grid shows them.
+fn result_columns(described: &Statement) -> Box<[ResultColumn]> {
+    described
+        .columns()
+        .iter()
+        .map(|c| ResultColumn {
+            name: c.name().into(),
+            type_name: c.type_().name().into(),
+            numeric: numeric(c.type_()),
+        })
+        .collect()
+}
+
 pub(crate) fn numeric(ty: &Type) -> bool {
     [
         Type::INT2,
@@ -300,7 +399,9 @@ impl Server {
         if !is_query(sql) {
             return self.run_plain(sql).await;
         }
-        let declare = format!("DECLARE {CURSOR} SCROLL CURSOR FOR {sql}");
+        let (described_first, cut) = self.describe_for_cursor(sql).await;
+        let read = cut.as_deref().unwrap_or(sql);
+        let declare = format!("DECLARE {CURSOR} SCROLL CURSOR FOR {read}");
         let fetch = format!("FETCH FORWARD {first_page} FROM {CURSOR}");
         let start_transaction = format!("BEGIN; SAVEPOINT {SAVEPOINT}");
         // One round trip, sent in this order: whether the person is inside a
@@ -314,7 +415,13 @@ impl Server {
             // the two timestamps are equal. (Under the extended protocol the
             // implicit transaction starts at Parse and they differ.)
             self.client.simple_query(INSIDE),
-            self.client.prepare(sql),
+            async {
+                match &described_first {
+                    // A statement is a shared handle: this copies a pointer.
+                    Some(statement) => Ok(statement.clone()),
+                    None => self.client.prepare(sql).await,
+                }
+            },
             self.client.batch_execute(&start_transaction),
             self.client.execute_typed(&declare, &[]),
             self.client.simple_query(&fetch),
@@ -390,15 +497,7 @@ impl Server {
                 return Err(error.into());
             }
         };
-        let columns: Box<[ResultColumn]> = described
-            .columns()
-            .iter()
-            .map(|c| ResultColumn {
-                name: c.name().into(),
-                type_name: c.type_().name().into(),
-                numeric: numeric(c.type_()),
-            })
-            .collect();
+        let columns = result_columns(&described);
         let first = page_of(&messages, 0, columns.len())?;
         let len = (first.rows() < usize::try_from(first_page).unwrap_or(usize::MAX))
             .then(|| u64::try_from(first.rows()).unwrap_or(u64::MAX));
@@ -408,6 +507,24 @@ impl Server {
             first,
             len,
         }))
+    }
+
+    /// `sql` described, and what the cursor reads for it if long values
+    /// are to be cut on the server ([`cut_on_server`]). Described first, at
+    /// the cost of one round trip, so a page never brings whole documents.
+    /// A statement that can't be described goes on as written, to fail
+    /// with the server's own words.
+    async fn describe_for_cursor(&self, sql: &str) -> (Option<Statement>, Option<String>) {
+        let described = self.client.prepare(sql).await.ok();
+        let cut = described.as_ref().and_then(|statement| {
+            let types: Vec<&Type> = statement
+                .columns()
+                .iter()
+                .map(tokio_postgres::Column::type_)
+                .collect();
+            cut_on_server(sql, &types)
+        });
+        (described, cut)
     }
 
     /// Rows `start..start + count` of the open result. Fewer come back at
@@ -578,6 +695,37 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::{Cell, Page, is_query};
+
+    #[test]
+    fn long_columns_are_cut_on_the_server_and_short_ones_left_alone() {
+        use tokio_postgres::types::Type;
+        assert_eq!(super::cut_on_server("SELECT 1", &[&Type::INT4]), None);
+        assert_eq!(super::cut_on_server("SELECT", &[]), None, "no columns");
+        let cut = super::cut_on_server(
+            "SELECT id, body FROM docs -- all of them",
+            &[&Type::INT8, &Type::TEXT],
+        )
+        .unwrap();
+        assert_eq!(
+            cut,
+            "SELECT q.c0, CASE WHEN q.c1 IS NULL THEN NULL ELSE pg_catalog.left(pg_catalog.format('%s', q.c1), 4097) END \
+             FROM (\nSELECT id, body FROM docs -- all of them\n) AS q(c0, c1)"
+        );
+        // JSON, bytea, arrays, numeric and records may be long; void isn't.
+        for ty in [
+            Type::JSONB,
+            Type::BYTEA,
+            Type::TEXT_ARRAY,
+            Type::NUMERIC,
+            Type::RECORD,
+        ] {
+            assert!(super::cut_on_server("SELECT x", &[&ty]).is_some(), "{ty}");
+        }
+        assert_eq!(
+            super::cut_on_server("SELECT pg_sleep(0)", &[&Type::VOID]),
+            None
+        );
+    }
 
     #[test]
     fn queries_are_told_from_other_statements() {

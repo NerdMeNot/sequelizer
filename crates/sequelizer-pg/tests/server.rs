@@ -822,6 +822,149 @@ async fn a_failed_read_explains_itself() {
     }
 }
 
+/// Server-to-client bytes for one connection, counted by a proxy on
+/// 127.0.0.1: its port, and the count once the connection ends.
+#[cfg(test)]
+mod counted {
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::thread;
+
+    use super::setup::port;
+
+    pub fn proxy() -> (u16, thread::JoinHandle<u64>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = listener.local_addr().unwrap().port();
+        let counting = thread::spawn(move || {
+            let (client, _) = listener.accept().unwrap();
+            let server = TcpStream::connect(("127.0.0.1", port())).unwrap();
+            let (mut up_from, mut up_to) =
+                (client.try_clone().unwrap(), server.try_clone().unwrap());
+            let up = thread::spawn(move || {
+                std::io::copy(&mut up_from, &mut up_to).ok();
+                up_to.shutdown(Shutdown::Write).ok();
+            });
+            let (mut down_from, mut down_to) = (server, client);
+            let bytes = std::io::copy(&mut down_from, &mut down_to).unwrap_or(0);
+            down_to.shutdown(Shutdown::Both).ok();
+            up.join().unwrap();
+            bytes
+        });
+        (local, counting)
+    }
+}
+
+/// A query of long values: a page brings each cut on the server, never
+/// whole, and marks it cut; short columns, NULLs, order and duplicate
+/// names are as the query wrote them.
+#[tokio::test]
+async fn a_page_of_long_values_brings_them_cut() {
+    const ROWS: u64 = 20;
+    const EACH: usize = 2_000_000;
+    let (proxy, counting) = counted::proxy();
+    let mut server = Server::connect(&options().with_port(proxy)).await.unwrap();
+    let sql = format!(
+        "SELECT g AS id, CASE WHEN g = 3 THEN NULL ELSE repeat('é', {EACH} / 2) END AS body, \
+         g AS id FROM generate_series(1, {ROWS}) g ORDER BY g DESC -- newest first"
+    );
+    let Outcome::Rows(open) = server.run(&sql, 256).await.unwrap() else {
+        panic!("a query gives rows");
+    };
+    let names: Vec<&str> = open.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["id", "body", "id"], "the query's own names");
+    assert_eq!(&*open.columns[1].type_name, "text");
+    assert_eq!(open.first.rows(), 20);
+    assert_eq!(
+        open.first.cell(0, 0),
+        Some(Cell::Text {
+            text: "20",
+            cut: false
+        })
+    );
+    assert_eq!(
+        open.first.cell(0, 2),
+        Some(Cell::Text {
+            text: "20",
+            cut: false
+        })
+    );
+    let Some(Cell::Text { text, cut }) = open.first.cell(0, 1) else {
+        panic!("a long value");
+    };
+    assert!(cut && text.len() <= sequelizer_pg::results::CELL_LIMIT && text.starts_with("éé"));
+    assert_eq!(open.first.cell(17, 1), Some(Cell::Null), "row 3 is NULL");
+    // Each cut value is 4,097 characters at most (two bytes each here).
+    let bound = 2 * 1024 * 1024;
+    assert!(open.first.weight() < bound, "{}", open.first.weight());
+    server.close_rows().await.unwrap();
+    drop(server);
+    let sent = tokio::task::spawn_blocking(move || counting.join().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        sent < bound as u64,
+        "{sent} bytes came for {ROWS} values of {EACH} bytes: they were sent whole"
+    );
+}
+
+/// Statements a cut can't wrap still run as written.
+#[tokio::test]
+async fn queries_the_cut_cannot_wrap_still_run() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP TABLE IF EXISTS public.sqz_cut_wrap; \
+         CREATE TABLE public.sqz_cut_wrap (id int, note text)",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    // A data-modifying WITH can't sit in a subquery, nor in a cursor.
+    let Outcome::Rows(open) = server
+        .run(
+            "WITH made AS (INSERT INTO public.sqz_cut_wrap VALUES (1, 'a') RETURNING note) \
+             SELECT note FROM made",
+            10,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rows");
+    };
+    assert_eq!(
+        open.first.cell(0, 0),
+        Some(Cell::Text {
+            text: "a",
+            cut: false
+        })
+    );
+    server.close_rows().await.unwrap();
+    // Unnamed columns, a record and VALUES.
+    let Outcome::Rows(open) = server
+        .run("VALUES (1, 'x', row(2, 'y'))", 10)
+        .await
+        .unwrap()
+    else {
+        panic!("rows");
+    };
+    assert_eq!(
+        open.first.cell(0, 1),
+        Some(Cell::Text {
+            text: "x",
+            cut: false
+        })
+    );
+    assert_eq!(
+        open.first.cell(0, 2),
+        Some(Cell::Text {
+            text: "(2,y)",
+            cut: false
+        })
+    );
+    server.close_rows().await.unwrap();
+    db.batch_execute("DROP TABLE public.sqz_cut_wrap")
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn results_are_read_in_windows_in_any_order() {
     let mut server = server().await;

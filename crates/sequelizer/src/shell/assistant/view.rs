@@ -35,7 +35,7 @@ const CHIP_CHARS: usize = 44;
 const EARLIER: usize = 5;
 
 impl Render for Assistant {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
         let runnable = self.may_run(cx);
         let body = if self.turns.is_empty() {
@@ -81,7 +81,7 @@ impl Render for Assistant {
                     .py(px(S3))
                     .child(body),
             )
-            .child(self.footer(palette, cx))
+            .child(self.footer(palette, window, cx))
     }
 }
 
@@ -358,7 +358,7 @@ impl Assistant {
             .map(|note| (&*note.table.table, &*note.note))
     }
 
-    fn footer(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn footer(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
         let scope = self.place.as_ref().map_or("", |place| &*place.label);
         let model = self
             .rules
@@ -407,13 +407,85 @@ impl Assistant {
                         super::QUESTION_CHARS
                     ))
             }))
-            .child(self.composer.clone())
+            .child(self.composer_box(palette, window, cx))
             .child(
                 div()
                     .caption()
                     .text_color(rgb(palette.muted))
                     .child(promise(self.rules.as_ref())),
             )
+    }
+
+    /// The question box: the text, growing with it, and beside its last
+    /// line the send button (Stop instead while an answer is written and
+    /// nothing is typed).
+    fn composer_box(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let focus = self.focus_handle(cx);
+        let focused = focus.is_focused(window);
+        let typed = !self.composer.read(cx).text().trim().is_empty();
+        let stop = self.busy() && !typed;
+        let (fill, ink, words) = if stop {
+            (palette.work_text, palette.work, "Stop the answer")
+        } else if typed {
+            (palette.accent, palette.on_accent, "Ask (↵) · new line ⇧↵")
+        } else {
+            (palette.chip, palette.muted, "Type a question to ask it")
+        };
+        let button = div()
+            .id("assistant-send")
+            .flex_none()
+            .size(px(26.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(fill))
+            .when(stop || typed, Styled::cursor_pointer)
+            .tooltip(tip(words, None, self.appearance))
+            .child(icon(
+                if stop { Icon::Stop } else { Icon::ArrowUp },
+                ICON_SMALL,
+                ink,
+            ))
+            .on_click(cx.listener(move |assistant, _, _, cx| {
+                if stop {
+                    assistant.stop(cx);
+                } else {
+                    assistant.submit(cx);
+                }
+            }));
+        div()
+            .flex()
+            .items_end()
+            .gap(px(S2))
+            .pl(px(S3))
+            .pr(px(S1 + 2.))
+            .py(px(S1 + 2.))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(rgb(if focused {
+                palette.accent
+            } else {
+                palette.strong
+            }))
+            .bg(rgb(if focused { palette.work } else { palette.input }))
+            .when(focused, |d| {
+                d.shadow(vec![gpui::BoxShadow {
+                    inset: false,
+                    color: gpui::rgba(palette.focus).into(),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                }])
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .py(px(2.))
+                    .child(self.composer.clone()),
+            )
+            .child(button)
     }
 
     /// Over the composer, once most of the month's AI limit is spent: how
@@ -436,8 +508,9 @@ impl Assistant {
     }
 
     /// Over the composer, while an answer is written or a question waits:
-    /// what is happening, Stop, and the question asked next (which can be
-    /// taken back). Nothing shows when the panel is idle.
+    /// what is happening (Stop is the composer's button), and the question
+    /// asked next (which can be taken back). Nothing shows when the panel
+    /// is idle.
     fn waiting_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let queued = self.queued();
         if !self.busy() && queued.is_none() {
@@ -463,30 +536,15 @@ impl Assistant {
                 .flex_col()
                 .gap(px(S1))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S2))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .caption()
-                                .tabular()
-                                .text_color(rgb(palette.muted))
-                                .child(status),
-                        )
-                        .when(self.busy(), |row| {
-                            row.child(
-                                Button::new("assistant-stop", "Stop")
-                                    .kind(Kind::Secondary)
-                                    .small()
-                                    .render(palette)
-                                    .on_click(
-                                        cx.listener(|assistant, _, _, cx| assistant.stop(cx)),
-                                    ),
-                            )
-                        }),
+                    div().flex().items_center().gap(px(S2)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .caption()
+                            .tabular()
+                            .text_color(rgb(palette.muted))
+                            .child(status),
+                    ),
                 )
                 .children(queued.map(|question| {
                     div()

@@ -2920,6 +2920,14 @@ impl Shell {
             self.dev_edit = Some(instruction);
             cx.notify();
         }
+        // `SEQUELIZER_DEV_COMPOSE=<text>` types into the composer (`\n`
+        // a new line), without asking.
+        if let Ok(text) = std::env::var("SEQUELIZER_DEV_COMPOSE") {
+            self.dock = Dock::Assistant;
+            self.assistant.update(cx, |assistant, cx| {
+                assistant.compose(&text.replace("\\n", "\n"), cx);
+            });
+        }
         let Ok(question) = std::env::var("SEQUELIZER_DEV_ASK") else {
             return;
         };

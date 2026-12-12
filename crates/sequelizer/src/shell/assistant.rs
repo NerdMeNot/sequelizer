@@ -42,6 +42,7 @@ use crate::db::{Connection, Credentials, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
+use crate::textarea::TextArea;
 use crate::theme::Appearance;
 use crate::windows;
 
@@ -339,7 +340,7 @@ pub struct Assistant {
     /// shows the same thing.
     removed: Vec<&'static str>,
     rules: Option<Rules>,
-    composer: Entity<TextField>,
+    composer: Entity<TextArea>,
     turns: Vec<Turn>,
     /// The conversation so far. `None` while a step has it on the IO thread.
     conversation: Option<Conversation>,
@@ -379,7 +380,7 @@ impl EventEmitter<AssistantEvent> for Assistant {}
 impl Assistant {
     pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
-            TextField::new("", cx)
+            TextArea::new("", cx)
                 .with_placeholder("Ask about this database…")
                 .with_appearance(appearance)
         });
@@ -392,18 +393,7 @@ impl Assistant {
                     cx.notify();
                 }
                 if matches!(event, FieldEvent::Submit) {
-                    let question: Box<str> = assistant.composer.read(cx).text().trim().into();
-                    let chars = question.chars().count();
-                    if chars > QUESTION_CHARS {
-                        // Kept in the composer, to be cut down.
-                        assistant.too_long = Some(chars);
-                        cx.notify();
-                    } else if !question.is_empty() {
-                        assistant
-                            .composer
-                            .update(cx, |field, cx| field.set_text("", cx));
-                        cx.emit(AssistantEvent::Ask(question));
-                    }
+                    assistant.submit(cx);
                 }
             },
         );
@@ -655,6 +645,26 @@ impl Assistant {
             })
             .ok();
         }));
+    }
+
+    /// Sends what the composer holds (↵, or its send button): asked, or
+    /// kept to ask next. Too long, it stays there to be cut down.
+    pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
+        let question: Box<str> = self.composer.read(cx).text().trim().into();
+        let chars = question.chars().count();
+        if chars > QUESTION_CHARS {
+            self.too_long = Some(chars);
+            cx.notify();
+        } else if !question.is_empty() {
+            self.composer.update(cx, |field, cx| field.set_text("", cx));
+            cx.emit(AssistantEvent::Ask(question));
+        }
+    }
+
+    /// Puts `text` in the composer, to be asked by the person.
+    pub fn compose(&self, text: &str, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |field, cx| field.set_text(text, cx));
     }
 
     /// Where typing goes: the composer.

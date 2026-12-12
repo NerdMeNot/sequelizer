@@ -18,6 +18,7 @@ mod secrets;
 mod settings;
 mod shell;
 mod shortcuts;
+mod textarea;
 mod theme;
 mod ui;
 mod units;
@@ -84,6 +85,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     windows::start(cx);
     editor::bind_keys(cx);
     field::bind_keys(cx);
+    textarea::bind_keys(cx);
     // After the field's: Up and Down in the explorer's filter move its
     // selection.
     shell::bind_explorer_keys(cx);

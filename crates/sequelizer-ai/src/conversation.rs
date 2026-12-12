@@ -148,6 +148,18 @@ impl Conversation {
         true
     }
 
+    /// Puts `answer` in place of whatever followed the last question: the
+    /// answer it was given grew (a query, then what its rows say). Whether
+    /// there was a question.
+    pub fn revise_last(&mut self, answer: &str) -> bool {
+        let Some(&from) = self.questions.last() else {
+            return false;
+        };
+        self.history.truncate(from + 1);
+        self.history.push(Arc::new(Message::assistant(answer)));
+        true
+    }
+
     /// A question asked and answered before, as a thread kept on disk
     /// holds it: the person's words and the model's last answer. The
     /// steps in between are not sent again; the answer says what they
@@ -311,6 +323,19 @@ mod tests {
         assert_eq!(conversation.len(), 1);
         conversation.keep_last(0);
         assert!(conversation.is_empty());
+    }
+
+    #[test]
+    fn the_last_answer_is_revised_in_place() {
+        let mut conversation = Conversation::new();
+        assert!(!conversation.revise_last("nothing asked"));
+        conversation.answered("one?", "1");
+        conversation.answered("sales?", "```sql\nSELECT 1\n```");
+        assert!(conversation.revise_last("```sql\nSELECT 1\n```\n\nSales were 1."));
+        assert_eq!(conversation.len(), 4, "one question, one answer each");
+        conversation.ask("and by day?");
+        assert!(conversation.revise_last("by day"));
+        assert_eq!(conversation.len(), 6);
     }
 
     #[test]

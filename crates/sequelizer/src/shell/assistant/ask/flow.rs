@@ -206,7 +206,7 @@ pub(super) async fn write(
                     ms: millis(checked),
                     tokens: 0,
                 };
-                ready(this, session, planned, (attempt, &sql, &written), cx);
+                ready(this, planned, (attempt, &sql, &written), cx);
                 return State::Done;
             }
             Err(error) => {
@@ -326,11 +326,14 @@ pub(super) async fn run(
             )
             .await;
             this.update(cx, |assistant, cx| {
-                if let Some(asking) = assistant.asking_mut() {
+                let said = assistant.asking_mut().map(|asking| {
                     stepped.text.trim().clone_into(&mut asking.summary);
                     asking.phase = Phase::Done;
+                    told(asking.written.as_deref(), &asking.summary)
+                });
+                if let Some(said) = said {
+                    assistant.answered(&said);
                 }
-                assistant.answered(&session.question, stepped.text.trim());
                 cx.notify();
             })
             .ok();
@@ -603,10 +606,18 @@ impl Asking {
     }
 }
 
+/// What a follow-up is told of a question read in phases: the query as
+/// written (values as `:v1`), then what its rows said.
+fn told(written: Option<&str>, summary: &str) -> String {
+    match written {
+        Some(written) => format!("```sql\n{written}\n```\n\n{summary}"),
+        None => summary.to_owned(),
+    }
+}
+
 /// The query passed the planner: it waits for Run.
 fn ready(
     this: &WeakEntity<Assistant>,
-    session: &Session,
     planned: Step,
     (attempt, sql, written): (usize, &str, &str),
     cx: &mut AsyncApp,
@@ -616,9 +627,10 @@ fn ready(
             asking.trail.push(planned);
             asking.fixed = u8::try_from(attempt).unwrap_or(u8::MAX);
             asking.sql = Some(sql.into());
+            asking.written = Some(written.into());
             asking.phase = Phase::Ready;
         }
-        assistant.answered(&session.question, &format!("```sql\n{written}\n```"));
+        assistant.answered(&format!("```sql\n{written}\n```"));
         cx.notify();
     })
     .ok();

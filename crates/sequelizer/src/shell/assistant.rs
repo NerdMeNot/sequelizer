@@ -848,12 +848,15 @@ impl Assistant {
         self.answering.is_some() || self.asking_task.is_some()
     }
 
-    /// Records a turn answered outside the loop, so a follow-up the loop
-    /// answers knows what was asked and said.
-    fn answered(&mut self, question: &str, answer: &str) {
-        if let Some(conversation) = &mut self.conversation {
-            conversation.answered(question, answer);
-        }
+    /// Records the newest turn's answer, given outside the loop, so a
+    /// follow-up knows what was asked and said: once, its answer revised in
+    /// place as it grows, and forgotten if it is asked again.
+    fn answered(&mut self, answer: &str) {
+        let (Some(conversation), Some(turn)) = (&mut self.conversation, self.turns.last_mut())
+        else {
+            return;
+        };
+        record_answer(conversation, (&turn.question, &mut turn.again.told), answer);
     }
 
     /// Asks `question`, or keeps it to ask once the answer being written
@@ -1045,6 +1048,20 @@ impl Assistant {
     /// so whoever draws it asks for another frame.
     pub(super) fn reveal(&mut self) -> bool {
         self.turns.last_mut().is_some_and(Turn::reveal)
+    }
+}
+
+/// Tells `conversation` a turn's answer: once, revised in place as it
+/// grows. A conversation started afresh since (after a failure) has lost
+/// it: it is told again.
+fn record_answer(
+    conversation: &mut Conversation,
+    (question, told): (&str, &mut bool),
+    answer: &str,
+) {
+    if !(*told && conversation.revise_last(answer)) {
+        conversation.answered(question, answer);
+        *told = true;
     }
 }
 
@@ -2123,6 +2140,30 @@ fn admin_starters(text: &str) -> Vec<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_read_in_phases_is_told_once_and_revised() {
+        // Its query, then what its rows said, were each told as another
+        // question; asked again, only the first answer was forgotten.
+        let mut conversation = Conversation::new();
+        conversation.answered("one?", "1");
+        let mut told = false;
+        record_answer(
+            &mut conversation,
+            ("sales?", &mut told),
+            "```sql\nSELECT 1\n```",
+        );
+        record_answer(&mut conversation, ("sales?", &mut told), "Sales were 1.");
+        assert!(told);
+        assert_eq!(conversation.len(), 4);
+        // Asked again: the whole of it goes.
+        assert!(conversation.forget_last());
+        assert_eq!(conversation.len(), 2);
+        // A conversation started afresh is told it again.
+        let mut fresh = Conversation::new();
+        record_answer(&mut fresh, ("sales?", &mut told), "Sales were 1.");
+        assert_eq!(fresh.len(), 2);
+    }
 
     #[test]
     fn reads_need_the_access_and_rows() {

@@ -72,6 +72,9 @@ pub(super) struct Asking {
     pub(super) phase: Phase,
     /// The query, values filled in, once written.
     pub(super) sql: Option<Box<str>>,
+    /// The query as the model wrote it, values as `:v1`: what a follow-up
+    /// is told, as values are never sent.
+    pub(super) written: Option<Box<str>>,
     /// Planner errors put right before the person saw the query.
     pub(super) fixed: u8,
     pub(super) ran: Option<Ran>,
@@ -92,6 +95,7 @@ impl Asking {
             reading: Reading::default(),
             phase: Phase::Reading,
             sql: None,
+            written: None,
             fixed: 0,
             ran: None,
             summary: String::new(),

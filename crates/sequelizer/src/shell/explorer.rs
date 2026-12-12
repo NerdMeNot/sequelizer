@@ -94,8 +94,9 @@ pub enum ExplorerEvent {
     /// Show this database's Overview.
     Overview,
     /// Show the database's environments (only from
-    /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it).
-    Environments,
+    /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it):
+    /// its Knowledge page when true.
+    Environments(bool),
     /// Show Admin (only from `SEQUELIZER_DEV_ADMIN`: the list offers no
     /// Admin action).
     Admin,
@@ -437,8 +438,8 @@ impl Explorer {
             cx.emit(ExplorerEvent::Overview);
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments.
-        if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
-            cx.emit(ExplorerEvent::Environments);
+        if let Ok(page) = std::env::var("SEQUELIZER_DEV_DATABASE") {
+            cx.emit(ExplorerEvent::Environments(page == "knowledge"));
         }
         // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
         if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {

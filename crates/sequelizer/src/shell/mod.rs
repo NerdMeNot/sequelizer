@@ -53,7 +53,7 @@ use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use conversations::{ConversationEvent, ConversationList};
-use database::{DatabaseEvent, DatabaseView};
+use database::{DatabaseEvent, DatabaseView, Page as DatabasePage};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
@@ -1098,7 +1098,14 @@ impl Shell {
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
-            ExplorerEvent::Environments => self.open_database(window, cx),
+            ExplorerEvent::Environments(knowledge) => {
+                let page = if *knowledge {
+                    DatabasePage::Knowledge
+                } else {
+                    DatabasePage::Environments
+                };
+                self.open_database(page, window, cx);
+            }
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1446,12 +1453,20 @@ impl Shell {
 
     /// Shows the database's own screen (its environments): its tab if
     /// one is open, otherwise a new one.
-    pub(super) fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_database(&mut self, page: DatabasePage, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .tabs
             .iter()
             .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_database))
         {
+            if let Some(Shown::Database(view)) = self
+                .tabs
+                .get(index)
+                .and_then(|tab| tab.object.as_ref())
+                .map(|o| &o.view)
+            {
+                view.update(cx, |view, cx| view.show(page, cx));
+            }
             self.show_tab(index, window, cx);
             return;
         }
@@ -1463,7 +1478,7 @@ impl Shell {
             saved.id,
         );
         let appearance = self.appearance;
-        let view = cx.new(|cx| DatabaseView::new(group, here, appearance, cx));
+        let view = cx.new(|cx| DatabaseView::new(group, here, page, appearance, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -1481,7 +1496,7 @@ impl Shell {
             view: Shown::Database(view),
             _events: events,
         });
-        tab.title = Some("Environments".into());
+        tab.title = Some("Database".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }

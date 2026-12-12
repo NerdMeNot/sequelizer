@@ -187,7 +187,14 @@ impl Shell {
                         menu_row("compare-environments", "Compare environments", None, true, palette)
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.switcher.open = false;
-                                shell.open_database(window, cx);
+                                shell.open_database(super::DatabasePage::Environments, window, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row("database-knowledge", "What's known about it", None, true, palette)
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.switcher.open = false;
+                                shell.open_database(super::DatabasePage::Knowledge, window, cx);
                             })),
                     )
                     .child(

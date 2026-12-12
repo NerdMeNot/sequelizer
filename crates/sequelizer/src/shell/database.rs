@@ -4,6 +4,9 @@
 //! an earlier environment is on its way; one only the last has was made
 //! there alone.
 //!
+//! Knowledge (`known`) is what is written about the database and its
+//! tables, one text for every environment, against each one's columns.
+//!
 //! Everything is read from Sequelizer's own file: the catalogs last read
 //! on each environment. Nothing here connects to another environment's
 //! server; opening one opens its window.
@@ -21,8 +24,17 @@ use crate::local::Local;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, dot};
+use crate::ui::{Button, Kind, dot, segmented};
 use crate::windows;
+
+mod known;
+
+/// The tab's two pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    Environments,
+    Knowledge,
+}
 
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +57,7 @@ struct Ready {
     compared: Vec<usize>,
     /// The tables that differ, a cell per compared member.
     drift: Vec<Drift>,
+    known: known::Knowledge,
 }
 
 enum Read {
@@ -59,6 +72,7 @@ pub(super) struct DatabaseView {
     /// The database, and the saved connection this window is on.
     group: (i64, SharedString),
     here: i64,
+    page: Page,
     read: Read,
 }
 
@@ -95,11 +109,18 @@ fn read(store: &Store, group: i64) -> Result<Ready, Error> {
     let compared: Vec<usize> = (0..members.len())
         .filter(|&i| members.get(i).is_some_and(|m| !m.replica))
         .collect();
-    let drift = drift(
-        &compared
-            .iter()
-            .map(|&i| catalogs.get(i).and_then(Option::as_ref))
-            .collect::<Vec<_>>(),
+    let compared_catalogs: Vec<Option<&sequelizer_context::Catalog>> = compared
+        .iter()
+        .map(|&i| catalogs.get(i).and_then(Option::as_ref))
+        .collect();
+    let drift = drift(&compared_catalogs);
+    let key = sequelizer_store::database_key(group);
+    let known = known::knowledge(
+        store.all_knowledge(Scope {
+            connection: &key,
+            database: "",
+        })?,
+        &compared_catalogs,
     );
     let members = members
         .into_iter()
@@ -113,6 +134,7 @@ fn read(store: &Store, group: i64) -> Result<Ready, Error> {
         members,
         compared,
         drift,
+        known,
     })
 }
 
@@ -120,6 +142,7 @@ impl DatabaseView {
     pub(super) fn new(
         group: (i64, SharedString),
         here: i64,
+        page: Page,
         appearance: Appearance,
         cx: &Context<Self>,
     ) -> Self {
@@ -128,6 +151,7 @@ impl DatabaseView {
             focus: cx.focus_handle(),
             group,
             here,
+            page,
             read: Read::Failed("Not read yet.".into()),
         };
         view.load(cx);
@@ -136,6 +160,12 @@ impl DatabaseView {
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        cx.notify();
+    }
+
+    /// Shows `page`, read as it was.
+    pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
         cx.notify();
     }
 
@@ -198,7 +228,10 @@ impl DatabaseView {
                         div()
                             .body()
                             .text_color(rgb(palette.muted))
-                            .child("Database · Environments"),
+                            .child(match self.page {
+                                Page::Environments => "Database · Environments",
+                                Page::Knowledge => "Database · Knowledge",
+                            }),
                     )
                     .child(div().mono_headline().truncate().child(self.group.1.clone()))
                     .child(
@@ -209,6 +242,17 @@ impl DatabaseView {
                             .child(subtitle),
                     ),
             )
+            .child(segmented(
+                palette,
+                "database-page",
+                [
+                    (Page::Environments, "Environments", None),
+                    (Page::Knowledge, "Knowledge", None),
+                ],
+                self.page,
+                cx,
+                |view: &mut Self, page, _, cx| view.show(page, cx),
+            ))
             .child(
                 Button::new("refresh-database", "Refresh")
                     .kind(Kind::Quiet)
@@ -486,15 +530,21 @@ impl Render for DatabaseView {
                 .flex()
                 .flex_col()
                 .gap(px(S4))
-                .child(self.members_card(ready, palette, cx))
-                .child(Self::drift_card(ready, palette, cx))
+                .map(|body| match self.page {
+                    Page::Environments => body
+                        .child(self.members_card(ready, palette, cx))
+                        .child(Self::drift_card(ready, palette, cx)),
+                    Page::Knowledge => body
+                        .child(Self::about_card(ready, palette))
+                        .child(Self::tables_card(ready, palette, cx)),
+                })
                 .child(
                     div()
                         .small()
                         .text_color(rgb(palette.muted))
                         .child(
-                            "Compared with the last environment in the pipeline. An environment's \
-                             catalog is read each time its window opens; open one to bring it up to date.",
+                            "Compared with the catalog last read on each environment, on this Mac. \
+                             It is read each time an environment's window opens; open one to bring it up to date.",
                         ),
                 ),
         )

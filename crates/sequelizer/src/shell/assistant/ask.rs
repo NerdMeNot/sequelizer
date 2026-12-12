@@ -87,6 +87,15 @@ pub(super) struct Asking {
     pub(super) year_open: bool,
     /// Why it stopped, when it failed.
     pub(super) why: Option<Box<str>>,
+    /// A table's overview, when that was asked for: laid out by code.
+    pub(super) overview: Option<Box<Profiled>>,
+}
+
+/// A table's overview as read, and the questions it suggests next.
+#[derive(Debug, Clone)]
+pub(super) struct Profiled {
+    pub(super) overview: ask::overview::Overview,
+    pub(super) next: Vec<Box<str>>,
 }
 
 impl Asking {
@@ -104,6 +113,7 @@ impl Asking {
             sql_open: false,
             year_open: false,
             why: None,
+            overview: None,
         }
     }
 

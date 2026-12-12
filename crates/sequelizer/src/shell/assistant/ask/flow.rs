@@ -20,6 +20,8 @@ use crate::shell::assistant::{
     Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for,
 };
 
+mod profile;
+
 /// The most times a query the planner refused goes back to be put right.
 const RETRIES: usize = 2;
 
@@ -37,36 +39,7 @@ pub(in crate::shell::assistant) async fn begin(
     question: &str,
     cx: &mut AsyncApp,
 ) -> Option<State> {
-    let session = this
-        .update(cx, |assistant, _| {
-            if !matches!(assistant.tables, Tables::Read) || assistant.catalog.is_empty() {
-                return None;
-            }
-            let place = assistant.place.as_ref()?;
-            let grounds = Grounds::of(
-                &asked.rules,
-                &assistant.catalog,
-                Arc::clone(&assistant.values),
-            );
-            let session = Session {
-                earlier: assistant.carried_before().into(),
-                turn: assistant.turns.last()?.id,
-                question: question.into(),
-                gateway: Arc::clone(gateway),
-                vendor: asked.vendor,
-                model: asked.model.clone(),
-                catalog: Arc::clone(&assistant.catalog),
-                grounds: Arc::new(grounds),
-                rules: asked.rules.clone(),
-                on: environment_of(place),
-                engine: place.engine.clone(),
-                label: asked.label.clone(),
-                database: asked.database.clone(),
-            };
-            Some(session)
-        })
-        .ok()
-        .flatten()?;
+    let session = session_of(this, asked, gateway, question, cx)?;
     this.update(cx, |assistant, cx| {
         assistant.start_asking(session.clone());
         assistant.update_turn(cx, |turn| {
@@ -74,6 +47,13 @@ pub(in crate::shell::assistant) async fn begin(
         });
     })
     .ok()?;
+    if session.reads()
+        && let Some(table) = ask::overview::asks_overview(question, &session.catalog)
+    {
+        // Owned: the catalog is read again while the overview runs.
+        let name = table.name.clone();
+        return Some(profile::overview(this, &session, &name, cx).await);
+    }
     let started = Instant::now();
     let earlier = Some(&*session.earlier).filter(|e| !e.is_empty());
     let request = ask::split_request(question, earlier);
@@ -135,6 +115,45 @@ pub(in crate::shell::assistant) async fn begin(
         return Some(write(this, &session, cx).await);
     }
     Some(State::Done)
+}
+
+/// What the phases share, or `None` before the catalog is read.
+fn session_of(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    gateway: &Arc<Gateway>,
+    question: &str,
+    cx: &mut AsyncApp,
+) -> Option<Session> {
+    this.update(cx, |assistant, _| {
+        if !matches!(assistant.tables, Tables::Read) || assistant.catalog.is_empty() {
+            return None;
+        }
+        let place = assistant.place.as_ref()?;
+        let grounds = Grounds::of(
+            &asked.rules,
+            &assistant.catalog,
+            Arc::clone(&assistant.values),
+        );
+        let session = Session {
+            earlier: assistant.carried_before().into(),
+            turn: assistant.turns.last()?.id,
+            question: question.into(),
+            gateway: Arc::clone(gateway),
+            vendor: asked.vendor,
+            model: asked.model.clone(),
+            catalog: Arc::clone(&assistant.catalog),
+            grounds: Arc::new(grounds),
+            rules: asked.rules.clone(),
+            on: environment_of(place),
+            engine: place.engine.clone(),
+            label: asked.label.clone(),
+            database: asked.database.clone(),
+        };
+        Some(session)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Words that matched nothing are given meanings to propose: the model
@@ -230,30 +249,15 @@ async fn probe_found(
     sql: &str,
     cx: &mut AsyncApp,
 ) -> Option<bool> {
-    open_reader(this, session.rules.login.as_ref(), cx)
-        .await
-        .ok()?;
-    let reading = this
-        .read_with(cx, |assistant, _| {
-            assistant.reader.as_ref().map(|reader| {
-                reader.read(
-                    sql,
-                    session.rules.access,
-                    Limits::default().with_rows(1),
-                    session.rules.privacy.personal,
-                )
-            })
-        })
-        .ok()
-        .flatten()?;
-    let read = reading.await;
-    let outcome = match &read {
-        Ok(rows) if rows.rows.is_empty() => "ok, a proposed value isn't there".to_owned(),
-        Ok(_) => "ok, a proposed value is there".to_owned(),
-        Err(error) => format!("refused or failed: {error}"),
-    };
-    audit(session, sql, &outcome, cx).await;
-    read.ok().map(|rows| !rows.rows.is_empty())
+    read_for(
+        this,
+        session,
+        (sql, 1, "to check a proposed value is there"),
+        cx,
+    )
+    .await
+    .ok()
+    .map(|rows| !rows.rows.is_empty())
 }
 
 /// Writes the query from the settled reading, fills in its values and
@@ -588,6 +592,17 @@ async fn read(
     sql: &str,
     cx: &mut AsyncApp,
 ) -> Result<sequelizer_pg::Rows, String> {
+    read_for(this, session, (sql, SHOWN_ROWS, "run by the person"), cx).await
+}
+
+/// At most `rows` rows of `sql`, through the AI's read-only session,
+/// audited with `why` it was read.
+async fn read_for(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    (sql, most, why): (&str, u32, &str),
+    cx: &mut AsyncApp,
+) -> Result<sequelizer_pg::Rows, String> {
     open_reader(this, session.rules.login.as_ref(), cx).await?;
     let reading = this
         .read_with(cx, |assistant, _| {
@@ -595,7 +610,7 @@ async fn read(
                 reader.read(
                     sql,
                     session.rules.access,
-                    Limits::default().with_rows(SHOWN_ROWS),
+                    Limits::default().with_rows(most),
                     session.rules.privacy.personal,
                 )
             })
@@ -607,10 +622,7 @@ async fn read(
         None => Err(crate::ai_reader::gone().to_string()),
     };
     let outcome = match &read {
-        Ok(rows) => format!(
-            "ok, {}, run by the person",
-            rows_said(rows.rows.len(), rows.more)
-        ),
+        Ok(rows) => format!("ok, {}, {why}", rows_said(rows.rows.len(), rows.more)),
         Err(error) => format!("refused or failed: {error}"),
     };
     audit(session, sql, &outcome, cx).await;

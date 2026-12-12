@@ -11,6 +11,8 @@ use gpui::{
 };
 use sequelizer_context::ask::{Outcome, Part, Role, Source};
 
+mod overview;
+
 use super::{Asking, Phase, Ran};
 use crate::assets::Icon;
 use crate::markdown;
@@ -109,6 +111,12 @@ pub(in crate::shell::assistant) fn asking_view(
         .when(!asking.summary.is_empty(), |d| {
             d.child(markdown::view(&asking.summary, 0, palette))
         })
+        .children(asking.overview.as_ref().map(|profiled| {
+            enter(
+                ("ask-overview", key),
+                overview::overview_view(this, key, profiled, palette),
+            )
+        }))
         .children(
             asking
                 .ran

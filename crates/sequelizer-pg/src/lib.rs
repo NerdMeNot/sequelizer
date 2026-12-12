@@ -38,6 +38,7 @@ pub mod roles;
 pub mod settings;
 mod ssh;
 pub mod table;
+pub mod table_overview;
 mod tls;
 pub mod upkeep;
 mod url;

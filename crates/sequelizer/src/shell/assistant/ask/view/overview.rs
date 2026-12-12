@@ -44,7 +44,15 @@ pub(super) fn overview_view(
                         .iter()
                         .map(|group| breakdown(group, rows, palette)),
                 )
-                .children(gaps(overview, palette)),
+                .children(gaps(overview, palette))
+                .when(!profiled.related.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child(format!("Linked to: {}", profiled.related.join(" · "))),
+                    )
+                }),
         )
         .when(!profiled.next.is_empty(), |d| {
             d.child(next(this, key, &profiled.next, palette))

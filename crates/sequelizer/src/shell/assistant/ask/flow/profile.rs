@@ -66,6 +66,10 @@ pub(in crate::shell::assistant) async fn overview(
         .into_iter()
         .map(String::into_boxed_str)
         .collect();
+    let related: Vec<Box<str>> = overview::related(table, &session.catalog)
+        .into_iter()
+        .map(String::into_boxed_str)
+        .collect();
     let with_values = session.rules.privacy.sample_rows > 0;
     let told = profile.text(with_values);
     this.update(cx, |assistant, cx| {
@@ -78,6 +82,7 @@ pub(in crate::shell::assistant) async fn overview(
             asking.overview = Some(Box::new(Profiled {
                 overview: profile,
                 next,
+                related,
             }));
         }
         cx.notify();

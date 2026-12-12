@@ -130,6 +130,8 @@ pub(super) struct Asking {
 pub(super) struct Profiled {
     pub(super) overview: ask::overview::Overview,
     pub(super) next: Vec<Box<str>>,
+    /// The tables it joins, with the columns that join them.
+    pub(super) related: Vec<Box<str>>,
 }
 
 impl Asking {

@@ -361,6 +361,27 @@ fn share(part: u64, whole: u64) -> f32 {
     part / whole
 }
 
+/// The tables `table` joins: those it points to and those that point to
+/// it, each with the columns that join them: `customers (customer_id)`.
+#[must_use]
+pub fn related(table: &Table, catalog: &Catalog) -> Vec<String> {
+    let out = table
+        .references
+        .iter()
+        .map(|r| format!("{} ({})", r.target.table, r.columns.join(", ")));
+    let inbound = catalog.tables().iter().flat_map(|other| {
+        other
+            .references
+            .iter()
+            .filter(|r| r.target == table.name && other.name != table.name)
+            .map(move |r| format!("{} ({})", other.name.table, r.columns.join(", ")))
+    });
+    let mut all: Vec<String> = out.chain(inbound).collect();
+    all.dedup();
+    all.truncate(6);
+    all
+}
+
 /// Questions worth asking next, from the table's shape alone: its money
 /// by month, its main breakdown, its people, its newest rows.
 #[must_use]
@@ -490,6 +511,24 @@ mod tests {
             ..orders()
         };
         assert_eq!(super::plan(&big, None).sample, Some(5));
+        let linked = Catalog::new(vec![
+            orders(),
+            Table {
+                references: Box::new([Reference::new(
+                    &["order_id"],
+                    Name::new("public", "orders"),
+                    &["id"],
+                )]),
+                ..Table::new(
+                    Name::new("public", "order_events"),
+                    vec![Column::new("order_id", "bigint")],
+                )
+            },
+        ]);
+        assert_eq!(
+            related(&table, &linked),
+            ["customers (customer_id)", "order_events (order_id)"]
+        );
         let next = next_questions(&plan, &catalog());
         assert_eq!(
             next,

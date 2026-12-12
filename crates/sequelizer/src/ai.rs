@@ -245,13 +245,11 @@ pub fn keep_key(
     vendor: &'static str,
     key: Box<str>,
 ) -> impl Future<Output = Result<(), Trouble>> + use<> {
-    let task = io.spawn(tokio::task::spawn_blocking(move || {
-        Secrets::AI.set(vendor, &key)
-    }));
+    let task = io.blocking(move || Secrets::AI.set(vendor, &key));
     async move {
         match task.await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(trouble(
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(trouble(
                 error.to_string(),
                 "The key passed its check but the Keychain refused to keep it. Nothing was saved.",
             )),
@@ -266,13 +264,11 @@ pub fn forget_key(
     io: &Io,
     vendor: &'static str,
 ) -> impl Future<Output = Result<(), Trouble>> + use<> {
-    let task = io.spawn(tokio::task::spawn_blocking(move || {
-        Secrets::AI.delete(vendor)
-    }));
+    let task = io.blocking(move || Secrets::AI.delete(vendor));
     async move {
         match task.await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(trouble(
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(trouble(
                 error.to_string(),
                 "The key is still in the Keychain.",
             )),

@@ -77,6 +77,17 @@ impl Io {
         self.handle.spawn(work)
     }
 
+    /// Runs blocking `work` (the Keychain, a file) on the IO runtime's
+    /// blocking pool. Callable from any thread, the UI's included: tokio's
+    /// free `spawn_blocking` panics outside the runtime.
+    pub fn blocking<F, T>(&self, work: F) -> tokio::task::JoinHandle<T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        self.handle.spawn_blocking(work)
+    }
+
     /// Stops the thread: waits up to `grace` for tasks to finish, then drops
     /// the rest and joins it. Later calls do nothing.
     pub fn stop(&mut self, grace: Duration) {
@@ -135,6 +146,16 @@ mod tests {
             took >= Duration::from_millis(20) && took < Duration::from_secs(2),
             "{took:?}"
         );
+    }
+
+    #[test]
+    fn blocking_work_starts_from_a_thread_outside_the_runtime() {
+        // This test's thread has no runtime, as the UI thread hasn't: tokio's
+        // free spawn_blocking panicked here when a provider's key was kept.
+        let io = Io::start().unwrap();
+        let (sent, got) = mpsc::channel();
+        drop(io.blocking(move || sent.send(42).unwrap()));
+        assert_eq!(got.recv_timeout(Duration::from_secs(5)), Ok(42));
     }
 
     #[test]

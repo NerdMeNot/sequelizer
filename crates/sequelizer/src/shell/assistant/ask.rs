@@ -422,6 +422,24 @@ impl Assistant {
         cx.notify();
     }
 
+    /// The person doubts what was assumed for part `part` of the newest
+    /// answer: the query and its rows go, and the proposals are offered,
+    /// or their own words asked for.
+    pub(super) fn doubt(&mut self, part: usize, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        if asking.working() || !asking.reading.doubt(part) {
+            return;
+        }
+        asking.sql = None;
+        asking.written = None;
+        asking.ran = None;
+        asking.summary.clear();
+        asking.why = None;
+        self.settle_reading(cx);
+    }
+
     /// Opens the field for what a word means, unless it is open for it.
     pub(super) fn ask_meaning(&mut self, part: usize, cx: &mut Context<Self>) {
         if self.meaning.as_ref().is_some_and(|m| m.part == part) {

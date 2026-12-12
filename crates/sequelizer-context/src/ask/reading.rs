@@ -143,6 +143,13 @@ pub enum Outcome {
     Missing,
     /// Not matched, only suggested (the shape of the answer).
     Suggested(Meaning),
+    /// Nothing is named by its words, but the catalog has a likely
+    /// meaning: taken, and shown as an assumption the person can change
+    /// to one of `others`, or to their own words.
+    Assumed {
+        meaning: Meaning,
+        others: Vec<Meaning>,
+    },
 }
 
 /// One part of the question and how it was read.
@@ -159,7 +166,9 @@ impl Part {
     #[must_use]
     pub const fn meaning(&self) -> Option<&Meaning> {
         match &self.outcome {
-            Outcome::One(meaning) | Outcome::Suggested(meaning) => Some(meaning),
+            Outcome::One(meaning)
+            | Outcome::Suggested(meaning)
+            | Outcome::Assumed { meaning, .. } => Some(meaning),
             Outcome::Several(_) | Outcome::Missing => None,
         }
     }
@@ -198,6 +207,24 @@ impl Reading {
         {
             part.outcome = Outcome::One(meaning.clone());
         }
+    }
+
+    /// The person doubts the assumption made for part `part`: what was
+    /// assumed and the other proposals are offered to pick from, or, with
+    /// none, their own words are asked for. Whether it was an assumption.
+    pub fn doubt(&mut self, part: usize) -> bool {
+        let Some(part) = self.parts.get_mut(part) else {
+            return false;
+        };
+        let Outcome::Assumed { meaning, others } = &part.outcome else {
+            return false;
+        };
+        part.outcome = if others.is_empty() {
+            Outcome::Missing
+        } else {
+            Outcome::Several(std::iter::once(meaning).chain(others).cloned().collect())
+        };
+        true
     }
 
     /// The person put their own words to part `part`: read again.
@@ -322,6 +349,22 @@ pub fn read(split: &Split, ground: &Ground<'_>) -> Reading {
 }
 
 fn match_part(role: Role, words: &str, ground: &Ground<'_>) -> Outcome {
+    match named(role, words, ground) {
+        Outcome::Missing => {
+            let mut proposed = super::propose::propose(role, words, ground).into_iter();
+            proposed
+                .next()
+                .map_or(Outcome::Missing, |meaning| Outcome::Assumed {
+                    meaning,
+                    others: proposed.collect(),
+                })
+        }
+        found => found,
+    }
+}
+
+/// How a part's own words match what is named here.
+fn named(role: Role, words: &str, ground: &Ground<'_>) -> Outcome {
     let found = match role {
         Role::Measure => measures(words, ground),
         Role::Filter => filters(words, ground),
@@ -427,6 +470,10 @@ fn filters(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
                     How::Close => format!(
                         "“{words_said}” is spelt like {} ({}.{})",
                         hit.value, hit.table.table, hit.column
+                    ),
+                    How::Proposed => format!(
+                        "“{words_said}” → {}.{} = {}, as proposed",
+                        hit.table.table, hit.column, hit.value
                     ),
                 }
                 .into(),
@@ -682,5 +729,38 @@ mod tests {
             &total.parts[0].outcome,
             Outcome::One(Meaning { source: Source::Column { column, .. }, .. }) if &**column == "total_cents"
         ));
+    }
+
+    #[test]
+    fn a_word_named_nowhere_is_given_a_likely_meaning_to_change() {
+        // "sales" was refused although the orders hold the money.
+        let (catalog, values) = (catalog(), values());
+        let ground = Ground {
+            catalog: &catalog,
+            facts: &[],
+            about: None,
+            values: &values,
+            today: Day::new(2026, 12, 13).unwrap(),
+        };
+        let mut reading = read(&split("sales", "clothing", "last month"), &ground);
+        assert_eq!(reading.missing(), Vec::<&Part>::new());
+        assert!(reading.settled(), "an assumption settles the part");
+        assert!(matches!(
+            &reading.parts[0].outcome,
+            Outcome::Assumed { meaning: Meaning { source: Source::Column { column, .. }, chip, .. }, others }
+                if &**column == "total_cents" && &**chip == "sales → orders.total_cents" && others.is_empty()
+        ));
+        assert!(
+            reading
+                .lines()
+                .contains("measure: public.orders.total_cents")
+        );
+        // Doubted with nothing else to offer, the person's words are asked for.
+        assert!(reading.doubt(0));
+        assert_eq!(reading.missing().len(), 1);
+        assert!(!reading.doubt(0), "only an assumption is doubted");
+        // People are counted from the table that holds them, if there is one.
+        let people = read(&split("customers", "clothing", "last month"), &ground);
+        assert_eq!(people.parts[0].outcome, Outcome::Missing);
     }
 }

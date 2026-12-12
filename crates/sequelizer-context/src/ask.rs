@@ -20,6 +20,7 @@
 pub mod carried;
 pub mod glance;
 pub mod period;
+pub mod propose;
 pub mod reading;
 pub mod split;
 pub mod text;
@@ -29,6 +30,7 @@ pub mod write;
 pub use carried::Carried;
 pub use glance::{Glimpse, glance};
 pub use period::{Day, Period};
+pub use propose::{PROPOSE_RULES, Proposal, propose_request, read_proposals};
 pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source, read};
 pub use split::{SPLIT_RULES, Split, read_split, split_request};
 pub use values::{Indexed, Values};

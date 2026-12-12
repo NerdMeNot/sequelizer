@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::ai_login::quote_ident;
+use crate::ai_login::{quote_ident, quote_literal};
 use crate::{Result, Server};
 
 /// A text column, with what the statistics say of it.
@@ -54,6 +54,22 @@ WHERE c.relkind IN ('r', 'p')
   AND has_column_privilege(c.oid, a.attnum, 'SELECT')
 ORDER BY 1, 2, a.attnum
 LIMIT $1";
+
+/// A query that returns one row if `schema.table.column` holds `value`
+/// (compared as text), and none if it doesn't: whether a value proposed
+/// for a question's words is really there. Read through the AI's
+/// read-only session, so its checks apply; only whether a row came back
+/// is used, and nothing of it is sent to a model.
+#[must_use]
+pub fn value_probe((schema, table, column): (&str, &str, &str), value: &str) -> String {
+    format!(
+        "SELECT 1 AS found FROM {}.{} WHERE {}::text = {} LIMIT 1",
+        quote_ident(schema),
+        quote_ident(table),
+        quote_ident(column),
+        quote_literal(value)
+    )
+}
 
 impl Server {
     /// The text columns this login may read, in tables (never views), with
@@ -119,5 +135,18 @@ impl Server {
         let more = values.len() > usize::try_from(most).unwrap_or(usize::MAX);
         values.truncate(usize::try_from(most).unwrap_or(usize::MAX));
         Ok(ColumnValues { values, more })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_probe_quotes_every_name_and_the_value() {
+        assert_eq!(
+            value_probe(("public", "Customers", "country"), "D'E"),
+            "SELECT 1 AS found FROM \"public\".\"Customers\" WHERE \"country\"::text = 'D''E' LIMIT 1"
+        );
     }
 }

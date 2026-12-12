@@ -77,7 +77,13 @@ pub(in crate::shell::assistant) fn asking_view(
         .flex_col()
         .gap(px(S2))
         .when(!asking.reading.parts.is_empty(), |d| {
-            d.child(reading_row(asking, key, palette, appearance))
+            d.child(reading_row(
+                this,
+                asking,
+                (key, newest && !working),
+                palette,
+                appearance,
+            ))
         })
         .when(!asking.trail.is_empty(), |d| {
             d.child(trail(this, index, asking, palette))
@@ -122,7 +128,13 @@ pub(in crate::shell::assistant) fn asking_view(
 }
 
 /// "Read as" and a chip a part: settled, suggested, to pick, or unknown.
-fn reading_row(asking: &Asking, key: usize, palette: &Palette, appearance: Appearance) -> Div {
+fn reading_row(
+    this: &WeakEntity<Assistant>,
+    asking: &Asking,
+    (key, may_doubt): (usize, bool),
+    palette: &Palette,
+    appearance: Appearance,
+) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -136,21 +148,36 @@ fn reading_row(asking: &Asking, key: usize, palette: &Palette, appearance: Appea
                 .child("Read as"),
         )
         .children(asking.reading.parts.iter().enumerate().map(|(at, part)| {
+            let assumed = may_doubt && matches!(part.outcome, Outcome::Assumed { .. });
+            let doubt = assumed.then(|| (WeakEntity::clone(this), at));
             stagger(
                 at,
-                chip(part, key + at, palette, appearance),
+                chip(part, (key + at, doubt), palette, appearance),
                 ("ask-chip", key + at),
             )
         }))
 }
 
-fn chip(part: &Part, id: usize, palette: &Palette, appearance: Appearance) -> Div {
+/// A part's chip; an assumption the person may doubt is pressed to change.
+fn chip(
+    part: &Part,
+    (id, doubt): (usize, Option<(WeakEntity<Assistant>, usize)>),
+    palette: &Palette,
+    appearance: Appearance,
+) -> Div {
     let (fill, ink, mark, words, tipped): (u32, u32, &str, SharedString, SharedString) =
         match &part.outcome {
             Outcome::One(m) => (
                 palette.added,
                 palette.work_text,
                 "",
+                m.chip.to_string().into(),
+                m.tip.to_string().into(),
+            ),
+            Outcome::Assumed { meaning: m, .. } => (
+                palette.chip,
+                palette.work_text,
+                "~",
                 m.chip.to_string().into(),
                 m.tip.to_string().into(),
             ),
@@ -198,7 +225,18 @@ fn chip(part: &Part, id: usize, palette: &Palette, appearance: Appearance) -> Di
             .text_color(rgb(ink))
             .small()
             .medium()
-            .cursor_default()
+            .map(|d| match doubt {
+                Some((this, at)) => d
+                    .cursor_pointer()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(rgb(palette.strong))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |assistant, cx| assistant.doubt(at, cx))
+                            .ok();
+                    }),
+                None => d.cursor_default(),
+            })
             .tooltip(tip(tipped, None, appearance))
             .child(div().max_w(px(220.)).truncate().child(words))
             .map(|d| {

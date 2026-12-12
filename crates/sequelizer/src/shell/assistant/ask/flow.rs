@@ -101,6 +101,7 @@ pub(in crate::shell::assistant) async fn begin(
     };
     let matched = Instant::now();
     let reading = ask::read(&split, &session.grounds.ground(&session.catalog));
+    let reading = propose(this, &session, reading, cx).await;
     let phase = this
         .update(cx, |assistant, cx| {
             let missing = reading
@@ -134,6 +135,125 @@ pub(in crate::shell::assistant) async fn begin(
         return Some(write(this, &session, cx).await);
     }
     Some(State::Done)
+}
+
+/// Words that matched nothing are given meanings to propose: the model
+/// names a column (and a value, for a condition) from the catalog; each is
+/// checked against the catalog, and a value against the data where reads
+/// are allowed. The first that holds is assumed, shown as an assumption;
+/// a part nothing holds for stays unmatched, and the person is asked.
+async fn propose(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    mut reading: ask::Reading,
+    cx: &mut AsyncApp,
+) -> ask::Reading {
+    let ground = session.grounds.ground(&session.catalog);
+    let missing: Vec<(usize, &ask::Part)> = reading
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| part.outcome == Outcome::Missing)
+        .collect();
+    if missing.is_empty() {
+        return reading;
+    }
+    this.update(cx, |assistant, cx| {
+        assistant.update_turn(cx, |turn| {
+            turn.state = State::Working("Looking for what your words mean here…");
+        });
+    })
+    .ok();
+    let started = Instant::now();
+    let request = ask::propose_request(&session.question, &missing, &ground);
+    let (_, stepped) = one_shot(session, ask::PROPOSE_RULES, asking(&request), None, cx).await;
+    let Ok(stepped) = stepped else {
+        return reading;
+    };
+    let proposals = ask::read_proposals(&stepped.text, &missing, &ground);
+    record(
+        this,
+        session,
+        "Proposed what the words mean",
+        started,
+        stepped.spend,
+        cx,
+    )
+    .await;
+    let mut kept: Vec<(usize, ask::Meaning)> = Vec::new();
+    for proposal in &proposals {
+        let checked = match &proposal.value {
+            Some(value) if session.reads() => {
+                let probe = sequelizer_pg::values::value_probe(
+                    (
+                        &proposal.table.schema,
+                        &proposal.table.table,
+                        &proposal.column,
+                    ),
+                    value,
+                );
+                match probe_found(this, session, &probe, cx).await {
+                    Some(true) => true,
+                    // Not there, or it couldn't be read: not proposed.
+                    Some(false) | None => continue,
+                }
+            }
+            Some(_) => false,
+            None => true,
+        };
+        let words = reading
+            .parts
+            .get(proposal.part)
+            .map_or("", |part| &*part.words);
+        kept.push((proposal.part, proposal.meaning(words, checked)));
+    }
+    for (at, part) in reading.parts.iter_mut().enumerate() {
+        let mut mine = kept
+            .iter()
+            .filter(|(p, _)| *p == at)
+            .map(|(_, m)| m.clone());
+        if let Some(meaning) = mine.next() {
+            part.outcome = Outcome::Assumed {
+                meaning,
+                others: mine.collect(),
+            };
+        }
+    }
+    reading
+}
+
+/// Whether a proposed value is in the data: one row or none, through the
+/// AI's read-only session, audited. Nothing of it goes to a model.
+async fn probe_found(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    sql: &str,
+    cx: &mut AsyncApp,
+) -> Option<bool> {
+    open_reader(this, session.rules.login.as_ref(), cx)
+        .await
+        .ok()?;
+    let reading = this
+        .read_with(cx, |assistant, _| {
+            assistant.reader.as_ref().map(|reader| {
+                reader.read(
+                    sql,
+                    session.rules.access,
+                    Limits::default().with_rows(1),
+                    session.rules.privacy.personal,
+                )
+            })
+        })
+        .ok()
+        .flatten()?;
+    let read = reading.await;
+    let outcome = match &read {
+        Ok(rows) if rows.rows.is_empty() => "ok, a proposed value isn't there".to_owned(),
+        Ok(_) => "ok, a proposed value is there".to_owned(),
+        Err(error) => format!("refused or failed: {error}"),
+    };
+    audit(session, sql, &outcome, cx).await;
+    read.ok().map(|rows| !rows.rows.is_empty())
 }
 
 /// Writes the query from the settled reading, fills in its values and

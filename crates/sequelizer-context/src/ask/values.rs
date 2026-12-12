@@ -37,6 +37,9 @@ pub enum How {
     Also,
     /// A close spelling.
     Close,
+    /// Proposed by the model for words nothing here matched, and checked
+    /// against the catalog (and, where reads are allowed, the data).
+    Proposed,
 }
 
 /// A value a question's words match.

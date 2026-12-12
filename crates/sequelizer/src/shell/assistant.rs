@@ -1030,6 +1030,7 @@ pub(super) const fn settings_words(page: Page) -> &'static str {
         Page::Access => "Open AI access",
         Page::Privacy => "Open AI privacy",
         Page::Login(_) => "Open the AI's login",
+        Page::Environments => "Open Settings › Environments",
         Page::Overview | Page::Add(_) => "Open Settings › AI",
     }
 }

@@ -8,6 +8,7 @@
 //! presses Check.
 
 mod access;
+mod environments;
 mod login;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,6 +52,8 @@ pub enum Page {
     Privacy,
     /// The AI's own login on one saved connection.
     Login(i64),
+    /// The person's environments: names, order, kinds and colours.
+    Environments,
 }
 
 /// What the store holds for the section, read when the window opens and
@@ -61,6 +64,10 @@ struct Saved {
     limit: Option<f64>,
     spend: AiSpend,
     connections: Vec<access::Conn>,
+    /// In pipeline order.
+    environments: Vec<sequelizer_store::Environment>,
+    /// Saved connections in each environment, by its id.
+    environment_use: Vec<(i64, u32)>,
 }
 
 /// A local Ollama server: looked for when the window opens.
@@ -100,6 +107,7 @@ pub struct Settings {
     confirm: Entity<TextField>,
     /// The AI login page, while it is open: it holds a connection.
     login: Option<login::LoginPage>,
+    environments: environments::EnvironmentsPage,
     _events: Vec<Subscription>,
 }
 
@@ -262,6 +270,8 @@ impl Settings {
         let filter = field("", "Filter", cx);
         let limit = field("", "Dollars a month", cx);
         let confirm = field("", "Database name", cx);
+        let rename = field("", "Name", cx);
+        let add = field("", "uat, qa, preprod…", cx);
         let events = vec![
             cx.subscribe(&filter, |_, _, _: &FieldEvent, cx| cx.notify()),
             cx.subscribe(&key, |_, _, _: &FieldEvent, cx| cx.notify()),
@@ -273,6 +283,18 @@ impl Settings {
             cx.subscribe(&confirm, |settings, _, event: &FieldEvent, cx| {
                 if matches!(event, FieldEvent::Submit) {
                     settings.allow(cx);
+                    settings.allow_lowering(cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&rename, |settings, _, event: &FieldEvent, cx| {
+                if matches!(event, FieldEvent::Submit) {
+                    settings.finish_rename(cx);
+                }
+            }),
+            cx.subscribe(&add, |settings, _, event: &FieldEvent, cx| {
+                if matches!(event, FieldEvent::Submit) {
+                    settings.add_environment(cx);
                 }
                 cx.notify();
             }),
@@ -296,6 +318,7 @@ impl Settings {
             raise: None,
             confirm,
             login: None,
+            environments: environments::EnvironmentsPage::new(rename, add),
             _events: events,
         };
         Self::reload(cx);
@@ -306,6 +329,7 @@ impl Settings {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.raise = None;
+        self.environments.reset();
         // Leaving the login page closes its connection; opening it connects.
         self.login = None;
         if let Page::Login(id) = page {
@@ -408,6 +432,8 @@ impl Settings {
                         Ok(access::Conn { saved, ai })
                     })
                     .collect::<Result<_, sequelizer_store::Error>>()?,
+                environments: store.environments()?,
+                environment_use: store.environment_use()?,
             })
         });
         cx.spawn(async move |settings, cx| {
@@ -420,6 +446,8 @@ impl Settings {
                     limit: None,
                     spend: AiSpend::default(),
                     connections: Vec::new(),
+                    environments: Vec::new(),
+                    environment_use: Vec::new(),
                 },
             };
             settings
@@ -729,6 +757,9 @@ impl Render for Settings {
             (Some(saved), Page::Login(id)) => {
                 self.login_page(saved, id, palette, cx).into_any_element()
             }
+            (Some(saved), Page::Environments) => self
+                .environments_page(saved, palette, cx)
+                .into_any_element(),
         };
         div()
             .ui()
@@ -1031,6 +1062,7 @@ impl Settings {
             Page::Overview | Page::Add(_) | Page::Provider(_) | Page::Pick(_) => Page::Overview,
             Page::Access | Page::Login(_) => Page::Access,
             Page::Privacy => Page::Privacy,
+            Page::Environments => Page::Environments,
         };
         div()
             .w(px(SIDE))
@@ -1045,6 +1077,7 @@ impl Settings {
                     (Page::Overview, "AI"),
                     (Page::Access, "AI access"),
                     (Page::Privacy, "AI privacy"),
+                    (Page::Environments, "Environments"),
                 ]
                 .into_iter()
                 .map(|(page, name)| {
@@ -2163,6 +2196,7 @@ pub fn dev_page(text: &str) -> Option<Page> {
         None if text == "add" => Some(Page::Add(None)),
         None if text == "access" => Some(Page::Access),
         None if text == "privacy" => Some(Page::Privacy),
+        None if text == "environments" => Some(Page::Environments),
         Some(("login", id)) => id.parse().ok().map(Page::Login),
         Some(("add", v)) => vendor(v).map(|v| Page::Add(Some(v))),
         Some(("provider", v)) => vendor(v).map(Page::Provider),

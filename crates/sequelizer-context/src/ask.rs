@@ -23,6 +23,7 @@ pub mod overview;
 pub mod period;
 pub mod propose;
 pub mod reading;
+pub mod shape;
 pub mod split;
 pub mod text;
 pub mod values;

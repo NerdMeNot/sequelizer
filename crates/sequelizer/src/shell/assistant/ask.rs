@@ -63,6 +63,8 @@ pub(super) struct Ran {
     pub(super) more: bool,
     pub(super) withheld: Box<[Box<str>]>,
     pub(super) ms: u64,
+    /// What the rows look like, decided once they're in.
+    pub(super) shape: ask::shape::Shape,
 }
 
 /// A turn read in phases.

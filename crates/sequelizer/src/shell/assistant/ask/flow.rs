@@ -394,27 +394,17 @@ pub(super) async fn run(
             return State::Done;
         }
     };
+    let shape = ask::shape::shape(&rows.columns, &rows.rows);
     let ran = Ran {
         columns: rows.columns,
         rows: rows.rows,
         more: rows.more,
         withheld: rows.withheld,
         ms: millis(started),
+        shape,
     };
     let count = ran.rows.len();
-    let sent_rows = usize::from(session.rules.privacy.sample_rows);
-    let summary_request = (sent_rows > 0 && count > 0).then(|| {
-        format!(
-            "The question: {}\n\nThe rows:\n{}",
-            session.question,
-            sequelizer_context::result_text(
-                &ran.columns,
-                ran.rows.get(..count.min(sent_rows)).unwrap_or_default(),
-                ran.more || count > sent_rows,
-                &ran.withheld,
-            )
-        )
-    });
+    let summary_request = summary_request(session, &ran);
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
             asking.trail.push(Step {
@@ -472,6 +462,31 @@ pub(super) async fn run(
         Err(_) => set_phase(this, Phase::Done, "", cx),
     }
     State::Done
+}
+
+/// What the model is told to say what the rows answer: the question, the
+/// rows AI privacy lets go, and what code noticed. `None` when no rows go.
+fn summary_request(session: &Session, ran: &Ran) -> Option<String> {
+    let count = ran.rows.len();
+    let sent_rows = usize::from(session.rules.privacy.sample_rows);
+    (sent_rows > 0 && count > 0).then(|| {
+        let noticed = ran.shape.noticed();
+        let noticed = if noticed.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nNoticed by code:\n- {}", noticed.join("\n- "))
+        };
+        format!(
+            "The question: {}\n\nThe rows:\n{}{noticed}",
+            session.question,
+            sequelizer_context::result_text(
+                &ran.columns,
+                ran.rows.get(..count.min(sent_rows)).unwrap_or_default(),
+                ran.more || count > sent_rows,
+                &ran.withheld,
+            )
+        )
+    })
 }
 
 /// Ends a phase's task: the turn's state, and the panel free again.

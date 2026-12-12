@@ -253,8 +253,12 @@ pub fn redact(text: &str, values: &[&str]) -> String {
 }
 
 pub const SUMMARY_RULES: &str = "\
-In one or two short sentences, say what these rows answer, with the figures that matter. \
-No lists, no SQL, no advice, nothing the rows don't show.";
+Answer the question from these rows, as an analyst would, in at most three short sentences of plain text. \
+Lead with the answer itself: the figure that answers it, said plainly with its unit. \
+Then, only if the rows show it, one sentence of context: how it changed, what dominates, \
+or a point code noticed as unusual. Then one caveat only if the rows suggest one \
+(a period not over yet, very few rows, values left out). \
+No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows don't show.";
 
 #[cfg(test)]
 mod tests {

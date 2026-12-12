@@ -132,6 +132,52 @@ pub fn fraction(part: u64, whole: u64) -> f32 {
     (part as f64 / whole as f64).clamp(0., 1.) as f32
 }
 
+/// `part` of `most`, `0..=1`, for measures that aren't counts.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "clamped to 0..=1 first: f32 holds it"
+)]
+pub fn fraction_of(part: f64, most: f64) -> f32 {
+    if most <= 0. || !part.is_finite() {
+        return 0.;
+    }
+    (part / most).clamp(0., 1.) as f32
+}
+
+/// A measure as a figure people read: thousands grouped, two decimals
+/// only when it has a fraction (`12,345.50`, `400,000`, `-3.25`).
+pub fn figure(value: f64) -> String {
+    let text = if value.fract() == 0. {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    };
+    let (sign, digits) = text
+        .strip_prefix('-')
+        .map_or(("", text.as_str()), |d| ("-", d));
+    let (whole, fraction) = digits
+        .split_once('.')
+        .map_or((digits, None), |(w, f)| (w, Some(f)));
+    let grouped: String = whole
+        .chars()
+        .rev()
+        .enumerate()
+        .fold(String::new(), |mut out, (at, c)| {
+            if at > 0 && at % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+            out
+        })
+        .chars()
+        .rev()
+        .collect();
+    fraction.map_or_else(
+        || format!("{sign}{grouped}"),
+        |f| format!("{sign}{grouped}.{f}"),
+    )
+}
+
 /// How full a size bar is, on a log scale so 40 thousand and 900 million
 /// rows both read: `0..=1`, a sliver for any rows at all.
 #[expect(
@@ -247,6 +293,15 @@ pub fn month_name(month: i64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{approx_rows, bar_share, bytes, compact, fraction};
+
+    #[test]
+    fn a_figure_groups_thousands_and_keeps_cents() {
+        use super::figure;
+        assert_eq!(figure(12_345.5), "12,345.50");
+        assert_eq!(figure(400_000.), "400,000");
+        assert_eq!(figure(-1_234.25), "-1,234.25");
+        assert_eq!(figure(7.), "7");
+    }
 
     #[test]
     fn a_fraction_is_to_scale_and_never_divides_by_zero() {

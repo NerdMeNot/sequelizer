@@ -9,9 +9,11 @@ use gpui::{
     Animation, AnimationExt as _, Div, ElementId, IntoElement, ParentElement, SharedString, Styled,
     WeakEntity, div, ease_out_quint, prelude::*, px, rgb,
 };
+use sequelizer_context::ask::shape::Shape;
 use sequelizer_context::ask::{Outcome, Part, Role, Source};
 
 mod overview;
+mod shape;
 
 use super::{Asking, Phase, Ran};
 use crate::assets::Icon;
@@ -710,10 +712,12 @@ fn permit_actions(
 
 /// The rows: a few of them, in a small grid, and the ways on.
 fn rows_card(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Palette) -> Div {
+    let drawn = shape::shape_view(&ran.shape, palette);
+    // A figure or bars say all the rows do; a series keeps its rows.
+    let grid = !ran.rows.is_empty() && matches!(ran.shape, Shape::Rows | Shape::Series { .. });
     card(palette)
-        .when(!ran.rows.is_empty(), |d| {
-            d.children(rows_grid(ran, palette))
-        })
+        .children(drawn)
+        .when(grid, |d| d.children(rows_grid(ran, palette)))
         .child(rows_foot(this, index, ran, palette))
 }
 

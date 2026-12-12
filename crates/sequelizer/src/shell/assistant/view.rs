@@ -436,6 +436,7 @@ impl Assistant {
             .when(self.editing(), |d| {
                 d.child(super::again::editing_line(&cx.entity().downgrade(), palette))
             })
+            .children(super::again::continuing_line(self, &cx.entity().downgrade(), palette))
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
             .children(super::ask::view::glimpses(self, palette))

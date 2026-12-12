@@ -11,9 +11,13 @@
 //!    facts of the tables it touches ([`write`]), values named `:v1`…
 //!    and filled in here.
 //!
+//! A follow-up carries what the conversation settled ([`carried`]): the
+//! question before, its reading, its query and what it found.
+//!
 //! [`glance`] reads a question while it is typed, by lookups alone.
 //! No IO: the app does the sending, the planning and the running.
 
+pub mod carried;
 pub mod glance;
 pub mod period;
 pub mod reading;
@@ -22,6 +26,7 @@ pub mod text;
 pub mod values;
 pub mod write;
 
+pub use carried::Carried;
 pub use glance::{Glimpse, glance};
 pub use period::{Day, Period};
 pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source, read};

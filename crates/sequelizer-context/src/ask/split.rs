@@ -15,7 +15,9 @@ time: the time they name
 by: what to split the answer by
 shape: what they want to see, in a few words: a total, a list, the top 10, a trend
 Leave out a line with nothing on it. Never add words they didn't say. \
-For a follow-up the reading so far is given: answer with the whole new reading.";
+For a follow-up, what came before is given: answer with the whole new reading, \
+keeping from the reading before whatever the follow-up doesn't change. \
+A follow-up to figures (\"and by country?\", \"what about October?\") asks for data.";
 
 /// A question in parts, as the model split it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,7 +39,9 @@ const PART_CHARS: usize = 80;
 #[must_use]
 pub fn split_request(question: &str, earlier: Option<&str>) -> String {
     match earlier {
-        Some(earlier) => format!("The reading so far:\n{earlier}\n\nThe follow-up: {question}"),
+        Some(earlier) => {
+            format!("Earlier in this conversation:\n{earlier}\n\nThe follow-up: {question}")
+        }
         None => format!("The question: {question}"),
     }
 }

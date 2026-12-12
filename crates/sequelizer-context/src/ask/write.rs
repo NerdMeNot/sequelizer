@@ -31,11 +31,20 @@ pub fn write_request(
     question: &str,
     reading: &Reading,
     ground: &Ground<'_>,
-    engine: &str,
+    (engine, earlier): (&str, &str),
 ) -> String {
     let mut out = String::new();
     // Writing to a String can't fail.
-    write!(out, "The database is {engine}.\n\nThe question: {question}\n\nHow it was read:\n{}\n\nThe tables:\n", reading.lines()).ok();
+    write!(out, "The database is {engine}.\n\n").ok();
+    if !earlier.trim().is_empty() {
+        write!(out, "Earlier in this conversation (build on its query when the question follows from it):\n{}\n", earlier.trim_end()).ok();
+    }
+    write!(
+        out,
+        "The question: {question}\n\nHow it was read:\n{}\n\nThe tables:\n",
+        reading.lines()
+    )
+    .ok();
     let texts = [question, &reading.lines()];
     for table in tables(reading, ground) {
         write!(out, "{}", Card(table)).ok();

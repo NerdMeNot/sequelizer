@@ -37,7 +37,7 @@ pub(in crate::shell::assistant) async fn begin(
     question: &str,
     cx: &mut AsyncApp,
 ) -> Option<State> {
-    let (session, earlier) = this
+    let session = this
         .update(cx, |assistant, _| {
             if !matches!(assistant.tables, Tables::Read) || assistant.catalog.is_empty() {
                 return None;
@@ -49,6 +49,7 @@ pub(in crate::shell::assistant) async fn begin(
                 Arc::clone(&assistant.values),
             );
             let session = Session {
+                earlier: assistant.carried_before().into(),
                 turn: assistant.turns.last()?.id,
                 question: question.into(),
                 gateway: Arc::clone(gateway),
@@ -62,7 +63,7 @@ pub(in crate::shell::assistant) async fn begin(
                 label: asked.label.clone(),
                 database: asked.database.clone(),
             };
-            Some((session, assistant.earlier_reading()))
+            Some(session)
         })
         .ok()
         .flatten()?;
@@ -74,7 +75,8 @@ pub(in crate::shell::assistant) async fn begin(
     })
     .ok()?;
     let started = Instant::now();
-    let request = ask::split_request(question, earlier.as_deref());
+    let earlier = Some(&*session.earlier).filter(|e| !e.is_empty());
+    let request = ask::split_request(question, earlier);
     let (_, stepped) = one_shot(&session, ask::SPLIT_RULES, asking(&request), None, cx).await;
     let stepped = match stepped {
         Ok(stepped) => stepped,
@@ -148,8 +150,12 @@ pub(super) async fn write(
             let asking = assistant.asking_mut()?;
             asking.phase = Phase::Writing;
             let ground = session.grounds.ground(&session.catalog);
-            let request =
-                ask::write_request(&session.question, &asking.reading, &ground, &session.engine);
+            let request = ask::write_request(
+                &session.question,
+                &asking.reading,
+                &ground,
+                (&session.engine, &session.earlier),
+            );
             // The values travel with the task, to be filled in after the model answers.
             let values: Vec<Box<str>> =
                 asking.reading.values().into_iter().map(Box::from).collect();

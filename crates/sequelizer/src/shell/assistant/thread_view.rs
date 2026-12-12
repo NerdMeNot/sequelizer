@@ -385,6 +385,11 @@ impl ThreadView {
                         palette,
                     ))
                 })
+                .children(super::again::continuing_line(
+                    assistant,
+                    &self.assistant.downgrade(),
+                    palette,
+                ))
                 .child(composer_card(
                     self.reply.clone(),
                     (

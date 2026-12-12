@@ -382,6 +382,62 @@ pub(super) fn editing_line(this: &WeakEntity<Assistant>, palette: &Palette) -> D
         )
 }
 
+/// Over the question box once something was answered: what a follow-up
+/// builds on, in one line, and a way to start afresh. Hidden while the
+/// newest question is asked another way, or an answer is being written.
+pub(super) fn continuing_line(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    palette: &Palette,
+) -> Option<Div> {
+    if assistant.editing() || assistant.answering.is_some() {
+        return None;
+    }
+    let newest = assistant.turns.len().checked_sub(1)?;
+    let (_, line) = assistant.carried(newest);
+    let line = line?;
+    let this = WeakEntity::clone(this);
+    let hover = palette.hover_side;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S1))
+            .caption()
+            .text_color(rgb(palette.muted))
+            .child(div().flex_none().child("Continuing:"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(palette.work_text))
+                    .child(line),
+            )
+            .child(
+                div()
+                    .id("continuing-afresh")
+                    .flex_none()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover)))
+                    .tooltip(tip(
+                        "Start a new conversation: the next question stands alone",
+                        None,
+                        assistant.appearance,
+                    ))
+                    .child(icon(Icon::Close, ICON_SMALL - 2., palette.muted))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, Assistant::forget).ok();
+                    }),
+            ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -187,6 +187,9 @@ pub(super) struct Session {
     pub(super) engine: Box<str>,
     pub(super) label: Box<str>,
     pub(super) database: Box<str>,
+    /// What the conversation settled before this question, as the model
+    /// is told it: shared by the task's phases.
+    pub(super) earlier: Arc<str>,
 }
 
 impl std::fmt::Debug for Session {
@@ -572,11 +575,56 @@ impl Assistant {
         }
     }
 
-    /// The reading of the turn before the newest, for a follow-up.
-    pub(super) fn earlier_reading(&self) -> Option<String> {
-        let before = self.turns.len().checked_sub(2)?;
-        let asking = self.turns.get(before)?.ask.as_ref()?;
-        asking.reading.settled().then(|| asking.reading.earlier())
+    /// What the newest question is told of the turn before it.
+    pub(super) fn carried_before(&self) -> String {
+        self.turns
+            .len()
+            .checked_sub(2)
+            .map_or_else(String::new, |before| self.carried(before).0)
+    }
+
+    /// What a follow-up to turn `index` is told, and the line the person
+    /// sees over the question box; nothing for a turn still working or
+    /// that ended without an answer.
+    pub(super) fn carried(&self, index: usize) -> (String, Option<String>) {
+        let Some(turn) = self.turns.get(index) else {
+            return (String::new(), None);
+        };
+        if matches!(turn.state, super::State::Working(_)) {
+            return (String::new(), None);
+        }
+        let carried = |carried: ask::Carried<'_>| (carried.text(), carried.line());
+        match &turn.ask {
+            Some(asking) => carried(ask::Carried {
+                question: &turn.question,
+                reading: asking.reading.settled().then_some(&asking.reading),
+                sql: asking.written.as_deref(),
+                said: Some(asking.summary.as_str()),
+            }),
+            None if turn.answer.trim().is_empty() => (String::new(), None),
+            None => {
+                let parts = sequelizer_context::parts(&turn.answer);
+                let sql = parts.iter().rev().find_map(|part| match part {
+                    sequelizer_context::Part::Sql(sql) => Some(*sql),
+                    _ => None,
+                });
+                // The answer's words without its queries and links.
+                let words: Vec<&str> = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        sequelizer_context::Part::Text(text) => Some(*text),
+                        _ => None,
+                    })
+                    .collect();
+                let said = words.join(" ");
+                carried(ask::Carried {
+                    question: &turn.question,
+                    reading: None,
+                    sql,
+                    said: Some(&said),
+                })
+            }
+        }
     }
 
     /// Starts reading the newest turn in phases.

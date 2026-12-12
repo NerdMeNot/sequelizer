@@ -81,6 +81,10 @@ pub struct Reads {
     pub withholds_personal: bool,
 }
 
+/// How SQL written for the person reads rows: a page, not the whole table,
+/// unless they ask for everything, which Export streams to a file.
+const LIMIT_RULE: &str = "- SQL you write for the person that lists rows ends with LIMIT 100 (or the number they name), unless it is an aggregate. If they ask for everything (all rows, a download, an export), leave the LIMIT off and say in one short line that Export, in the results, streams it to a file rather than showing it all.\n";
+
 /// The most of each thing the person is looking at that goes with a
 /// question: a long statement or page is cut there, and the model told.
 pub const LOOKING_AT_CHARS: usize = 4_000;
@@ -205,6 +209,7 @@ impl Brief<'_> {
                  - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
                  - If what they ask isn't clear enough to write, ask one short question and give no SQL.\n",
             );
+            text.push_str(LIMIT_RULE);
         } else {
             text.push_str(
                 "\nRules:\n\
@@ -212,7 +217,8 @@ impl Brief<'_> {
                  - Reply with the whole rewritten statement in one ```sql block, then at most one short sentence on what changed.\n\
                  - Nothing runs: the person reads your change and applies it to the editor. Never add other statements.\n\
                  - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
-                 - If it can't be done in this statement, say why in one sentence and give no SQL.\n",
+                 - If it can't be done in this statement, say why in one sentence and give no SQL.\n\
+                 - Never add a LIMIT the person didn't ask for: the statement is theirs.\n",
             );
             writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
         }
@@ -277,6 +283,7 @@ impl Brief<'_> {
              - You help with this database and with SQL. Asked about something else, say so in one sentence and offer what you can do here. A greeting, or \"what can you do\", gets two lines at most: what you can look at in this database, and one question worth asking.\n\
              - If something kept from you (a withheld column, a query refused, a row limit) limits the answer, say so in one short line, so the person knows the answer is partial.\n",
         );
+        text.push_str(LIMIT_RULE);
         write_places(text, self.admin)?;
         if !self.looking_at.is_empty() {
             text.push_str("\nThe person is looking at:\n");
@@ -529,6 +536,17 @@ mod tests {
         assert!(!text.contains("run_query"));
         let new = brief.edit_preamble(&Catalog::default(), "", "count orders", Budget::default());
         assert!(new.contains("Write the one statement"), "{new}");
+        // A new statement that lists rows gets a LIMIT; their own never does.
+        assert!(
+            new.contains("ends with LIMIT 100 (or the number they name)"),
+            "{new}"
+        );
+        assert!(new.contains("Export, in the results, streams it to a file"));
+        assert!(!text.contains("ends with LIMIT 100"), "{text}");
+        assert!(
+            text.contains("Never add a LIMIT the person didn't ask for"),
+            "{text}"
+        );
         assert!(!new.contains("The statement:"));
     }
 
@@ -597,6 +615,9 @@ mod tests {
         assert!(text.contains("\"shop\" (production)"));
         assert!(text.contains("never change the database"));
         assert!(text.contains("at most 50 rows"));
+        // SQL for the person lists a page of rows unless they ask for all.
+        assert!(text.contains("ends with LIMIT 100 (or the number they name)"));
+        assert!(text.contains("If they ask for everything (all rows, a download, an export)"));
         assert!(text.contains("personal"));
         assert!(text.contains("- Editor: select * from sales.orders"));
         assert!(text.contains("sales.orders  ~48.2k rows") || text.contains("sales.orders"));

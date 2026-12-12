@@ -675,7 +675,10 @@ pub(super) fn turn_view(
                 index,
                 asking,
                 palette,
-                index + 1 == assistant.turns.len(),
+                (
+                    index + 1 == assistant.turns.len(),
+                    again_of(assistant, this, (index, turn), palette),
+                ),
             )
         }))
         .when(turn.ask.is_none() && !turn.trace.is_empty(), |d| {
@@ -743,13 +746,13 @@ fn state_and_again(
     palette: &Palette,
 ) -> [Option<Div>; 2] {
     let newest = index + 1 == assistant.turns.len();
-    let may = assistant.may_retry();
-    let failed = matches!(turn.state, State::Failed { .. });
-    let controls = (newest
-        && ((may && !failed) || turn.again.count() > 1)
-        && !matches!(turn.state, State::Working(_)))
-    .then(|| super::again::again_controls(this, turn, palette, may, assistant.appearance));
-    let in_bar = matches!(turn.state, State::Done) && turn.ask.is_none();
+    // A turn read in phases has them on its trail's line.
+    let controls = turn
+        .ask
+        .is_none()
+        .then(|| again_of(assistant, this, (index, turn), palette))
+        .flatten();
+    let in_bar = matches!(turn.state, State::Done);
     let (bar, row) = if in_bar {
         (controls, None)
     } else {
@@ -759,6 +762,22 @@ fn state_and_again(
         Some(state_view(turn, queries, palette, this, (newest, bar))),
         row,
     ]
+}
+
+/// Retry and the versions, on the newest turn once it isn't working.
+fn again_of(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    (index, turn): (usize, &Turn),
+    palette: &Palette,
+) -> Option<Div> {
+    let newest = index + 1 == assistant.turns.len();
+    let may = assistant.may_retry();
+    let failed = matches!(turn.state, State::Failed { .. });
+    (newest
+        && ((may && !failed) || turn.again.count() > 1)
+        && !matches!(turn.state, State::Working(_)))
+    .then(|| super::again::again_controls(this, turn, palette, may, assistant.appearance))
 }
 
 /// The person's question, on the right; the newest offers Edit on hover,

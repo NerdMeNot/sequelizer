@@ -181,10 +181,8 @@ fn usd(amount: f64) -> String {
     } else if amount >= 0.01 {
         format!("${amount:.2}")
     } else {
-        format!("${amount:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into()
+        // Fractions of a cent read as noise, not as a price.
+        "under $0.01".into()
     }
 }
 
@@ -1000,7 +998,7 @@ fn stays_off(palette: &Palette) -> Div {
                     "Says AI is off, with a link here. Every other panel works.",
                 ),
                 (
-                    "⌘K in the editor",
+                    "⇧⌘I in the editor",
                     "Hidden. Completions come from the catalog and never used AI.",
                 ),
                 (
@@ -1180,7 +1178,7 @@ impl Settings {
             .child(
                 card(palette)
                     .child(div().child(
-                        "Sequelizer works fully without AI. Turn it on to get answers that explain plans and draft SQL, ⌘K edits, the database review, and table memory.",
+                        "Sequelizer works fully without AI. Turn it on to get answers that explain plans and draft SQL, ⇧⌘I edits in the editor, the database review, and table memory.",
                     ))
                     .child(div().flex().gap(px(S3)).children(ways.into_iter().enumerate().map(
                         |(i, (title, what, go, page))| {
@@ -2251,7 +2249,7 @@ mod tests {
     fn money_is_cents_unless_tiny() {
         assert_eq!(usd(0.0), "$0");
         assert_eq!(usd(6.53), "$6.53");
-        assert_eq!(usd(0.000_002), "$0.000002");
+        assert_eq!(usd(0.000_002), "under $0.01");
         assert_eq!(usd(0.0175), "$0.02");
     }
 

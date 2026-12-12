@@ -71,7 +71,7 @@ pub(in crate::shell::assistant) fn asking_view(
     index: usize,
     asking: &Asking,
     palette: &Palette,
-    newest: bool,
+    (newest, again): (bool, Option<Div>),
 ) -> Div {
     let appearance = assistant.appearance;
     let key = index * 100;
@@ -90,7 +90,7 @@ pub(in crate::shell::assistant) fn asking_view(
             ))
         })
         .when(!asking.trail.is_empty(), |d| {
-            d.child(trail(this, index, asking, palette))
+            d.child(trail(this, (index, asking), again, palette))
         })
         .when(working, |d| {
             d.child(working_line(asking.phase, key, palette))
@@ -262,7 +262,12 @@ fn chip(
 }
 
 /// One line: steps, tokens, and Details, which opens each step.
-fn trail(this: &WeakEntity<Assistant>, index: usize, asking: &Asking, palette: &Palette) -> Div {
+fn trail(
+    this: &WeakEntity<Assistant>,
+    (index, asking): (usize, &Asking),
+    again: Option<Div>,
+    palette: &Palette,
+) -> Div {
     let steps = asking.trail.len();
     let tokens = crate::units::compact(asking.tokens());
     let said = match asking.phase {
@@ -280,22 +285,30 @@ fn trail(this: &WeakEntity<Assistant>, index: usize, asking: &Asking, palette: &
         .gap(px(2.))
         .child(
             div()
-                .id(("ask-trail", index))
                 .flex()
                 .items_center()
-                .gap(px(S1))
-                .caption()
-                .tabular()
-                .text_color(rgb(palette.muted))
-                .cursor_pointer()
-                .hover(|d| d.text_color(rgb(palette.work_text)))
-                .child(said)
-                .child("·")
-                .child(if asking.trail_open { "Hide" } else { "Details" })
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |assistant, cx| assistant.toggle_trail(index, cx))
-                        .ok();
-                }),
+                .justify_between()
+                .child(
+                    div()
+                        .id(("ask-trail", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(S1))
+                        .caption()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(rgb(palette.work_text)))
+                        .child(said)
+                        .child("·")
+                        .child(if asking.trail_open { "Hide" } else { "Details" })
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |assistant, cx| assistant.toggle_trail(index, cx))
+                                .ok();
+                        }),
+                )
+                // Retry and the versions, on the line that says how it went.
+                .children(again),
         )
         .when(asking.trail_open, |d| {
             d.child(enter(

@@ -298,6 +298,7 @@ fn cost_said(assistant: &Assistant) -> String {
             (tokens, cost)
         });
     match cost {
+        Some(cost) if cost < 0.01 => format!("{} tokens · under $0.01", units::compact(tokens)),
         Some(cost) => format!("{} tokens · about ${cost:.2}", units::compact(tokens)),
         None => format!("{} tokens", units::compact(tokens)),
     }

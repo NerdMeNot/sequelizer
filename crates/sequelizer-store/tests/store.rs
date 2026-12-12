@@ -5,11 +5,12 @@ use std::time::SystemTime;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{
-    AiAccess, AiPrivacy, Engine, Environment, ObjectKind, Personal, Route, SAMPLE_ROWS, SshKey,
-    Surface, TlsMode,
+    AiAccess, AiPrivacy, Engine, Hue, ObjectKind, Personal, Protection, Route, SAMPLE_ROWS,
+    STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
-    Actor, Audit, ConnectionAi, ConnectionSettings, Error, Ran, Scope, Store, Write,
+    Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Ran, Scope, Store,
+    Write,
 };
 
 const PROD: Scope<'static> = Scope {
@@ -321,6 +322,10 @@ fn a_file_from_a_newer_build_is_refused() {
     }
 }
 
+/// The starting environments' ids.
+const LOCAL: i64 = 1;
+const PRODUCTION: i64 = 4;
+
 fn settings(name: &str) -> ConnectionSettings<'_> {
     ConnectionSettings {
         name,
@@ -330,7 +335,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         database: "orders",
         user: "app_readonly",
         tls: TlsMode::Verify,
-        environment: Environment::Production,
+        environment: PRODUCTION,
         ai_access: AiAccess::SuggestOnly,
         route: None,
     }
@@ -350,7 +355,7 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
             &ConnectionSettings {
                 host: "127.0.0.1",
                 tls: TlsMode::Off,
-                environment: Environment::Local,
+                environment: LOCAL,
                 ai_access: AiAccess::Read,
                 ..settings("local")
             },
@@ -372,7 +377,8 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
     assert_eq!(all[0].id, prod);
     assert!(all[0].last_used_at.is_some());
     assert_eq!(all[1].tls, TlsMode::Off);
-    assert_eq!(all[1].environment, Environment::Local);
+    assert_eq!(&*all[1].environment.name, "local");
+    assert_eq!(all[1].environment.protection, Protection::Personal);
 
     // Edited in place, keeping its id.
     let again = store
@@ -391,10 +397,7 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
         .into_iter()
         .find(|c| c.id == local)
         .unwrap();
-    assert_eq!(
-        (edited.port, edited.environment),
-        (5433, Environment::Production)
-    );
+    assert_eq!((edited.port, edited.environment.id), (5433, PRODUCTION));
 
     assert!(store.forget_connection(prod).unwrap());
     assert!(!store.forget_connection(prod).unwrap());
@@ -895,8 +898,8 @@ fn a_connection_without_ai_settings_has_its_environments_defaults() {
     let prod = store
         .save_connection(None, &settings("prod-orders"))
         .unwrap();
-    let ai = store.connection_ai(prod, Environment::Production).unwrap();
-    assert_eq!(ai, ConnectionAi::default_for(Environment::Production));
+    let ai = store.connection_ai(prod, Protection::Protected).unwrap();
+    assert_eq!(ai, ConnectionAi::default_for(Protection::Protected));
     assert!(!ai.privacy.sends_data());
     assert_eq!(ai.login, None);
 }
@@ -920,7 +923,7 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
     let sends_rows = AiPrivacy {
         sample_rows: SAMPLE_ROWS,
         personal: Personal::Redacted,
-        ..AiPrivacy::default_for(Environment::Production)
+        ..AiPrivacy::default_for(Protection::Protected)
     };
     store
         .set_ai_privacy(
@@ -931,7 +934,7 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
         .unwrap();
     assert_eq!(
         store
-            .connection_ai(prod, Environment::Production)
+            .connection_ai(prod, Protection::Protected)
             .unwrap()
             .privacy,
         sends_rows
@@ -964,13 +967,13 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
     store
         .set_ai_login(
             prod,
-            Environment::Production,
+            Protection::Protected,
             "sequelizer_ai",
             &["public", "billing"],
         )
         .unwrap();
     let login = store
-        .connection_ai(prod, Environment::Production)
+        .connection_ai(prod, Protection::Protected)
         .unwrap()
         .login
         .unwrap();
@@ -980,7 +983,7 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
     // Privacy starts at the environment's defaults.
     assert!(
         !store
-            .connection_ai(prod, Environment::Production)
+            .connection_ai(prod, Protection::Protected)
             .unwrap()
             .privacy
             .sends_data()
@@ -989,7 +992,7 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
     assert!(store.ai_login_checked(prod, SystemTime::now()).unwrap());
     assert!(
         store
-            .connection_ai(prod, Environment::Production)
+            .connection_ai(prod, Protection::Protected)
             .unwrap()
             .login
             .unwrap()
@@ -999,29 +1002,29 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
 
     // Granting another schema means checking again.
     store
-        .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["public"])
+        .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["public"])
         .unwrap();
-    let again = store.connection_ai(prod, Environment::Production).unwrap();
+    let again = store.connection_ai(prod, Protection::Protected).unwrap();
     assert_eq!(again.login.unwrap().checked_at, None);
 
     // A line break would split one schema into two.
     assert!(
         store
-            .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["a\nb"])
+            .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["a\nb"])
             .is_err()
     );
 
     store.forget_ai_login(prod).unwrap();
     assert_eq!(
         store
-            .connection_ai(prod, Environment::Production)
+            .connection_ai(prod, Protection::Protected)
             .unwrap()
             .login,
         None
     );
 
     store
-        .set_ai_login(prod, Environment::Production, "sequelizer_ai", &["public"])
+        .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["public"])
         .unwrap();
     assert!(store.forget_connection(prod).unwrap());
     let back = store
@@ -1029,8 +1032,8 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
         .unwrap();
     // Even if SQLite hands out the same id again, nothing is left over.
     assert_eq!(
-        store.connection_ai(back, Environment::Production).unwrap(),
-        ConnectionAi::default_for(Environment::Production)
+        store.connection_ai(back, Protection::Protected).unwrap(),
+        ConnectionAi::default_for(Protection::Protected)
     );
 }
 
@@ -1173,4 +1176,155 @@ fn health_readings_are_kept_read_back_and_forgotten() {
             .is_none()
     );
     assert_eq!(store.health_readings("db:5432/other").unwrap(), [2_000]);
+}
+
+#[test]
+fn a_new_store_starts_with_todays_four_environments_in_pipeline_order() {
+    let store = Store::open_in_memory().unwrap();
+    let found: Vec<_> = store
+        .environments()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.name, e.protection, e.hue))
+        .collect();
+    let starting: Vec<_> = STARTING_ENVIRONMENTS
+        .into_iter()
+        .map(|(name, protection, hue)| (name.into(), protection, hue))
+        .collect();
+    assert_eq!(found, starting);
+    assert_eq!(found[0].0, "local".into());
+    assert_eq!(store.environments().unwrap()[0].id, LOCAL);
+    assert_eq!(store.environments().unwrap()[3].id, PRODUCTION);
+}
+
+#[test]
+fn environments_are_named_by_the_person_and_go_before_production() {
+    let mut store = Store::open_in_memory().unwrap();
+    let uat = store
+        .add_environment(" uat ", Protection::Shared, Hue::Purple)
+        .unwrap()
+        .unwrap();
+    let names: Vec<_> = store
+        .environments()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["local", "development", "staging", "uat", "production"].map(Box::from)
+    );
+    assert_eq!(
+        store
+            .add_environment("UAT", Protection::Shared, Hue::Blue)
+            .unwrap(),
+        Err(EnvironmentProblem::NameTaken("UAT".into()))
+    );
+    assert_eq!(
+        store
+            .add_environment("  ", Protection::Shared, Hue::Blue)
+            .unwrap(),
+        Err(EnvironmentProblem::NoName)
+    );
+    // Red is protected's alone: a shared one asking for it gets amber.
+    let qa = store
+        .add_environment("qa", Protection::Shared, Hue::Red)
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.environment(qa).unwrap().unwrap().hue, Hue::Amber);
+
+    store.move_environment(uat, 0).unwrap();
+    assert_eq!(store.environments().unwrap()[0].id, uat);
+    store.move_environment(uat, 99).unwrap();
+    assert_eq!(store.environments().unwrap().last().unwrap().id, uat);
+
+    assert_eq!(
+        store
+            .change_environment(qa, "staging", Protection::Shared, Hue::Blue)
+            .unwrap(),
+        Err(EnvironmentProblem::NameTaken("staging".into()))
+    );
+    store
+        .change_environment(qa, "preprod", Protection::Shared, Hue::Blue)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&*store.environment(qa).unwrap().unwrap().name, "preprod");
+}
+
+#[test]
+fn an_environment_in_use_or_the_last_one_is_not_removed() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    assert_eq!(
+        store.remove_environment(PRODUCTION).unwrap(),
+        Err(EnvironmentProblem::InUse {
+            name: "production".into(),
+            used: 1
+        })
+    );
+    assert_eq!(store.environment_use().unwrap(), [(PRODUCTION, 1)]);
+    for id in [LOCAL, 2, 3] {
+        store.remove_environment(id).unwrap().unwrap();
+    }
+    store
+        .forget_connection(store.connections().unwrap()[0].id)
+        .unwrap();
+    assert_eq!(
+        store.remove_environment(PRODUCTION).unwrap(),
+        Err(EnvironmentProblem::Last)
+    );
+    // Removing one that is gone changes nothing.
+    store.remove_environment(LOCAL).unwrap().unwrap();
+    assert!(
+        store
+            .add_environment("dr", Protection::Protected, Hue::Red)
+            .unwrap()
+            .is_ok()
+    );
+}
+
+#[test]
+fn becoming_protected_lowers_its_connections_and_leaving_it_raises_nothing() {
+    let mut store = Store::open_in_memory().unwrap();
+    let staging = 3;
+    let id = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: staging,
+                ai_access: AiAccess::DraftWrites,
+                ..settings("staging-orders")
+            },
+        )
+        .unwrap();
+    let open = AiPrivacy {
+        query_text: true,
+        sample_rows: SAMPLE_ROWS,
+        personal: Personal::Sent,
+    };
+    store
+        .set_ai_privacy(id, open, &change("-- AI privacy: everything", "srini_rw"))
+        .unwrap();
+
+    store
+        .change_environment(staging, "staging", Protection::Protected, Hue::Amber)
+        .unwrap()
+        .unwrap();
+    let saved = store.connections().unwrap().remove(0);
+    assert_eq!(saved.ai_access, AiAccess::SuggestOnly);
+    assert_eq!(saved.environment.hue, Hue::Red);
+    let ai = store.connection_ai(id, Protection::Protected).unwrap();
+    assert!(!ai.privacy.sends_data());
+    assert_eq!(ai.privacy.personal, Personal::Never);
+
+    store
+        .change_environment(staging, "staging", Protection::Personal, Hue::Green)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.connections().unwrap()[0].ai_access,
+        AiAccess::SuggestOnly
+    );
 }

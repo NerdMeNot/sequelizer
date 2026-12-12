@@ -5,7 +5,7 @@
 use std::time::SystemTime;
 
 use rusqlite::{OptionalExtension, params};
-use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
+use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection};
 
 use crate::{Audit, Error, Result, Store, insert_audit, seconds, time};
 
@@ -30,17 +30,17 @@ pub struct ConnectionAi {
 impl ConnectionAi {
     /// What a connection without settings of its own has.
     #[must_use]
-    pub const fn default_for(environment: Environment) -> Self {
+    pub const fn default_for(protection: Protection) -> Self {
         Self {
-            privacy: AiPrivacy::default_for(environment),
+            privacy: AiPrivacy::default_for(protection),
             login: None,
         }
     }
 }
 
 impl Store {
-    /// The AI settings of connection `id`, or its environment's defaults.
-    pub fn connection_ai(&self, id: i64, environment: Environment) -> Result<ConnectionAi> {
+    /// The AI settings of connection `id`, or its environment kind's defaults.
+    pub fn connection_ai(&self, id: i64, protection: Protection) -> Result<ConnectionAi> {
         let row = self
             .db
             .query_row(
@@ -60,7 +60,7 @@ impl Store {
             )
             .optional()?;
         let Some((query_text, sample_rows, personal, login, schemas, checked_at)) = row else {
-            return Ok(ConnectionAi::default_for(environment));
+            return Ok(ConnectionAi::default_for(protection));
         };
         Ok(ConnectionAi {
             privacy: AiPrivacy {
@@ -128,7 +128,7 @@ impl Store {
     pub fn set_ai_login(
         &self,
         id: i64,
-        environment: Environment,
+        protection: Protection,
         role: &str,
         schemas: &[&str],
     ) -> Result<()> {
@@ -137,7 +137,7 @@ impl Store {
                 format!("a schema name with a line break, {schema:?}").into(),
             ));
         }
-        let privacy = AiPrivacy::default_for(environment);
+        let privacy = AiPrivacy::default_for(protection);
         self.db.execute(
             "INSERT INTO connection_ai
                 (connection, query_text, sample_rows, personal, login, login_schemas)

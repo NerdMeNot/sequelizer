@@ -41,7 +41,7 @@ impl Shell {
     /// window.
     pub(super) fn title_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let environment = self.environment();
-        let marked = environment.map(|e| palette.environment(e));
+        let marked = environment.map(|e| palette.hue(e.hue));
         let (name, database) = match &self.link {
             Link::Connecting { label, .. } | Link::Failed { label, .. } => {
                 (Some(label.to_string()), None)
@@ -113,7 +113,7 @@ impl Shell {
             .children(environment.map(|e| {
                 div()
                     .ml(px(S2))
-                    .child(badge(e.display_name(), palette.environment(e)))
+                    .child(badge(e.name.to_string(), palette.hue(e.hue)))
             }))
             .child(div().flex_1())
             // ⌘P, once there is something to go to.
@@ -411,7 +411,7 @@ impl Shell {
     fn tab_strip(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let edge = self
             .environment()
-            .map_or(palette.accent, |e| palette.environment(e));
+            .map_or(palette.accent, |e| palette.hue(e.hue));
         let appearance = self.appearance;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let here = index == self.active;
@@ -534,7 +534,7 @@ impl Shell {
                 .items_center()
                 .gap(px(6.))
                 .text_color(rgb(palette.muted))
-                .child(icon(Icon::Alert, ICON, palette.staging))
+                .child(icon(Icon::Alert, ICON, palette.amber))
                 .child("Not connected. Completion uses a sample catalog until you connect."),
         };
         div()
@@ -816,7 +816,7 @@ impl Shell {
     /// Always there, and only ever what is true now.
     pub(super) fn status_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let (light, state) = match &self.link {
-            Link::Connecting { .. } => (palette.staging, "Connecting…".to_owned()),
+            Link::Connecting { .. } => (palette.amber, "Connecting…".to_owned()),
             Link::Open { connection, .. } => (
                 palette.ok,
                 format!(
@@ -838,8 +838,8 @@ impl Shell {
                 .child(
                     div()
                         .semibold()
-                        .text_color(rgb(palette.environment(environment)))
-                        .child(environment.display_name()),
+                        .text_color(rgb(palette.hue(environment.hue)))
+                        .child(environment.name.to_string()),
                 )
         });
         // Work's facts (the last run, edits, the cursor) aren't Admin's.

@@ -311,7 +311,7 @@ impl Settings {
             conn.saved.name.clone(),
             conn.saved.database.clone(),
             conn.saved.user.clone(),
-            conn.saved.environment,
+            conn.saved.environment.protection,
         );
         let target = windows::with_trusted_hosts(windows::target_of(&conn.saved), cx);
         let task = cx.spawn(async move |settings, cx| {
@@ -392,7 +392,7 @@ impl Settings {
         cx.write_to_clipboard(ClipboardItem::new_string(ready.plan.for_dba()));
         let id = page.id;
         let role = role_of(conn);
-        let environment = conn.saved.environment;
+        let environment = conn.saved.environment.protection;
         // The Keychain's own copy.
         let keeping = keep_password(cx.global::<Io>(), id, page.password.clone());
         let chosen = page.chosen.clone();

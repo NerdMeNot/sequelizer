@@ -8,9 +8,9 @@ use gpui::{
     Context, Div, Focusable as _, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
     rgb,
 };
-use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal, SAMPLE_ROWS, Surface};
+use sequelizer_engine::{AiAccess, AiPrivacy, Hue, Personal, SAMPLE_ROWS, Surface};
 use sequelizer_pg::Limits;
-use sequelizer_store::{Actor, Audit, ConnectionAi, SavedConnection, Scope};
+use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
 use super::{Page, Saved, Settings, card, cell, header, heading, note};
 use crate::local::Local;
@@ -215,7 +215,7 @@ impl Settings {
             })
             .children(saved.connections.iter().map(|conn| {
                 let id = conn.saved.id;
-                let environment = conn.saved.environment;
+                let environment = &conn.saved.environment;
                 div()
                     .flex()
                     .items_center()
@@ -322,15 +322,15 @@ impl Settings {
         else {
             return;
         };
-        let environment = conn.saved.environment;
+        let protection = conn.saved.environment.protection;
         let asks = match change {
             Change::Access(level) if level == conn.saved.ai_access => return,
             Change::Privacy(privacy) if privacy == conn.ai.privacy => return,
             Change::Access(level) => {
-                level > conn.saved.ai_access && level.needs_typed_confirmation(environment)
+                level > conn.saved.ai_access && level.needs_typed_confirmation(protection)
             }
             Change::Privacy(privacy) => {
-                privacy.needs_typed_confirmation(conn.ai.privacy, environment)
+                privacy.needs_typed_confirmation(conn.ai.privacy, protection)
             }
         };
         if asks {
@@ -460,7 +460,7 @@ impl Settings {
                         .flex()
                         .items_center()
                         .gap(px(S2))
-                        .child(dot(palette.environment(Environment::Production), 8.))
+                        .child(dot(palette.hue(Hue::Red), 8.))
                         .child(div().headline().child(question)),
                 )
                 .child(div().child(today))
@@ -626,14 +626,14 @@ fn raise_words(conn: &Conn, change: Change) -> RaiseWords {
 }
 
 /// An environment, with its colour.
-fn environment_cell(palette: &Palette, environment: Environment) -> Div {
+fn environment_cell(palette: &Palette, environment: &Environment) -> Div {
     cell(110.)
         .flex()
         .items_center()
         .gap(px(6.))
         .small()
-        .child(dot(palette.environment(environment), 7.))
-        .child(environment.display_name())
+        .child(dot(palette.hue(environment.hue), 7.))
+        .child(environment.name.to_string())
 }
 
 /// One connection's privacy: three choices, the schema always sent.
@@ -658,7 +658,7 @@ fn privacy_row(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(dot(palette.environment(conn.saved.environment), 7.))
+                .child(dot(palette.hue(conn.saved.environment.hue), 7.))
                 .child(
                     div()
                         .semibold()
@@ -706,6 +706,8 @@ fn privacy_row(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use sequelizer_engine::Protection;
+
     use super::*;
 
     #[test]
@@ -717,11 +719,11 @@ mod tests {
     #[test]
     fn privacy_reads_as_words_for_the_audit_log() {
         assert_eq!(
-            privacy_words(AiPrivacy::default_for(Environment::Production)),
+            privacy_words(AiPrivacy::default_for(Protection::Protected)),
             "query text sent, no rows, personal columns never"
         );
         assert_eq!(
-            privacy_words(AiPrivacy::default_for(Environment::Staging)),
+            privacy_words(AiPrivacy::default_for(Protection::Shared)),
             "query text sent, up to 50 rows, personal columns redacted"
         );
     }

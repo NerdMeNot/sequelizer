@@ -5,7 +5,7 @@
 pub mod size;
 pub mod ty;
 
-use sequelizer_engine::Environment;
+use sequelizer_engine::Hue;
 
 /// Which half of the Slate pair is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,12 +93,15 @@ pub struct Palette {
     pub removed: u32,
     /// A line a proposed change adds, beside `removed` for one it takes out.
     pub added: u32,
-    /// Each environment's colour: the title bar strip, the active tab's
-    /// edge, the sidebar's edge and the status bar dot.
-    pub production: u32,
-    pub staging: u32,
-    pub development: u32,
-    pub local: u32,
+    /// The colours an environment may take: the title bar strip, the
+    /// active tab's edge, the sidebar's edge and the status bar dot. Red
+    /// is protected environments' alone.
+    pub red: u32,
+    pub amber: u32,
+    pub blue: u32,
+    pub purple: u32,
+    pub green: u32,
+    pub grey: u32,
     pub code: Code,
     pub kinds: Kinds,
     /// A chart's series, in order: the same on both themes, from the
@@ -107,13 +110,15 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The colour that marks `environment` everywhere it shows.
-    pub const fn environment(&self, environment: Environment) -> u32 {
-        match environment {
-            Environment::Production => self.production,
-            Environment::Staging => self.staging,
-            Environment::Development => self.development,
-            Environment::Local => self.local,
+    /// The colour that marks an environment of `hue` everywhere it shows.
+    pub const fn hue(&self, hue: Hue) -> u32 {
+        match hue {
+            Hue::Red => self.red,
+            Hue::Amber => self.amber,
+            Hue::Blue => self.blue,
+            Hue::Purple => self.purple,
+            Hue::Green => self.green,
+            Hue::Grey => self.grey,
         }
     }
 }
@@ -216,10 +221,12 @@ pub const SLATE_LIGHT: Palette = Palette {
     pending: 0x00FD_F1D6,
     removed: 0x00FB_E6E2,
     added: 0x00E2_F4E8,
-    production: 0x00D2_553F,
-    staging: 0x00C9_8A1E,
-    development: 0x002F_6FDB,
-    local: 0x007A_8490,
+    red: 0x00D2_553F,
+    amber: 0x00C9_8A1E,
+    blue: 0x002F_6FDB,
+    purple: 0x0076_57D3,
+    green: 0x002E_9A5B,
+    grey: 0x007A_8490,
     kinds: KINDS,
     chart: CHART,
     code: Code {
@@ -282,10 +289,12 @@ pub const SLATE_DARK: Palette = Palette {
     pending: 0x004A_3F22,
     removed: 0x0050_2E2C,
     added: 0x0023_4232,
-    production: 0x00E0_604A,
-    staging: 0x00E8_A94B,
-    development: 0x005B_93F5,
-    local: 0x008D_97AA,
+    red: 0x00E0_604A,
+    amber: 0x00E8_A94B,
+    blue: 0x005B_93F5,
+    purple: 0x009C_84F2,
+    green: 0x004C_C27A,
+    grey: 0x008D_97AA,
     kinds: KINDS,
     chart: CHART,
     code: Code {

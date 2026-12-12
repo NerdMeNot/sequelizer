@@ -2,7 +2,7 @@
 //! facts (names, types, keys, sizes) always go; everything else here is
 //! the person's choice, and starts strictest on production.
 
-use crate::Environment;
+use crate::Protection;
 
 /// How many rows of a table (or of `pg_stats`' common values) may be sent.
 pub const SAMPLE_ROWS: u16 = 50;
@@ -50,21 +50,22 @@ pub struct AiPrivacy {
 }
 
 impl AiPrivacy {
-    /// Where a new connection starts: production sends no data values.
+    /// Where a new connection starts: a protected environment sends no data
+    /// values.
     #[must_use]
-    pub const fn default_for(environment: Environment) -> Self {
-        match environment {
-            Environment::Production => Self {
+    pub const fn default_for(protection: Protection) -> Self {
+        match protection {
+            Protection::Protected => Self {
                 query_text: true,
                 sample_rows: 0,
                 personal: Personal::Never,
             },
-            Environment::Staging | Environment::Development => Self {
+            Protection::Shared => Self {
                 query_text: true,
                 sample_rows: SAMPLE_ROWS,
                 personal: Personal::Redacted,
             },
-            Environment::Local => Self {
+            Protection::Personal => Self {
                 query_text: true,
                 sample_rows: SAMPLE_ROWS,
                 personal: Personal::Sent,
@@ -81,8 +82,8 @@ impl AiPrivacy {
     /// Whether moving to `self` from `now` must be confirmed by typing the
     /// database's name: sending more of production than before.
     #[must_use]
-    pub fn needs_typed_confirmation(self, now: Self, environment: Environment) -> bool {
-        environment == Environment::Production
+    pub fn needs_typed_confirmation(self, now: Self, protection: Protection) -> bool {
+        protection == Protection::Protected
             && ((self.query_text && !now.query_text)
                 || self.sample_rows > now.sample_rows
                 || self.personal > now.personal)
@@ -95,20 +96,22 @@ mod tests {
 
     #[test]
     fn production_sends_no_data_values() {
-        let privacy = AiPrivacy::default_for(Environment::Production);
+        let privacy = AiPrivacy::default_for(Protection::Protected);
         assert!(!privacy.sends_data());
         assert_eq!(privacy.personal, Personal::Never);
-        for environment in [Environment::Staging, Environment::Development] {
-            assert_eq!(
-                AiPrivacy::default_for(environment).personal,
-                Personal::Redacted
-            );
-        }
+        assert_eq!(
+            AiPrivacy::default_for(Protection::Shared).personal,
+            Personal::Redacted
+        );
+        assert_eq!(
+            AiPrivacy::default_for(Protection::Personal).personal,
+            Personal::Sent
+        );
     }
 
     #[test]
     fn sending_more_of_production_needs_the_name_and_less_never_does() {
-        let strict = AiPrivacy::default_for(Environment::Production);
+        let strict = AiPrivacy::default_for(Protection::Protected);
         let rows = AiPrivacy {
             sample_rows: SAMPLE_ROWS,
             ..strict
@@ -117,11 +120,11 @@ mod tests {
             query_text: false,
             ..strict
         };
-        assert!(rows.needs_typed_confirmation(strict, Environment::Production));
-        assert!(!strict.needs_typed_confirmation(rows, Environment::Production));
-        assert!(!no_text.needs_typed_confirmation(strict, Environment::Production));
-        assert!(strict.needs_typed_confirmation(no_text, Environment::Production));
-        assert!(!rows.needs_typed_confirmation(strict, Environment::Staging));
+        assert!(rows.needs_typed_confirmation(strict, Protection::Protected));
+        assert!(!strict.needs_typed_confirmation(rows, Protection::Protected));
+        assert!(!no_text.needs_typed_confirmation(strict, Protection::Protected));
+        assert!(strict.needs_typed_confirmation(no_text, Protection::Protected));
+        assert!(!rows.needs_typed_confirmation(strict, Protection::Shared));
     }
 
     #[test]

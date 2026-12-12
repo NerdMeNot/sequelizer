@@ -420,6 +420,29 @@ const MIGRATIONS: &[&str] = &[
         FROM memory GROUP BY connection, database, schema, tbl;
     DROP TABLE memory;
     ",
+    // 15: environments are the person's own: named as their team names
+    // them, in pipeline order, each of one kind (protected, shared,
+    // personal) that decides what Sequelizer allows. Today's four become
+    // the first rows, and each saved connection points at one.
+    "
+    CREATE TABLE environment (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+        protection TEXT    NOT NULL,
+        hue        TEXT    NOT NULL,
+        position   INTEGER NOT NULL
+    );
+    INSERT INTO environment (id, name, protection, hue, position) VALUES
+        (1, 'local',       'personal',  'grey',  0),
+        (2, 'development', 'shared',    'blue',  1),
+        (3, 'staging',     'shared',    'amber', 2),
+        (4, 'production',  'protected', 'red',   3);
+    ALTER TABLE saved_connection ADD COLUMN environment_id INTEGER REFERENCES environment (id);
+    UPDATE saved_connection
+        SET environment_id = (SELECT id FROM environment WHERE name = saved_connection.environment);
+    UPDATE saved_connection SET environment_id = 4 WHERE environment_id IS NULL;
+    ALTER TABLE saved_connection DROP COLUMN environment;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -498,6 +521,45 @@ mod tests {
             )
             .unwrap();
         assert_eq!(memory, 0);
+    }
+
+    #[test]
+    fn each_saved_connection_lands_in_its_environment_and_an_unknown_one_in_production() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for (at, step) in MIGRATIONS.iter().take(14).enumerate() {
+            db.execute_batch(step).unwrap();
+            db.pragma_update(None, "user_version", i64::try_from(at + 1).unwrap())
+                .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO saved_connection
+                 (name, engine, host, port, database, login, tls, environment, ai_access, created_at)
+             VALUES ('a', 'postgres', 'h', 5432, 'd', 'u', 'verify', 'staging', 'read', 1),
+                    ('b', 'postgres', 'h', 5432, 'd', 'u', 'verify', 'local', 'read', 1),
+                    ('c', 'postgres', 'h', 5432, 'd', 'u', 'verify', 'qa', 'read', 1);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let placed: Vec<(String, String)> = db
+            .prepare(
+                "SELECT c.name, e.name FROM saved_connection c
+                 JOIN environment e ON e.id = c.environment_id ORDER BY c.name",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("a".into(), "staging".into()),
+                ("b".into(), "local".into()),
+                ("c".into(), "production".into()),
+            ]
+        );
     }
 
     #[test]

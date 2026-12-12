@@ -345,7 +345,8 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
 #[gpui::test]
 fn a_drafted_write_is_planned_named_on_production_and_held_to_its_trial(cx: &mut TestAppContext) {
     use super::assistant::writes::WriteStage;
-    use sequelizer_engine::{AiAccess, Environment};
+    use sequelizer_engine::AiAccess;
+    use sequelizer_store::Environment;
 
     cx.executor().allow_parking();
     let io = Io::start().unwrap();
@@ -413,7 +414,7 @@ fn a_drafted_write_is_planned_named_on_production_and_held_to_its_trial(cx: &mut
     // refused and nothing is kept.
     assistant.update(cx, |a, cx| {
         let mut place = a.place().cloned().unwrap();
-        place.environment = Some(Environment::Development);
+        place.environment = Environment::starting("development");
         a.set_place(place, cx);
     });
     let moving = "UPDATE public.sqz_app_drafted SET status = 'shipped' WHERE status = 'paid'";

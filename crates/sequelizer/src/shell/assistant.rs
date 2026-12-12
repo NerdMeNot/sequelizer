@@ -30,10 +30,11 @@ use gpui::{
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
 use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Reads, ToolSpec};
-use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
+use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
-    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, SavedConnection, Scope, Written,
+    Actor, AiLogin, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope,
+    Written,
 };
 
 use crate::ai::{self, Key};
@@ -119,10 +120,12 @@ pub struct Place {
 }
 
 impl Place {
-    /// The environment the rules follow. Unknown counts as production:
-    /// the strictest defaults.
-    fn environment(&self) -> Environment {
-        self.environment.unwrap_or(Environment::Production)
+    /// The kind of environment the rules follow. Unknown counts as
+    /// protected: the strictest defaults.
+    fn protection(&self) -> Protection {
+        self.environment
+            .as_ref()
+            .map_or(Protection::Protected, |e| e.protection)
     }
 }
 
@@ -493,7 +496,7 @@ impl Assistant {
             key: KeyFrom::None,
             address: None,
             access,
-            privacy: AiPrivacy::default_for(Environment::Local),
+            privacy: AiPrivacy::default_for(Protection::Personal),
             login: None,
             budget: None,
             knowledge: Arc::default(),
@@ -861,8 +864,8 @@ impl Assistant {
 /// an unsaved connection (`SEQUELIZER_DEV_PG`), which has no settings to
 /// keep it in. Never on production, which is raised only with its name
 /// typed, in Settings.
-fn dev_access(environment: Environment) -> Option<AiAccess> {
-    (environment != Environment::Production)
+fn dev_access(protection: Protection) -> Option<AiAccess> {
+    (protection != Protection::Protected)
         .then(|| std::env::var("SEQUELIZER_DEV_AI_ACCESS").ok())
         .flatten()
         .and_then(|key| AiAccess::from_key(&key))
@@ -913,7 +916,7 @@ pub(super) fn known(written: &[Written]) -> (Option<&str>, Vec<Known<'_>>) {
 
 /// Reads the rules for `place` from the store.
 fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rules>> + use<> {
-    let environment = place.environment();
+    let protection = place.protection();
     let saved = place
         .saved
         .as_ref()
@@ -942,12 +945,12 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             Some((id, access)) => (
                 access,
                 store
-                    .connection_ai(id, environment)
-                    .unwrap_or_else(|_| ConnectionAi::default_for(environment)),
+                    .connection_ai(id, protection)
+                    .unwrap_or_else(|_| ConnectionAi::default_for(protection)),
             ),
             None => (
-                dev_access(environment).unwrap_or_else(|| AiAccess::default_for(environment)),
-                ConnectionAi::default_for(environment),
+                dev_access(protection).unwrap_or_else(|| AiAccess::default_for(protection)),
+                ConnectionAi::default_for(protection),
             ),
         };
         Rules {
@@ -1163,7 +1166,7 @@ fn prepare(
     let brief = Brief {
         engine: &place.engine,
         database: &place.database,
-        environment: place.environment.map(Environment::display_name),
+        environment: place.environment.as_ref().map(|e| &*e.name),
         reads,
         looking_at: &tray,
         about,
@@ -1873,7 +1876,7 @@ mod tests {
             access,
             privacy: AiPrivacy {
                 sample_rows: rows,
-                ..AiPrivacy::default_for(Environment::Local)
+                ..AiPrivacy::default_for(Protection::Personal)
             },
             login: None,
             budget: None,

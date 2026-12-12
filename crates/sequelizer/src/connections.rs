@@ -12,8 +12,8 @@ use gpui::{
     ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window, div,
     prelude::*, px, rgb,
 };
-use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Environment, Route, SshKey, TlsMode};
-use sequelizer_store::{ConnectionSettings, SavedConnection};
+use sequelizer_engine::{AiAccess, ConnectProblem, Engine, Protection, Route, SshKey, TlsMode};
+use sequelizer_store::{ConnectionSettings, Environment, SavedConnection};
 
 use crate::assets::Icon;
 use crate::checks::TestRequest;
@@ -98,6 +98,8 @@ pub struct ConnectionForm {
     /// What the URL was read as, or why it could not be.
     url_note: Option<Result<Box<str>, Box<str>>>,
     tls: TlsMode,
+    /// The person's environments, in pipeline order, and the one picked.
+    environments: Box<[Environment]>,
     environment: Environment,
     state: State,
     /// What Test asked for, until the window takes it.
@@ -129,7 +131,7 @@ impl Typed {
             database: &self.database,
             user: &self.user,
             tls: self.tls,
-            environment: self.environment,
+            environment: self.environment.id,
             ai_access: self.ai_access,
             route: self.route.as_ref(),
         }
@@ -177,6 +179,24 @@ impl Focusable for ConnectionForm {
     }
 }
 
+/// Where a new connection starts: the first shared environment, else the
+/// first that isn't protected, else the first; an empty list (an
+/// unreadable store) gives a protected placeholder, the strictest.
+fn first_shared(environments: &[Environment]) -> Environment {
+    let found = environments
+        .iter()
+        .find(|e| e.protection == Protection::Shared)
+        .or_else(|| environments.iter().find(|e| !e.is_protected()))
+        .or_else(|| environments.first());
+    // The form keeps its own; the list stays the launcher's.
+    found.cloned().unwrap_or_else(|| Environment {
+        id: 0,
+        name: "production".into(),
+        protection: Protection::Protected,
+        hue: sequelizer_engine::Hue::Red,
+    })
+}
+
 impl std::fmt::Debug for ConnectionForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectionForm")
@@ -189,6 +209,7 @@ impl ConnectionForm {
     /// A form for a new connection, or for editing `editing`.
     pub fn new(
         editing: Option<SavedConnection>,
+        environments: Vec<Environment>,
         appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -268,7 +289,11 @@ impl ConnectionForm {
             appearance,
             engine,
             tls: saved.map_or_else(TlsMode::default, |s| s.tls),
-            environment: saved.map_or(Environment::Development, |s| s.environment),
+            // A new connection starts in the first shared environment
+            // (development, as people start), never a protected one.
+            environment: saved
+                .map_or_else(|| first_shared(&environments), |s| s.environment.clone()),
+            environments: environments.into(),
             reach: if route.is_some() {
                 Reach::Ssh
             } else {
@@ -451,14 +476,14 @@ impl ConnectionForm {
         } else {
             name
         };
-        // Moving a connection to another environment starts its assistant
-        // access again from that environment's default.
+        // Moving a connection to an environment of another kind starts its
+        // assistant access again from that kind's default.
         let ai_access = self
             .editing
             .as_ref()
-            .filter(|saved| saved.environment == self.environment)
+            .filter(|saved| saved.environment.protection == self.environment.protection)
             .map_or_else(
-                || AiAccess::default_for(self.environment),
+                || AiAccess::default_for(self.environment.protection),
                 |saved| saved.ai_access,
             );
         Ok(Typed {
@@ -468,7 +493,8 @@ impl ConnectionForm {
             database,
             user,
             tls: self.tls,
-            environment: self.environment,
+            // Typed owns what it saves; the form keeps its pick.
+            environment: self.environment.clone(),
             ai_access,
             route: self.route(cx)?,
         })
@@ -538,7 +564,7 @@ impl ConnectionForm {
             target: typed.target(),
             credentials: self.credentials(cx),
             engine: self.engine,
-            environment: self.environment,
+            protection: self.environment.protection,
             editing: self.editing.is_some(),
         };
         self.state = State::Idle;
@@ -1086,17 +1112,22 @@ impl ConnectionForm {
         let environment = segmented(
             palette,
             "form-environment",
-            Environment::ALL.map(|e| (e, e.display_name(), Some(palette.environment(e)))),
-            self.environment,
+            self.environments
+                .iter()
+                .map(|e| (e.id, e.name.to_string(), Some(palette.hue(e.hue)))),
+            self.environment.id,
             cx,
-            |form, environment, _, cx| {
-                form.environment = environment;
+            |form, id, _, cx| {
+                if let Some(picked) = form.environments.iter().find(|e| e.id == id) {
+                    // The form's pick, kept apart from the list it came from.
+                    form.environment = picked.clone();
+                }
                 form.edited(cx);
                 cx.notify();
             },
         );
-        let note = if AiAccess::default_for(self.environment) == AiAccess::SuggestOnly {
-            "Production is marked in red everywhere, and the assistant starts out only suggesting SQL; it runs nothing."
+        let note = if self.environment.is_protected() {
+            "Protected: marked in red everywhere, and the assistant starts out only suggesting SQL; it runs nothing."
         } else {
             "The assistant may run reads here, in a read-only session. You can change that for this connection later."
         };

@@ -15,6 +15,7 @@ mod ai;
 mod catalog;
 mod connection_admin;
 mod connection_ai;
+mod environment;
 mod health;
 mod knowledge;
 mod schema;
@@ -22,6 +23,7 @@ mod threads;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
+pub use environment::{Environment, EnvironmentProblem};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
@@ -31,9 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::Catalog;
 use sequelizer_engine::overview::{Reading, TableReading};
-use sequelizer_engine::{
-    AiAccess, Engine, Environment, ObjectKind, Route, SshKey, Surface, TlsMode,
-};
+use sequelizer_engine::{AiAccess, Engine, ObjectKind, Route, SshKey, Surface, TlsMode};
 
 /// What can go wrong with the local store.
 #[derive(Debug, thiserror::Error)]
@@ -176,7 +176,8 @@ pub struct ConnectionSettings<'a> {
     pub database: &'a str,
     pub user: &'a str,
     pub tls: TlsMode,
-    pub environment: Environment,
+    /// The id of the environment it is in.
+    pub environment: i64,
     pub ai_access: AiAccess,
     /// The SSH bastion it is reached through, if any.
     pub route: Option<&'a Route>,
@@ -405,7 +406,7 @@ impl Store {
             database,
             user,
             tls.key(),
-            environment.key(),
+            environment,
             ai_access.key(),
             route.map(|route| &*route.host),
             route.map(|route| route.port),
@@ -419,7 +420,7 @@ impl Store {
                 .execute(
                     // ?14, the id, is NULL here: SQLite picks one.
                     "INSERT INTO saved_connection
-                     (id, name, engine, host, port, database, login, tls, environment, ai_access,
+                     (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
                       ssh_host, ssh_port, ssh_user, ssh_key, created_at)
                      VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, unixepoch())",
                     values,
@@ -429,7 +430,7 @@ impl Store {
                 .db
                 .execute(
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
-                     database = ?5, login = ?6, tls = ?7, environment = ?8, ai_access = ?9,
+                     database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
                      ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13
                      WHERE id = ?14",
                     values,
@@ -445,10 +446,11 @@ impl Store {
     /// Every saved connection, the most recently used first.
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {
         let mut statement = self.db.prepare(
-            "SELECT id, name, engine, host, port, database, login, tls, environment, ai_access,
-                    last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version
-             FROM saved_connection
-             ORDER BY last_used_at IS NULL, last_used_at DESC, name",
+            "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
+                    last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
+                    e.name, e.protection, e.hue
+             FROM saved_connection c JOIN environment e ON e.id = c.environment_id
+             ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -460,7 +462,12 @@ impl Store {
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
-                row.get::<_, String>(8)?,
+                (
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, String>(16)?,
+                    row.get::<_, String>(17)?,
+                    row.get::<_, String>(18)?,
+                ),
                 row.get::<_, String>(9)?,
                 row.get::<_, Option<i64>>(10)?,
                 (
@@ -494,8 +501,10 @@ impl Store {
                 id,
                 engine: Engine::from_key(&engine).ok_or_else(|| unreadable("engine", &engine))?,
                 tls: TlsMode::from_key(&tls).ok_or_else(|| unreadable("TLS mode", &tls))?,
-                environment: Environment::from_key(&environment)
-                    .ok_or_else(|| unreadable("environment", &environment))?,
+                environment: {
+                    let (id, name, protection, hue) = environment;
+                    environment::read_environment(id, name, &protection, &hue)?
+                },
                 ai_access: AiAccess::from_key(&ai_access)
                     .ok_or_else(|| unreadable("AI access", &ai_access))?,
                 name: name.into(),

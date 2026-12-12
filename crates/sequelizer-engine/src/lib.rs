@@ -22,8 +22,10 @@ mod check;
 pub use session::Transaction;
 mod session;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
+mod environment;
 mod objects;
 mod privacy;
+pub use environment::{Hue, Protection, STARTING_ENVIRONMENTS};
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
 pub use privacy::{AiPrivacy, Personal, SAMPLE_ROWS};
 pub mod edit;
@@ -407,53 +409,6 @@ pub enum Surface {
     Admin,
 }
 
-/// What a connection is for. Decides safe defaults; the person names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Environment {
-    Production,
-    Staging,
-    Development,
-    Local,
-}
-
-impl Environment {
-    /// In the order a person picks from.
-    pub const ALL: [Self; 4] = [
-        Self::Local,
-        Self::Development,
-        Self::Staging,
-        Self::Production,
-    ];
-
-    #[must_use]
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Production => "Production",
-            Self::Staging => "Staging",
-            Self::Development => "Development",
-            Self::Local => "Local",
-        }
-    }
-
-    /// A stable name for saving, never shown.
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Production => "production",
-            Self::Staging => "staging",
-            Self::Development => "development",
-            Self::Local => "local",
-        }
-    }
-
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|environment| environment.key() == key)
-    }
-}
-
 /// How a connection is secured on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TlsMode {
@@ -594,20 +549,21 @@ impl AiAccess {
         Self::ALL.into_iter().find(|access| access.key() == key)
     }
 
-    /// The level a new connection starts at. Production starts at the bottom.
+    /// The level a new connection starts at. A protected environment
+    /// starts at the bottom.
     #[must_use]
-    pub const fn default_for(environment: Environment) -> Self {
-        match environment {
-            Environment::Production => Self::SuggestOnly,
-            Environment::Staging | Environment::Development | Environment::Local => Self::Read,
+    pub const fn default_for(protection: Protection) -> Self {
+        match protection {
+            Protection::Protected => Self::SuggestOnly,
+            Protection::Shared | Protection::Personal => Self::Read,
         }
     }
 
     /// Whether moving to `self` must be confirmed by typing the database's
-    /// name: any step up from suggest-only on production.
+    /// name: any step up from suggest-only on a protected environment.
     #[must_use]
-    pub fn needs_typed_confirmation(self, environment: Environment) -> bool {
-        environment == Environment::Production && self > Self::SuggestOnly
+    pub fn needs_typed_confirmation(self, protection: Protection) -> bool {
+        protection == Protection::Protected && self > Self::SuggestOnly
     }
 
     /// What the AI may do with a statement of `kind` at this level. Schema
@@ -632,9 +588,6 @@ mod tests {
         for engine in Engine::ALL {
             assert_eq!(Engine::from_key(engine.key()), Some(engine));
         }
-        for environment in Environment::ALL {
-            assert_eq!(Environment::from_key(environment.key()), Some(environment));
-        }
         for mode in TlsMode::ALL {
             assert_eq!(TlsMode::from_key(mode.key()), Some(mode));
         }
@@ -642,7 +595,6 @@ mod tests {
             assert_eq!(AiAccess::from_key(access.key()), Some(access));
         }
         assert_eq!(Engine::from_key("oracle"), None);
-        assert_eq!(Environment::from_key("Production"), None);
         assert_eq!(TlsMode::from_key(""), None);
     }
 
@@ -717,22 +669,19 @@ mod tests {
     #[test]
     fn production_starts_at_suggest_only() {
         assert_eq!(
-            AiAccess::default_for(Environment::Production),
+            AiAccess::default_for(Protection::Protected),
             AiAccess::SuggestOnly
         );
-        assert_eq!(
-            AiAccess::default_for(Environment::Development),
-            AiAccess::Read
-        );
+        assert_eq!(AiAccess::default_for(Protection::Shared), AiAccess::Read);
     }
 
     #[test]
     fn raising_production_needs_the_typed_name() {
-        let prod = Environment::Production;
+        let prod = Protection::Protected;
         assert!(!AiAccess::SuggestOnly.needs_typed_confirmation(prod));
         assert!(AiAccess::Read.needs_typed_confirmation(prod));
         assert!(AiAccess::DraftWrites.needs_typed_confirmation(prod));
-        assert!(!AiAccess::DraftWrites.needs_typed_confirmation(Environment::Staging));
+        assert!(!AiAccess::DraftWrites.needs_typed_confirmation(Protection::Shared));
     }
 
     #[test]

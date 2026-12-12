@@ -13,7 +13,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, StyledText, Task, Window, div, prelude::*, px,
     rgb,
 };
-use sequelizer_engine::{Checked, ConnectProblem, Engine, Environment, Level, Step};
+use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Protection, Step};
 use sequelizer_pg::Tested;
 
 use crate::assets::Icon;
@@ -50,7 +50,7 @@ pub struct TestRequest {
     pub target: Target,
     pub credentials: Credentials,
     pub engine: Engine,
-    pub environment: Environment,
+    pub protection: Protection,
     /// Editing a saved connection rather than making one.
     pub editing: bool,
 }
@@ -69,7 +69,7 @@ enum Outcome {
 pub struct TestScreen {
     appearance: Appearance,
     engine: Engine,
-    environment: Environment,
+    protection: Protection,
     editing: bool,
     /// The steps this connection takes, in order: the SSH step only
     /// through a bastion.
@@ -103,7 +103,7 @@ impl TestScreen {
             target,
             credentials,
             engine,
-            environment,
+            protection,
             editing,
         } = request;
         let expected = Step::ALL
@@ -161,7 +161,7 @@ impl TestScreen {
         Self {
             appearance,
             engine,
-            environment,
+            protection,
             editing,
             expected,
             summary: summary.into(),
@@ -431,9 +431,9 @@ impl TestScreen {
         match self.outcome.as_ref()? {
             Outcome::Passed(_) => {
                 let noted = self.steps.iter().any(|c| c.level == Level::Note);
-                let words = match (self.environment, noted) {
-                    (Environment::Production, _) => {
-                        "Everything works. Production connections are marked in red, and the assistant only suggests SQL here."
+                let words = match (self.protection, noted) {
+                    (Protection::Protected, _) => {
+                        "Everything works. Protected connections are marked in red, and the assistant only suggests SQL here."
                     }
                     (_, true) => {
                         "Everything works. The notes on the left say what some screens will do without."

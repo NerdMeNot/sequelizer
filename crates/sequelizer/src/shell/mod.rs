@@ -31,9 +31,9 @@ use gpui::{
     Window, actions, div, prelude::*, px,
 };
 use sequelizer_engine::plan::Explain;
-use sequelizer_engine::{Environment, ObjectKind, Surface};
+use sequelizer_engine::{ObjectKind, Surface};
 use sequelizer_pg::Tls;
-use sequelizer_store::{SavedConnection, Scope};
+use sequelizer_store::{Environment, SavedConnection, Scope};
 
 use crate::Cancel;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
@@ -577,7 +577,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
 fn dev_environment() -> Option<Environment> {
     std::env::var("SEQUELIZER_DEV_ENV")
         .ok()
-        .and_then(|key| Environment::from_key(&key))
+        .and_then(|name| Environment::starting(&name))
 }
 
 impl Shell {
@@ -658,9 +658,10 @@ impl Shell {
             source: sample::sample_source(),
             link,
             cursor_owner: None,
+            // The window keeps its own: a saved connection's is read once.
             environment: saved
                 .as_ref()
-                .map(|s| s.environment)
+                .map(|s| s.environment.clone())
                 .or_else(dev_environment),
             saved,
             unsaved_target,
@@ -841,8 +842,16 @@ impl Shell {
 
     /// The connection's environment, when it is a saved one; it decides
     /// the colour the window is marked with.
-    const fn environment(&self) -> Option<Environment> {
+    const fn environment(&self) -> Option<&Environment> {
+        self.environment.as_ref()
+    }
+
+    /// Whether the window's connection is protected. Unknown is not: an
+    /// unsaved connection marked by nothing asks nothing extra.
+    fn protected(&self) -> bool {
         self.environment
+            .as_ref()
+            .is_some_and(Environment::is_protected)
     }
 
     fn connect(
@@ -1175,7 +1184,8 @@ impl Shell {
             source: self.source.clone(),
             appearance: self.appearance,
             // Typed to commit edits on production.
-            confirm: (self.environment == Some(Environment::Production))
+            confirm: self
+                .protected()
                 .then(|| SharedString::from(label.to_string())),
             // The store's keys for the table's knowledge.
             scope: (label.clone(), connection.database().into()),
@@ -1485,7 +1495,7 @@ impl Shell {
         let (target, own) = self.admin_login(connection)?;
         let place = admin::Place {
             label: Box::clone(label),
-            production: self.environment == Some(Environment::Production),
+            production: self.protected(),
             target,
             saved: self.saved.as_ref().map(|saved| saved.id),
             own,
@@ -2617,7 +2627,8 @@ impl Shell {
                 connection.version()
             )
             .into(),
-            environment: self.environment,
+            // The assistant's place outlives this borrow of the window.
+            environment: self.environment.clone(),
             saved: self.saved.clone(),
             connection: Connection::clone(connection),
         };

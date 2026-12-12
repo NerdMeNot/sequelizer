@@ -404,7 +404,7 @@ impl Settings {
                     .connections()?
                     .into_iter()
                     .map(|saved| {
-                        let ai = store.connection_ai(saved.id, saved.environment)?;
+                        let ai = store.connection_ai(saved.id, saved.environment.protection)?;
                         Ok(access::Conn { saved, ai })
                     })
                     .collect::<Result<_, sequelizer_store::Error>>()?,

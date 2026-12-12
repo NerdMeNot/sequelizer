@@ -804,7 +804,8 @@ fn siblings(
 #[cfg(test)]
 mod tests {
     use sequelizer_engine::TlsMode;
-    use sequelizer_engine::{AiAccess, Engine, Environment};
+    use sequelizer_engine::{AiAccess, Engine};
+    use sequelizer_store::Environment;
 
     use super::*;
 
@@ -818,7 +819,7 @@ mod tests {
             database: "orders".into(),
             user: user.into(),
             tls: TlsMode::Off,
-            environment: Environment::Production,
+            environment: Environment::starting("production").unwrap(),
             ai_access: AiAccess::SuggestOnly,
             route: None,
             server_version: None,

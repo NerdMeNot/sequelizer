@@ -13,7 +13,6 @@ use gpui::{
 };
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::{Brief, Budget, Catalog, Part};
-use sequelizer_engine::Environment;
 use sequelizer_engine::plan::{Effect, Explain};
 
 use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
@@ -361,7 +360,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
     let brief = Brief {
         engine: &job.place.engine,
         database: &job.place.database,
-        environment: job.place.environment.map(Environment::display_name),
+        environment: job.place.environment.as_ref().map(|e| &*e.name),
         reads: None,
         looking_at: &[],
         about,

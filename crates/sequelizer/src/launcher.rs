@@ -11,8 +11,8 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
     WindowControlArea, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::{AiAccess, Environment};
-use sequelizer_store::{HistoryEntry, SavedConnection, Scope};
+use sequelizer_engine::AiAccess;
+use sequelizer_store::{Environment, HistoryEntry, SavedConnection, Scope};
 
 use crate::assets::Icon;
 use crate::checks::{TestEvent, TestScreen};
@@ -48,13 +48,6 @@ const LIST: f32 = 300.;
 const DETAIL_MAX: f32 = 1040.;
 /// Recent statements under "Pick up where you left off".
 const RECENT: u32 = 4;
-/// The list's groups, the riskiest first.
-const GROUPS: [Environment; 4] = [
-    Environment::Production,
-    Environment::Staging,
-    Environment::Development,
-    Environment::Local,
-];
 /// The setting that says the Welcome screen was seen.
 const WELCOMED: &str = "welcomed";
 
@@ -73,6 +66,8 @@ pub struct Launcher {
     focus: FocusHandle,
     /// Saved connections, most recently used first; `None` until read.
     saved: Option<Vec<SavedConnection>>,
+    /// The person's environments, in pipeline order, read with `saved`.
+    environments: Vec<Environment>,
     /// Whether the Welcome screen was seen; `None` until read.
     welcomed: Option<bool>,
     filter: Entity<TextField>,
@@ -152,6 +147,7 @@ impl Launcher {
             appearance,
             focus: cx.focus_handle(),
             saved: None,
+            environments: Vec::new(),
             welcomed: None,
             filter,
             selected: None,
@@ -169,12 +165,14 @@ impl Launcher {
     /// Reads the saved list again, then selects `select` (or keeps the
     /// selection) and shows what was asked meanwhile.
     fn reload(select: Option<i64>, window: &Window, cx: &Context<Self>) {
-        let loading = cx.global::<Local>().ask(|store| store.connections());
+        let loading = cx.global::<Local>().ask(|store| {
+            Ok::<_, sequelizer_store::Error>((store.connections()?, store.environments()?))
+        });
         cx.spawn_in(window, async move |launcher, cx| {
-            let saved = match loading.await {
-                Some(Ok(saved)) => saved,
+            let (saved, environments) = match loading.await {
+                Some(Ok(read)) => read,
                 // An unreadable file lists nothing; the store said why on stderr.
-                _ => Vec::new(),
+                _ => (Vec::new(), Vec::new()),
             };
             launcher
                 .update_in(cx, |launcher, window, cx| {
@@ -188,6 +186,7 @@ impl Launcher {
                         launcher.look_locally(cx);
                     }
                     launcher.saved = Some(saved);
+                    launcher.environments = environments;
                     if let Some(ask) = launcher.pending.take() {
                         launcher.show(ask, window, cx);
                     }
@@ -267,8 +266,10 @@ impl Launcher {
         then: impl FnOnce(&mut ConnectionForm, &mut Context<ConnectionForm>),
     ) {
         let appearance = self.appearance;
+        // The form keeps its own list to pick from while it is open.
+        let environments = self.environments.clone();
         let view = cx.new(|cx| {
-            let mut form = ConnectionForm::new(editing, appearance, cx);
+            let mut form = ConnectionForm::new(editing, environments, appearance, cx);
             if copy {
                 form.make_copy(cx);
             }
@@ -594,10 +595,11 @@ impl Launcher {
                     .iter()
                     .any(|text| text.to_lowercase().contains(&words))
         };
-        let groups = GROUPS.into_iter().filter_map(|environment| {
+        // The riskiest first: the pipeline's end, production, at the top.
+        let groups = self.environments.iter().rev().filter_map(|environment| {
             let rows: Vec<AnyElement> = saved
                 .iter()
-                .filter(|s| s.environment == environment)
+                .filter(|s| s.environment.id == environment.id)
                 .filter(matches)
                 .map(|s| self.row(s, open.contains(&s.id), now, palette, cx))
                 .collect();
@@ -611,7 +613,7 @@ impl Launcher {
                             .px(px(S2))
                             .pt(px(S3))
                             .pb(px(S1))
-                            .child(caption(environment.display_name(), palette)),
+                            .child(caption(&environment.name, palette)),
                     )
                     .children(rows)
             })
@@ -730,7 +732,7 @@ impl Launcher {
                     .size(px(10.))
                     .flex_none()
                     .rounded(px(2.))
-                    .bg(rgb(palette.environment(saved.environment))),
+                    .bg(rgb(palette.hue(saved.environment.hue))),
             )
             .child(
                 div()
@@ -802,16 +804,16 @@ impl Launcher {
     /// The connection's colour, name and what it runs, and its actions.
     fn detail_head(saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> Div {
         let id = saved.id;
-        let color = palette.environment(saved.environment);
+        let color = palette.hue(saved.environment.hue);
         let about = match &saved.server_version {
             Some(version) => format!(
                 "{} · {} {version}",
-                saved.environment.display_name().to_lowercase(),
+                saved.environment.name,
                 saved.engine.display_name()
             ),
             None => format!(
                 "{} · {}",
-                saved.environment.display_name().to_lowercase(),
+                saved.environment.name,
                 saved.engine.display_name()
             ),
         };
@@ -860,7 +862,7 @@ impl Launcher {
 
     /// The Connection and Safety cards.
     fn detail_cards(saved: &SavedConnection, palette: &Palette) -> (Div, Div) {
-        let color = palette.environment(saved.environment);
+        let color = palette.hue(saved.environment.hue);
         let route = saved.route.as_ref().map_or_else(
             || "Direct".to_owned(),
             |route| format!("SSH {}@{}:{}", route.user, route.host, route.port),
@@ -902,7 +904,7 @@ impl Launcher {
                             .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(color)))
                             .child(format!(
                                 "{}: the window’s title bar",
-                                saved.environment.display_name().to_lowercase()
+                                saved.environment.name
                             )),
                     ),
             )

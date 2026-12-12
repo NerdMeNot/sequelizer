@@ -312,7 +312,7 @@ impl TableView {
             .border_1()
             .border_color(rgb(palette.border))
             .when(production, |d| {
-                d.border_t_4().border_color(rgb(palette.production))
+                d.border_t_4().border_color(rgb(palette.red))
             })
             .shadow(popover_shadow(palette))
             .child(div().title().semibold().child(title))

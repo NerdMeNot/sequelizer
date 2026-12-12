@@ -12,7 +12,7 @@
 use std::future::Future;
 
 use gpui::{AppContext as _, Context, Entity};
-use sequelizer_engine::{AiAccess, Environment, Surface};
+use sequelizer_engine::{AiAccess, Protection, Surface};
 use sequelizer_pg::Write;
 use sequelizer_store::{Actor, Audit, Scope};
 
@@ -104,7 +104,7 @@ impl Assistant {
     pub(super) fn may_try(&self) -> bool {
         self.place
             .as_ref()
-            .is_some_and(|place| place.environment() != Environment::Production)
+            .is_some_and(|place| place.protection() != Protection::Protected)
     }
 
     /// Where the drafted write in part `part` of turn `turn` has got to.
@@ -241,7 +241,7 @@ impl Assistant {
         let Some(place) = &self.place else {
             return false;
         };
-        place.environment() != Environment::Production
+        place.protection() != Protection::Protected
             || self
                 .confirm_field()
                 .is_some_and(|field| field.read(cx).text().trim() == &*place.database)
@@ -275,7 +275,7 @@ impl Assistant {
         let planning = place
             .connection
             .drafted_write(sql, rules.access, Drafted::Plan);
-        if place.environment() == Environment::Production {
+        if place.protection() == Protection::Protected {
             let name = place.database.to_string();
             let appearance = self.appearance;
             let field = cx.new(|cx| {

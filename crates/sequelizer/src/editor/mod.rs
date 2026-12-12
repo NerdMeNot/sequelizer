@@ -433,6 +433,11 @@ impl SqlEditor {
         }
     }
 
+    /// Everything typed.
+    pub fn text(&self) -> &str {
+        self.editor.text()
+    }
+
     /// Nothing typed but space: the tab says how to begin.
     pub fn is_blank(&self) -> bool {
         self.editor.buffer().text().trim().is_empty()

@@ -181,6 +181,9 @@ pub struct Shell {
     saved: Option<SavedConnection>,
     /// The saved database this connection looks like, while asking.
     group_suggestion: Option<sequelizer_store::Suggestion>,
+    /// The other environments and replicas of this connection's database,
+    /// with it, in pipeline order: the title bar's switcher.
+    switcher: grouping::Switcher,
     /// The server and login of a window opened without being saved, for
     /// Admin to sign in to (its password isn't kept).
     unsaved_target: Option<Target>,
@@ -668,6 +671,7 @@ impl Shell {
                 .or_else(dev_environment),
             saved,
             group_suggestion: None,
+            switcher: grouping::Switcher::default(),
             unsaved_target,
             list_open: true,
             surface: Surface::Work,
@@ -678,6 +682,7 @@ impl Shell {
         Self::ask_before_closing(window, cx);
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
         shell.place_assistant(cx);
+        shell.load_siblings(cx);
         shell
     }
 

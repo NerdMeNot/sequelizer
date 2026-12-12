@@ -7,23 +7,195 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, Div, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_context::Catalog;
-use sequelizer_store::{Joining, Suggestion};
+use sequelizer_store::{Joining, SavedConnection, Suggestion};
 
 use super::Shell;
+use crate::assets::Icon;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_LARGE, S2, S3, S4};
+use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, dot};
+use crate::ui::{Button, Kind, dot, icon, menu_panel};
+use crate::windows;
+
+/// The title bar's switcher: this database's other environments.
+#[derive(Debug, Default)]
+pub(super) struct Switcher {
+    /// Every environment and replica of the database, this one too, in
+    /// pipeline order.
+    pub(super) siblings: Vec<SavedConnection>,
+    pub(super) open: bool,
+}
 
 /// The card's width.
 const WIDTH: f32 = 440.;
 
 impl Shell {
+    /// Reads the other environments of this connection's database, for
+    /// the switcher.
+    pub(super) fn load_siblings(&self, cx: &Context<Self>) {
+        let (Some(saved), Some(local)) = (self.saved.as_ref(), cx.try_global::<Local>()) else {
+            return;
+        };
+        let group = saved.group.id;
+        let reading = local.ask(move |store| {
+            let order = store.environments()?;
+            let at = |id: i64| order.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
+            let mut members: Vec<SavedConnection> = store
+                .connections()?
+                .into_iter()
+                .filter(|c| c.group.id == group)
+                .collect();
+            members.sort_by_key(|c| (at(c.environment.id), c.replica));
+            Ok::<_, sequelizer_store::Error>(members)
+        });
+        cx.spawn(async move |shell, cx| {
+            if let Some(Ok(members)) = reading.await {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.switcher.siblings = members;
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens (or brings forward) `id`'s window, with this tab's SQL in a
+    /// new tab there, unrun.
+    fn switch_to(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.switcher.open = false;
+        let Some(other) = self.switcher.siblings.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let sql = self
+            .active_tab()
+            .map(|tab| tab.editor.read(cx).text().trim())
+            .filter(|sql| !sql.is_empty())
+            // The other window's tab owns its copy.
+            .map(Box::<str>::from);
+        // That window keeps its own copy of the settings.
+        let other = other.clone();
+        cx.defer(move |cx| windows::open_saved(other, sql, cx));
+        cx.notify();
+    }
+
+    /// "staging ▾": this database's environments, one pressed to switch.
+    pub(super) fn switcher(
+        &self,
+        environment: &sequelizer_store::Environment,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let color = palette.hue(environment.hue);
+        let chip = div()
+            .id("environment-switcher")
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(rgb(color))
+            .text_color(rgb(color))
+            .small()
+            .semibold()
+            .cursor_pointer()
+            .child(environment.name.to_string())
+            .child(icon(Icon::ChevronDown, ICON_SMALL, color))
+            .on_click(cx.listener(|shell, _, _, cx| {
+                shell.switcher.open = !shell.switcher.open;
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .child(chip)
+            .when(self.switcher.open, |d| {
+                d.child(self.switcher_menu(palette, cx))
+            })
+            .into_any_element()
+    }
+
+    fn switcher_menu(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let here = self.saved.as_ref().map(|s| s.id);
+        let rows = self.switcher.siblings.iter().map(|member| {
+            let id = member.id;
+            let on = Some(id) == here;
+            div()
+                .id(("environment", u64::try_from(id).unwrap_or_default()))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .px(px(S2))
+                .h(px(30.))
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(palette.hover)))
+                .child(dot(palette.hue(member.environment.hue), 8.))
+                .child(div().semibold().child(member.environment.name.to_string()))
+                .when(member.replica, |d| {
+                    d.child(
+                        div()
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("replica"),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .small()
+                        .mono()
+                        .text_color(rgb(palette.muted))
+                        .child(member.name.to_string()),
+                )
+                .when(on, |d| {
+                    d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
+                })
+                .when(!on, |d| {
+                    d.on_click(cx.listener(move |shell, _, _, cx| shell.switch_to(id, cx)))
+                })
+        });
+        let group = self.saved.as_ref().map(|s| s.group.name.to_string());
+        div().absolute().top_full().left_0().child(deferred(
+            anchored().child(
+                menu_panel(palette)
+                    .id("environment-menu")
+                    .min_w(px(320.))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
+                        shell.switcher.open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .px(px(S2))
+                            .py(px(S1))
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .children(group),
+                    )
+                    .children(rows)
+                    .child(
+                        div()
+                            .px(px(S2))
+                            .pt(px(S2))
+                            .pb(px(S1))
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("Opens in its own window, with this tab's SQL in a new tab. Nothing runs until you run it."),
+                    ),
+            ),
+        ))
+    }
+
     /// Asks the store whether the window's connection looks like another
     /// saved database, from the catalog just read.
     pub(super) fn look_for_group(&self, catalog: &Arc<Catalog>, cx: &Context<Self>) {
@@ -66,6 +238,7 @@ impl Shell {
                 shell
                     .update(cx, |shell, cx| {
                         shell.saved = Some(saved);
+                        shell.load_siblings(cx);
                         cx.notify();
                     })
                     .ok();
@@ -156,7 +329,7 @@ impl Shell {
 }
 
 /// What matched, and what joining gives and keeps.
-fn words(found: &Suggestion, saved: &sequelizer_store::SavedConnection, palette: &Palette) -> Div {
+fn words(found: &Suggestion, saved: &SavedConnection, palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()

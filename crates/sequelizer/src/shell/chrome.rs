@@ -111,9 +111,11 @@ impl Shell {
                     .child(database)
             }))
             .children(environment.map(|e| {
-                div()
-                    .ml(px(S2))
-                    .child(badge(e.name.to_string(), palette.hue(e.hue)))
+                div().ml(px(S2)).child(if self.switcher.siblings.len() > 1 {
+                    self.switcher(e, palette, cx)
+                } else {
+                    badge(e.name.to_string(), palette.hue(e.hue)).into_any_element()
+                })
             }))
             .child(div().flex_1())
             // ⌘P, once there is something to go to.

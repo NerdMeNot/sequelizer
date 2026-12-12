@@ -11,6 +11,7 @@ mod conversations;
 mod explorer;
 mod filters;
 mod finder;
+mod grouping;
 mod history;
 mod object;
 mod overview;
@@ -178,6 +179,8 @@ pub struct Shell {
     /// The saved connection the window is on, if it is one: switching
     /// database reconnects with its settings and Keychain password.
     saved: Option<SavedConnection>,
+    /// The saved database this connection looks like, while asking.
+    group_suggestion: Option<sequelizer_store::Suggestion>,
     /// The server and login of a window opened without being saved, for
     /// Admin to sign in to (its password isn't kept).
     unsaved_target: Option<Target>,
@@ -664,6 +667,7 @@ impl Shell {
                 .map(|s| s.environment.clone())
                 .or_else(dev_environment),
             saved,
+            group_suggestion: None,
             unsaved_target,
             list_open: true,
             surface: Surface::Work,
@@ -1013,6 +1017,7 @@ impl Shell {
                     shell.explorer.update(cx, |explorer, cx| {
                         explorer.set_catalog(Arc::clone(&catalog), cx);
                     });
+                    shell.look_for_group(&catalog, cx);
                     shell.assistant.update(cx, |assistant, cx| {
                         assistant.set_catalog(Arc::clone(&catalog), cx);
                     });
@@ -3018,40 +3023,42 @@ impl Shell {
     /// What is drawn over the window: ⌘P or ⌘K, and the box naming SQL
     /// being saved.
     fn overlays(&self, d: gpui::Div, cx: &Context<Self>) -> gpui::Div {
-        d.when(self.finding, |d| {
-            d.child(
-                div()
-                    .id("finder-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .pt(px(72.))
-                    .flex()
-                    .justify_center()
-                    .items_start()
-                    .occlude()
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.finding = false;
-                        let active = shell.active;
-                        shell.show_tab(active, window, cx);
-                    }))
-                    // An entity handle is a cheap reference.
-                    .child(self.finder.clone()),
-            )
-        })
-        .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .pt(px(72.))
-                    .flex()
-                    .justify_center()
-                    .items_start()
-                    .occlude()
-                    // An entity handle is a cheap reference.
-                    .child(sheet.clone()),
-            )
-        })
+        let palette = self.appearance.palette();
+        d.children(self.group_card(palette, cx))
+            .when(self.finding, |d| {
+                d.child(
+                    div()
+                        .id("finder-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .pt(px(72.))
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .occlude()
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.finding = false;
+                            let active = shell.active;
+                            shell.show_tab(active, window, cx);
+                        }))
+                        // An entity handle is a cheap reference.
+                        .child(self.finder.clone()),
+                )
+            })
+            .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .pt(px(72.))
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .occlude()
+                        // An entity handle is a cheap reference.
+                        .child(sheet.clone()),
+                )
+            })
     }
 
     /// Between the title and status bars: the rail, then Work's list and

@@ -26,6 +26,8 @@ pub use brief::{
 mod changes;
 pub use changes::{Change, changes};
 pub mod knowledge;
+mod likeness;
+pub use likeness::{Likeness, likeness};
 mod place;
 pub use place::{AdminPage, Place};
 mod rank;

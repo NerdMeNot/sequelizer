@@ -460,6 +460,15 @@ const MIGRATIONS: &[&str] = &[
         SELECT id, database, created_at FROM saved_connection;
     UPDATE saved_connection SET group_id = id;
     ",
+    // 17: a connection the person kept apart from a database it looked
+    // like is not asked about that database again.
+    "
+    CREATE TABLE group_kept_apart (
+        connection INTEGER NOT NULL REFERENCES saved_connection (id) ON DELETE CASCADE,
+        group_id   INTEGER NOT NULL REFERENCES database_group (id) ON DELETE CASCADE,
+        PRIMARY KEY (connection, group_id)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

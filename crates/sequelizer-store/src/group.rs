@@ -4,14 +4,25 @@
 //! each connection.
 
 use rusqlite::{Transaction, params};
+use sequelizer_context::{Catalog, Likeness, likeness};
 
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Scope, Store};
 
 /// A database, as the person named it: "orders".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub id: i64,
     pub name: Box<str>,
+}
+
+/// A saved database a connection standing alone looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub group: Group,
+    pub likeness: Likeness,
+    /// That database already has a connection in this one's environment:
+    /// it would join as a replica.
+    pub as_replica: bool,
 }
 
 /// Which database a connection being saved belongs to.
@@ -74,6 +85,83 @@ impl Store {
         forget_empty(&tx)?;
         tx.commit()?;
         Ok(group)
+    }
+}
+
+impl Store {
+    /// The saved database `connection` looks like, read from `catalog`
+    /// (just read from its server) and the catalogs cached for the others:
+    /// only while it stands alone, only for databases of its engine it
+    /// wasn't kept apart from, and only when most of its tables match.
+    pub fn suggest_group(&self, connection: i64, catalog: &Catalog) -> Result<Option<Suggestion>> {
+        let alone: Option<(i64, i64, String)> = self
+            .db
+            .query_row(
+                "SELECT c.group_id, c.environment_id, c.engine FROM saved_connection c
+             WHERE c.id = ?1
+               AND (SELECT count(*) FROM saved_connection o WHERE o.group_id = c.group_id) = 1",
+                [connection],
+                |row| Ok(Some((row.get(0)?, row.get(1)?, row.get(2)?))),
+            )
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                error => Err(error),
+            })?;
+        let Some((own, environment, engine)) = alone else {
+            return Ok(None);
+        };
+        let others: Vec<(i64, String, String, String, i64, bool)> = self
+            .db
+            .prepare(
+                "SELECT c.group_id, g.name, c.name, c.database, c.environment_id, c.replica
+                 FROM saved_connection c JOIN database_group g ON g.id = c.group_id
+                 WHERE c.group_id <> ?1 AND c.engine = ?2
+                   AND c.group_id NOT IN
+                       (SELECT group_id FROM group_kept_apart WHERE connection = ?3)
+                 ORDER BY c.group_id",
+            )?
+            .query_map(params![own, engine, connection], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let best = others
+            .iter()
+            .filter_map(|(group, name, label, database, ..)| {
+                let scope = Scope {
+                    connection: label,
+                    database,
+                };
+                let (_, cached) = self.load_catalog(scope).ok().flatten()?;
+                let found = likeness(catalog, &cached);
+                found.looks_alike().then_some((*group, name, found))
+            })
+            .max_by_key(|(_, _, found)| (found.shared, std::cmp::Reverse(found.total)));
+        Ok(best.map(|(group, name, found)| Suggestion {
+            group: Group {
+                id: group,
+                name: name.as_str().into(),
+            },
+            likeness: found,
+            as_replica: others
+                .iter()
+                .any(|(g, .., env, replica)| *g == group && *env == environment && !replica),
+        }))
+    }
+
+    /// Never asks again whether `connection` belongs in database `group`.
+    pub fn keep_apart(&self, connection: i64, group: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO group_kept_apart (connection, group_id) VALUES (?1, ?2)",
+            params![connection, group],
+        )?;
+        Ok(())
     }
 }
 

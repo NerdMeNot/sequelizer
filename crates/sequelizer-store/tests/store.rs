@@ -1417,3 +1417,67 @@ fn environments_of_one_database_share_it_and_an_emptied_database_is_forgotten() 
             .is_err()
     );
 }
+
+fn tables(names: &[&str]) -> Catalog {
+    Catalog::new(
+        names
+            .iter()
+            .map(|n| Table::new(Name::new("public", n), Vec::new()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_lone_connection_is_asked_about_the_database_it_looks_like_until_kept_apart() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let orders = store.connections().unwrap()[0].group.id;
+    let shop = ["orders", "customers", "refunds", "items", "shipments"];
+    store
+        .save_catalog(
+            Scope {
+                connection: "prod-orders",
+                database: "orders",
+            },
+            "v1",
+            &tables(&shop),
+        )
+        .unwrap();
+    let uat = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: 3,
+                ..settings("uat-orders")
+            },
+        )
+        .unwrap();
+    // Four of its five tables are orders's: it looks like orders.
+    let read = tables(&["orders", "customers", "refunds", "items", "flags_v2"]);
+    let found = store.suggest_group(uat, &read).unwrap().unwrap();
+    assert_eq!(found.group.id, orders);
+    assert_eq!((found.likeness.shared, found.likeness.total), (4, 5));
+    assert!(!found.as_replica);
+    // Another production connection would join as a replica.
+    let ro = store
+        .save_connection(None, &settings("prod-orders-ro"))
+        .unwrap();
+    assert!(store.suggest_group(ro, &read).unwrap().unwrap().as_replica);
+    // Too different: nothing.
+    assert_eq!(
+        store
+            .suggest_group(uat, &tables(&["a", "b", "c", "orders"]))
+            .unwrap(),
+        None
+    );
+    // Kept apart: never asked again.
+    store.keep_apart(uat, orders).unwrap();
+    assert_eq!(store.suggest_group(uat, &read).unwrap(), None);
+    // Once in a database with others, it isn't alone: nothing to ask.
+    store
+        .move_to_group(ro, Joining::Group(orders), true)
+        .unwrap();
+    assert_eq!(store.suggest_group(prod, &read).unwrap(), None);
+}

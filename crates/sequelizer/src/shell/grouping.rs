@@ -1,0 +1,181 @@
+//! "This looks like orders": once a saved connection that stands alone has
+//! its catalog read, it is compared with the catalogs cached for the other
+//! databases, and if most of its tables match one, a card asks whether it
+//! is another environment of it. Never decided by names alone, never
+//! without the person: Add joins it, Keep separate never asks again.
+
+use std::sync::Arc;
+
+use gpui::{
+    Context, Div, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px, rgb,
+};
+use sequelizer_context::Catalog;
+use sequelizer_store::{Joining, Suggestion};
+
+use super::Shell;
+use crate::local::Local;
+use crate::theme::Palette;
+use crate::theme::size::{RADIUS_LARGE, S2, S3, S4};
+use crate::theme::ty::Type as _;
+use crate::ui::{Button, Kind, dot};
+
+/// The card's width.
+const WIDTH: f32 = 440.;
+
+impl Shell {
+    /// Asks the store whether the window's connection looks like another
+    /// saved database, from the catalog just read.
+    pub(super) fn look_for_group(&self, catalog: &Arc<Catalog>, cx: &Context<Self>) {
+        let (Some(saved), Some(local)) = (self.saved.as_ref(), cx.try_global::<Local>()) else {
+            return;
+        };
+        let id = saved.id;
+        // The store's thread holds its own handle to the shared catalog.
+        let catalog = Arc::clone(catalog);
+        let asking = local.ask(move |store| store.suggest_group(id, &catalog));
+        cx.spawn(async move |shell, cx| {
+            if let Some(Ok(Some(found))) = asking.await {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.group_suggestion = Some(found);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Joins the suggested database, then reads the connection back.
+    fn join_suggested(&mut self, cx: &mut Context<Self>) {
+        let (Some(found), Some(saved), Some(local)) = (
+            self.group_suggestion.take(),
+            self.saved.as_ref(),
+            cx.try_global::<Local>(),
+        ) else {
+            return;
+        };
+        let id = saved.id;
+        let joining = local.ask(move |store| {
+            store.move_to_group(id, Joining::Group(found.group.id), found.as_replica)?;
+            Ok::<_, sequelizer_store::Error>(store.connections()?.into_iter().find(|c| c.id == id))
+        });
+        cx.spawn(async move |shell, cx| {
+            if let Some(Ok(Some(saved))) = joining.await {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.saved = Some(saved);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Never asks about that database again for this connection.
+    fn keep_separate(&mut self, cx: &mut Context<Self>) {
+        let (Some(found), Some(saved), Some(local)) = (
+            self.group_suggestion.take(),
+            self.saved.as_ref(),
+            cx.try_global::<Local>(),
+        ) else {
+            return;
+        };
+        let id = saved.id;
+        // A failure only means being asked again next time.
+        local.send(move |store| {
+            store.keep_apart(id, found.group.id).ok();
+        });
+        cx.notify();
+    }
+
+    /// The card, at the top right over the work, moving nothing.
+    pub(super) fn group_card(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let found = self.group_suggestion.as_ref()?;
+        let saved = self.saved.as_ref()?;
+        Some(
+            div()
+                .absolute()
+                .top(px(56.))
+                .right(px(S4))
+                .w(px(WIDTH))
+                .p(px(S4))
+                .rounded(px(RADIUS_LARGE))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.work))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(S3))
+                .child(div().headline().child(SharedString::from(format!(
+                    "This looks like {}",
+                    found.group.name
+                ))))
+                .child(div().small().child(words(found, saved, palette)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S2))
+                        .child(dot(palette.hue(saved.environment.hue), 8.))
+                        .child(div().small().semibold().child(SharedString::from(
+                            if found.as_replica {
+                                format!("Joins as a {} replica", saved.environment.name)
+                            } else {
+                                format!("Joins as {}", saved.environment.name)
+                            },
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(S2))
+                        .child(
+                            Button::new("group-keep-apart", "Keep separate")
+                                .kind(Kind::Quiet)
+                                .render(palette)
+                                .on_click(cx.listener(|shell, _, _, cx| shell.keep_separate(cx))),
+                        )
+                        .child(
+                            Button::new(
+                                "group-join",
+                                SharedString::from(format!("Add to {}", found.group.name)),
+                            )
+                            .kind(Kind::Primary)
+                            .render(palette)
+                            .on_click(cx.listener(|shell, _, _, cx| shell.join_suggested(cx))),
+                        ),
+                ),
+        )
+    }
+}
+
+/// What matched, and what joining gives and keeps.
+fn words(found: &Suggestion, saved: &sequelizer_store::SavedConnection, palette: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(SharedString::from(format!(
+            "{} of its {} tables match {}'s, by schema and name.",
+            found.likeness.shared, found.likeness.total, found.group.name
+        )))
+        .child(
+            div()
+                .text_color(rgb(palette.muted))
+                .child(SharedString::from(format!(
+                    "Added, {} shares {}'s knowledge, saved SQL and history. Its login, safety and AI settings stay its own.",
+                    saved.name, found.group.name
+                ))),
+        )
+        .when(found.likeness.shared < found.likeness.total, |d| {
+            d.child(div().text_color(rgb(palette.muted)).child(
+                "Tables only here are shown as such; nothing is copied anywhere.",
+            ))
+        })
+}

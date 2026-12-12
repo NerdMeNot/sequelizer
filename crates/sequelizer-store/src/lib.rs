@@ -25,7 +25,7 @@ mod threads;
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::{AiLogin, ConnectionAi};
 pub use environment::{Environment, EnvironmentProblem};
-pub use group::{Group, Joining};
+pub use group::{Group, Joining, Suggestion};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 

@@ -324,6 +324,69 @@ pub fn unfenced(answer: &str) -> &str {
         .map_or(trimmed, str::trim)
 }
 
+/// `text` with `line` added as a bullet at the end of the section under
+/// `heading` (`## Watch out for`), which is added at the end if the text
+/// has none.
+#[must_use]
+pub fn with_line(text: &str, heading: &str, line: &str) -> String {
+    let bullet = format!("- {}", line.trim());
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let Some(start) = lines.iter().position(|l| l.trim() == heading) else {
+        let before = text.trim_end();
+        return if before.is_empty() {
+            format!("{heading}\n{bullet}\n")
+        } else {
+            format!("{before}\n\n{heading}\n{bullet}\n")
+        };
+    };
+    // The section ends at the next heading; the line goes after its last
+    // non-blank line.
+    let end = lines
+        .iter()
+        .skip(start + 1)
+        .position(|l| l.starts_with('#'))
+        .map_or(lines.len(), |at| start + 1 + at);
+    let last = (start..end)
+        .rev()
+        .find(|&at| lines.get(at).is_some_and(|l| !l.trim().is_empty()))
+        .unwrap_or(start);
+    let (head, tail) = lines.split_at((last + 1).min(lines.len()));
+    let mut out: Vec<&str> = head.to_vec();
+    out.push(&bullet);
+    out.extend_from_slice(tail);
+    out.join("\n") + "\n"
+}
+
+/// How a text that went with a question stands on this server: columns
+/// it names that aren't here yet (it is ahead, written against an
+/// environment further on), and columns here it predates (out of date).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub not_here_yet: Vec<Box<str>>,
+    pub since: Vec<Box<str>>,
+}
+
+/// [`Standing`] from the change [`since`] found.
+#[must_use]
+pub fn standing(change: &Change) -> Standing {
+    match change {
+        Change::Altered {
+            added,
+            dropped,
+            retyped,
+            ..
+        } => Standing {
+            not_here_yet: dropped.clone(),
+            since: added
+                .iter()
+                .cloned()
+                .chain(retyped.iter().map(|(c, ..)| c.clone()))
+                .collect(),
+        },
+        Change::Added(_) | Change::Dropped(_) => Standing::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +546,35 @@ mod tests {
             "## What it is\nx"
         );
         assert_eq!(unfenced("  ## Columns\n"), "## Columns");
+    }
+
+    #[test]
+    fn a_kept_correction_goes_under_its_heading_or_starts_one() {
+        let text =
+            "## What it is\nOrders.\n\n## Watch out for\n- Test rows.\n\n## How we count\nBy day.";
+        assert_eq!(
+            with_line(text, "## Watch out for", "Refunds live in billing.refunds."),
+            "## What it is\nOrders.\n\n## Watch out for\n- Test rows.\n- Refunds live in billing.refunds.\n\n## How we count\nBy day.\n"
+        );
+        assert_eq!(
+            with_line("## What it is\nOrders.", "## Watch out for", "x"),
+            "## What it is\nOrders.\n\n## Watch out for\n- x\n"
+        );
+        assert_eq!(
+            with_line("", "## Watch out for", "x"),
+            "## Watch out for\n- x\n"
+        );
+    }
+
+    #[test]
+    fn a_text_ahead_of_this_server_names_columns_not_here_yet() {
+        let here = Table::new(
+            Name::new("public", "orders"),
+            vec![Column::new("id", "bigint"), Column::new("note", "text")],
+        );
+        let change = since("id\tbigint\nrefund_cents\tinteger\n", &here).unwrap();
+        let standing = standing(&change);
+        assert_eq!(standing.not_here_yet, ["refund_cents".into()]);
+        assert_eq!(standing.since, ["note".into()]);
     }
 }

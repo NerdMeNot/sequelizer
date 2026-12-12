@@ -15,6 +15,7 @@
 
 pub mod draft;
 pub mod edit;
+mod keep;
 mod thread;
 pub mod thread_view;
 mod view;
@@ -352,6 +353,8 @@ pub struct Assistant {
     /// The conversation so far. `None` while a step has it on the IO thread.
     conversation: Option<Conversation>,
     reader: Option<AiReader>,
+    /// What became of "Keep this for next time?", by turn.
+    kept: Vec<(u64, keep::Offer)>,
     answering: Option<Task<()>>,
     /// A drafted write being tried or run: one at a time. Kept when the
     /// panel is cleared, so the write ends and is audited.
@@ -418,6 +421,7 @@ impl Assistant {
             turns: Vec::new(),
             conversation: Some(Conversation::new()),
             reader: None,
+            kept: Vec::new(),
             answering: None,
             writing: None,
             confirm: None,
@@ -465,6 +469,12 @@ impl Assistant {
         self.tables = Tables::Unread(why.into());
         self.ask_queued(cx);
         cx.notify();
+    }
+
+    /// Asks `question` once the answer being written ends: for
+    /// development, a follow-up asked unattended.
+    pub fn queue(&mut self, question: &str) {
+        self.queued = Some(question.into());
     }
 
     /// Asks the question that was waiting, if nothing stands in its way now.
@@ -884,10 +894,20 @@ fn knew(knowledge: &[Known<'_>], used: &[sequelizer_context::Used]) -> Vec<Trace
                 u64::try_from(sequelizer_context::knowledge::tokens(known.text))
                     .unwrap_or(u64::MAX),
             );
-            let note = match &used.changed {
-                Some(change) => format!("out of date: {change}"),
-                None if used.cut => format!("{size} tokens, cut to 4 k"),
-                None => format!("{size} tokens"),
+            let standing = used
+                .changed
+                .as_ref()
+                .map_or_default(sequelizer_context::knowledge::standing);
+            let note = match (&standing.not_here_yet[..], &standing.since[..]) {
+                ([], []) if used.cut => format!("{size} tokens, cut to 4 k"),
+                ([], []) => format!("{size} tokens"),
+                (ahead, []) => format!("ahead of this server: {} not here yet", ahead.join(", ")),
+                ([], since) => format!("out of date here: written before {}", since.join(", ")),
+                (ahead, since) => format!(
+                    "ahead and behind: {} not here yet, written before {}",
+                    ahead.join(", "),
+                    since.join(", ")
+                ),
             };
             Some(Trace::Remembered {
                 table: known.table.table.clone(),

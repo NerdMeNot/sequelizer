@@ -1,0 +1,218 @@
+//! "Keep this for next time?": after a person corrects an answer (a
+//! question that follows another in the same thread), the panel offers to
+//! add their words to the table's text, under Watch out for. The line is
+//! theirs, not learned from data, and goes to every environment of the
+//! database, which the offer says before anything is kept.
+
+use std::time::SystemTime;
+
+use gpui::{
+    Context, Div, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, div, px, rgb,
+};
+use sequelizer_context::knowledge;
+use sequelizer_context::{Name, Table};
+use sequelizer_store::{Scope, Write};
+
+use super::{Assistant, State, Trace, Turn};
+use crate::local::Local;
+use crate::theme::Palette;
+use crate::theme::size::{RADIUS, S1, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::{Button, Kind};
+
+/// Where a kept correction goes in the text.
+const HEADING: &str = "## Watch out for";
+
+/// What became of the offer on one turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    Declined,
+    Keeping,
+    Kept,
+    Failed(SharedString),
+}
+
+impl Assistant {
+    /// The table a correction on turn `index` is about: one whose text went
+    /// with it or the answer before, else one the question names.
+    fn corrected_table(&self, index: usize) -> Option<&Table> {
+        let turn = self.turns.get(index)?;
+        let earlier = index.checked_sub(1).and_then(|at| self.turns.get(at));
+        let remembered = [Some(turn), earlier]
+            .into_iter()
+            .flatten()
+            .flat_map(|t| t.trace.iter())
+            .find_map(|trace| match trace {
+                Trace::Remembered { table, .. } => Some(table),
+                _ => None,
+            });
+        let tables = self.catalog.tables();
+        if let Some(name) = remembered {
+            return tables.iter().find(|t| t.name.table == *name);
+        }
+        let words = turn.question.to_lowercase();
+        tables.iter().find(|t| {
+            words
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
+                .any(|word| word == &*t.name.table || word == t.name.to_string())
+        })
+    }
+
+    /// Whether turn `index` offers to keep its question, and for which
+    /// table: a finished follow-up of this session, not yet answered.
+    pub(super) fn keep_offer(&self, index: usize, turn: &Turn) -> Option<&Table> {
+        let follow_up = index > 0 && !turn.earlier && matches!(turn.state, State::Done);
+        if !follow_up || self.place.is_none() {
+            return None;
+        }
+        self.corrected_table(index)
+    }
+
+    fn settle(&mut self, turn: u64, kept: Offer, cx: &mut Context<Self>) {
+        self.kept.retain(|(id, _)| *id != turn);
+        self.kept.push((turn, kept));
+        cx.notify();
+    }
+
+    /// Adds the question of `turn` to `name`'s text, as the person's own.
+    fn keep(&mut self, turn: u64, table: Table, cx: &mut Context<Self>) {
+        let (Some(place), Some(asked)) = (
+            self.place.as_ref(),
+            self.turns.iter().find(|t| t.id == turn),
+        ) else {
+            return;
+        };
+        let line = asked.question.trim().to_owned();
+        // Owned by the store's job.
+        let (label, database) = place.knowledge.clone();
+        let asking = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            let name: &Name = &table.name;
+            let before = store
+                .knowledge(scope, Some(name))?
+                .map_or_default(|known| known.text);
+            let text = knowledge::with_line(&before, HEADING, &line);
+            let shape = knowledge::shape(&table);
+            store.write_knowledge(
+                scope,
+                Some(name),
+                Write {
+                    text: &text,
+                    shape: Some(&shape),
+                    by_ai: false,
+                    what: "You kept a correction from a conversation",
+                    at: SystemTime::now(),
+                },
+            )
+        });
+        self.settle(turn, Offer::Keeping, cx);
+        cx.spawn(async move |this, cx| {
+            let kept = match asking.await {
+                Some(Ok(_)) => Offer::Kept,
+                Some(Err(error)) => Offer::Failed(error.to_string().into()),
+                None => Offer::Failed("Sequelizer's own file isn't open.".into()),
+            };
+            this.update(cx, |assistant, cx| {
+                assistant.settle(turn, kept, cx);
+                // What the assistant knows changed: the next question
+                // reads it again.
+                assistant.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The offer under an answer, or what became of it.
+pub(super) fn keep_card(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    turn: &Turn,
+    table: &Table,
+    palette: &Palette,
+) -> Div {
+    let database = assistant
+        .place
+        .as_ref()
+        .and_then(|p| p.saved.as_ref())
+        .map_or_else(|| "this database".to_owned(), |s| s.group.name.to_string());
+    let shell = div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .px(px(S3))
+        .py(px(S2))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work));
+    let state = assistant
+        .kept
+        .iter()
+        .find(|(id, _)| *id == turn.id)
+        .map(|(_, kept)| kept);
+    match state {
+        Some(Offer::Kept) => {
+            return shell.child(div().small().text_color(rgb(palette.muted)).child(format!(
+                "Kept in the text on {}, under Watch out for. Every environment of {database} has it now.",
+                table.name.table
+            )));
+        }
+        Some(Offer::Declined) => return div(),
+        Some(Offer::Failed(why)) => {
+            return shell.child(
+                div()
+                    .small()
+                    .text_color(rgb(palette.danger))
+                    .child(format!("That wasn't kept: {why}")),
+            );
+        }
+        Some(Offer::Keeping) | None => {}
+    }
+    let id = turn.id;
+    let (keep, skip) = (this.clone(), this.clone());
+    // The click's own copy of the columns, for the text's shape.
+    let table_for_keep = table.clone();
+    shell
+        .child(div().small().semibold().child("Keep this for next time?"))
+        .child(div().small().child(format!(
+            "Adds to the text on {}, under Watch out for: “{}”",
+            table.name.table,
+            turn.question.trim()
+        )))
+        .child(div().caption().text_color(rgb(palette.muted)).child(format!(
+            "It comes from your correction, not from data, and goes with questions on every environment of {database}."
+        )))
+        .child(
+            div()
+                .flex()
+                .gap(px(S2))
+                .pt(px(S1))
+                .child(
+                    Button::new(("keep-correction", id), "Keep")
+                        .kind(Kind::Primary)
+                        .small()
+                        .disabled(matches!(state, Some(Offer::Keeping)))
+                        .render(palette)
+                        .on_click(move |_, _, cx| {
+                            let table = table_for_keep.clone();
+                            keep.update(cx, |assistant, cx| assistant.keep(id, table, cx)).ok();
+                        }),
+                )
+                .child(
+                    Button::new(("skip-correction", id), "Not now")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(move |_, _, cx| {
+                            skip.update(cx, |assistant, cx| assistant.settle(id, Offer::Declined, cx))
+                                .ok();
+                        }),
+                ),
+        )
+}

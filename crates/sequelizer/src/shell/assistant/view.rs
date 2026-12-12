@@ -649,36 +649,7 @@ pub(super) fn turn_view(
                 .bg(rgb(palette.chip))
                 .child(turn.question.to_string()),
         )
-        .when(!turn.trace.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(turn.trace.iter().map(|trace| {
-                        let row = trace_row(trace, palette);
-                        match trace {
-                            // The thread tab shows each statement whole.
-                            Trace::Ran { sql, .. } if wide => {
-                                div().flex().flex_col().gap(px(2.)).child(row).child(
-                                    div()
-                                        .ml(px(S4))
-                                        .px(px(S2))
-                                        .py(px(S1))
-                                        .rounded(px(RADIUS_SMALL))
-                                        .bg(rgb(palette.work))
-                                        .border_1()
-                                        .border_color(rgb(palette.border))
-                                        .small()
-                                        .mono()
-                                        .child(sql.to_string()),
-                                )
-                            }
-                            _ => row,
-                        }
-                    })),
-            )
-        })
+        .when(!turn.trace.is_empty(), |d| d.child(trace_view(turn, palette, wide)))
         .children(
             assistant
                 .pending()
@@ -722,6 +693,11 @@ pub(super) fn turn_view(
         .when(offered > 0, |d| {
             d.child(choice_buttons(this, &turn.answer, palette))
         })
+        .children(
+            assistant
+                .keep_offer(index, turn)
+                .map(|table| super::keep::keep_card(assistant, this, turn, table, palette)),
+        )
         .child(state_view(
             turn,
             queries,
@@ -729,6 +705,37 @@ pub(super) fn turn_view(
             this,
             index + 1 == assistant.turns.len(),
         ))
+}
+
+/// The steps an answer took, each on a line; in the thread tab, each
+/// statement whole.
+fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(turn.trace.iter().map(|trace| {
+            let row = trace_row(trace, palette);
+            match trace {
+                // The thread tab shows each statement whole.
+                Trace::Ran { sql, .. } if wide => {
+                    div().flex().flex_col().gap(px(2.)).child(row).child(
+                        div()
+                            .ml(px(S4))
+                            .px(px(S2))
+                            .py(px(S1))
+                            .rounded(px(RADIUS_SMALL))
+                            .bg(rgb(palette.work))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .small()
+                            .mono()
+                            .child(sql.to_string()),
+                    )
+                }
+                _ => row,
+            }
+        }))
 }
 
 /// The words of the step being answered, as they arrive: drawn as the

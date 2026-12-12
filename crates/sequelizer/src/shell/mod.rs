@@ -3071,7 +3071,8 @@ impl Shell {
         }
     }
 
-    /// `SEQUELIZER_DEV_ASK=<question>`: asks once the catalog is read.
+    /// `SEQUELIZER_DEV_ASK=<question>[||<follow-up>]`: asks once the
+    /// catalog is read.
     fn dev_ask(&mut self, cx: &mut Context<Self>) {
         if let Ok(instruction) = std::env::var("SEQUELIZER_DEV_EDIT_AI")
             && self.editing.is_none()
@@ -3095,8 +3096,16 @@ impl Shell {
         }
         self.dock = Dock::Assistant;
         self.refresh_tray(cx);
-        self.assistant
-            .update(cx, |assistant, cx| assistant.ask(&question, cx));
+        // `first||second` asks second as a follow-up once first is answered.
+        let (first, then) = question
+            .split_once("||")
+            .map_or((question.as_str(), None), |(a, b)| (a, Some(b)));
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.ask(first, cx);
+            if let Some(then) = then {
+                assistant.queue(then);
+            }
+        });
         // `SEQUELIZER_DEV_THREAD=1` shows it in the thread tab.
         if std::env::var_os("SEQUELIZER_DEV_THREAD").is_some() {
             self.assistant

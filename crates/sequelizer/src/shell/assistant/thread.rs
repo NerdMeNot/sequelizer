@@ -10,7 +10,10 @@ use gpui::Context;
 use sequelizer_ai::{Conversation, Spend};
 use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
+use sequelizer_context::ask::Outcome;
+
 use super::again::Again;
+use super::ask::Phase;
 use super::{Assistant, How, State, Trace, Turn};
 use crate::local::Local;
 
@@ -44,12 +47,36 @@ impl Turn {
             .written
             .as_deref()
             .map(|sql| format!("```sql\n{sql}\n```"));
-        summary
+        let said = summary
             .map(str::to_owned)
             .into_iter()
             .chain(sql)
             .collect::<Vec<_>>()
-            .join("\n\n")
+            .join("\n\n");
+        if !said.is_empty() {
+            return said;
+        }
+        if let Some(table) = asking
+            .overview
+            .as_ref()
+            .and_then(|profiled| profiled.overview.table.as_ref())
+        {
+            return format!("An overview of {table}.");
+        }
+        // Nothing written yet: where it stopped, so the thread shows it.
+        let open = asking
+            .reading
+            .parts
+            .iter()
+            .find(|part| matches!(part.outcome, Outcome::Missing | Outcome::Several(_)));
+        match (asking.phase, open, &asking.why) {
+            (Phase::Missing, Some(part), _) => format!("Asked what “{}” means here.", part.words),
+            (Phase::Choosing, Some(part), _) => {
+                format!("Asked which reading of “{}” was meant.", part.words)
+            }
+            (Phase::Failed, _, Some(why)) => why.to_string(),
+            _ => String::new(),
+        }
     }
 
     fn from_kept(id: u64, kept: ThreadTurn) -> Self {
@@ -346,6 +373,18 @@ mod tests {
             "Sales were €41,380.\n\n```sql\nSELECT 1 WHERE c = :v1\n```"
         );
         assert!(!kept.answer.contains("DE"));
+        let mut asked = super::super::ask::Asking::new();
+        asked.phase = Phase::Missing;
+        asked.reading.parts.push(sequelizer_context::ask::Part {
+            role: sequelizer_context::ask::Role::Filter,
+            words: "VIP".into(),
+            outcome: Outcome::Missing,
+        });
+        let turn = Turn {
+            ask: Some(asked),
+            ..Turn::new(2, "Sales from VIP customers?")
+        };
+        assert_eq!(&*turn.kept().answer, "Asked what “VIP” means here.");
     }
 
     #[test]

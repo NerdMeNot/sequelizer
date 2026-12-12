@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""The assistant's golden questions, asked of the real app and scored by code.
+
+Run by hand, never in CI: it calls the answers model the store names (a
+cloud one costs money) and needs the demo database (scripts/test-servers.sh).
+
+    python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
+        [--model anthropic/claude-sonnet-5-5] [--jobs 2]
+
+For each question and run, the app starts in the background on a copy of
+the base store (which holds the provider and, for a cloud model, reads its
+key from the Keychain: be at the Mac to allow it the first time), connects
+to sqz_demo as staging with AI access `read`, asks, presses Run when the
+query waits, and quits. The verdict comes from what the app recorded in its
+copy of the store: the audit log (what it ran) and the thread (what it
+said). The golden SQL and the app's SQL are both run on the database, and
+their rows compared by code. Each question ends steady (passed every run),
+flaky, or failing.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+QUESTIONS = Path(__file__).with_name("questions.tsv")
+PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-d", "sqz_demo",
+        "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
+DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
+
+
+def questions(only):
+    out = []
+    for line in QUESTIONS.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        kind, question, *golden = line.split("\t")
+        out.append({"n": len(out) + 1, "kind": kind, "question": question,
+                    "golden": golden[0] if golden else None})
+    return [q for q in out if not only or q["n"] in only]
+
+
+def rows_of(sql):
+    """The rows `sql` returns on the demo database, or the error."""
+    done = subprocess.run(PSQL + [sql], capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        return None, done.stderr.strip()
+    return [line.split("\t") for line in done.stdout.splitlines()], None
+
+
+def value(cell):
+    """A cell as compared: a number rounded loosely, a date as its day, or text."""
+    cell = cell.strip()
+    m = DATE.match(cell)
+    if m:
+        return ("date", f"{m.group(1)}-{m.group(2)}-{m.group(3) or '01'}")
+    try:
+        return ("number", float(cell))
+    except ValueError:
+        return ("text", cell.lower())
+
+
+def same(a, b):
+    if a[0] == "number" and b[0] == "number":
+        return abs(a[1] - b[1]) <= max(abs(a[1]), abs(b[1])) * 0.01 + 1e-9
+    return a == b
+
+
+def columns(rows):
+    return [sorted((value(row[c]) for row in rows), key=lambda v: (v[0], str(v[1])))
+            for c in range(len(rows[0]))] if rows else []
+
+
+def matches(golden, actual, top):
+    """Golden rows found in the actual ones: same row count (or, for `top`,
+    the golden's one row leading the answer), and each golden column's values
+    found as one of the actual's columns."""
+    if top:
+        if not actual:
+            return False, "no rows"
+        first = [value(c) for c in actual[0]]
+        missing = [g for g in (value(c) for c in golden[0])
+                   if not any(same(g, a) for a in first)]
+        return (not missing), f"first row {actual[0]} lacks {missing}" if missing else ""
+    if len(golden) != len(actual):
+        return False, f"{len(actual)} rows, the golden has {len(golden)}"
+    theirs = columns(actual)
+    for at, mine in enumerate(columns(golden)):
+        if not any(len(t) == len(mine) and all(same(x, y) for x, y in zip(mine, t)) for t in theirs):
+            return False, f"no column holds the golden's column {at + 1} ({mine[:3]}…)"
+    return True, ""
+
+
+def ask(q, base, model, timeout, app):
+    """Asks one question of a fresh app; what it ran and said."""
+    scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
+    store = scratch / "store.db"
+    shutil.copy(base, store)
+    db = sqlite3.connect(store)
+    for table in ("thread_step", "thread_turn", "thread", "ai_use"):
+        db.execute(f"DELETE FROM {table}")
+    # The audit log is append-only: only rows after these count.
+    (before,) = db.execute("SELECT coalesce(max(id), 0) FROM audit").fetchone()
+    if model:
+        db.execute("UPDATE setting SET value = ? WHERE key = 'ai.job.answers'", (model,))
+    db.commit()
+    db.close()
+    env = dict(os.environ,
+               SEQUELIZER_STORE=str(store), SEQUELIZER_DEV_BACKGROUND="1",
+               SEQUELIZER_DEV_PG="127.0.0.1:5517:postgres:sqz_demo:off",
+               SEQUELIZER_DEV_PASSWORD=os.environ.get("SQZ_EVAL_PASSWORD", "sqz"),
+               SEQUELIZER_DEV_ENV="staging", SEQUELIZER_DEV_AI_ACCESS="read",
+               SEQUELIZER_DEV_ASSIST="1", SEQUELIZER_DEV_ASK=q["question"],
+               SEQUELIZER_DEV_ASK_RUN="1")
+    started = time.time()
+    proc = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    seen = {"ran": None, "said": None, "overview": 0, "failed": None}
+    ran_at = None
+    try:
+        while time.time() - started < timeout:
+            time.sleep(1)
+            db = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+            audit = db.execute("SELECT sql, outcome FROM audit WHERE id > ? ORDER BY id",
+                               (before,)).fetchall()
+            said = db.execute("SELECT answer FROM thread_turn ORDER BY id DESC LIMIT 1").fetchone()
+            db.close()
+            seen["said"] = said[0] if said else None
+            seen["overview"] = sum(1 for _, o in audit if o.endswith("for an overview the person asked for"))
+            for sql, outcome in audit:
+                if outcome.endswith("run by the person"):
+                    seen["ran"] = sql
+                    ran_at = ran_at or time.time()
+                elif outcome.startswith("refused or failed") and not sql.startswith("EXPLAIN"):
+                    seen["failed"] = outcome
+            said = seen["said"] or ""
+            if ran_at and (not said.lstrip().startswith("```") or time.time() - ran_at > 20):
+                break
+            if said and not seen["ran"] and ("```sql" not in said or q["kind"] == "asks"):
+                break
+    finally:
+        proc.kill()
+        proc.wait()
+    db = sqlite3.connect(store)
+    cost = db.execute("SELECT coalesce(sum(cost_usd), 0), coalesce(sum(tokens_in), 0) + "
+                      "coalesce(sum(tokens_out), 0) FROM ai_use").fetchone()
+    db.close()
+    shutil.rmtree(scratch, ignore_errors=True)
+    return seen, time.time() - started, cost
+
+
+def score(q, seen):
+    kind, said, ran = q["kind"], seen["said"] or "", seen["ran"]
+    if kind == "asks":
+        if ran:
+            return False, f"ran {ran[:80]!r} instead of asking"
+        # Asking back, or saying in words that nothing here fits, both
+        # pass; offering a query it guessed doesn't.
+        guessed = "```sql" in said and not said.startswith("Asked")
+        return not guessed, f"offered a query: {said[:80]!r}"
+    if kind == "overview":
+        return seen["overview"] >= 2, f"{seen['overview']} overview reads; said {said[:60]!r}"
+    if not ran:
+        return False, seen["failed"] or f"ran nothing; said {said[:100]!r}"
+    golden, error = rows_of(q["golden"])
+    if error:
+        return False, f"the golden failed: {error}"
+    actual, error = rows_of(ran)
+    if error:
+        return False, f"its query failed here: {error}"
+    ok, why = matches(golden, actual, kind == "top")
+    return ok, why
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--store", required=True, help="a base store with the provider set up")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--only", default="", help="question numbers, e.g. 1,5,7")
+    parser.add_argument("--model", help="vendor/model for the answers job, e.g. anthropic/claude-sonnet-5-5")
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--app", default=str(ROOT / "target/debug/sequelizer"))
+    args = parser.parse_args()
+    only = {int(n) for n in args.only.split(",") if n.strip()}
+    asked = questions(only)
+    work = [(q, run) for q in asked for run in range(args.runs)]
+    results = {q["n"]: [] for q in asked}
+    spent, tokens = 0.0, 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app): q
+                   for q, _ in work}
+        for future in concurrent.futures.as_completed(futures):
+            q = futures[future]
+            seen, took, (cost, used) = future.result()
+            ok, why = score(q, seen)
+            spent, tokens = spent + cost, tokens + used
+            results[q["n"]].append((ok, why, took))
+            print(f"  {q['n']:>2} {'pass' if ok else 'FAIL'} {took:5.0f} s  {q['question'][:60]}"
+                  + ("" if ok else f"  — {why}"), flush=True)
+    print()
+    steady = flaky = failing = 0
+    for q in asked:
+        passes = sum(ok for ok, _, _ in results[q["n"]])
+        runs = len(results[q["n"]])
+        verdict = "steady" if passes == runs else "failing" if passes == 0 else "flaky"
+        steady += verdict == "steady"
+        flaky += verdict == "flaky"
+        failing += verdict == "failing"
+        print(f"{q['n']:>2} {verdict:<8} {passes}/{runs}  {q['kind']:<8} {q['question']}")
+    print(f"\n{steady} steady, {flaky} flaky, {failing} failing of {len(asked)}; "
+          f"{tokens:,} tokens, ${spent:.2f}")
+    return 0 if failing == 0 and flaky == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

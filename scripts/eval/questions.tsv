@@ -1,0 +1,43 @@
+# The assistant's golden questions on the demo database (sqz_demo, as
+# scripts/test-servers.sh seeds it). One a line, tab-separated:
+#   kind <TAB> question <TAB> golden SQL (for `rows` only)
+# kinds:
+#   rows      the query it runs must return the golden rows (compared by
+#             scripts/eval/ask.py: same rows, any column order, extra
+#             columns allowed, numbers within 1 %)
+#   top       as rows, but only the golden's first row must lead its answer
+#   overview  it reads the table's overview (audited "for an overview")
+#   asks      nothing here fits: it must ask, or say so, and neither run
+#             nor offer a query it guessed
+# "Today" is the day the run happens; questions say their dates.
+
+rows	How many orders are there?	SELECT count(*) FROM public.orders
+rows	How many customers do we have?	SELECT count(*) FROM public.customers
+rows	How many customers are there in each country?	SELECT country, count(*) FROM public.customers GROUP BY 1
+rows	How many orders are there in each status?	SELECT status, count(*) FROM public.orders GROUP BY 1
+rows	How many orders were cancelled?	SELECT count(*) FROM public.orders WHERE status = 'cancelled'
+rows	How many orders were placed in November 2026?	SELECT count(*) FROM public.orders WHERE placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
+rows	What is the total order value in cents for November 2026?	SELECT sum(cents) FROM public.orders WHERE placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
+rows	How many orders did customers in Germany place?	SELECT count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id WHERE c.country = 'DE'
+rows	How many French customers signed up in November 2026?	SELECT count(*) FROM public.customers WHERE country = 'FR' AND created_at >= '2026-11-01' AND created_at < '2026-12-01'
+rows	What is the average order value in cents?	SELECT avg(cents) FROM public.orders
+rows	What is the largest order in cents?	SELECT max(cents) FROM public.orders
+rows	How many orders have a note?	SELECT count(note) FROM public.orders
+rows	How many orders did customer 42 place?	SELECT count(*) FROM public.orders WHERE customer_id = 42
+rows	How many customers have never placed an order?	SELECT count(*) FROM public.customers c WHERE NOT EXISTS (SELECT 1 FROM public.orders o WHERE o.customer_id = c.id)
+rows	How many orders were placed each month in 2026?	SELECT date_trunc('month', placed_at)::date, count(*) FROM public.orders WHERE placed_at >= '2026-01-01' AND placed_at < '2027-01-01' GROUP BY 1
+rows	How many orders were placed each day from 1 to 7 December 2026?	SELECT placed_at::date, count(*) FROM public.orders WHERE placed_at >= '2026-12-01' AND placed_at < '2026-12-08' GROUP BY 1
+rows	How many order events are there of each kind?	SELECT kind, count(*) FROM public.order_events GROUP BY 1
+rows	How many orders were shipped to customers in each country?	SELECT c.country, count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id WHERE o.status = 'shipped' GROUP BY 1
+rows	What is the average order value in cents for each status?	SELECT status, avg(cents) FROM public.orders GROUP BY 1
+rows	How many different customers ordered in November 2026?	SELECT count(DISTINCT customer_id) FROM public.orders WHERE placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
+rows	How many audit events did each actor record?	SELECT actor, count(*) FROM audit.events GROUP BY 1
+rows	How many orders were placed in 2026?	SELECT count(*) FROM public.orders WHERE placed_at >= '2026-01-01' AND placed_at < '2027-01-01'
+rows	What is the total order value in cents of refunded orders?	SELECT sum(cents) FROM public.orders WHERE status = 'refunded'
+rows	How many customers signed up in each country in November 2026?	SELECT country, count(*) FROM public.customers WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01' GROUP BY 1
+top	Which country's customers placed the most orders?	SELECT c.country, count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+top	Which status has the highest total order value?	SELECT status, sum(cents) FROM public.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+overview	Give me an overview of the orders table
+overview	Describe the customers table
+asks	How many VIP customers do we have?
+asks	What is our churn rate for premium plans?

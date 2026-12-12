@@ -5,6 +5,7 @@
 use gpui::{Div, ParentElement, Styled, div, prelude::*, px, relative, rgb};
 use sequelizer_context::ask::shape::Shape;
 
+use crate::shell::assistant::ask::Ran;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
@@ -14,9 +15,9 @@ use crate::units::{figure, fraction_of};
 const CHART: f32 = 72.;
 
 /// The shape's drawing, or `None` for rows that stay a table.
-pub(super) fn shape_view(shape: &Shape, palette: &Palette) -> Option<Div> {
-    match shape {
-        Shape::Figures(shown) => Some(figures(shown, palette)),
+pub(super) fn shape_view(ran: &Ran, palette: &Palette) -> Option<Div> {
+    match &ran.shape {
+        Shape::Figures(shown) => Some(figures(shown, (ran, palette))),
         Shape::Bars {
             label,
             measure,
@@ -32,13 +33,22 @@ pub(super) fn shape_view(shape: &Shape, palette: &Palette) -> Option<Div> {
     }
 }
 
-/// One to three figures, large.
-fn figures(figures: &[(Box<str>, Box<str>)], palette: &Palette) -> Div {
+/// One to three figures, large, each with its change since the period
+/// before when that was read.
+fn figures(figures: &[(Box<str>, Box<str>)], (ran, palette): (&Ran, &Palette)) -> Div {
+    let changes = ran.changes();
+    let before = ran.before.as_ref().map(|b| &*b.said);
     div()
         .p(px(S3))
         .flex()
         .gap(px(S3 * 2.))
-        .children(figures.iter().map(|(name, value)| {
+        .children(figures.iter().enumerate().map(|(at, (name, value))| {
+            let change = changes
+                .get(at)
+                .copied()
+                .flatten()
+                .zip(before)
+                .map(|(change, before)| change_said(change, before));
             let shown = value
                 .trim()
                 .parse::<f64>()
@@ -48,7 +58,14 @@ fn figures(figures: &[(Box<str>, Box<str>)], palette: &Palette) -> Div {
                 .flex_col()
                 .child(div().title().semibold().tabular().child(shown))
                 .child(heading(&said(name), palette))
+                .children(change.map(|c| heading(&c, palette).tabular()))
         }))
+}
+
+/// "up 8.2 % on 1 Oct – 31 Oct": said plainly, as up isn't always good.
+fn change_said(change: f64, before: &str) -> String {
+    let way = if change >= 0. { "up" } else { "down" };
+    format!("{way} {:.1} % on {before}", change.abs())
 }
 
 /// A breakdown as bars, each against the largest.

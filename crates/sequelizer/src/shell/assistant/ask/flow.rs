@@ -20,6 +20,7 @@ use crate::shell::assistant::{
     Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for,
 };
 
+mod compare;
 mod profile;
 
 /// The most times a query the planner refused goes back to be put right.
@@ -402,6 +403,11 @@ pub(super) async fn run(
         withheld: rows.withheld,
         ms: millis(started),
         shape,
+        before: None,
+    };
+    let ran = Ran {
+        before: compare::before(this, session, &ran, cx).await,
+        ..ran
     };
     let count = ran.rows.len();
     let summary_request = summary_request(session, &ran);
@@ -475,6 +481,29 @@ fn summary_request(session: &Session, ran: &Ran) -> Option<String> {
             String::new()
         } else {
             format!("\n\nNoticed by code:\n- {}", noticed.join("\n- "))
+        };
+        let noticed = match &ran.before {
+            Some(before) => {
+                let changes: Vec<String> = ran
+                    .columns
+                    .iter()
+                    .zip(&before.values)
+                    .zip(ran.changes())
+                    .filter_map(|((column, then), change)| {
+                        Some(format!(
+                            "{column} was {} then, so the answer is {:+.1} % on it",
+                            (*then)?,
+                            change?
+                        ))
+                    })
+                    .collect();
+                format!(
+                    "{noticed}\n\nThe period before ({}), read by code: {}",
+                    before.said,
+                    changes.join(", ")
+                )
+            }
+            None => noticed,
         };
         format!(
             "The question: {}\n\nThe rows:\n{}{noticed}",

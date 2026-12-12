@@ -65,6 +65,35 @@ pub(super) struct Ran {
     pub(super) ms: u64,
     /// What the rows look like, decided once they're in.
     pub(super) shape: ask::shape::Shape,
+    /// The same figures for the period before, when it was read.
+    pub(super) before: Option<Before>,
+}
+
+/// A figure's period before: as a chip says it, and each column's value.
+#[derive(Debug, Clone)]
+pub(super) struct Before {
+    pub(super) said: Box<str>,
+    pub(super) values: Vec<Option<f64>>,
+}
+
+impl Ran {
+    /// Each figure's change against the period before, in percent: `None`
+    /// where either is missing or the one before is zero.
+    pub(super) fn changes(&self) -> Vec<Option<f64>> {
+        let (ask::shape::Shape::Figures(figures), Some(before)) = (&self.shape, &self.before)
+        else {
+            return Vec::new();
+        };
+        figures
+            .iter()
+            .zip(&before.values)
+            .map(|((_, now), then)| {
+                let now = now.trim().parse::<f64>().ok()?;
+                let then = then.filter(|t| *t != 0.)?;
+                Some((now - then) / then.abs() * 100.)
+            })
+            .collect()
+    }
 }
 
 /// A turn read in phases.

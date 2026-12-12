@@ -134,6 +134,53 @@ pub struct Period {
 }
 
 impl Period {
+    /// The period just before, to compare with: the months before for
+    /// whole months, the same days of the month before for a month so
+    /// far, else as many days just before.
+    #[must_use]
+    pub fn before(&self) -> Self {
+        let days = self.until.days() - self.from.days();
+        let months = (self.until.year - self.from.year) * 12 + i32::from(self.until.month)
+            - i32::from(self.from.month);
+        let (from, until) = if self.from.day == 1 && self.until.day == 1 && months > 0 {
+            (self.from.plus_months(-months), self.from)
+        } else if self.from.day == 1 && self.so_far {
+            let from = self.from.plus_months(-1);
+            (from, from.plus_days(days))
+        } else {
+            (self.from.plus_days(-days), self.from)
+        };
+        Self {
+            from,
+            until,
+            so_far: false,
+        }
+    }
+
+    /// `sql` asked about `other` instead: this period's dates, where the
+    /// query has them quoted, moved to `other`'s. `None` unless both are
+    /// there, so a query that says its dates some other way is never
+    /// half moved.
+    #[must_use]
+    pub fn moved_to(&self, other: &Self, sql: &str) -> Option<String> {
+        let (from, until) = (
+            format!("'{}'", self.from.iso()),
+            format!("'{}'", self.until.iso()),
+        );
+        if !sql.contains(&from) || !sql.contains(&until) {
+            return None;
+        }
+        // Through markers, as the new start may be the old end.
+        let marked = sql
+            .replace(&from, "\u{0}FROM\u{0}")
+            .replace(&until, "\u{0}UNTIL\u{0}");
+        Some(
+            marked
+                .replace("\u{0}FROM\u{0}", &format!("'{}'", other.from.iso()))
+                .replace("\u{0}UNTIL\u{0}", &format!("'{}'", other.until.iso())),
+        )
+    }
+
     /// As a chip has it: "1 Oct – 13 Dec", with the year where it isn't
     /// this one.
     #[must_use]
@@ -331,6 +378,45 @@ fn month_named(name: &str, year: Option<i32>, today: Day) -> Option<Day> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_period_before_is_like_for_like() {
+        let day = |y, m, d| Day::new(y, m, d).unwrap();
+        let period = |from, until, so_far| Period {
+            from,
+            until,
+            so_far,
+        };
+        let november = period(day(2026, 11, 1), day(2026, 12, 1), false);
+        assert_eq!(
+            november.before(),
+            period(day(2026, 10, 1), day(2026, 11, 1), false)
+        );
+        let quarter = period(day(2026, 7, 1), day(2026, 10, 1), false);
+        assert_eq!(
+            quarter.before(),
+            period(day(2026, 4, 1), day(2026, 7, 1), false)
+        );
+        let so_far = period(day(2026, 12, 1), day(2026, 12, 14), true);
+        assert_eq!(
+            so_far.before(),
+            period(day(2026, 11, 1), day(2026, 11, 14), false)
+        );
+        let week = period(day(2026, 12, 7), day(2026, 12, 14), false);
+        assert_eq!(
+            week.before(),
+            period(day(2026, 11, 30), day(2026, 12, 7), false)
+        );
+        let sql = "where at >= '2026-11-01' and at < '2026-12-01'";
+        assert_eq!(
+            november.moved_to(&november.before(), sql).as_deref(),
+            Some("where at >= '2026-10-01' and at < '2026-11-01'")
+        );
+        assert_eq!(
+            november.moved_to(&november.before(), "where at >= now()"),
+            None
+        );
+    }
+
     use super::*;
 
     fn day(year: i32, month: u8, day: u8) -> Day {

@@ -712,7 +712,7 @@ fn permit_actions(
 
 /// The rows: a few of them, in a small grid, and the ways on.
 fn rows_card(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Palette) -> Div {
-    let drawn = shape::shape_view(&ran.shape, palette);
+    let drawn = shape::shape_view(ran, palette);
     // A figure or bars say all the rows do; a series keeps its rows.
     let grid = !ran.rows.is_empty() && matches!(ran.shape, Shape::Rows | Shape::Series { .. });
     card(palette)

@@ -592,7 +592,15 @@ impl Launcher {
             )
     }
 
-    /// Saved connections grouped by environment, filtered as typed.
+    /// Where environment `id` is in the pipeline; an unknown one last.
+    fn pipeline_position(&self, id: i64) -> usize {
+        self.environments
+            .iter()
+            .position(|e| e.id == id)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// Saved connections by database, filtered as typed.
     fn list(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let words = self.filter.read(cx).text().trim().to_lowercase();
         let open: Vec<i64> = windows::open_ids(cx).collect();
@@ -603,13 +611,25 @@ impl Launcher {
                 || [&s.name, &s.host, &s.database]
                     .iter()
                     .any(|text| text.to_lowercase().contains(&words))
+                || s.group.name.to_lowercase().contains(&words)
         };
-        // The riskiest first: the pipeline's end, production, at the top.
-        let groups = self.environments.iter().rev().filter_map(|environment| {
-            let rows: Vec<AnyElement> = saved
+        // Databases, the most recently used first; in each, its
+        // environments in pipeline order, replicas after.
+        let databases = saved.iter().fold(Vec::<&Group>::new(), |mut found, s| {
+            if !found.iter().any(|g| g.id == s.group.id) {
+                found.push(&s.group);
+            }
+            found
+        });
+        let groups = databases.into_iter().filter_map(|group| {
+            let mut members: Vec<&SavedConnection> = saved
                 .iter()
-                .filter(|s| s.environment.id == environment.id)
+                .filter(|s| s.group.id == group.id)
                 .filter(matches)
+                .collect();
+            members.sort_by_key(|s| (s.replica, self.pipeline_position(s.environment.id)));
+            let rows: Vec<AnyElement> = members
+                .into_iter()
                 .map(|s| self.row(s, open.contains(&s.id), now, palette, cx))
                 .collect();
             (!rows.is_empty()).then(|| {
@@ -622,7 +642,7 @@ impl Launcher {
                             .px(px(S2))
                             .pt(px(S3))
                             .pb(px(S1))
-                            .child(caption(&environment.name, palette)),
+                            .child(caption(&group.name, palette)),
                     )
                     .children(rows)
             })
@@ -786,6 +806,7 @@ impl Launcher {
                     .child("Pick a connection on the left."),
             );
         };
+        let database = self.database_card(saved, palette, cx);
         let head = Self::detail_head(saved, palette, cx);
         let (connection, safety) = Self::detail_cards(saved, palette);
         body.child(
@@ -797,6 +818,7 @@ impl Launcher {
                 .flex()
                 .flex_col()
                 .gap(px(18.))
+                .child(database)
                 .child(head)
                 .child(
                     div()
@@ -808,6 +830,78 @@ impl Launcher {
                 )
                 .child(self.pick_up(palette, cx)),
         )
+    }
+
+    /// The selected connection's database: each of its environments, one
+    /// pressed to show it below, and what they share.
+    fn database_card(&self, saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> Div {
+        let all = self.saved.as_deref().unwrap_or_default();
+        let mut members: Vec<&SavedConnection> = all
+            .iter()
+            .filter(|s| s.group.id == saved.group.id)
+            .collect();
+        members.sort_by_key(|s| (s.replica, self.pipeline_position(s.environment.id)));
+        let count = members.iter().filter(|s| !s.replica).count();
+        let about = match (count, members.len() - count) {
+            (1, 0) => "One environment so far. Add staging or production as another environment of it, and they share what is learned here.".to_owned(),
+            (n, 0) => format!("{n} environments, sharing knowledge, saved SQL and history."),
+            (n, r) => format!(
+                "{n} environment{} and {r} replica{}, sharing knowledge, saved SQL and history.",
+                if n == 1 { "" } else { "s" },
+                if r == 1 { "" } else { "s" }
+            ),
+        };
+        let pills = members.into_iter().map(|member| {
+            let id = member.id;
+            let on = member.id == saved.id;
+            let color = palette.hue(member.environment.hue);
+            div()
+                .id(("member", u64::try_from(id).unwrap_or_default()))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(S2))
+                .h(px(26.))
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(rgb(if on { color } else { palette.border }))
+                .when(on, |d| d.bg(rgb(palette.work)))
+                .cursor_pointer()
+                .small()
+                .child(dot(color, 7.))
+                .child(div().semibold().child(member.environment.name.to_string()))
+                .when(member.replica, |d| {
+                    d.child(div().text_color(rgb(palette.muted)).child("replica"))
+                })
+                .when(*member.name != *member.environment.name, |d| {
+                    d.child(
+                        div()
+                            .mono()
+                            .text_color(rgb(palette.muted))
+                            .child(member.name.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |launcher, _, _, cx| launcher.select(id, cx)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(S2))
+                    .child(
+                        div()
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child("DATABASE"),
+                    )
+                    .child(div().headline().child(saved.group.name.to_string())),
+            )
+            .child(div().flex().flex_wrap().gap(px(S2)).children(pills))
+            .child(div().small().text_color(rgb(palette.muted)).child(about))
     }
 
     /// The connection's colour, name and what it runs, and its actions.

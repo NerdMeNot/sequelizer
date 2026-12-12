@@ -2626,9 +2626,9 @@ impl Shell {
         });
     }
 
-    /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` keeps a note in the
-    /// database's memory, until Memory has screens of its own. The store's
-    /// jobs run in order, so the assistant reads it straight after.
+    /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` adds a line to the
+    /// table's knowledge, as a person would on its Knowledge tab. The
+    /// store's jobs run in order, so the assistant reads it straight after.
     fn dev_remember(place: &Place, cx: &App) {
         let Ok(given) = std::env::var("SEQUELIZER_DEV_REMEMBER") else {
             return;
@@ -2648,8 +2648,25 @@ impl Shell {
                 connection: &label,
                 database: &database,
             };
-            // Only a development aid: a failed write shows as no note.
-            store.remember(scope, &name, &note).ok();
+            // Only a development aid: a failed read or write shows as no line.
+            let before = store
+                .knowledge(scope, Some(&name))
+                .ok()
+                .flatten()
+                .map_or_default(|known| known.text);
+            let text = if before.is_empty() {
+                format!("## Watch out for\n- {note}")
+            } else {
+                format!("{before}\n- {note}")
+            };
+            let write = sequelizer_store::Write {
+                text: &text,
+                shape: None,
+                by_ai: false,
+                what: "You added a line",
+                at: SystemTime::now(),
+            };
+            store.write_knowledge(scope, Some(&name), write).ok();
         });
     }
 

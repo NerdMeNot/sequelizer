@@ -9,8 +9,9 @@
 use std::fmt::Write as _;
 
 use crate::card::Card;
+use crate::knowledge::{self, KNOWLEDGE_BYTES};
 use crate::place::{Place, write_places};
-use crate::{Budget, Catalog, Name, Selection, Table, select};
+use crate::{Budget, Catalog, Change, Name, Selection, Table, select};
 
 /// A tool the assistant may call: its name, what it does, and its text
 /// arguments with what each is for.
@@ -89,6 +90,31 @@ const LIMIT_RULE: &str = "- SQL you write for the person that lists rows ends wi
 /// question: a long statement or page is cut there, and the model told.
 pub const LOOKING_AT_CHARS: usize = 4_000;
 
+/// What people wrote about one table: its text, kept by a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known<'a> {
+    pub table: &'a Name,
+    pub text: &'a str,
+    /// The table's columns when it was written
+    /// ([`knowledge::shape`]); `None` if they weren't kept.
+    pub shape: Option<&'a str>,
+}
+
+/// A table's text that went with a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Used {
+    /// Its place in [`Brief::knowledge`].
+    pub at: usize,
+    /// How the table changed since it was written, if it did.
+    pub changed: Option<Change>,
+    /// Only its first [`KNOWLEDGE_BYTES`] went.
+    pub cut: bool,
+}
+
+/// The most of all tables' texts that goes with one question, in bytes:
+/// three tables' worth at their largest.
+pub const KNOWLEDGE_TOTAL_BYTES: usize = KNOWLEDGE_BYTES * 3;
+
 /// Everything the brief is written from.
 #[derive(Debug, Clone, Copy)]
 pub struct Brief<'a> {
@@ -102,9 +128,12 @@ pub struct Brief<'a> {
     /// The "Looking at" tray: what the person is looking at, as label and
     /// text, already cut to what the connection's privacy allows.
     pub looking_at: &'a [(&'a str, &'a str)],
-    /// Notes people confirmed about tables (Sequelizer's table memory).
-    /// Those about the tables chosen go with them.
-    pub memory: &'a [(&'a Name, &'a str)],
+    /// What people wrote about this database as a whole.
+    pub about: Option<&'a str>,
+    /// What people wrote about its tables. Those about the tables chosen
+    /// go with them, most relevant first, within
+    /// [`KNOWLEDGE_TOTAL_BYTES`].
+    pub knowledge: &'a [Known<'a>],
     /// The person may approve writes the AI drafts (INSERT, UPDATE,
     /// DELETE), each one, to run.
     pub drafts_writes: bool,
@@ -124,43 +153,97 @@ impl Brief<'_> {
         self.preamble_noticing(catalog, question, budget).0
     }
 
-    /// As [`Self::preamble`], with which of [`Self::memory`]'s notes went
-    /// in, by their place in it.
+    /// As [`Self::preamble`], with which of [`Self::knowledge`]'s texts
+    /// went in.
     #[must_use]
     pub fn preamble_noticing(
         &self,
         catalog: &Catalog,
         question: &str,
         budget: Budget,
-    ) -> (String, Vec<usize>) {
+    ) -> (String, Vec<Used>) {
         let selection = select(catalog, question, budget);
-        (self.write(catalog, &selection), self.noticed(&selection))
+        (
+            self.write(catalog, &selection),
+            self.used(catalog, &selection),
+        )
     }
 
-    /// The notes about the chosen tables, by their place in the memory.
-    fn noticed(&self, selection: &Selection<'_>) -> Vec<usize> {
-        self.memory
+    /// The texts about the chosen tables, most relevant first, as many
+    /// as fit in [`KNOWLEDGE_TOTAL_BYTES`].
+    fn used(&self, catalog: &Catalog, selection: &Selection<'_>) -> Vec<Used> {
+        let mut room = KNOWLEDGE_TOTAL_BYTES;
+        selection
+            .tables
             .iter()
-            .enumerate()
-            .filter(|(_, (name, _))| {
-                selection
-                    .tables
-                    .iter()
-                    .any(|table| table.name.schema == name.schema && table.name.table == name.table)
+            .filter_map(|table| {
+                let at = self.knowledge.iter().position(|known| {
+                    known.table.schema == table.name.schema
+                        && known.table.table == table.name.table
+                        && !known.text.trim().is_empty()
+                })?;
+                let known = self.knowledge.get(at)?;
+                let (sent, cut) = knowledge::within(known.text);
+                room = room.checked_sub(sent.len())?;
+                let now = catalog.tables().iter().find(|t| t.name == table.name);
+                let changed = known
+                    .shape
+                    .zip(now)
+                    .and_then(|(shape, now)| knowledge::since(shape, now));
+                Some(Used { at, changed, cut })
             })
-            .map(|(at, _)| at)
             .collect()
     }
 
-    /// The notes about the chosen tables, as lines for the model.
-    fn write_memory(&self, text: &mut String, selection: &Selection<'_>) -> std::fmt::Result {
-        let noticed = self.noticed(selection);
-        if noticed.is_empty() {
+    /// What people wrote about the database, if anything.
+    fn write_about(&self, text: &mut String) {
+        let Some(about) = self.about.filter(|about| !about.trim().is_empty()) else {
+            return;
+        };
+        let (sent, cut) = knowledge::within(about);
+        text.push_str(
+            "\nWhat people wrote about this database (kept by a person; trust it over guesses):\n",
+        );
+        text.push_str(sent.trim_end());
+        text.push('\n');
+        if cut {
+            text.push_str("(The rest was cut for size.)\n");
+        }
+    }
+
+    /// What people wrote about the chosen tables.
+    fn write_knowledge(
+        &self,
+        text: &mut String,
+        catalog: &Catalog,
+        selection: &Selection<'_>,
+    ) -> std::fmt::Result {
+        let used = self.used(catalog, selection);
+        if used.is_empty() {
             return Ok(());
         }
-        text.push_str("\nNoted in this database's memory (confirmed by people; trust it over guesses, and say when you used it):\n");
-        for (name, note) in noticed.iter().filter_map(|at| self.memory.get(*at)) {
-            writeln!(text, "- {}.{}: {note}", name.schema, name.table)?;
+        text.push_str("\nWhat people wrote about these tables (kept by a person; trust it over guesses, and say when you used it):\n");
+        for one in &used {
+            let Some(known) = self.knowledge.get(one.at) else {
+                continue;
+            };
+            let (sent, _) = knowledge::within(known.text);
+            writeln!(
+                text,
+                "\n### {}.{}\n{}",
+                known.table.schema,
+                known.table.table,
+                sent.trim_end()
+            )?;
+            if one.cut {
+                text.push_str("(The rest was cut for size.)\n");
+            }
+            if let Some(change) = &one.changed {
+                writeln!(
+                    text,
+                    "(Out of date: the table changed since this was written ({change}). Where it disagrees with the catalog, the catalog is right: say so if it matters.)"
+                )?;
+            }
         }
         Ok(())
     }
@@ -222,11 +305,13 @@ impl Brief<'_> {
             );
             writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
         }
+        self.write_about(text);
+        self.write_knowledge(text, catalog, selection)?;
         if !catalog.is_empty() {
             text.push_str("\nTables that may matter (from the catalog):\n");
             text.push_str(&selection.text);
         }
-        self.write_memory(text, selection)
+        Ok(())
     }
 
     fn write(&self, catalog: &Catalog, selection: &Selection<'_>) -> String {
@@ -298,6 +383,7 @@ impl Brief<'_> {
                 }
             }
         }
+        self.write_about(text);
         if let Some(why) = self.unread {
             writeln!(
                 text,
@@ -309,6 +395,7 @@ impl Brief<'_> {
             text.push_str("\nThe database has no tables you can see.\n");
             return Ok(());
         }
+        self.write_knowledge(text, catalog, selection)?;
         text.push_str("\nTables that may matter (from the catalog; row counts are estimates):\n");
         text.push_str(&selection.text);
         let rest = catalog.len().saturating_sub(selection.tables.len());
@@ -318,7 +405,7 @@ impl Brief<'_> {
                 "\n{rest} other tables are not shown; find them with find_tables."
             )?;
         }
-        self.write_memory(text, selection)
+        Ok(())
     }
 }
 
@@ -520,7 +607,8 @@ mod tests {
             environment: None,
             reads: None,
             looking_at: &[],
-            memory: &[],
+            about: None,
+            knowledge: &[],
             drafts_writes: false,
             admin: false,
             unread: None,
@@ -582,7 +670,8 @@ mod tests {
             environment: None,
             reads: None,
             looking_at: &tray,
-            memory: &[],
+            about: None,
+            knowledge: &[],
             drafts_writes: false,
             admin: false,
             unread: None,
@@ -606,7 +695,8 @@ mod tests {
                 withholds_personal: true,
             }),
             looking_at: &tray,
-            memory: &[],
+            about: None,
+            knowledge: &[],
             drafts_writes: false,
             admin: false,
             unread: None,
@@ -647,31 +737,142 @@ mod tests {
         assert!(!unread.contains("no tables you can see"));
     }
 
-    #[test]
-    fn memory_goes_with_the_tables_chosen_and_says_which() {
-        let (orders, elsewhere) = (Name::new("sales", "orders"), Name::new("hr", "staff"));
-        let memory = [
-            (&elsewhere, "salaries are yearly"),
-            (&orders, "status 9 means lost"),
-        ];
-        let brief = Brief {
+    fn knowing<'a>(about: Option<&'a str>, knowledge: &'a [Known<'a>]) -> Brief<'a> {
+        Brief {
             engine: "PostgreSQL 16",
             database: "shop",
             environment: None,
             reads: None,
             looking_at: &[],
-            memory: &memory,
+            about,
+            knowledge,
             drafts_writes: false,
             admin: false,
             unread: None,
-        };
-        let (text, noticed) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
-        assert_eq!(noticed, [1]);
+        }
+    }
+
+    #[test]
+    fn knowledge_goes_with_the_tables_chosen_before_the_catalog_and_says_which() {
+        let (orders, elsewhere) = (Name::new("sales", "orders"), Name::new("hr", "staff"));
+        let knowledge = [
+            Known {
+                table: &elsewhere,
+                text: "salaries are yearly",
+                shape: None,
+            },
+            Known {
+                table: &orders,
+                text: "## Watch out for\n- status 9 means lost",
+                shape: None,
+            },
+        ];
+        let brief = knowing(Some("Money is in cents everywhere."), &knowledge);
+        let (text, used) = brief.preamble_noticing(&catalog(), "lost orders", Budget::default());
+        assert_eq!(
+            used,
+            [Used {
+                at: 1,
+                changed: None,
+                cut: false
+            }]
+        );
         assert!(
-            text.contains("- sales.orders: status 9 means lost"),
+            text.contains("### sales.orders\n## Watch out for\n- status 9 means lost"),
             "{text}"
         );
+        assert!(text.contains("about this database (kept by a person; trust it over guesses):\nMoney is in cents everywhere."));
         assert!(!text.contains("salaries"));
+        let (knew, tables) = (
+            text.find("### sales.orders").unwrap(),
+            text.find("Tables that may matter").unwrap(),
+        );
+        assert!(knew < tables, "knowledge comes before the catalog's facts");
+        // The inline edit is told the same.
+        let edit = brief.edit_preamble(
+            &catalog(),
+            "SELECT * FROM sales.orders",
+            "only lost ones",
+            Budget::default(),
+        );
+        assert!(edit.contains("status 9 means lost") && edit.contains("cents everywhere"));
+    }
+
+    #[test]
+    fn a_text_written_before_the_table_changed_says_so() {
+        let orders = Name::new("sales", "orders");
+        let then = Table::new(
+            orders.clone(),
+            vec![
+                Column::new("id", "bigint"),
+                Column::new("amount", "numeric"),
+            ],
+        );
+        let shape = knowledge::shape(&then);
+        let knowledge = [Known {
+            table: &orders,
+            text: "- amount: in euros",
+            shape: Some(&shape),
+        }];
+        let (text, used) =
+            knowing(None, &knowledge).preamble_noticing(&catalog(), "orders", Budget::default());
+        let changed = used
+            .first()
+            .and_then(|u| u.changed.as_ref())
+            .expect("out of date");
+        assert_eq!(
+            changed.to_string(),
+            "sales.orders: total added, amount dropped"
+        );
+        assert!(text.contains("(Out of date: the table changed since this was written (sales.orders: total added, amount dropped)."), "{text}");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_all_texts_share_a_total() {
+        let names: Vec<Name> = ["orders", "a", "b", "c"]
+            .iter()
+            .map(|t| Name::new("sales", t))
+            .collect();
+        let long = "- a long line about this table\n".repeat(KNOWLEDGE_BYTES / 20);
+        let tables: Vec<Table> = names
+            .iter()
+            .map(|n| Table::new(n.clone(), vec![Column::new("id", "bigint")]))
+            .collect();
+        let catalog = Catalog::new(tables);
+        let knowledge: Vec<Known<'_>> = names
+            .iter()
+            .map(|n| Known {
+                table: n,
+                text: &long,
+                shape: None,
+            })
+            .collect();
+        let (text, used) = knowing(None, &knowledge).preamble_noticing(
+            &catalog,
+            "orders a b c",
+            Budget::default(),
+        );
+        assert!(used.iter().all(|u| u.cut));
+        assert_eq!(used.len(), 3, "three tables' worth at most");
+        assert!(text.contains("(The rest was cut for size.)"));
+        assert!(text.len() < KNOWLEDGE_TOTAL_BYTES + 10_000);
+    }
+
+    #[test]
+    fn an_empty_text_or_none_says_nothing() {
+        let orders = Name::new("sales", "orders");
+        let knowledge = [Known {
+            table: &orders,
+            text: "  \n",
+            shape: None,
+        }];
+        let (text, used) = knowing(Some(" "), &knowledge).preamble_noticing(
+            &catalog(),
+            "orders",
+            Budget::default(),
+        );
+        assert_eq!(used, []);
+        assert!(!text.contains("What people wrote"));
     }
 
     #[test]
@@ -766,7 +967,8 @@ mod tests {
             environment: None,
             reads: None,
             looking_at: &[],
-            memory: &[],
+            about: None,
+            knowledge: &[],
             drafts_writes: false,
             admin: true,
             unread: None,

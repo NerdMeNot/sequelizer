@@ -384,6 +384,42 @@ const MIGRATIONS: &[&str] = &[
         FOREIGN KEY (server, taken) REFERENCES health_reading ON DELETE CASCADE
     ) WITHOUT ROWID;
     ",
+    // 14: what people and the AI write about a database and its tables,
+    // one text each with every version, and the change the AI proposes,
+    // waiting for a person. The notes kept so far become each table's
+    // first text, in the order they were noted.
+    "
+    CREATE TABLE knowledge (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        text       TEXT    NOT NULL,
+        shape      TEXT,
+        by_ai      INTEGER NOT NULL,
+        what       TEXT    NOT NULL,
+        at         INTEGER NOT NULL
+    );
+    CREATE INDEX knowledge_by_table ON knowledge (connection, database, schema, tbl, id);
+    CREATE TABLE knowledge_proposal (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        base       INTEGER,
+        text       TEXT    NOT NULL,
+        why        TEXT    NOT NULL,
+        at         INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, schema, tbl)
+    ) WITHOUT ROWID;
+    INSERT INTO knowledge (connection, database, schema, tbl, text, shape, by_ai, what, at)
+        SELECT connection, database, schema, tbl,
+               '## Watch out for' || char(10) || group_concat('- ' || note, char(10) ORDER BY id),
+               NULL, 0, 'Your notes from before', max(created_at)
+        FROM memory GROUP BY connection, database, schema, tbl;
+    DROP TABLE memory;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -413,6 +449,56 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{MIGRATIONS, migrate};
+
+    #[test]
+    fn notes_become_each_tables_first_knowledge_in_order() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for (at, step) in MIGRATIONS.iter().take(13).enumerate() {
+            db.execute_batch(step).unwrap();
+            db.pragma_update(None, "user_version", i64::try_from(at + 1).unwrap())
+                .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO memory (connection, database, schema, tbl, note, created_at) VALUES
+                 ('c', 'd', 'public', 'orders', 'amounts are in cents', 10),
+                 ('c', 'd', 'hr', 'staff', 'salaries are yearly', 11),
+                 ('c', 'd', 'public', 'orders', 'customers 1-50 are tests', 12);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let texts: Vec<(String, String, i64)> = db
+            .prepare("SELECT tbl, text, at FROM knowledge ORDER BY tbl")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (
+                    "orders".into(),
+                    "## Watch out for\n- amounts are in cents\n- customers 1-50 are tests".into(),
+                    12
+                ),
+                (
+                    "staff".into(),
+                    "## Watch out for\n- salaries are yearly".into(),
+                    11
+                ),
+            ]
+        );
+        let memory: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'memory'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(memory, 0);
+    }
 
     #[test]
     fn version_two_drops_the_old_catalog_cache_and_keeps_everything_else() {

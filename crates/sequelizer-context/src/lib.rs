@@ -19,8 +19,9 @@ mod brief;
 pub use blocks::{Block, blocks, choices};
 mod card;
 pub use brief::{
-    Brief, DESCRIBE_TABLE, EXPLAIN, EXPLAIN_ANALYZE, FIND_TABLES, LOOKING_AT_CHARS, Part,
-    RUN_QUERY, Reads, ToolSpec, describe, find, parts, result_text, tools,
+    Brief, DESCRIBE_TABLE, EXPLAIN, EXPLAIN_ANALYZE, FIND_TABLES, KNOWLEDGE_TOTAL_BYTES, Known,
+    LOOKING_AT_CHARS, Part, RUN_QUERY, Reads, ToolSpec, Used, describe, find, parts, result_text,
+    tools,
 };
 mod changes;
 pub use changes::{Change, changes};

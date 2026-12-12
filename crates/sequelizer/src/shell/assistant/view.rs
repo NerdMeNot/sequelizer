@@ -345,17 +345,22 @@ impl Assistant {
             }))
     }
 
-    /// The newest note about the table on screen, if memory has one.
+    /// The first line of what people wrote about the table on screen,
+    /// past its headings, if they wrote anything.
     fn noticed(&self) -> Option<(&str, &str)> {
         let shown = self.tray.iter().find(|chip| chip.label == "Table")?;
         let (schema, table) = shown.text.split_once('.')?;
-        self.rules
-            .as_ref()?
-            .memory
-            .iter()
-            .rev()
-            .find(|note| &*note.table.schema == schema && &*note.table.table == table)
-            .map(|note| (&*note.table.table, &*note.note))
+        let written = self.rules.as_ref()?.knowledge.iter().find(|one| {
+            one.table
+                .as_ref()
+                .is_some_and(|name| &*name.schema == schema && &*name.table == table)
+        })?;
+        let line = written
+            .text
+            .lines()
+            .map(|line| line.trim().trim_start_matches("- "))
+            .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+        Some((table, line))
     }
 
     fn footer(&self, palette: &Palette, window: &Window, cx: &Context<Self>) -> Div {
@@ -918,7 +923,7 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
     match trace {
         Trace::Remembered { table, note } => row
             .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
-            .child(div().flex_none().mono().child("memory"))
+            .child(div().flex_none().mono().child("knew"))
             .child(div().min_w_0().truncate().child(format!("{table}: {note}"))),
         Trace::Looked { tool, what } => row
             .child(icon(Icon::Database, ICON_SMALL, palette.muted))
@@ -1491,19 +1496,19 @@ pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
         .model
         .split_once('/')
         .map_or(&*turn.model, |(_, name)| name);
-    let memory = if turn
+    let knew = if turn
         .trace
         .iter()
         .any(|trace| matches!(trace, Trace::Remembered { .. }))
     {
-        "memory, "
+        "knowledge, "
     } else {
         ""
     };
     let ran = match queries {
-        0 => format!("{memory}the catalog"),
-        1 => format!("{memory}the catalog and 1 query"),
-        n => format!("{memory}the catalog and {n} queries"),
+        0 => format!("{knew}the catalog"),
+        1 => format!("{knew}the catalog and 1 query"),
+        n => format!("{knew}the catalog and {n} queries"),
     };
     let tokens = turn
         .spend

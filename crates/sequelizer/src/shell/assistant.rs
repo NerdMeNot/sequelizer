@@ -29,11 +29,11 @@ use gpui::{
     WeakEntity, Window,
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
-use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Name, Reads, ToolSpec};
+use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, Environment, Personal};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
-    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, Note, SavedConnection, Scope,
+    Actor, AiLogin, AiUse, Audit, ConnectionAi, KeyFrom, SavedConnection, Scope, Written,
 };
 
 use crate::ai::{self, Key};
@@ -140,8 +140,8 @@ pub(super) struct Rules {
     /// The month's limit set in Settings and the spend so far, if there
     /// is a limit.
     budget: Option<MonthLimit>,
-    /// Notes people confirmed about this database's tables.
-    memory: Arc<[Note]>,
+    /// What people wrote about this database and its tables.
+    knowledge: Arc<[Written]>,
 }
 
 /// The month's AI limit and what is spent of it.
@@ -184,7 +184,8 @@ impl Rules {
 /// What the model did on its way to an answer, as the panel shows it.
 #[derive(Debug, Clone)]
 pub(super) enum Trace {
-    /// A note from the database's memory that went with the question.
+    /// A table's knowledge that went with the question, and how it went:
+    /// its size, or that it is out of date.
     Remembered { table: Box<str>, note: Box<str> },
     /// A look in the catalog.
     Looked { tool: &'static str, what: Box<str> },
@@ -495,7 +496,7 @@ impl Assistant {
             privacy: AiPrivacy::default_for(Environment::Local),
             login: None,
             budget: None,
-            memory: Arc::default(),
+            knowledge: Arc::default(),
         });
         self.asked += 1;
         let mut turn = Turn::new(self.asked, "Mark order 1 refunded");
@@ -867,6 +868,49 @@ fn dev_access(environment: Environment) -> Option<AiAccess> {
         .and_then(|key| AiAccess::from_key(&key))
 }
 
+/// The trace's lines for the tables' texts that went with a question:
+/// each one's size, or that it is out of date.
+fn knew(knowledge: &[Known<'_>], used: &[sequelizer_context::Used]) -> Vec<Trace> {
+    used.iter()
+        .filter_map(|used| {
+            let known = knowledge.get(used.at)?;
+            let size = crate::units::compact(
+                u64::try_from(sequelizer_context::knowledge::tokens(known.text))
+                    .unwrap_or(u64::MAX),
+            );
+            let note = match &used.changed {
+                Some(change) => format!("out of date: {change}"),
+                None if used.cut => format!("{size} tokens, cut to 4 k"),
+                None => format!("{size} tokens"),
+            };
+            Some(Trace::Remembered {
+                table: known.table.table.clone(),
+                note: note.into(),
+            })
+        })
+        .collect()
+}
+
+/// What people wrote, as the brief takes it: the database's own text,
+/// and each table's.
+pub(super) fn known(written: &[Written]) -> (Option<&str>, Vec<Known<'_>>) {
+    let about = written
+        .iter()
+        .find(|one| one.table.is_none())
+        .map(|one| &*one.text);
+    let tables = written
+        .iter()
+        .filter_map(|one| {
+            Some(Known {
+                table: one.table.as_ref()?,
+                text: &one.text,
+                shape: one.shape.as_deref(),
+            })
+        })
+        .collect();
+    (about, tables)
+}
+
 /// Reads the rules for `place` from the store.
 fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rules>> + use<> {
     let environment = place.environment();
@@ -877,8 +921,8 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
     // Owned by the store's job.
     let (label, database) = (place.label.clone(), place.database.clone());
     cx.global::<Local>().ask(move |store| {
-        let memory = store
-            .memory(Scope {
+        let knowledge = store
+            .all_knowledge(Scope {
                 connection: &label,
                 database: &database,
             })
@@ -914,7 +958,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             privacy: ai.privacy,
             login: ai.login,
             budget: limit.map(|limit| MonthLimit { limit, spent }),
-            memory: memory.into(),
+            knowledge: knowledge.into(),
         }
     })
 }
@@ -1115,18 +1159,15 @@ fn prepare(
         .collect::<Result<Arc<[Tool]>, _>>()
         .map_err(|error| fail(trouble(&error.to_string(), ""), None))?;
     let tray = assistant.sent_tray(&rules);
-    let memory: Vec<(&Name, &str)> = rules
-        .memory
-        .iter()
-        .map(|note| (&note.table, &*note.note))
-        .collect();
+    let (about, knowledge) = known(&rules.knowledge);
     let brief = Brief {
         engine: &place.engine,
         database: &place.database,
         environment: place.environment.map(Environment::display_name),
         reads,
         looking_at: &tray,
-        memory: &memory,
+        about,
+        knowledge: &knowledge,
         drafts_writes: rules.access == AiAccess::DraftWrites,
         admin: place.connection.capabilities().has_admin(),
         unread: match &assistant.tables {
@@ -1134,17 +1175,9 @@ fn prepare(
             Tables::Reading | Tables::Read => None,
         },
     };
-    let (preamble, noticed) =
-        brief.preamble_noticing(&assistant.catalog, question, Budget::default());
+    let (preamble, used) = brief.preamble_noticing(&assistant.catalog, question, Budget::default());
     let preamble: Arc<str> = preamble.into();
-    let remembered: Vec<Trace> = noticed
-        .iter()
-        .filter_map(|at| rules.memory.get(*at))
-        .map(|note| Trace::Remembered {
-            table: note.table.table.clone(),
-            note: note.note.clone(),
-        })
-        .collect();
+    let remembered = knew(&knowledge, &used);
     if let Some(conversation) = &mut assistant.conversation {
         conversation.keep_last(SENT_QUESTIONS.saturating_sub(1));
         conversation.ask(question);
@@ -1844,7 +1877,7 @@ mod tests {
             },
             login: None,
             budget: None,
-            memory: Arc::default(),
+            knowledge: Arc::default(),
         };
         assert!(rules(AiAccess::Read, 50).reads().is_some());
         assert!(rules(AiAccess::DraftWrites, 50).reads().is_some());

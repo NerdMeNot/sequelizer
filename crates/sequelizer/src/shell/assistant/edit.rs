@@ -12,7 +12,7 @@ use gpui::{
     Focusable as _, KeyBinding, Subscription, Task, Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
-use sequelizer_context::{Brief, Budget, Catalog, Name, Part};
+use sequelizer_context::{Brief, Budget, Catalog, Part};
 use sequelizer_engine::Environment;
 use sequelizer_engine::plan::{Effect, Explain};
 
@@ -357,18 +357,15 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
         .map(|spec| Tool::new(spec.name, spec.description, spec.arguments))
         .collect::<Result<Arc<[Tool]>, _>>()
         .map_err(|error| refusal(&error.to_string(), "", None))?;
-    let memory: Vec<(&Name, &str)> = rules
-        .memory
-        .iter()
-        .map(|note| (&note.table, &*note.note))
-        .collect();
+    let (about, knowledge) = super::known(&rules.knowledge);
     let brief = Brief {
         engine: &job.place.engine,
         database: &job.place.database,
         environment: job.place.environment.map(Environment::display_name),
         reads: None,
         looking_at: &[],
-        memory: &memory,
+        about,
+        knowledge: &knowledge,
         drafts_writes: false,
         admin: false,
         unread: None,

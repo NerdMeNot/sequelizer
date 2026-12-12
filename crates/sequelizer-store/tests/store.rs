@@ -1,13 +1,16 @@
 //! The local store, through its public API only.
 
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{
     AiAccess, AiPrivacy, Engine, Environment, ObjectKind, Personal, Route, SAMPLE_ROWS, SshKey,
     Surface, TlsMode,
 };
-use sequelizer_store::{Actor, Audit, ConnectionAi, ConnectionSettings, Error, Ran, Scope, Store};
+use sequelizer_store::{
+    Actor, Audit, ConnectionAi, ConnectionSettings, Error, Ran, Scope, Store, Write,
+};
 
 const PROD: Scope<'static> = Scope {
     connection: "prod-orders",
@@ -145,52 +148,77 @@ fn the_audit_log_cannot_be_changed_or_deleted() {
     assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 1);
 }
 
+fn written(text: &str) -> Write<'_> {
+    Write {
+        text,
+        shape: None,
+        by_ai: false,
+        what: "You edited",
+        at: SystemTime::UNIX_EPOCH,
+    }
+}
+
 #[test]
-fn table_memory_is_per_table_and_can_be_forgotten() {
-    let store = Store::open_in_memory().unwrap();
+fn table_knowledge_is_per_table_and_can_be_emptied() {
+    let mut store = Store::open_in_memory().unwrap();
     let payments = Name::new("billing", "payments");
-    let id = store
-        .remember(PROD, &payments, "amount is in cents")
+    store
+        .write_knowledge(PROD, Some(&payments), written("amount is in cents"))
         .unwrap();
     store
-        .remember(PROD, &payments, "refunds are negative rows")
+        .write_knowledge(
+            PROD,
+            Some(&payments),
+            written("amount is in cents\nrefunds are negative rows"),
+        )
         .unwrap();
-    assert_eq!(store.notes(PROD, &payments).unwrap().len(), 2);
-    assert_eq!(store.notes(DEV, &payments).unwrap(), Vec::<Box<str>>::new());
-    assert!(store.forget(id).unwrap());
-    assert!(!store.forget(id).unwrap());
-    let left = store.notes(PROD, &payments).unwrap();
     assert_eq!(
-        left.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
-        ["refunds are negative rows"]
+        store
+            .knowledge_versions(PROD, Some(&payments))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(store.knowledge(DEV, Some(&payments)).unwrap(), None);
+    // Emptied, the text is gone from what the assistant reads; its
+    // versions stay to bring back.
+    store
+        .write_knowledge(PROD, Some(&payments), written(""))
+        .unwrap();
+    assert_eq!(store.all_knowledge(PROD).unwrap(), Vec::new());
+    assert_eq!(
+        store
+            .knowledge_versions(PROD, Some(&payments))
+            .unwrap()
+            .len(),
+        3
     );
 }
 
 #[test]
-fn a_databases_memory_reads_back_in_order_and_only_its_own() {
-    let store = Store::open_in_memory().unwrap();
+fn a_databases_knowledge_reads_back_by_name_and_only_its_own() {
+    let mut store = Store::open_in_memory().unwrap();
     let payments = Name::new("billing", "payments");
     let orders = Name::new("public", "orders");
     store
-        .remember(PROD, &payments, "amount is in cents")
+        .write_knowledge(PROD, Some(&payments), written("amount is in cents"))
         .unwrap();
-    store.remember(DEV, &orders, "not this database").unwrap();
     store
-        .remember(PROD, &orders, "status 9 means lost")
+        .write_knowledge(DEV, Some(&orders), written("not this database"))
         .unwrap();
-    let memory = store.memory(PROD).unwrap();
+    store
+        .write_knowledge(PROD, Some(&orders), written("status 9 means lost"))
+        .unwrap();
+    let all = store.all_knowledge(PROD).unwrap();
     assert_eq!(
-        memory
-            .iter()
-            .map(|n| (&*n.table.table, &*n.note))
+        all.iter()
+            .map(|w| (w.table.as_ref().map(|n| &*n.table), &*w.text))
             .collect::<Vec<_>>(),
         [
-            ("payments", "amount is in cents"),
-            ("orders", "status 9 means lost")
+            (Some("payments"), "amount is in cents"),
+            (Some("orders"), "status 9 means lost")
         ]
     );
-    assert!(store.forget(memory[0].id).unwrap());
-    assert_eq!(store.memory(PROD).unwrap().len(), 1);
 }
 
 fn catalog() -> Catalog {
@@ -931,11 +959,7 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
     let prod = store
         .save_connection(None, &settings("prod-orders"))
         .unwrap();
-    assert!(
-        !store
-            .ai_login_checked(prod, std::time::SystemTime::now())
-            .unwrap()
-    );
+    assert!(!store.ai_login_checked(prod, SystemTime::now()).unwrap());
 
     store
         .set_ai_login(
@@ -962,11 +986,7 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
             .sends_data()
     );
 
-    assert!(
-        store
-            .ai_login_checked(prod, std::time::SystemTime::now())
-            .unwrap()
-    );
+    assert!(store.ai_login_checked(prod, SystemTime::now()).unwrap());
     assert!(
         store
             .connection_ai(prod, Environment::Production)
@@ -1018,7 +1038,7 @@ fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     use sequelizer_store::{StepKind, ThreadStep, ThreadTurn};
     let mut store = Store::open_in_memory().unwrap();
-    let at = std::time::SystemTime::now();
+    let at = SystemTime::now();
     let first = store
         .start_thread(PROD, "Why are orders slow?", at)
         .unwrap();

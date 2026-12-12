@@ -132,6 +132,8 @@ pub(super) enum TableEvent {
     Export,
     /// An import is to be checked or run on the connection.
     Import,
+    /// Draft the table's knowledge with the AI: the tab says what to.
+    DraftKnowledge(Entity<knowledge::KnowledgeView>),
     /// Something the audit log keeps: what was done, and how it went.
     Audit { what: String, outcome: String },
 }
@@ -181,6 +183,7 @@ pub(super) struct TableView {
     /// Data's filters, over the grid.
     filters: Entity<FilterBar>,
     _filter_events: Subscription,
+    _knowledge_events: Subscription,
     /// The login, for saying what it may read.
     login: SharedString,
     /// The person chose to see only the columns the login may read.
@@ -276,6 +279,25 @@ impl TableView {
 }
 
 impl TableView {
+    /// The Knowledge tab, and its requests passed on to the shell.
+    fn knowledge_view(
+        scope: knowledge::KnowledgeScope,
+        name: sequelizer_context::Name,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> (Entity<knowledge::KnowledgeView>, Subscription) {
+        let view = cx.new(|cx| knowledge::KnowledgeView::new(scope, name, appearance, cx));
+        let events =
+            cx.subscribe(
+                &view,
+                |_, view, event: &knowledge::KnowledgeEvent, cx| match event {
+                    knowledge::KnowledgeEvent::Draft => cx.emit(TableEvent::DraftKnowledge(view)),
+                    knowledge::KnowledgeEvent::Changed => {}
+                },
+            );
+        (view, events)
+    }
+
     pub(super) fn new(opened: Opened<'_>, window: &Window, cx: &mut Context<Self>) -> Self {
         let Opened {
             schema,
@@ -288,14 +310,12 @@ impl TableView {
             confirm,
             scope,
         } = opened;
-        let knowledge = cx.new(|cx| {
-            knowledge::KnowledgeView::new(
-                scope,
-                sequelizer_context::Name::new(schema, name),
-                appearance,
-                cx,
-            )
-        });
+        let (knowledge, knowledge_events) = Self::knowledge_view(
+            scope,
+            sequelizer_context::Name::new(schema, name),
+            appearance,
+            cx,
+        );
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
@@ -370,6 +390,7 @@ impl TableView {
             uses: Some(Uses::DependsOn),
             filters,
             _filter_events: filter_events,
+            _knowledge_events: knowledge_events,
             login: SharedString::default(),
             // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
             // screenshots. For development, never in normal use.

@@ -148,6 +148,8 @@ fn bench_with<'a>(
                 scope: crate::shell::table::knowledge::KnowledgeScope {
                     key: ("dev".into(), "shop_db".into()),
                     group: None,
+                    environment: None,
+                    access: sequelizer_engine::AiAccess::SuggestOnly,
                 },
             },
             window,

@@ -13,6 +13,7 @@
 //! IO thread (the model's steps, the reads) and to the store (setup, audit,
 //! spend). The conversation travels to the IO thread for each step and back.
 
+pub mod draft;
 pub mod edit;
 mod thread;
 pub mod thread_view;
@@ -1547,7 +1548,7 @@ async fn database_tool(
     question: &str,
     cx: &mut AsyncApp,
 ) -> Result<(String, String), String> {
-    open_reader(this, asked, cx).await?;
+    open_reader(this, asked.rules.login.as_ref(), cx).await?;
     let access = asked.rules.access;
     let personal = asked.rules.privacy.personal;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
@@ -1732,7 +1733,7 @@ async fn wait_for_person(
 /// one is set up, otherwise as the person, read-only.
 async fn open_reader(
     this: &WeakEntity<Assistant>,
-    asked: &Asked,
+    own: Option<&AiLogin>,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
     let needed = this
@@ -1743,7 +1744,7 @@ async fn open_reader(
             let place = assistant.place.as_ref()?;
             Some(match &place.saved {
                 Some(saved) => {
-                    let login = match &asked.rules.login {
+                    let login = match own {
                         Some(login) => Login::Own {
                             role: login.role.clone(),
                             id: saved.id,

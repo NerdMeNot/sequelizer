@@ -17,7 +17,10 @@ use gpui::{
 use sequelizer_context::knowledge::{self, Diff, KNOWLEDGE_TOKENS, Line};
 use sequelizer_context::{Change, Column, Name, Table};
 use sequelizer_engine::TableDetails;
-use sequelizer_store::{Elsewhere, Knowledge, Proposal, Scope, Store, Write};
+use sequelizer_engine::{AiAccess, Protection};
+use sequelizer_store::{
+    ConnectionAi, Elsewhere, Environment, Knowledge, Proposal, Scope, Store, Write,
+};
 
 use crate::field::FieldEvent;
 use crate::local::Local;
@@ -28,6 +31,8 @@ use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, dot};
 use crate::units;
+
+mod draft;
 
 actions!(knowledge, [Save, Cancel, KeepChanges, UndoChanges]);
 
@@ -59,6 +64,8 @@ struct Ready {
     versions: u32,
     /// The table on the database's other environments, in pipeline order.
     elsewhere: Vec<Elsewhere>,
+    /// This saved connection's AI privacy and login, for the draft card.
+    ai: Option<ConnectionAi>,
 }
 
 /// Where a table's knowledge is kept, and what to compare it with.
@@ -71,6 +78,26 @@ pub struct KnowledgeScope {
     /// The database and this connection, when the text is the database's:
     /// to say how its other environments have the table.
     pub group: Option<(i64, i64)>,
+    /// This window's environment and how far the AI may go on it: for
+    /// what a draft may read.
+    pub environment: Option<Environment>,
+    pub access: AiAccess,
+}
+
+/// "Draft with AI", from the card before anything is sent to the answer.
+#[derive(Debug, Clone, PartialEq)]
+enum Drafting {
+    /// The card: what will be read, and where from.
+    Choosing {
+        values: bool,
+    },
+    Working {
+        values: bool,
+    },
+    Failed {
+        said: SharedString,
+        fix: SharedString,
+    },
 }
 
 /// History, while open: the versions, newest first, and the one shown.
@@ -96,6 +123,7 @@ pub struct KnowledgeView {
     kept: Vec<bool>,
     /// A write the person asked for failed: why.
     failed: Option<SharedString>,
+    drafting: Option<Drafting>,
     reading: Option<Task<()>>,
     _editor_events: Subscription,
 }
@@ -111,6 +139,8 @@ impl Focusable for KnowledgeView {
 pub enum KnowledgeEvent {
     /// The text changed: what the assistant knows did too.
     Changed,
+    /// Draft the text with the AI: see [`KnowledgeView::draft_ask`].
+    Draft,
 }
 
 impl EventEmitter<KnowledgeEvent> for KnowledgeView {}
@@ -167,6 +197,7 @@ impl KnowledgeView {
             history: None,
             kept: Vec::new(),
             failed: None,
+            drafting: None,
             reading: None,
             _editor_events: events,
         };
@@ -187,7 +218,19 @@ impl KnowledgeView {
             .iter()
             .map(|column| Column::new(&column.name, &column.type_name))
             .collect();
+        let first = self.table.is_none();
         self.table = Some(Table::new(self.name.clone(), columns));
+        // SEQUELIZER_DEV_DRAFT=1: the draft card, once the columns are
+        // read; `catalog!` or `values!` presses Draft from that source. For
+        // development, never in normal use.
+        if let (true, Ok(given)) = (first, std::env::var("SEQUELIZER_DEV_DRAFT")) {
+            self.choose_draft(cx);
+            match given.as_str() {
+                "catalog!" => self.start_draft(false, cx),
+                "values!" => self.start_draft(true, cx),
+                _ => {}
+            }
+        }
         cx.notify();
     }
 
@@ -225,6 +268,11 @@ impl KnowledgeView {
     /// are.
     fn load(&mut self, cx: &Context<Self>) {
         let group = self.scope.group;
+        let protection = self
+            .scope
+            .environment
+            .as_ref()
+            .map_or(Protection::Protected, |e| e.protection);
         let asking = self.ask(cx, move |store, scope, name| {
             Ok::<_, sequelizer_store::Error>(Ready {
                 current: store.knowledge(scope, Some(name))?,
@@ -233,6 +281,10 @@ impl KnowledgeView {
                 elsewhere: match group {
                     Some((group, me)) => store.tables_elsewhere(group, me, name)?,
                     None => Vec::new(),
+                },
+                ai: match group {
+                    Some((_, me)) => Some(store.connection_ai(me, protection)?),
+                    None => None,
                 },
             })
         });
@@ -367,6 +419,8 @@ impl KnowledgeView {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.editing {
             self.editing = false;
+        } else if self.drafting.is_some() {
+            self.drafting = None;
         } else if self.history.is_some() {
             self.history = None;
         } else if self.ready().is_some_and(|ready| ready.proposal.is_some()) {
@@ -622,6 +676,9 @@ impl KnowledgeView {
         if let Some(history) = &self.history {
             return column.child(self.version_card(history, palette, cx));
         }
+        if let Some(drafting) = &self.drafting {
+            return column.child(self.draft_card(drafting, ready, palette, cx));
+        }
         let column = column
             .children(
                 self.changed()
@@ -675,6 +732,12 @@ impl KnowledgeView {
                             .on_click(cx.listener(|view, _, _, cx| view.open_history(cx))),
                     )
                     .child(
+                        Button::new("knowledge-improve", "Improve with AI…")
+                            .small()
+                            .render(palette)
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
+                    )
+                    .child(
                         Button::new("knowledge-edit", "Edit")
                             .small()
                             .render(palette)
@@ -710,11 +773,20 @@ impl KnowledgeView {
             ))
             .child(div().small().text_color(rgb(palette.muted)).child(has))
             .child(
-                div().flex().gap(px(S2)).child(
-                    Button::new("knowledge-write", "Write it yourself")
-                        .render(palette)
-                        .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
-                ),
+                div()
+                    .flex()
+                    .gap(px(S2))
+                    .child(
+                        Button::new("knowledge-draft", "Draft with AI…")
+                            .kind(Kind::Primary)
+                            .render(palette)
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
+                    )
+                    .child(
+                        Button::new("knowledge-write", "Write it yourself")
+                            .render(palette)
+                            .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+                    ),
             )
     }
 

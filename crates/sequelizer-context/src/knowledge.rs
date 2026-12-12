@@ -237,6 +237,93 @@ impl Diff<'_> {
     }
 }
 
+/// What a draft of a table's text is made from.
+#[derive(Debug, Clone, Copy)]
+pub struct DraftFrom<'a> {
+    pub table: &'a Table,
+    /// The text kept today, which the draft improves rather than replaces.
+    pub current: Option<&'a str>,
+    /// Sample rows as `result_text` writes them, when values may be sent;
+    /// personal columns already withheld or redacted.
+    pub samples: Option<&'a str>,
+    /// Where the samples came from: "staging".
+    pub environment: Option<&'a str>,
+}
+
+/// The preamble that asks a model for a table's text: the headings to
+/// write under, the table's facts, and the samples if any. The model
+/// answers with the whole text, in markdown, and nothing else.
+#[must_use]
+pub fn draft_preamble(from: &DraftFrom<'_>) -> String {
+    let table = from.table;
+    let columns = table.columns.iter().fold(String::new(), |out, c| {
+        let comment = c
+            .comment
+            .as_deref()
+            .map_or_else(String::new, |c| format!(" -- {c}"));
+        out + "- " + &c.name + " " + &c.type_name + &comment + "\n"
+    });
+    let references = table.references.iter().fold(String::new(), |out, r| {
+        out + &format!(
+            "- ({}) references {} ({})\n",
+            r.columns.join(", "),
+            r.target,
+            r.target_columns.join(", ")
+        )
+    });
+    let head = format!(
+        "You write the note a team keeps about one database table, for people and for an AI \
+         that writes SQL against it. Write in markdown under these headings, in this order: \
+         ## What it is, ## Columns, ## Watch out for, ## How we count. Be short and concrete: \
+         a line per column only where its name doesn't say it all; units, codes and their \
+         meanings, how rows relate, and traps. Say only what the facts below show; where you \
+         guess, say \"probably\". Never copy a data value that names or identifies a person. \
+         Answer with the note alone.\n\n\
+         Table {}{}\n",
+        table.name,
+        table
+            .row_estimate
+            .map_or_else(String::new, |rows| format!(", about {rows} rows")),
+    );
+    let comment = table
+        .comment
+        .as_ref()
+        .map_or_else(String::new, |c| format!("Its comment: {c}\n"));
+    let references = if references.is_empty() {
+        references
+    } else {
+        format!("References:\n{references}")
+    };
+    let samples = from.samples.map_or_else(String::new, |samples| {
+        format!(
+            "\nSample rows from {} (personal columns withheld or redacted):\n{samples}\n",
+            from.environment.unwrap_or("the database")
+        )
+    });
+    let current = from
+        .current
+        .filter(|c| !c.trim().is_empty())
+        .map_or_else(String::new, |current| {
+            format!(
+                "\nThe note kept today. Keep what is still right, and its wording, and add to it:\n{current}\n"
+            )
+        });
+    format!("{head}{comment}Columns:\n{columns}{references}{samples}{current}")
+}
+
+/// A model's answer as a note: without the code fence some models wrap
+/// it in.
+#[must_use]
+pub fn unfenced(answer: &str) -> &str {
+    let trimmed = answer.trim();
+    trimmed
+        .strip_prefix("```markdown")
+        .or_else(|| trimmed.strip_prefix("```md"))
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|inner| inner.strip_suffix("```"))
+        .map_or(trimmed, str::trim)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +445,43 @@ mod tests {
         let diff = diff(&old, &new);
         assert_eq!(diff.changes, 1);
         assert_eq!(diff.apply(&[true]), new);
+    }
+
+    #[test]
+    fn a_draft_is_asked_with_the_tables_facts_samples_and_todays_text() {
+        let table = Table::new(
+            Name::new("public", "orders"),
+            vec![
+                Column::new("id", "bigint"),
+                Column::new("total", "integer").with_comment("cents"),
+            ],
+        )
+        .with_rows(400_000);
+        let from = DraftFrom {
+            table: &table,
+            current: Some("## What it is\nOne row per order."),
+            samples: Some("id | total\n1 | 1250"),
+            environment: Some("staging"),
+        };
+        let preamble = draft_preamble(&from);
+        assert!(preamble.contains("Table public.orders, about 400000 rows"));
+        assert!(preamble.contains("- total integer -- cents"));
+        assert!(preamble.contains("Sample rows from staging"));
+        assert!(preamble.contains("One row per order."));
+        let bare = draft_preamble(&DraftFrom {
+            samples: None,
+            current: None,
+            ..from
+        });
+        assert!(!bare.contains("Sample rows") && !bare.contains("kept today"));
+    }
+
+    #[test]
+    fn a_fenced_answer_is_unwrapped() {
+        assert_eq!(
+            unfenced("```markdown\n## What it is\nx\n```"),
+            "## What it is\nx"
+        );
+        assert_eq!(unfenced("  ## Columns\n"), "## Columns");
     }
 }

@@ -1247,6 +1247,22 @@ impl Shell {
                 TableEvent::Audit { what, outcome } => {
                     shell.audit(what, outcome, Surface::Work, cx);
                 }
+                TableEvent::DraftKnowledge(knowledge) => {
+                    let Some(ask) = knowledge.read(cx).draft_ask() else {
+                        return;
+                    };
+                    let tab = knowledge.downgrade();
+                    shell.assistant.update(cx, |assistant, cx| {
+                        assistant.draft_knowledge(
+                            ask,
+                            move |drafted, cx| {
+                                // A tab closed meanwhile drops the draft.
+                                tab.update(cx, |tab, cx| tab.drafted(drafted, cx)).ok();
+                            },
+                            cx,
+                        );
+                    });
+                }
                 TableEvent::Import => {
                     if let Some(connection) = shell.link.connection() {
                         view.update(cx, |view, cx| view.run_import(connection, window, cx));
@@ -2722,10 +2738,20 @@ impl Shell {
                     Box::default(),
                 ),
                 group: Some((saved.group.id, saved.id)),
+                // The scope's own copy, for the draft card.
+                environment: Some(saved.environment.clone()),
+                access: saved.ai_access,
             },
             None => table::knowledge::KnowledgeScope {
                 key: (label.into(), database.into()),
                 group: None,
+                // The scope's own copy, for the draft card.
+                environment: self.environment.clone(),
+                access: sequelizer_engine::AiAccess::default_for(
+                    self.environment
+                        .as_ref()
+                        .map_or(sequelizer_engine::Protection::Protected, |e| e.protection),
+                ),
             },
         }
     }

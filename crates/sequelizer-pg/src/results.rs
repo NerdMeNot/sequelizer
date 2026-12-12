@@ -614,7 +614,20 @@ impl Server {
             }
             // The person's own transaction had already failed: nothing of
             // ours is left to settle, and their next statement says so.
-            Err(error) if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => Ok(()),
+            Err(error)
+                if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION)
+                    && self.in_transaction =>
+            {
+                Ok(())
+            }
+            // Failed, outside any transaction of theirs: our cursor's, its
+            // rollback stopped by the cancel. Closed, so their next
+            // statement runs.
+            Err(error) if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
+                self.open = None;
+                self.client.batch_execute("ROLLBACK").await?;
+                Ok(())
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -636,8 +649,14 @@ impl Server {
                 format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}; RELEASE SAVEPOINT {SAVEPOINT}")
             }
         };
-        // The original error is what the person needs to see.
-        self.client.batch_execute(&sql).await.ok();
+        // The original error is what the person needs to see. A cancel
+        // held for the statement after the one it was meant for can stop
+        // this rollback instead, leaving our transaction open and failed;
+        // it is spent once it has, so the second one goes through.
+        let undone = self.client.batch_execute(&sql).await;
+        if matches!(&undone, Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED)) {
+            self.client.batch_execute(&sql).await.ok();
+        }
     }
 
     /// A statement that is not a query: run as written. Rows it returns

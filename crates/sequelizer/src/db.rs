@@ -181,10 +181,16 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    /// A saved connection's, from the Keychain.
+    /// A saved connection's, from the Keychain. For development,
+    /// `SEQUELIZER_DEV_PASSWORD` gives the password for one run instead,
+    /// so a window opens without reading the Keychain (which may ask).
     pub fn saved(id: i64) -> Self {
+        let password = match std::env::var("SEQUELIZER_DEV_PASSWORD") {
+            Ok(given) if !given.is_empty() => Password::Given(given.into()),
+            Ok(_) | Err(_) => Password::Keychain(account_for(id)),
+        };
         Self {
-            password: Password::Keychain(account_for(id)),
+            password,
             passphrase: Password::Keychain(passphrase_account_for(id)),
         }
     }

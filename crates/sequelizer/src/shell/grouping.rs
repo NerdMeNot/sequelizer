@@ -20,7 +20,7 @@ use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, dot, icon, menu_panel};
+use crate::ui::{Button, Kind, dot, icon, menu_panel, menu_row};
 use crate::windows;
 
 /// The title bar's switcher: this database's other environments.
@@ -183,6 +183,13 @@ impl Shell {
                             .children(group),
                     )
                     .children(rows)
+                    .child(
+                        menu_row("compare-environments", "Compare environments", None, true, palette)
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.switcher.open = false;
+                                shell.open_database(window, cx);
+                            })),
+                    )
                     .child(
                         div()
                             .px(px(S2))

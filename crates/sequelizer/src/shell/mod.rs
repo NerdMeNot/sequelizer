@@ -8,6 +8,7 @@ mod assistant;
 mod batch;
 mod chrome;
 mod conversations;
+mod database;
 mod explorer;
 mod filters;
 mod finder;
@@ -52,6 +53,7 @@ use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use batch::{Batch, Queued};
 use conversations::{ConversationEvent, ConversationList};
+use database::{DatabaseEvent, DatabaseView};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
@@ -407,6 +409,7 @@ enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
     Overview(Entity<OverviewView>),
+    Database(Entity<DatabaseView>),
     Thread(Entity<ThreadView>),
 }
 
@@ -416,6 +419,7 @@ impl ObjectTab {
             Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Thread(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
@@ -432,6 +436,7 @@ impl ObjectTab {
                 view.load(connection, cx);
             }),
             Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
+            Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             // The assistant follows the connection itself.
             Shown::Thread(_) => {}
         }
@@ -441,7 +446,7 @@ impl ObjectTab {
     const fn table(&self) -> Option<&Entity<TableView>> {
         match &self.view {
             Shown::Table(view) => Some(view),
-            Shown::Other(_) | Shown::Overview(_) | Shown::Thread(_) => None,
+            Shown::Other(_) | Shown::Overview(_) | Shown::Database(_) | Shown::Thread(_) => None,
         }
     }
 
@@ -450,6 +455,7 @@ impl ObjectTab {
             Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Database(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Thread(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
@@ -461,6 +467,7 @@ impl ObjectTab {
             Shown::Table(view) => view.clone().into(),
             Shown::Other(view) => view.clone().into(),
             Shown::Overview(view) => view.clone().into(),
+            Shown::Database(view) => view.clone().into(),
             Shown::Thread(view) => view.clone().into(),
         }
     }
@@ -468,6 +475,11 @@ impl ObjectTab {
     /// Whether the tab is the assistant's thread.
     const fn is_thread(&self) -> bool {
         matches!(self.view, Shown::Thread(_))
+    }
+
+    /// Whether the tab is the database's own screen.
+    const fn is_database(&self) -> bool {
+        matches!(self.view, Shown::Database(_))
     }
 
     /// Whether the tab is the database's Overview.
@@ -479,7 +491,7 @@ impl ObjectTab {
     const fn overview(&self) -> Option<&Entity<OverviewView>> {
         match &self.view {
             Shown::Overview(view) => Some(view),
-            Shown::Table(_) | Shown::Other(_) | Shown::Thread(_) => None,
+            Shown::Table(_) | Shown::Other(_) | Shown::Database(_) | Shown::Thread(_) => None,
         }
     }
 }
@@ -1086,6 +1098,7 @@ impl Shell {
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
+            ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1408,6 +1421,51 @@ impl Shell {
             _events: events,
         });
         tab.title = Some("Overview".into());
+        if let Some(object) = &tab.object {
+            object.focus(window, cx);
+        }
+        self.refresh_tray(cx);
+        cx.notify();
+    }
+
+    /// Shows the database's own screen (its environments): its tab if
+    /// one is open, otherwise a new one.
+    pub(super) fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_database))
+        {
+            self.show_tab(index, window, cx);
+            return;
+        }
+        let Some(saved) = &self.saved else {
+            return;
+        };
+        let (group, here) = (
+            (saved.group.id, saved.group.name.to_string().into()),
+            saved.id,
+        );
+        let appearance = self.appearance;
+        let view = cx.new(|cx| DatabaseView::new(group, here, appearance, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |shell, _, event: &DatabaseEvent, window, cx| match event {
+                DatabaseEvent::OpenTable { schema, name } => {
+                    shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                }
+            },
+        );
+        self.new_tab("", window, cx);
+        let Some(tab) = self.tabs.last_mut() else {
+            return;
+        };
+        tab.object = Some(ObjectTab {
+            view: Shown::Database(view),
+            _events: events,
+        });
+        tab.title = Some("Environments".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
@@ -2736,6 +2794,7 @@ impl Shell {
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
                 Shown::Overview(_) => chip("Screen", "Database overview", false),
+                Shown::Database(_) => chip("Screen", "The database's environments", false),
                 Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
                 Shown::Other(_) => chip(
                     "Object",

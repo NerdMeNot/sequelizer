@@ -213,6 +213,36 @@ pub fn fix_request(sql: &str, error: &str) -> String {
 }
 
 /// What the model is told when it says what the rows answer.
+/// The planner's words with each value replaced by its name (`:v1`…), so
+/// what goes back to the model never quotes one. Only whole words are
+/// replaced: a value `DE` leaves `DESC` alone.
+#[must_use]
+pub fn redact(text: &str, values: &[&str]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| !value.is_empty())
+        .fold(text.to_owned(), |said, (at, value)| {
+            let name = format!(":v{}", at + 1);
+            let mut out = String::with_capacity(said.len());
+            let mut rest = said.as_str();
+            let mut before: Option<char> = None;
+            while let Some(found) = rest.find(value) {
+                let (head, tail) = rest.split_at(found);
+                let after = tail.get(value.len()..).unwrap_or_default();
+                let left = head.chars().next_back().or(before);
+                let whole = !left.is_some_and(char::is_alphanumeric)
+                    && !after.chars().next().is_some_and(char::is_alphanumeric);
+                out.push_str(head);
+                out.push_str(if whole { &name } else { value });
+                before = value.chars().next_back();
+                rest = after;
+            }
+            out.push_str(rest);
+            out
+        })
+}
+
 pub const SUMMARY_RULES: &str = "\
 In one or two short sentences, say what these rows answer, with the figures that matter. \
 No lists, no SQL, no advice, nothing the rows don't show.";
@@ -248,5 +278,19 @@ mod tests {
         );
         assert!(sql_of("```sql\nDELETE FROM t\n```").is_none());
         assert!(sql_of("I can't answer that.").is_none());
+    }
+
+    #[test]
+    fn planner_words_never_quote_a_value() {
+        let said = redact(
+            r#"invalid input syntax: "DE" near DESC, key (country)=(DE)"#,
+            &["DE"],
+        );
+        assert_eq!(
+            said,
+            r#"invalid input syntax: ":v1" near DESC, key (country)=(:v1)"#
+        );
+        assert_eq!(redact("DEDE", &["DE"]), "DEDE");
+        assert_eq!(redact("x", &[""]), "x");
     }
 }

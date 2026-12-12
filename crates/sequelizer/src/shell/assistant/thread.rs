@@ -46,6 +46,7 @@ impl Turn {
             writes: Vec::new(),
             earlier: true,
             streaming: String::new(),
+            ask: None,
         }
     }
 }
@@ -273,6 +274,7 @@ mod tests {
             writes: Vec::new(),
             earlier: false,
             streaming: String::new(),
+            ask: None,
         };
         let back = Turn::from_kept(7, turn.kept());
         assert_eq!(back.id, 7);

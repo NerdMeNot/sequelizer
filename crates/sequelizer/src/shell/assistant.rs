@@ -13,6 +13,7 @@
 //! IO thread (the model's steps, the reads) and to the store (setup, audit,
 //! spend). The conversation travels to the IO thread for each step and back.
 
+mod ask;
 pub mod draft;
 pub mod edit;
 mod keep;
@@ -300,6 +301,8 @@ pub(super) struct Turn {
     /// The words of the step being answered, as they arrive: joined to
     /// `answer` when the step ends. Never kept.
     streaming: String,
+    /// Read in phases, when it asks for figures.
+    ask: Option<ask::Asking>,
 }
 
 impl Turn {
@@ -328,6 +331,7 @@ impl Turn {
             writes: Vec::new(),
             earlier: false,
             streaming: String::new(),
+            ask: None,
         }
     }
 }
@@ -382,6 +386,20 @@ pub struct Assistant {
     timing_allowed: bool,
     loading: Option<Task<()>>,
     scroll: gpui::ScrollHandle,
+    /// The values kept for questions on this environment, and the task
+    /// reading them.
+    values: Arc<sequelizer_context::ask::Values>,
+    values_task: Option<Task<()>>,
+    /// What questions are read against: facts, the database's, values.
+    grounds: Option<Arc<ask::Grounds>>,
+    /// What the composer's words mean here, as they are typed.
+    glimpses: Vec<sequelizer_context::ask::Glimpse>,
+    /// The newest answer read in phases, while it may go on.
+    session: Option<ask::Session>,
+    /// Writing, checking or running it.
+    asking_task: Option<Task<()>>,
+    /// The field for what a word that matched nothing means.
+    meaning: Option<ask::Meaning>,
     _events: Subscription,
 }
 
@@ -398,9 +416,12 @@ impl Assistant {
             &composer,
             window,
             |assistant, _, event: &FieldEvent, _, cx| {
-                if matches!(event, FieldEvent::Changed) && assistant.too_long.is_some() {
-                    assistant.too_long = None;
-                    cx.notify();
+                if matches!(event, FieldEvent::Changed) {
+                    if assistant.too_long.is_some() {
+                        assistant.too_long = None;
+                        cx.notify();
+                    }
+                    assistant.glance(cx);
                 }
                 if matches!(event, FieldEvent::Submit) {
                     assistant.submit(cx);
@@ -435,6 +456,13 @@ impl Assistant {
             timing_allowed: false,
             loading: None,
             scroll: gpui::ScrollHandle::new(),
+            values: Arc::default(),
+            values_task: None,
+            grounds: None,
+            glimpses: Vec::new(),
+            session: None,
+            asking_task: None,
+            meaning: None,
             _events: events,
         }
     }
@@ -454,11 +482,13 @@ impl Assistant {
         self.tables = Tables::Reading;
         self.forget(cx);
         self.load_recent(cx);
+        self.load_values(cx);
     }
 
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
         self.catalog = catalog;
         self.tables = Tables::Read;
+        self.regrounded(cx);
         self.ask_queued(cx);
         cx.notify();
     }
@@ -564,6 +594,14 @@ impl Assistant {
     /// question starts a new conversation, as the one left may be half a
     /// step.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.asking_task.take().is_some() {
+            if let Some(asking) = self.asking_mut() {
+                asking.phase = ask::Phase::Failed;
+                asking.why = Some("Stopped.".into());
+            }
+            self.update_turn(cx, |turn| turn.state = State::Done);
+            return;
+        }
         if self.answering.take().is_none() {
             return;
         }
@@ -630,6 +668,9 @@ impl Assistant {
     /// connection, so a changed login is used from the next question.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
+        self.asking_task = None;
+        self.session = None;
+        self.meaning = None;
         self.started = None;
         self.queued = None;
         self.confirm = None;
@@ -661,6 +702,7 @@ impl Assistant {
             this.update(cx, |assistant, cx| {
                 assistant.rules = rules;
                 assistant.loading = None;
+                assistant.regrounded(cx);
                 cx.notify();
             })
             .ok();
@@ -743,7 +785,15 @@ impl Assistant {
     }
 
     pub fn busy(&self) -> bool {
-        self.answering.is_some()
+        self.answering.is_some() || self.asking_task.is_some()
+    }
+
+    /// Records a turn answered outside the loop, so a follow-up the loop
+    /// answers knows what was asked and said.
+    fn answered(&mut self, question: &str, answer: &str) {
+        if let Some(conversation) = &mut self.conversation {
+            conversation.answered(question, answer);
+        }
     }
 
     /// Asks `question`, or keeps it to ask once the answer being written
@@ -868,11 +918,22 @@ impl Assistant {
     }
 
     fn update_turn(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Turn)) {
+        // It follows the answer only while the person is at its end: one
+        // who scrolled up to read is left where they are.
+        let following = self.at_bottom();
         if let Some(turn) = self.turn_mut() {
             change(turn);
         }
-        self.scroll.scroll_to_bottom();
+        if following {
+            self.scroll.scroll_to_bottom();
+        }
         cx.notify();
+    }
+
+    /// Whether the conversation is scrolled to its end (or fits).
+    fn at_bottom(&self) -> bool {
+        let below = self.scroll.max_offset().y + self.scroll.offset().y;
+        below <= gpui::px(24.)
     }
 }
 
@@ -1097,6 +1158,22 @@ async fn answer(
             return;
         }
     };
+    if let Some(ended) = ask::begin(this, &asked, &gateway, question, cx).await {
+        // Each phase recorded its own spend as it went.
+        this.update(cx, |assistant, cx| {
+            assistant.update_turn(cx, |turn| turn.state = ended);
+            assistant.refresh(cx);
+            assistant.dev_run_asked(cx);
+        })
+        .ok();
+        return;
+    }
+    this.update(cx, |assistant, _| {
+        if let Some(conversation) = &mut assistant.conversation {
+            conversation.ask(question);
+        }
+    })
+    .ok();
     let ended = steps(this, &asked, &gateway, question, cx).await;
     let spend = this
         .update(cx, |assistant, cx| {
@@ -1214,7 +1291,6 @@ fn prepare(
     let remembered = knew(&knowledge, &used);
     if let Some(conversation) = &mut assistant.conversation {
         conversation.keep_last(SENT_QUESTIONS.saturating_sub(1));
-        conversation.ask(question);
     }
     let asked = Asked {
         preamble,

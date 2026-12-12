@@ -27,4 +27,6 @@ pub use period::{Day, Period};
 pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source, read};
 pub use split::{SPLIT_RULES, Split, read_split, split_request};
 pub use values::{Indexed, Values};
-pub use write::{SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, sql_of, write_request};
+pub use write::{
+    SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, redact, sql_of, write_request,
+};

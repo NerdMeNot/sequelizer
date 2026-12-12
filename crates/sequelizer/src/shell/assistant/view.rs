@@ -63,6 +63,13 @@ impl Render for Assistant {
             .flex_col()
             .bg(rgb(palette.dock))
             .text_color(rgb(palette.dock_text))
+            .on_key_down(cx.listener(|assistant, event: &gpui::KeyDownEvent, _, cx| {
+                let keys = &event.keystroke;
+                if keys.key == "enter" && keys.modifiers.platform && super::ask::ready(assistant) {
+                    assistant.run_asked(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .border_l_1()
             .border_color(rgb(palette.border))
             .body()
@@ -70,20 +77,65 @@ impl Render for Assistant {
             .child(self.tray_view(palette, cx))
             .child(
                 div()
-                    .id("assistant-turns")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(S3))
-                    .py(px(S3))
-                    .child(body),
+                    .relative()
+                    .child(
+                        div()
+                            .id("assistant-turns")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .px(px(S3))
+                            .py(px(S3))
+                            .child(body),
+                    )
+                    .when(!self.at_bottom() && !self.turns.is_empty(), |d| {
+                        d.child(self.jump_to_latest(palette, cx))
+                    }),
             )
             .child(self.footer(palette, window, cx))
     }
 }
 
 impl Assistant {
+    /// A round button over the conversation's foot, while the person is
+    /// scrolled up: back to the newest words.
+    fn jump_to_latest(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .bottom(px(S3))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(super::ask::view::enter(
+                "jump-latest",
+                div().child(
+                    div()
+                        .id("assistant-jump")
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .bg(rgb(palette.work))
+                        .shadow_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(palette.hover)))
+                        .tooltip(tip("Jump to the newest", None, self.appearance))
+                        .child(icon(Icon::ArrowDown, ICON_SMALL, palette.work_text))
+                        .on_click(cx.listener(|assistant, _, _, cx| {
+                            assistant.scroll.scroll_to_bottom();
+                            cx.notify();
+                        })),
+                ),
+            ))
+    }
+
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         // What it may do here, in a few words: the footer says the rest.
         let does = match self.rules.as_ref() {
@@ -401,6 +453,7 @@ impl Assistant {
             )
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
+            .children(super::ask::view::glimpses(self, palette))
             .children(self.too_long.map(|chars| {
                 div()
                     .caption()
@@ -649,7 +702,19 @@ pub(super) fn turn_view(
                 .bg(rgb(palette.chip))
                 .child(turn.question.to_string()),
         )
-        .when(!turn.trace.is_empty(), |d| d.child(trace_view(turn, palette, wide)))
+        .children(turn.ask.as_ref().map(|asking| {
+            super::ask::view::asking_view(
+                this,
+                assistant,
+                index,
+                asking,
+                palette,
+                index + 1 == assistant.turns.len(),
+            )
+        }))
+        .when(turn.ask.is_none() && !turn.trace.is_empty(), |d| {
+            d.child(trace_view(turn, palette, wide))
+        })
         .children(
             assistant
                 .pending()
@@ -659,6 +724,7 @@ pub(super) fn turn_view(
         .children(
             parts
                 .into_iter()
+                .filter(|_| turn.ask.is_none())
                 .enumerate()
                 .map(|(part, piece)| match piece {
                     Part::Text(text) if part == last => words_view(text, offered, palette),
@@ -1273,6 +1339,8 @@ fn state_view(
 ) -> Div {
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
+        // A turn read in phases says its own steps and spend in one line.
+        State::Working(_) | State::Done if turn.ask.is_some() => div(),
         State::Working(doing) => quiet.child(*doing),
         State::Stopped(why) => quiet.child(why.to_string()),
         State::Done => quiet.child(source_line(turn, queries)),

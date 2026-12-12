@@ -75,7 +75,12 @@ fn meaning(run: &str, n: usize, ground: &Ground<'_>) -> Option<(String, bool)> {
     }
     let hits = ground.values.exactly(run);
     if let [hit] = hits.as_slice() {
-        return Some((format!("{}.{}", hit.table.table, hit.column), true));
+        // A word kept for a value says the value it stands for.
+        return Some(if normal(hit.value) == said {
+            (format!("{}.{}", hit.table.table, hit.column), true)
+        } else {
+            (format!("{} = {}", hit.column, hit.value), true)
+        });
     }
     if hits.len() > 1 {
         return Some((format!("{} columns", hits.len()), false));
@@ -129,5 +134,26 @@ mod tests {
             ]
         );
         assert_eq!(glance("may I ask", &ground), Vec::new());
+    }
+
+    #[test]
+    fn a_word_kept_for_a_value_says_the_value() {
+        let catalog = Catalog::new(Vec::new());
+        let values = Values::new(vec![Indexed {
+            table: Name::new("public", "customers"),
+            column: "country".into(),
+            values: vec!["DE".into()],
+            also: vec![("Germany".into(), "DE".into())],
+            complete: true,
+        }]);
+        let ground = Ground {
+            catalog: &catalog,
+            facts: &[],
+            about: None,
+            values: &values,
+            today: Day::new(2026, 12, 13).unwrap(),
+        };
+        let seen = glance("sales in Germany", &ground);
+        assert_eq!(seen.first().map(|g| &*g.means), Some("country = DE"));
     }
 }

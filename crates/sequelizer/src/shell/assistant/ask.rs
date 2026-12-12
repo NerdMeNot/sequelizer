@@ -1,0 +1,631 @@
+//! A question for figures, answered in phases the person can follow (the
+//! Q boards): the model splits it, this Mac matches each part, the person
+//! picks where a part has several readings, the model writes the query
+//! from the reading and the touched tables' facts, the planner checks it,
+//! and it waits for Run. The rows come back to export or go on from; the
+//! model reads them only where the connection's AI privacy sends rows.
+//!
+//! Questions that aren't for figures (about the schema, SQL, an error, the
+//! server) go to the assistant's usual loop instead.
+
+mod flow;
+pub(super) mod view;
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use gpui::{AppContext as _, Context, Entity, Subscription};
+use sequelizer_ai::Gateway;
+use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
+use sequelizer_context::facts::{self, DatabaseFacts, Facts};
+use sequelizer_context::{Catalog, Name};
+use sequelizer_store::{KeptColumn, Scope, ValueWord, Write};
+
+use super::{Assistant, Place, Rules};
+use crate::field::{FieldEvent, TextField};
+use crate::local::Local;
+
+pub(super) use flow::begin;
+
+/// Where an answer read in phases has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// The model is splitting the question.
+    Reading,
+    /// A part has several readings: the person picks.
+    Choosing,
+    /// A part matched nothing: the person says what it means, or leaves it out.
+    Missing,
+    Writing,
+    Checking,
+    /// Written and checked: waiting for Run.
+    Ready,
+    Running,
+    /// The rows are in; the model says what they answer.
+    Summing,
+    Done,
+    Failed,
+}
+
+/// One step of the trail: what was done, how long it took, what it cost.
+#[derive(Debug, Clone)]
+pub(super) struct Step {
+    pub(super) what: Box<str>,
+    pub(super) ms: u64,
+    pub(super) tokens: u64,
+}
+
+/// The rows an answer's query returned.
+#[derive(Debug, Clone)]
+pub(super) struct Ran {
+    pub(super) columns: Box<[Box<str>]>,
+    pub(super) rows: Vec<Box<[Option<Box<str>>]>>,
+    pub(super) more: bool,
+    pub(super) withheld: Box<[Box<str>]>,
+    pub(super) ms: u64,
+}
+
+/// A turn read in phases.
+#[derive(Debug, Clone)]
+pub(super) struct Asking {
+    pub(super) reading: Reading,
+    pub(super) phase: Phase,
+    /// The query, values filled in, once written.
+    pub(super) sql: Option<Box<str>>,
+    /// Planner errors put right before the person saw the query.
+    pub(super) fixed: u8,
+    pub(super) ran: Option<Ran>,
+    /// What the rows answer, in a sentence or two.
+    pub(super) summary: String,
+    pub(super) trail: Vec<Step>,
+    pub(super) trail_open: bool,
+    pub(super) sql_open: bool,
+    /// The months, after "Our year starts in…" was picked.
+    pub(super) year_open: bool,
+    /// Why it stopped, when it failed.
+    pub(super) why: Option<Box<str>>,
+}
+
+impl Asking {
+    fn new() -> Self {
+        Self {
+            reading: Reading::default(),
+            phase: Phase::Reading,
+            sql: None,
+            fixed: 0,
+            ran: None,
+            summary: String::new(),
+            trail: Vec::new(),
+            trail_open: false,
+            sql_open: false,
+            year_open: false,
+            why: None,
+        }
+    }
+
+    /// Tokens spent on it so far.
+    pub(super) fn tokens(&self) -> u64 {
+        self.trail.iter().map(|step| step.tokens).sum()
+    }
+}
+
+/// What a question is read against, beyond the catalog: the tables'
+/// facts (fitted to their columns today), the database's, and the values
+/// kept for questions on this environment.
+#[derive(Debug, Default)]
+pub(super) struct Grounds {
+    pub(super) facts: Vec<(Name, Facts)>,
+    pub(super) about: Option<DatabaseFacts>,
+    pub(super) values: Arc<Values>,
+}
+
+impl Grounds {
+    pub(super) fn of(rules: &Rules, catalog: &Catalog, values: Arc<Values>) -> Self {
+        let (about, known) = super::known(&rules.knowledge);
+        let facts = known
+            .iter()
+            .filter(|k| facts::is_facts(k.text))
+            .filter_map(|k| {
+                let read = facts::read_table(k.text).ok()?;
+                let fitted = catalog
+                    .get(k.table)
+                    .map_or_else(|| read.clone(), |table| read.fitted(table).0);
+                Some((k.table.clone(), fitted))
+            })
+            .collect();
+        let about = about
+            .filter(|text| facts::is_facts(text))
+            .and_then(|text| facts::read_database(text).ok());
+        Self {
+            facts,
+            about,
+            values,
+        }
+    }
+
+    pub(super) fn ground<'g>(&'g self, catalog: &'g Catalog) -> ask::Ground<'g> {
+        ask::Ground {
+            catalog,
+            facts: &self.facts,
+            about: self.about.as_ref(),
+            values: &self.values,
+            today: today(),
+        }
+    }
+}
+
+/// Today, as the calendar on the server's side of the world has it (UTC).
+pub(super) fn today() -> Day {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+    Day::from_unix(secs)
+}
+
+/// Everything the phases after the first need, kept while the newest
+/// answer waits for the person. Its parts are shared pointers: a task
+/// takes its own copy.
+#[derive(Clone)]
+pub(super) struct Session {
+    pub(super) turn: u64,
+    pub(super) question: Box<str>,
+    pub(super) gateway: Arc<Gateway>,
+    pub(super) vendor: &'static str,
+    pub(super) model: Box<str>,
+    pub(super) catalog: Arc<Catalog>,
+    pub(super) grounds: Arc<Grounds>,
+    pub(super) rules: Rules,
+    /// The environment the query is checked and run on: "staging".
+    pub(super) on: Box<str>,
+    pub(super) engine: Box<str>,
+    pub(super) label: Box<str>,
+    pub(super) database: Box<str>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("turn", &self.turn)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// The AI may run reads here: the query can be run from the panel.
+    pub(super) fn reads(&self) -> bool {
+        self.rules.reads().is_some()
+    }
+}
+
+/// The field where the person says what a word that matched nothing means.
+pub(super) struct Meaning {
+    pub(super) part: usize,
+    pub(super) field: Entity<TextField>,
+    _events: Subscription,
+}
+
+impl Assistant {
+    /// The newest turn's reading, if it is read in phases.
+    pub(super) fn asking_mut(&mut self) -> Option<&mut Asking> {
+        self.turns.last_mut()?.ask.as_mut()
+    }
+
+    /// Reads the values kept for questions here, and the other words for
+    /// them, into the grounds questions are read against.
+    pub(super) fn load_values(&mut self, cx: &Context<Self>) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let Some(local) = cx.try_global::<Local>() else {
+            return;
+        };
+        // Owned by the store's job.
+        let (label, database) = (place.label.clone(), place.database.clone());
+        let (key, key_database) = place.knowledge.clone();
+        let reading = local.ask(move |store| {
+            let columns = store
+                .kept_values(Scope {
+                    connection: &label,
+                    database: &database,
+                })
+                .unwrap_or_default();
+            let words = store
+                .value_words(Scope {
+                    connection: &key,
+                    database: &key_database,
+                })
+                .unwrap_or_default();
+            values_of(columns, &words)
+        });
+        self.values_task = Some(cx.spawn(async move |this, cx| {
+            let values = reading.await.unwrap_or_default();
+            this.update(cx, |assistant, cx| {
+                assistant.values = Arc::new(values);
+                assistant.regrounded(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// The grounds again, after the rules, the catalog or the values changed.
+    pub(super) fn regrounded(&mut self, cx: &mut Context<Self>) {
+        let Some(rules) = &self.rules else {
+            return;
+        };
+        self.grounds = Some(Arc::new(Grounds::of(
+            rules,
+            &self.catalog,
+            Arc::clone(&self.values),
+        )));
+        self.glance(cx);
+    }
+
+    /// What the composer's words mean here, as they are typed.
+    pub(super) fn glance(&mut self, cx: &mut Context<Self>) {
+        let glimpses = match &self.grounds {
+            Some(grounds) => {
+                let text = self.composer.read(cx).text();
+                ask::glance(text, &grounds.ground(&self.catalog))
+            }
+            None => Vec::new(),
+        };
+        if glimpses != self.glimpses {
+            self.glimpses = glimpses;
+            cx.notify();
+        }
+    }
+
+    /// The person picked reading `pick` of part `part` of the newest
+    /// answer. Once every part has one, the query is written.
+    pub(super) fn pick(&mut self, part: usize, pick: usize, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        let year = matches!(
+            asking.reading.parts.get(part).map(|p| &p.outcome),
+            Some(Outcome::Several(meanings))
+                if matches!(meanings.get(pick).map(|m| &m.source), Some(Source::YearStart))
+        );
+        if year {
+            asking.year_open = true;
+        } else {
+            asking.reading.choose(part, pick);
+        }
+        self.settle_reading(cx);
+    }
+
+    /// The person said when their year starts: the quarter or year is
+    /// read again with it, and it is kept as a fact of the database.
+    pub(super) fn pick_year(&mut self, month: u8, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut about = session.grounds.about.clone().unwrap_or_default();
+        about.year_starts = Some(month);
+        let grounds = Grounds {
+            facts: session.grounds.facts.clone(),
+            about: Some(about.clone()),
+            values: Arc::clone(&session.grounds.values),
+        };
+        session.grounds = Arc::new(grounds);
+        let grounds = Arc::clone(&session.grounds);
+        let catalog = Arc::clone(&session.catalog);
+        if let Some(asking) = self.asking_mut() {
+            asking.year_open = false;
+            let ground = grounds.ground(&catalog);
+            let times: Vec<(usize, Box<str>)> = asking
+                .reading
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.role == ask::Role::Time)
+                .map(|(at, p)| (at, p.words.clone()))
+                .collect();
+            for (at, words) in times {
+                asking.reading.reword(at, &words, &ground);
+            }
+        }
+        self.keep_year(&about, cx);
+        self.settle_reading(cx);
+    }
+
+    /// Writes the database's facts with the year's start.
+    fn keep_year(&self, about: &DatabaseFacts, cx: &Context<Self>) {
+        let (Some(place), Some(local)) = (&self.place, cx.try_global::<Local>()) else {
+            return;
+        };
+        let (key, database) = place.knowledge.clone();
+        let text = about.to_yaml();
+        // Kept on its own: the answer goes on whether or not it is written.
+        local
+            .ask(move |store| {
+                store
+                    .write_knowledge(
+                        Scope {
+                            connection: &key,
+                            database: &database,
+                        },
+                        None,
+                        Write {
+                            text: &text,
+                            shape: None,
+                            by_ai: false,
+                            what: "You said when the year starts",
+                            at: SystemTime::now(),
+                        },
+                    )
+                    .ok()
+            })
+            .detach_into(cx);
+    }
+
+    /// The person said what a word means: that part is read again.
+    pub(super) fn reword(&mut self, part: usize, words: &str, cx: &mut Context<Self>) {
+        let (Some(session), Some(asking)) = (
+            self.session.as_ref(),
+            self.turns.last_mut().and_then(|t| t.ask.as_mut()),
+        ) else {
+            return;
+        };
+        asking
+            .reading
+            .reword(part, words, &session.grounds.ground(&session.catalog));
+        self.meaning = None;
+        self.settle_reading(cx);
+    }
+
+    /// The person left a part out of the question.
+    pub(super) fn leave_out(&mut self, part: usize, cx: &mut Context<Self>) {
+        if let Some(asking) = self.asking_mut()
+            && part < asking.reading.parts.len()
+        {
+            asking.reading.parts.remove(part);
+        }
+        self.meaning = None;
+        self.settle_reading(cx);
+    }
+
+    /// After a pick: asks about what is still open, or writes the query.
+    fn settle_reading(&mut self, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        let missing = asking
+            .reading
+            .parts
+            .iter()
+            .position(|p| p.outcome == Outcome::Missing);
+        if missing.is_some() {
+            asking.phase = Phase::Missing;
+        } else if !asking.reading.settled() || asking.year_open {
+            asking.phase = Phase::Choosing;
+        } else {
+            asking.phase = Phase::Writing;
+        }
+        let phase = asking.phase;
+        match (phase, missing) {
+            (Phase::Missing, Some(part)) => self.ask_meaning(part, cx),
+            (Phase::Writing, _) => self.go_on(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens the field for what a word means, unless it is open for it.
+    pub(super) fn ask_meaning(&mut self, part: usize, cx: &mut Context<Self>) {
+        if self.meaning.as_ref().is_some_and(|m| m.part == part) {
+            return;
+        }
+        let appearance = self.appearance;
+        let field = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_placeholder("What it means here, in a few words")
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe(&field, move |assistant, field, event: &FieldEvent, cx| {
+            if *event == FieldEvent::Submit {
+                let words = field.read(cx).text().trim().to_owned();
+                if !words.is_empty() {
+                    assistant.reword(part, &words, cx);
+                }
+            }
+        });
+        self.meaning = Some(Meaning {
+            part,
+            field,
+            _events: events,
+        });
+    }
+
+    /// Writes and checks the newest answer's query, once its reading settled.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        // The task keeps its own handle on the session (mostly `Arc`s).
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.asking_task = Some(cx.spawn(async move |this, cx| {
+            let state = flow::write(&this, &session, cx).await;
+            flow::finish(&this, state, cx);
+        }));
+        cx.notify();
+    }
+
+    /// The person pressed Run.
+    pub(super) fn run_asked(&mut self, cx: &mut Context<Self>) {
+        // The task keeps its own handle on the session (mostly `Arc`s).
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.asking_task.is_some() || !session.reads() {
+            return;
+        }
+        self.asking_task = Some(cx.spawn(async move |this, cx| {
+            let state = flow::run(&this, &session, cx).await;
+            flow::finish(&this, state, cx);
+        }));
+        cx.notify();
+    }
+
+    /// `SEQUELIZER_DEV_ASK_RUN=1`: presses Run once a query waits for it.
+    /// `SEQUELIZER_DEV_ASK_PICK=<n>|year:<month>`: presses the nth choice of
+    /// the first part read several ways, or says when the year starts.
+    pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
+        if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
+            && let Some(asking) = self.asking_mut()
+            && asking.phase == Phase::Choosing
+            && let Some(part) = asking
+                .reading
+                .parts
+                .iter()
+                .position(|p| matches!(p.outcome, Outcome::Several(_)))
+        {
+            match pick.strip_prefix("year:") {
+                Some(month) => self.pick_year(month.parse().unwrap_or(4), cx),
+                None => self.pick(
+                    part,
+                    pick.parse::<usize>().unwrap_or(1).saturating_sub(1),
+                    cx,
+                ),
+            }
+            return;
+        }
+        if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
+            self.run_asked(cx);
+        }
+    }
+
+    /// Opens a turn's query in a new query tab.
+    pub(super) fn open_asked(&self, index: usize, cx: &mut Context<Self>) {
+        let sql = self
+            .turns
+            .get(index)
+            .and_then(|t| t.ask.as_ref())
+            .and_then(|a| a.sql.as_deref());
+        if let Some(sql) = sql {
+            // The query tab keeps its own copy.
+            cx.emit(super::AssistantEvent::OpenSql(sql.into()));
+        }
+    }
+
+    /// Copies a turn's query, or its rows as tab-separated text, made
+    /// only when pressed.
+    pub(super) fn copy_asked(&self, index: usize, rows: bool, cx: &gpui::App) {
+        let Some(asking) = self.turns.get(index).and_then(|t| t.ask.as_ref()) else {
+            return;
+        };
+        let text = match (&asking.ran, &asking.sql) {
+            (Some(ran), _) if rows => std::iter::once(ran.columns.join("\t"))
+                .chain(ran.rows.iter().map(|row| {
+                    row.iter()
+                        .map(|v| v.as_deref().unwrap_or(""))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                }))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            (_, Some(sql)) => sql.to_string(),
+            _ => return,
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    }
+
+    /// Opens or closes a turn's trail.
+    pub(super) fn toggle_trail(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) {
+            asking.trail_open = !asking.trail_open;
+            cx.notify();
+        }
+    }
+
+    /// Shows a turn's whole query, or its first lines.
+    pub(super) fn toggle_sql(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) {
+            asking.sql_open = !asking.sql_open;
+            cx.notify();
+        }
+    }
+
+    /// The reading of the turn before the newest, for a follow-up.
+    pub(super) fn earlier_reading(&self) -> Option<String> {
+        let before = self.turns.len().checked_sub(2)?;
+        let asking = self.turns.get(before)?.ask.as_ref()?;
+        asking.reading.settled().then(|| asking.reading.earlier())
+    }
+
+    /// Starts reading the newest turn in phases.
+    pub(super) fn start_asking(&mut self, session: Session) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.ask = Some(Asking::new());
+        }
+        self.session = Some(session);
+        self.meaning = None;
+    }
+}
+
+/// A place's environment, as "Run this on staging?" says it.
+pub(super) fn environment_of(place: &Place) -> Box<str> {
+    place
+        .environment
+        .as_ref()
+        .map_or_else(|| place.database.clone(), |e| e.name.clone())
+}
+
+/// The store's kept columns and words, ready to match.
+fn values_of(columns: Vec<KeptColumn>, words: &[ValueWord]) -> Values {
+    Values::new(
+        columns
+            .into_iter()
+            .map(|kept| {
+                let also = words
+                    .iter()
+                    .filter(|w| w.table == kept.table && w.column == kept.column)
+                    .map(|w| (w.word.clone(), w.value.clone()))
+                    .collect();
+                Indexed {
+                    table: kept.table,
+                    column: kept.column,
+                    values: kept.values,
+                    also,
+                    complete: kept.complete,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// A store job whose answer nobody waits for.
+trait DetachInto {
+    fn detach_into<V: 'static>(self, cx: &Context<V>);
+}
+
+impl<F: Future + 'static> DetachInto for F {
+    fn detach_into<V: 'static>(self, cx: &Context<V>) {
+        cx.spawn(async move |_, _| {
+            self.await;
+        })
+        .detach();
+    }
+}
+
+/// The state a turn read in phases ends in, for the panel's footer.
+pub(super) const fn waiting(phase: Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Reading => Some("Reading your question…"),
+        Phase::Writing => Some("Writing the query…"),
+        Phase::Checking => Some("Checking it…"),
+        Phase::Running => Some("Running…"),
+        Phase::Summing => Some("Reading the rows…"),
+        Phase::Choosing | Phase::Missing | Phase::Ready | Phase::Done | Phase::Failed => None,
+    }
+}
+
+/// Whether the window may run the newest answer now: for the ⌘↵ key.
+pub(super) fn ready(assistant: &Assistant) -> bool {
+    assistant
+        .turns
+        .last()
+        .and_then(|t| t.ask.as_ref())
+        .is_some_and(|a| a.phase == Phase::Ready)
+        && assistant.session.as_ref().is_some_and(Session::reads)
+}

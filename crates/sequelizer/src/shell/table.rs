@@ -12,6 +12,7 @@
 mod add_row;
 mod export;
 mod import;
+pub(super) mod knowledge;
 mod review;
 
 use std::sync::Arc;
@@ -45,6 +46,7 @@ use sequelizer_engine::filter::{Filter, Test};
 /// The table tab's sub-tabs, in the order they show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sub {
+    Knowledge,
     Data,
     Profile,
     Structure,
@@ -57,7 +59,8 @@ pub(super) enum Sub {
 }
 
 impl Sub {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
+        Self::Knowledge,
         Self::Data,
         Self::Profile,
         Self::Structure,
@@ -71,6 +74,7 @@ impl Sub {
 
     const fn label(self) -> &'static str {
         match self {
+            Self::Knowledge => "Knowledge",
             Self::Data => "Data",
             Self::Profile => "Profile",
             Self::Structure => "Structure",
@@ -96,7 +100,7 @@ impl Sub {
     fn count(self, details: &TableDetails) -> Option<usize> {
         let counts = details.counts();
         match self {
-            Self::Data | Self::Profile | Self::Ddl => None,
+            Self::Knowledge | Self::Data | Self::Profile | Self::Ddl => None,
             Self::Structure => Some(counts.columns),
             Self::Indexes => Some(counts.indexes),
             Self::Relations => Some(counts.relations),
@@ -162,6 +166,8 @@ pub(super) struct TableView {
     place: SharedString,
     read: Read,
     shown: Sub,
+    /// Knowledge: what people wrote about the table.
+    knowledge: Entity<knowledge::KnowledgeView>,
     profile: Profiled,
     /// The tab's results grid: Data.
     grid: Entity<ResultGrid>,
@@ -257,6 +263,9 @@ pub(super) struct Opened<'a> {
     pub(super) appearance: Appearance,
     /// On production, the connection's name, typed to commit edits.
     pub(super) confirm: Option<SharedString>,
+    /// Where its knowledge is kept: the connection's label and the
+    /// database.
+    pub(super) scope: (Box<str>, Box<str>),
 }
 
 impl TableView {
@@ -277,7 +286,16 @@ impl TableView {
             source,
             appearance,
             confirm,
+            scope,
         } = opened;
+        let knowledge = cx.new(|cx| {
+            knowledge::KnowledgeView::new(
+                scope,
+                sequelizer_context::Name::new(schema, name),
+                appearance,
+                cx,
+            )
+        });
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
@@ -316,9 +334,10 @@ impl TableView {
                 _ => {}
             },
         );
-        // A table opens on its structure; its rows are read only once
-        // Data is shown. SEQUELIZER_DEV_SUBTAB picks another, and Data's
-        // own switches open on Data, for screenshots.
+        // A table opens on what people wrote about it, read from
+        // Sequelizer's own file; its rows are read only once Data is
+        // shown. SEQUELIZER_DEV_SUBTAB picks another, and Data's own
+        // switches open on Data, for screenshots.
         let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
             .ok()
             .and_then(|word| Sub::named(&word))
@@ -326,7 +345,7 @@ impl TableView {
                 if dev_wants_data() {
                     Sub::Data
                 } else {
-                    Sub::Structure
+                    Sub::Knowledge
                 }
             });
         Self {
@@ -338,6 +357,7 @@ impl TableView {
             place: place.into(),
             read: Read::Missing,
             shown,
+            knowledge,
             profile: Profiled::NotRead,
             grid,
             index_last_used,
@@ -387,6 +407,11 @@ impl TableView {
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
+                if let Ok(Some(table)) = &read {
+                    let details = table.details();
+                    view.knowledge
+                        .update(cx, |knowledge, cx| knowledge.set_table(details, cx));
+                }
                 view.read = match read {
                     Ok(Some(table)) => Read::Ready(Box::new(table)),
                     Ok(None) => Read::Missing,
@@ -556,6 +581,8 @@ impl TableView {
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        self.knowledge
+            .update(cx, |knowledge, cx| knowledge.set_appearance(appearance, cx));
         self.filters
             .update(cx, |bar, cx| bar.set_appearance(appearance, cx));
         self.ddl
@@ -1167,6 +1194,15 @@ impl TableView {
     }
 
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        if self.shown == Sub::Knowledge {
+            // Entity handles are cheap references.
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.knowledge.clone())
+                .into_any_element();
+        }
         if self.shown == Sub::Data
             && let Some(denied) = self.denied(palette, cx)
         {
@@ -1218,7 +1254,7 @@ impl TableView {
             Sub::Triggers => vec![triggers(&self.name, details, palette)],
             Sub::Policies => vec![policies(&self.name, details, palette)],
             Sub::Grants => vec![grants(details, palette)],
-            Sub::Data | Sub::Ddl => Vec::new(),
+            Sub::Knowledge | Sub::Data | Sub::Ddl => Vec::new(),
         };
         div()
             .id("table-cards")

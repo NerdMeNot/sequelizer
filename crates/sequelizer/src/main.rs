@@ -14,6 +14,7 @@ mod io;
 mod launcher;
 mod licences;
 mod local;
+mod markdown;
 mod secrets;
 mod settings;
 mod shell;

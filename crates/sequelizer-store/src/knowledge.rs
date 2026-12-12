@@ -127,6 +127,17 @@ impl Store {
         rows.map(|row| row.map_err(Into::into)).collect()
     }
 
+    /// How many versions of the text about `table` are kept.
+    pub fn knowledge_version_count(&self, scope: Scope<'_>, table: Option<&Name>) -> Result<u32> {
+        let (schema, tbl) = keys(table);
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM knowledge
+             WHERE connection = ?1 AND database = ?2 AND schema = ?3 AND tbl = ?4",
+            params![scope.connection, scope.database, schema, tbl],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Keeps `write` as the newest version of the text about `table`,
     /// and lets go of any proposal for it: what was kept answers it.
     /// Returns the version's id.
@@ -326,6 +337,10 @@ mod tests {
             ["two", "one"]
         );
         assert_eq!(versions.last().unwrap().id, first);
+        assert_eq!(
+            store.knowledge_version_count(SCOPE, Some(&orders)).unwrap(),
+            2
+        );
         // Another database's text is its own.
         let other = Scope {
             database: "staging",

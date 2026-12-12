@@ -126,6 +126,7 @@ pub fn bind_keys(cx: &mut App) {
     saved::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
+    table::knowledge::bind_keys(cx);
     let chords = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ];
@@ -1176,6 +1177,8 @@ impl Shell {
             // Typed to commit edits on production.
             confirm: (self.environment == Some(Environment::Production))
                 .then(|| SharedString::from(label.to_string())),
+            // The store's keys for the table's knowledge.
+            scope: (label.clone(), connection.database().into()),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);

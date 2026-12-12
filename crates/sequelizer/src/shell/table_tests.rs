@@ -145,12 +145,13 @@ fn bench_with<'a>(
                 source: crate::editor::Source::default(),
                 appearance: Appearance::default(),
                 confirm: confirm.map(Into::into),
+                scope: ("dev".into(), "shop_db".into()),
             },
             window,
             cx,
         );
-        // A table opens on Structure; these benches test Data.
-        assert_eq!(view.shown, Sub::Structure);
+        // A table opens on Knowledge; these benches test Data.
+        assert_eq!(view.shown, Sub::Knowledge);
         view.read = Read::Ready(Box::new(table));
         view.shown = Sub::Data;
         view
@@ -185,6 +186,7 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
         ("sub-Relations", Sub::Relations),
         ("sub-Grants", Sub::Grants),
         ("sub-Info & DDL", Sub::Ddl),
+        ("sub-Knowledge", Sub::Knowledge),
         ("sub-Data", Sub::Data),
     ] {
         click(selector, cx);

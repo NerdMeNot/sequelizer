@@ -1,7 +1,8 @@
-//! A text area of a few lines on the editor's model (`sequelizer-editor`),
-//! for writing a question: it wraps at its width and grows with what is
-//! written up to `MOST_ROWS`, then scrolls. Enter submits; shift-enter
-//! (or option-enter) starts a new line. It draws only its text: its owner
+//! A text area on the editor's model (`sequelizer-editor`), for writing
+//! a question or a longer text: it wraps at its width and grows with what
+//! is written up to its most rows (`MOST_ROWS` unless set), then scrolls.
+//! Enter submits, unless it is set to start new lines; shift-enter (or
+//! option-enter) always starts a new line. It draws only its text: its owner
 //! draws the box around it, with whatever buttons sit in it.
 
 use std::ops::Range;
@@ -77,6 +78,10 @@ pub struct TextArea {
     scroll: Pixels,
     layout: Option<AreaLayout>,
     selecting: bool,
+    /// The fewest and most rows it is drawn with.
+    rows: (f32, f32),
+    /// Enter starts a new line (see [`TextArea::with_enter_newline`]).
+    enter_newline: bool,
 }
 
 /// Where the text was drawn last frame, for the mouse, the arrows and the
@@ -132,6 +137,27 @@ impl TextArea {
             scroll: px(0.),
             layout: None,
             selecting: false,
+            rows: (LEAST_ROWS, MOST_ROWS),
+            enter_newline: false,
+        }
+    }
+
+    /// Shows at least `least` rows and grows to `most` before scrolling.
+    #[must_use]
+    pub fn with_rows(self, least: f32, most: f32) -> Self {
+        Self {
+            rows: (least, most),
+            ..self
+        }
+    }
+
+    /// Enter starts a new line rather than submitting: for writing a text,
+    /// not asking.
+    #[must_use]
+    pub fn with_enter_newline(self) -> Self {
+        Self {
+            enter_newline: true,
+            ..self
         }
     }
 
@@ -314,7 +340,13 @@ impl TextArea {
                 }
             }))
             .on_action(cx.listener(|v, _: &Newline, _, cx| v.act(cx, |e| e.type_text("\n"))))
-            .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Submit)))
+            .on_action(cx.listener(|v, _: &Submit, _, cx| {
+                if v.enter_newline {
+                    v.act(cx, |e| e.type_text("\n"));
+                } else {
+                    cx.emit(FieldEvent::Submit);
+                }
+            }))
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
     }
@@ -497,10 +529,12 @@ impl Element for AreaElement {
                 AvailableSpace::Definite(width) => width,
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => px(0.),
             });
-            let lines = shape(view.read(cx), width, window);
+            let area = view.read(cx);
+            let (least, most) = area.rows;
+            let lines = shape(area, width, window);
             let height = height_of(&lines)
-                .max(line_height() * LEAST_ROWS)
-                .min(line_height() * MOST_ROWS);
+                .max(line_height() * least)
+                .min(line_height() * most);
             size(width, height)
         });
         (layout, ())

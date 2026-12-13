@@ -24,7 +24,7 @@ use crate::ai::{self, Key};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6, TITLE_BAR};
+use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, badge, dot};
@@ -321,6 +321,24 @@ impl Settings {
         };
         Self::reload(cx);
         settings
+    }
+
+    /// Light or dark, for the page and its fields.
+    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        let fields = [
+            &self.key,
+            &self.address,
+            &self.filter,
+            &self.limit,
+            &self.confirm,
+            self.environments.rename_field(),
+            self.environments.add_field(),
+        ];
+        for field in fields {
+            field.update(cx, |field, cx| field.set_appearance(appearance, cx));
+        }
+        cx.notify();
     }
 
     /// Shows `page`, clearing what the last one typed.
@@ -770,16 +788,6 @@ impl Render for Settings {
             .body()
             .child(
                 div()
-                    .h(px(TITLE_BAR))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .semibold()
-                    .child("Settings"),
-            )
-            .child(
-                div()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1067,6 +1075,7 @@ impl Settings {
             .flex_none()
             .h_full()
             .px(px(S3))
+            .pt(px(S4))
             .flex()
             .flex_col()
             .gap(px(2.))

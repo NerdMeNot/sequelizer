@@ -9,6 +9,7 @@ mod db;
 mod delimited;
 mod editor;
 mod field;
+mod frame;
 mod grid;
 mod io;
 mod launcher;
@@ -87,6 +88,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     windows::start(cx);
     editor::bind_keys(cx);
     field::bind_keys(cx);
+    frame::bind_keys(cx);
     textarea::bind_keys(cx);
     // After the field's: Up and Down in the explorer's filter move its
     // selection.
@@ -116,41 +118,38 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             label: label.into(),
             saved: None,
         };
-        windows::open_work(opening, cx).detach();
+        windows::open_work(opening, cx);
     } else {
-        windows::show_launcher(dev_ask(), cx).detach();
+        windows::show_launcher(dev_ask(), cx);
     }
     // SEQUELIZER_DEV_SHORTCUTS: Help › Keyboard Shortcuts at start, for
     // screenshots.
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
-        windows::show_shortcuts(cx).detach();
+        windows::show_shortcuts(cx);
     }
     // SEQUELIZER_DEV_SETTINGS: Settings at start, on a page: `ai`, `add`,
     // `add:<vendor>`, `provider:<vendor>` or `pick:<job>`. With `add:` and
     // SEQUELIZER_DEV_AI_KEY, that key is typed in; SEQUELIZER_DEV_AI_PRESS=check
     // then presses Check and add.
-    if let Some(page) = std::env::var("SEQUELIZER_DEV_SETTINGS")
+    if let Some(handle) = std::env::var("SEQUELIZER_DEV_SETTINGS")
         .ok()
         .and_then(|page| settings::dev_page(&page))
+        .and_then(|page| windows::settings_at(page, cx))
     {
-        let opening = windows::show_settings(page, cx);
-        cx.spawn(async move |cx| {
-            let Some(handle) = opening.await else {
-                return;
-            };
-            handle
-                .update(cx, |settings, _, cx| {
-                    if let Ok(key) = std::env::var("SEQUELIZER_DEV_AI_KEY") {
-                        settings.type_key(&key, cx);
-                    }
-                    if std::env::var("SEQUELIZER_DEV_AI_PRESS").as_deref() == Ok("check") {
-                        settings.press_check(cx);
-                    }
-                })
-                .ok();
-            // SEQUELIZER_DEV_AI_RAISE=<id>:<level|rows>: asks for that step
-            // up once the saved connections are read.
-            if let Ok(raise) = std::env::var("SEQUELIZER_DEV_AI_RAISE") {
+        handle
+            .update(cx, |settings, _, cx| {
+                if let Ok(key) = std::env::var("SEQUELIZER_DEV_AI_KEY") {
+                    settings.type_key(&key, cx);
+                }
+                if std::env::var("SEQUELIZER_DEV_AI_PRESS").as_deref() == Ok("check") {
+                    settings.press_check(cx);
+                }
+            })
+            .ok();
+        // SEQUELIZER_DEV_AI_RAISE=<id>:<level|rows>: asks for that step
+        // up once the saved connections are read.
+        if let Ok(raise) = std::env::var("SEQUELIZER_DEV_AI_RAISE") {
+            cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(1500))
                     .await;
@@ -159,13 +158,32 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
                         settings.dev_raise(&raise, window, cx);
                     })
                     .ok();
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
     // SEQUELIZER_DEV_LICENCES: Help › Licences at start, for screenshots.
     if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
-        windows::show_licences(cx).detach();
+        windows::show_licences(cx);
+    }
+    // SEQUELIZER_DEV_THEN=home|settings|shortcuts: four seconds after
+    // start, the window shows that page, for screenshots of moving between
+    // its pages. For development, never in normal use.
+    if let Ok(then) = std::env::var("SEQUELIZER_DEV_THEN") {
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(4))
+                .await;
+            cx.update(|cx| match then.as_str() {
+                "home" => windows::show_launcher(Ask::List, cx),
+                "settings" => {
+                    windows::show_settings(settings::Page::Overview, cx);
+                }
+                "shortcuts" => windows::show_shortcuts(cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
     if !windows::in_background() {
         cx.activate(true);
@@ -199,10 +217,10 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
-    cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx).detach());
-    cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx).detach());
+    cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx));
+    cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx));
     cx.on_action(|_: &ShowSettings, cx| {
-        windows::show_settings(settings::Page::Overview, cx).detach();
+        windows::show_settings(settings::Page::Overview, cx);
     });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -218,7 +236,7 @@ fn bind_app(cx: &mut App) {
 }
 
 fn launch(ask: Ask, cx: &mut App) {
-    windows::show_launcher(ask, cx).detach();
+    windows::show_launcher(ask, cx);
 }
 
 /// Runs `act` on the window in front, if there is one.

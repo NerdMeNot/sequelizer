@@ -41,6 +41,7 @@ use crate::Cancel;
 use crate::assets::Icon;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
+use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::launcher::Ask;
@@ -709,7 +710,6 @@ impl Shell {
             dragging: false,
             txn: Txn::default(),
         };
-        Self::ask_before_closing(window, cx);
         shell.new_tab(sample::SAMPLE_SQL, window, cx);
         shell.place_assistant(cx);
         shell.load_siblings(cx);
@@ -877,7 +877,7 @@ impl Shell {
 
     /// Shows the Connections window, asked to show `ask`.
     fn show_launcher(ask: Ask, cx: &mut Context<Self>) {
-        cx.defer(move |cx| windows::show_launcher(ask, cx).detach());
+        cx.defer(move |cx| windows::show_launcher(ask, cx));
     }
 
     /// The connection's environment, when it is a saved one; it decides
@@ -2717,19 +2717,10 @@ impl Shell {
         self.start_next(number, None, cx);
     }
 
-    /// The close button asks first while a transaction is open.
-    fn ask_before_closing(window: &Window, cx: &Context<Self>) {
-        let this = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |shell, cx| shell.may_close(window, cx))
-                // The window's view is gone: nothing to keep it for.
-                .unwrap_or(true)
-        });
-    }
-
-    /// Whether the window may close now. With a transaction open it asks
-    /// first, and closes itself if the person agrees.
-    fn may_close(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Whether this workspace may close now, with the window or on its
+    /// own. With a transaction open it asks first, and closes once the
+    /// person agrees.
+    pub fn may_close(&self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.txn.let_go || !self.txn.state().is_open() {
             return true;
         }
@@ -2737,22 +2728,29 @@ impl Shell {
             Link::Open { label, .. } => label.to_string(),
             _ => return true,
         };
+        let what = match closing {
+            Closing::Window => "Closing the window",
+            Closing::Connection => "Closing the connection",
+        };
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &format!("A transaction is open on {label}"),
-            Some(
-                "Closing the window rolls it back: what it changed is undone, \
-                 and the locks it holds are let go.",
-            ),
+            Some(&format!(
+                "{what} rolls it back: what it changed is undone, \
+                 and the locks it holds are let go."
+            )),
             &["Roll Back and Close", "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |shell, cx| {
             if answer.await == Ok(0) {
                 shell
-                    .update_in(cx, |shell, window, _| {
+                    .update_in(cx, |shell, window, cx| {
                         shell.txn.let_go = true;
-                        window.remove_window();
+                        match closing {
+                            Closing::Window => window.remove_window(),
+                            Closing::Connection => cx.emit(PageEvent::Leave),
+                        }
                     })
                     .ok();
             }
@@ -2761,11 +2759,37 @@ impl Shell {
         false
     }
 
-    /// Closes the window, asking first while a transaction is open.
+    /// Closes this connection's workspace, asking first while a
+    /// transaction is open.
     fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_close(window, cx) {
-            window.remove_window();
+        if self.may_close(Closing::Connection, window, cx) {
+            cx.emit(PageEvent::Leave);
         }
+    }
+
+    /// What the window calls this workspace: its connection's name.
+    pub fn label(&self) -> SharedString {
+        match &self.link {
+            Link::Connecting { label, .. }
+            | Link::Failed { label, .. }
+            | Link::Open { label, .. } => SharedString::from(label.to_string()),
+        }
+    }
+
+    /// Puts the keyboard back where it was, as the window shows this
+    /// workspace again.
+    pub fn focus_here(&self, window: &mut Window, cx: &mut App) {
+        match self.tabs.get(self.active) {
+            Some(tab) => match &tab.object {
+                Some(object) => object.focus(window, cx),
+                None => tab.editor.read(cx).focus_handle(cx).focus(window, cx),
+            },
+            None => self.focus.focus(window, cx),
+        }
+    }
+
+    pub const fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     /// `SEQUELIZER_DEV_RUN2`: after the first tab's statement succeeds, a
@@ -3192,8 +3216,14 @@ impl Shell {
     }
 
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        self.appearance = self.appearance.toggled();
-        let appearance = self.appearance;
+        let appearance = self.appearance.toggled();
+        self.set_look(appearance, cx);
+        cx.emit(PageEvent::Looked(appearance));
+    }
+
+    /// Light or dark, for everything in the workspace.
+    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
         for tab in &self.tabs {
             tab.editor
                 .update(cx, |e, cx| e.set_appearance(appearance, cx));

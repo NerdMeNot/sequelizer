@@ -1,26 +1,25 @@
-//! The app's windows: one Connections window (the launcher) and one work
-//! window per connection, from the design's F1 anatomy. Opening a saved
-//! connection that already has a window brings that window forward.
+//! The app's one window (`frame`): Connections, a workspace per open
+//! connection, and Settings, Keyboard Shortcuts and Licences, each a page
+//! of it. Opening a saved connection that already has a workspace shows
+//! that one.
 //!
-//! The registry is app state, changed only from the UI thread through
-//! `cx.update_global`; a closed window drops out when GPUI says it closed.
+//! The window's handle is app state, changed only from the UI thread
+//! through `cx.update_global`; it drops out when GPUI says it closed.
 
 use std::future::Future;
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Bounds, Render, Size, Task, TitlebarOptions,
+    App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Size, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use sequelizer_store::SavedConnection;
 
 use crate::db::{Connection, Credentials, Target};
-use crate::launcher::{Ask, Launcher};
-use crate::licences::Licences;
+use crate::frame::Frame;
+use crate::launcher::Ask;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::Shell;
-use crate::shortcuts::Shortcuts;
-use crate::theme::Appearance;
 
 /// How a work window gets its connection.
 pub enum Opening {
@@ -40,7 +39,7 @@ pub enum Opening {
 }
 
 impl Opening {
-    const fn saved_id(&self) -> Option<i64> {
+    pub const fn saved_id(&self) -> Option<i64> {
         match self {
             Self::Connect { saved, .. } => match saved {
                 Some(saved) => Some(saved.id),
@@ -51,39 +50,18 @@ impl Opening {
     }
 }
 
-struct Work {
-    /// The saved connection it works on; `None` for one opened from a URL
-    /// or the development switches.
-    saved: Option<i64>,
-    handle: WindowHandle<Shell>,
-}
-
+/// The app's window, while it is open.
 #[derive(Default)]
 pub struct Windows {
-    launcher: Option<WindowHandle<Launcher>>,
-    shortcuts: Option<WindowHandle<Shortcuts>>,
-    licences: Option<WindowHandle<Licences>>,
-    settings: Option<WindowHandle<Settings>>,
-    work: Vec<Work>,
+    frame: Option<WindowHandle<Frame>>,
 }
 
 impl gpui::Global for Windows {}
 
-/// The work window's size at first, and the least it can shrink to before
-/// the rail, list, editor and results no longer fit.
-const WORK: (f32, f32) = (1440., 900.);
-const WORK_MIN: (f32, f32) = (900., 560.);
-/// The Connections window: a list and one connection's details.
-const LAUNCHER: (f32, f32) = (1180., 760.);
-const LAUNCHER_MIN: (f32, f32) = (820., 520.);
-/// The shortcuts window: two columns of sections, all in view.
-const SHORTCUTS: (f32, f32) = (900., 640.);
-/// The licences window: one notice line, up to 100 characters, across.
-const LICENCES: (f32, f32) = (820., 720.);
-const LICENCES_MIN: (f32, f32) = (560., 360.);
-/// Settings: the section list and a page of tables beside it.
-const SETTINGS: (f32, f32) = (1180., 820.);
-const SETTINGS_MIN: (f32, f32) = (860., 520.);
+/// The window's size at first, and the least it can shrink to before the
+/// rail, list, editor and results no longer fit.
+const WINDOW: (f32, f32) = (1440., 900.);
+const WINDOW_MIN: (f32, f32) = (900., 560.);
 
 fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
     WindowOptions {
@@ -123,27 +101,16 @@ pub fn in_background() -> bool {
     std::env::var_os("SEQUELIZER_DEV_BACKGROUND").is_some()
 }
 
-/// Starts keeping track of windows: one that closes leaves the registry,
-/// and the launcher hears of it (its list marks open connections). The app
-/// quits when its last window closes.
+/// Starts keeping track of the window. The app quits when it closes.
 pub fn start(cx: &mut App) {
     cx.set_global(Windows::default());
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
-        let launcher = cx.update_global::<Windows, _>(|windows, _| {
-            windows.work.retain(|work| {
-                open.iter()
-                    .any(|w| w.window_id() == work.handle.window_id())
-            });
-            windows.launcher = windows
-                .launcher
-                .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
-            windows.launcher
+        cx.update_global::<Windows, _>(|windows, _| {
+            windows.frame = windows
+                .frame
+                .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()));
         });
-        if let Some(launcher) = launcher {
-            // A window that is closing can't be updated; that's fine.
-            launcher.update(cx, |_, _, cx| cx.notify()).ok();
-        }
         if open.is_empty() {
             cx.quit();
         }
@@ -151,38 +118,75 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-/// The saved connections that have a window now.
-pub fn open_ids(cx: &App) -> impl Iterator<Item = i64> + '_ {
-    cx.global::<Windows>().work.iter().filter_map(|w| w.saved)
+/// A page's view in the window, to act on later.
+pub struct InWindow<V> {
+    frame: WindowHandle<Frame>,
+    pub view: Entity<V>,
 }
 
-/// Shows the Connections window, opening it if need be, and asks it to
-/// show `ask`.
-/// Opens a window now, as the app launches or a person asks, and `keep`
-/// records its handle. GPUI's `open_window` waits a run-loop turn (about
-/// 25 ms at start); `open_window_sync` is made public for this by
-/// `vendor/PATCHES.md`. A window that could not open is reported and gives
-/// `None`. A task, ready at once, so callers may wait on the window.
-fn new_window<V: Render>(
-    options: WindowOptions,
-    build: impl FnOnce(&mut gpui::Window, &mut App) -> gpui::Entity<V> + 'static,
-    keep: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
-    cx: &mut App,
-) -> Task<Option<WindowHandle<V>>> {
-    let opened = cx.open_window_sync(options, move |window, cx| {
-        time_first_frame(window, cx);
-        build(window, cx)
-    });
-    Task::ready(match opened {
+impl<V: 'static> InWindow<V> {
+    /// Acts on the view with its window; fails once the window closed.
+    pub fn update<C: AppContext, R>(
+        &self,
+        cx: &mut C,
+        act: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R,
+    ) -> anyhow::Result<R> {
+        self.frame.update(cx, |_, window, cx| {
+            self.view.update(cx, |view, cx| act(view, window, cx))
+        })
+    }
+}
+
+/// The window, opened now if it isn't open. GPUI's `open_window` waits a
+/// run-loop turn (about 25 ms at start); `open_window_sync` is made public
+/// for this by `vendor/PATCHES.md`. A window that could not open is
+/// reported and gives `None`.
+fn frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
+    let open = cx.windows();
+    let alive = cx
+        .global::<Windows>()
+        .frame
+        .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()));
+    if alive.is_some() {
+        return alive;
+    }
+    let opened = cx.open_window_sync(
+        options("Sequelizer", WINDOW, WINDOW_MIN, cx),
+        |window, cx| {
+            time_first_frame(window, cx);
+            cx.new(|cx| Frame::new(window, cx))
+        },
+    );
+    match opened {
         Ok(handle) => {
-            keep(handle, cx);
+            cx.update_global::<Windows, _>(|windows, _| windows.frame = Some(handle));
             Some(handle)
         }
         Err(error) => {
             report(&error);
             None
         }
-    })
+    }
+}
+
+/// Acts on the window's frame, opening the window if need be, and brings
+/// it forward. `None` when there is no window to act on.
+fn in_frame<R>(
+    cx: &mut App,
+    act: impl FnOnce(&mut Frame, &mut Window, &mut Context<Frame>) -> R,
+) -> Option<(WindowHandle<Frame>, R)> {
+    let handle = frame(cx)?;
+    handle
+        .update(cx, |frame, window, cx| {
+            let done = act(frame, window, cx);
+            if !in_background() {
+                window.activate_window();
+            }
+            done
+        })
+        // A window closing as it is asked for: nothing to show it in.
+        .ok()
+        .map(|done| (handle, done))
 }
 
 /// When the app started, kept while the start-up baseline times the first
@@ -193,7 +197,7 @@ impl gpui::Global for Bench {}
 
 /// The baseline's first window: reports when its first frame starts, then
 /// quits. Asked for as it is built, before any frame is drawn.
-fn time_first_frame(window: &gpui::Window, cx: &mut App) {
+fn time_first_frame(window: &Window, cx: &mut App) {
     if !cx.has_global::<Bench>() {
         return;
     }
@@ -208,162 +212,45 @@ fn time_first_frame(window: &gpui::Window, cx: &mut App) {
     });
 }
 
-/// Help › Keyboard Shortcuts: brings its window forward, or opens it.
-pub fn show_shortcuts(cx: &mut App) -> Task<Option<WindowHandle<Shortcuts>>> {
-    let open = cx.windows();
-    let alive = cx
-        .global::<Windows>()
-        .shortcuts
-        .filter(|s| open.iter().any(|w| w.window_id() == s.window_id()));
-    if let Some(handle) = alive {
-        // A window closing as it is asked for: nothing to bring forward.
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
-        return Task::ready(Some(handle));
-    }
-    // SEQUELIZER_DEV_DARK, as the other windows read it.
-    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-        Appearance::Dark
-    } else {
-        Appearance::default()
-    };
-    new_window(
-        options("Keyboard Shortcuts", SHORTCUTS, SHORTCUTS, cx),
-        move |_, cx| cx.new(|cx| Shortcuts::new(appearance, cx)),
-        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.shortcuts = Some(handle)),
-        cx,
-    )
+/// Help › Keyboard Shortcuts, in the window.
+pub fn show_shortcuts(cx: &mut App) {
+    in_frame(cx, Frame::show_shortcuts);
 }
 
-/// Settings… (⌘,): brings its window forward on `page`, or opens it there.
-pub fn show_settings(page: Page, cx: &mut App) -> Task<Option<WindowHandle<Settings>>> {
-    let open = cx.windows();
-    let alive = cx
-        .global::<Windows>()
-        .settings
-        .filter(|s| open.iter().any(|w| w.window_id() == s.window_id()));
-    if let Some(handle) = alive {
-        // A window closing as it is asked for: nothing to bring forward.
-        handle
-            .update(cx, |settings, window, cx| {
-                settings.show(page, window, cx);
-                window.activate_window();
-            })
-            .ok();
-        return Task::ready(Some(handle));
-    }
-    // SEQUELIZER_DEV_DARK, as the other windows read it.
-    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-        Appearance::Dark
-    } else {
-        Appearance::default()
-    };
-    new_window(
-        options("Settings", SETTINGS, SETTINGS_MIN, cx),
-        move |window, cx| cx.new(|cx| Settings::new(appearance, page, window, cx)),
-        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.settings = Some(handle)),
-        cx,
-    )
+/// Settings… (⌘,), in the window on `page`.
+pub fn show_settings(page: Page, cx: &mut App) {
+    settings_at(page, cx);
 }
 
-/// Help › Licences: brings its window forward, or opens it.
-pub fn show_licences(cx: &mut App) -> Task<Option<WindowHandle<Licences>>> {
-    let open = cx.windows();
-    let alive = cx
-        .global::<Windows>()
-        .licences
-        .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
-    if let Some(handle) = alive {
-        // A window closing as it is asked for: nothing to bring forward.
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
-        return Task::ready(Some(handle));
-    }
-    // SEQUELIZER_DEV_DARK, as the other windows read it.
-    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-        Appearance::Dark
-    } else {
-        Appearance::default()
-    };
-    new_window(
-        options("Licences", LICENCES, LICENCES_MIN, cx),
-        move |_, cx| cx.new(|_| Licences::new(appearance)),
-        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.licences = Some(handle)),
-        cx,
-    )
+/// Settings in the window on `page`, to act on.
+pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
+    in_frame(cx, |frame, window, cx| {
+        frame.show_settings(page, window, cx)
+    })
+    .map(|(frame, view)| InWindow { frame, view })
 }
 
-/// The Connections window, asked to show `ask`: brought forward, or opened.
-pub fn show_launcher(ask: Ask, cx: &mut App) -> Task<Option<WindowHandle<Launcher>>> {
-    let open = cx.windows();
-    let alive = cx
-        .global::<Windows>()
-        .launcher
-        .filter(|l| open.iter().any(|w| w.window_id() == l.window_id()));
-    if let Some(handle) = alive {
-        // A window closing as it is asked for: nothing to show it in.
-        handle
-            .update(cx, |launcher, window, cx| {
-                launcher.show(ask, window, cx);
-                window.activate_window();
-            })
-            .ok();
-        return Task::ready(Some(handle));
-    }
-    new_window(
-        options("Connections", LAUNCHER, LAUNCHER_MIN, cx),
-        move |window, cx| {
-            cx.new(|cx| {
-                let mut launcher = Launcher::new(window, cx);
-                launcher.show(ask, window, cx);
-                launcher
-            })
-        },
-        |handle, cx| cx.update_global::<Windows, _>(|windows, _| windows.launcher = Some(handle)),
-        cx,
-    )
+/// Help › Licences, in the window.
+pub fn show_licences(cx: &mut App) {
+    in_frame(cx, Frame::show_licences);
 }
 
-/// Opens a work window for `opening`, or brings forward the one its saved
-/// connection already has (dropping a connection opened meanwhile: the
-/// window keeps its own).
-pub fn open_work(opening: Opening, cx: &mut App) -> Task<Option<WindowHandle<Shell>>> {
-    let saved = opening.saved_id();
-    let existing = saved.and_then(|id| {
-        cx.global::<Windows>()
-            .work
-            .iter()
-            .find(|w| w.saved == Some(id))
-            .map(|w| w.handle)
-    });
-    if let Some(handle) = existing
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return Task::ready(Some(handle));
-    }
-    let title = match &opening {
-        Opening::Connect { label, .. } => label.to_string(),
-        Opening::Open { saved, .. } => saved.name.to_string(),
-    };
-    new_window(
-        options(&title, WORK, WORK_MIN, cx),
-        move |window, cx| cx.new(|cx| Shell::new(opening, window, cx)),
-        move |handle, cx| {
-            cx.update_global::<Windows, _>(|windows, _| windows.work.push(Work { saved, handle }));
-            notify_launcher(cx);
-        },
-        cx,
-    )
+/// Connections, asked to show `ask`.
+pub fn show_launcher(ask: Ask, cx: &mut App) {
+    in_frame(cx, |frame, window, cx| frame.show_home(ask, window, cx));
 }
 
-/// Opens a saved connection in its own window, with its password from the
+/// The workspace for `opening`: a new one, or the one its saved connection
+/// already has.
+pub fn open_work(opening: Opening, cx: &mut App) -> Option<InWindow<Shell>> {
+    in_frame(cx, |frame, window, cx| frame.open_work(opening, window, cx))
+        .map(|(frame, view)| InWindow { frame, view })
+}
+
+/// Opens a saved connection's workspace, with its password from the
 /// Keychain and its bastion's trusted keys from the store.
 ///
-/// With `statement`, the window then opens it in a new tab, unrun: a
+/// With `statement`, the workspace then opens it in a new tab, unrun: a
 /// statement picked from "Pick up where you left off".
 pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App) {
     let credentials = Credentials::of(&saved);
@@ -378,12 +265,12 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
             label,
             saved: Some(saved),
         };
-        let opened = cx.update(|cx| open_work(opening, cx)).await;
-        let (Some(handle), Some(sql)) = (opened, statement) else {
+        let opened = cx.update(|cx| open_work(opening, cx));
+        let (Some(shell), Some(sql)) = (opened, statement) else {
             return;
         };
         // A window closed meanwhile has no tab to open.
-        handle
+        shell
             .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
             .ok();
     })
@@ -428,13 +315,6 @@ pub fn with_trusted_hosts(target: Target, cx: &App) -> impl Future<Output = Targ
             },
             _ => target,
         }
-    }
-}
-
-fn notify_launcher(cx: &mut App) {
-    if let Some(launcher) = cx.global::<Windows>().launcher {
-        // Closed meanwhile: nothing to tell.
-        launcher.update(cx, |_, _, cx| cx.notify()).ok();
     }
 }
 

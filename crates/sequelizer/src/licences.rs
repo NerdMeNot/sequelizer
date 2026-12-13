@@ -68,18 +68,6 @@ impl Render for Licences {
             .text_color(rgb(palette.work_text))
             .flex()
             .flex_col()
-            // Room for the traffic lights over the drawn title bar.
-            .child(
-                div()
-                    .h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .body()
-                    .semibold()
-                    .child("Licences"),
-            )
             .child(
                 uniform_list("licences", self.lines.len(), move |range, _, cx| {
                     let licences = view.read(cx);

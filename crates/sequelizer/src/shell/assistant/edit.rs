@@ -648,7 +648,7 @@ impl InlineEdit {
                             .small()
                             .render(palette)
                             .on_click(move |_, _, cx| {
-                                cx.defer(move |cx| windows::show_settings(page, cx).detach());
+                                cx.defer(move |cx| windows::show_settings(page, cx));
                             })
                     }))
             }

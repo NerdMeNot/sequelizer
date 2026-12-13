@@ -272,18 +272,6 @@ impl Render for Shortcuts {
             .text_color(rgb(palette.work_text))
             .flex()
             .flex_col()
-            // Room for the traffic lights over the drawn title bar.
-            .child(
-                div()
-                    .h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .body()
-                    .semibold()
-                    .child("Keyboard Shortcuts"),
-            )
             .child(
                 div()
                     .flex_1()

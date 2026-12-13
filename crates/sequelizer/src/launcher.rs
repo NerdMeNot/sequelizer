@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
     WindowControlArea, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::AiAccess;
+use sequelizer_engine::{AiAccess, TlsMode};
 use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope};
 
 use crate::assets::Icon;
@@ -83,6 +83,8 @@ pub struct Launcher {
     /// Servers answering on this Mac, looked for while there is no saved
     /// connection yet.
     found: Found,
+    /// The saved connections open in the window now.
+    open: Vec<i64>,
     _filter_events: Subscription,
 }
 
@@ -159,6 +161,7 @@ impl Launcher {
             test: None,
             pending: None,
             found: Found::NotLooked,
+            open: Vec::new(),
             _filter_events: filter_events,
         };
         Self::reload(None, window, cx);
@@ -317,7 +320,9 @@ impl Launcher {
                     saved: saved.clone(),
                     connection: connection.clone(),
                 };
-                cx.defer(move |cx| windows::open_work(opening, cx).detach());
+                cx.defer(move |cx| {
+                    windows::open_work(opening, cx);
+                });
                 self.close_screens(window, cx);
                 Self::reload(Some(saved.id), window, cx);
             }
@@ -443,6 +448,20 @@ impl Launcher {
         cx.defer(move |cx| windows::open_saved(saved, Some(sql), cx));
     }
 
+    /// Opens saved connection `id`, or shows it if it is open.
+    fn open_id(&self, id: i64, cx: &mut Context<Self>) {
+        let Some(saved) = self
+            .saved
+            .as_deref()
+            .and_then(|all| all.iter().find(|s| s.id == id))
+        else {
+            return;
+        };
+        // The workspace keeps its own copy of the settings.
+        let saved = saved.clone();
+        cx.defer(move |cx| windows::open_saved(saved, None, cx));
+    }
+
     fn open_window(&self, cx: &mut Context<Self>) {
         if let Some(saved) = self.selected_connection() {
             // The window keeps its own copy of the settings.
@@ -461,10 +480,19 @@ impl Launcher {
     }
 
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let appearance = match self.appearance {
-            Appearance::Light => Appearance::Dark,
-            Appearance::Dark => Appearance::Light,
-        };
+        let appearance = self.appearance.toggled();
+        self.set_look(appearance, cx);
+        cx.emit(crate::frame::PageEvent::Looked(appearance));
+    }
+
+    /// The saved connections open in the window now, marked in the list.
+    pub fn set_open(&mut self, open: Vec<i64>, cx: &mut Context<Self>) {
+        self.open = open;
+        cx.notify();
+    }
+
+    /// Light or dark, for the list, the form and the test.
+    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
         self.filter
             .update(cx, |field, cx| field.set_appearance(appearance, cx));
@@ -582,13 +610,29 @@ impl Launcher {
             .child(div().flex_1().flex().child(left))
             .children(middle.map(|title| div().semibold().child(title)))
             .child(
-                div().flex_1().flex().justify_end().child(
-                    Button::new("look", look_label)
-                        .icon(look)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|launcher, _, _, cx| launcher.toggle_appearance(cx))),
-                ),
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .gap(px(S2))
+                    .child(
+                        Button::new("settings", "Settings")
+                            .keys("⌘,")
+                            .small()
+                            .render(palette)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::ShowSettings), cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("look", look_label)
+                            .icon(look)
+                            .small()
+                            .render(palette)
+                            .on_click(
+                                cx.listener(|launcher, _, _, cx| launcher.toggle_appearance(cx)),
+                            ),
+                    ),
             )
     }
 
@@ -600,60 +644,57 @@ impl Launcher {
             .unwrap_or(usize::MAX)
     }
 
-    /// Saved connections by database, filtered as typed.
+    /// A database's environments, in pipeline order, replicas after.
+    fn members(&self, group: i64) -> Vec<&SavedConnection> {
+        let mut members: Vec<&SavedConnection> = self
+            .saved
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| s.group.id == group)
+            .collect();
+        members.sort_by_key(|s| (s.replica, self.pipeline_position(s.environment.id)));
+        members
+    }
+
+    /// The list: what is open in the window now, then the databases, the
+    /// most recently used first, each with its environments; filtered as
+    /// typed.
     fn list(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let words = self.filter.read(cx).text().trim().to_lowercase();
-        let open: Vec<i64> = windows::open_ids(cx).collect();
         let now = now();
         let saved = self.saved.as_deref().unwrap_or_default();
-        let matches = |s: &&SavedConnection| {
+        let matches = |s: &SavedConnection| {
             words.is_empty()
-                || [&s.name, &s.host, &s.database]
+                || [&s.name, &s.host, &s.database, &s.environment.name]
                     .iter()
                     .any(|text| text.to_lowercase().contains(&words))
                 || s.group.name.to_lowercase().contains(&words)
         };
-        // Databases, the most recently used first; in each, its
-        // environments in pipeline order, replicas after.
         let databases = saved.iter().fold(Vec::<&Group>::new(), |mut found, s| {
-            if !found.iter().any(|g| g.id == s.group.id) {
+            if !found.iter().any(|g| g.id == s.group.id)
+                && saved.iter().any(|m| m.group.id == s.group.id && matches(m))
+            {
                 found.push(&s.group);
             }
             found
         });
-        let groups = databases.into_iter().filter_map(|group| {
-            let mut members: Vec<&SavedConnection> = saved
-                .iter()
-                .filter(|s| s.group.id == group.id)
-                .filter(matches)
-                .collect();
-            members.sort_by_key(|s| (s.replica, self.pipeline_position(s.environment.id)));
-            let rows: Vec<AnyElement> = members
-                .into_iter()
-                .map(|s| self.row(s, open.contains(&s.id), now, palette, cx))
-                .collect();
-            (!rows.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .px(px(S2))
-                            .pt(px(S3))
-                            .pb(px(S1))
-                            .child(caption(&group.name, palette)),
-                    )
-                    .children(rows)
-            })
+        let open: Vec<&SavedConnection> =
+            saved.iter().filter(|s| self.open.contains(&s.id)).collect();
+        let open_now = (!open.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(section("Open now", palette))
+                .children(open.into_iter().map(|s| Self::open_row(s, palette, cx)))
         });
-        let groups: Vec<Div> = groups.collect();
-        let nothing = groups.is_empty().then(|| {
+        let nothing = databases.is_empty().then(|| {
             div()
                 .p(px(S2))
                 .small()
                 .text_color(rgb(palette.muted))
-                .child("No connection matches.")
+                .child("No database matches.")
         });
         div()
             .w(px(LIST))
@@ -672,8 +713,23 @@ impl Launcher {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(S2))
-                    .children(groups)
-                    .children(nothing),
+                    .flex()
+                    .flex_col()
+                    .gap(px(S2))
+                    .children(open_now)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(section("Databases", palette))
+                            .children(
+                                databases
+                                    .into_iter()
+                                    .map(|group| self.database_row(group, now, palette, cx)),
+                            )
+                            .children(nothing),
+                    ),
             )
             .child(
                 div().p(px(S3)).flex().flex_col().child(
@@ -701,96 +757,134 @@ impl Launcher {
             )
     }
 
-    fn row(
+    /// A connection open in the window: pressed, the window shows it.
+    fn open_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let id = saved.id;
+        div()
+            .id(("open", u64::try_from(id).unwrap_or_default()))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .px(px(10.))
+            .h(px(30.))
+            .rounded(px(RADIUS))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.hover_side)))
+            .on_click(cx.listener(move |launcher, _, _, cx| launcher.open_id(id, cx)))
+            .child(dot(palette.ok, 7.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .medium()
+                    .child(SharedString::from(saved.group.name.to_string())),
+            )
+            .child(env_tag(saved, palette))
+            .into_any_element()
+    }
+
+    /// A database: its name, when it was last used, and its environments
+    /// as pills, each pressed to open it. The row pressed shows the
+    /// database beside the list.
+    fn database_row(
         &self,
-        saved: &SavedConnection,
-        open: bool,
+        group: &Group,
         now: u64,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let id = saved.id;
-        let picked = self.selected == Some(id);
-        let place = match &saved.server_version {
-            Some(version) => format!("{} · {} {version}", saved.host, saved.engine.short_name()),
-            None => saved.host.to_string(),
-        };
-        let state: AnyElement = if open {
+        let members = self.members(group.id);
+        let picked = self
+            .selected_connection()
+            .is_some_and(|s| s.group.id == group.id);
+        let last = members
+            .iter()
+            .filter_map(|s| s.last_used_at)
+            .max()
+            .and_then(|at| u64::try_from(at).ok())
+            .map(|at| units::ago(now, at));
+        // The environment last used is the one shown when the row is pressed.
+        let first = members.iter().max_by_key(|s| s.last_used_at).map(|s| s.id);
+        let pills = members.iter().map(|member| {
+            let id = member.id;
+            let open = self.open.contains(&id);
+            let color = palette.hue(member.environment.hue);
             div()
+                .id(("pill", u64::try_from(id).unwrap_or_default()))
                 .flex()
                 .items_center()
-                .gap(px(S1))
-                .small()
-                .medium()
-                .text_color(rgb(palette.ok))
-                .child(dot(palette.ok, 7.))
-                .child("open")
-                .into_any_element()
-        } else {
-            div()
-                .small()
-                .text_color(rgb(palette.muted))
-                .children(
-                    saved
-                        .last_used_at
-                        .and_then(|at| u64::try_from(at).ok())
-                        .map(|at| units::ago(now, at)),
-                )
-                .into_any_element()
-        };
+                .gap(px(5.))
+                .px(px(6.))
+                .h(px(20.))
+                .rounded(px(RADIUS_SMALL))
+                .border_1()
+                .border_color(rgb(if open { palette.ok } else { palette.border }))
+                .bg(rgb(palette.work))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(color)))
+                .caption()
+                .child(dot(color, 6.))
+                .child(SharedString::from(member.environment.name.to_string()))
+                .when(member.replica, |d| {
+                    d.child(div().text_color(rgb(palette.muted)).child("replica"))
+                })
+                .tooltip(crate::ui::tip(
+                    if open { "Show it" } else { "Open it" },
+                    None,
+                    self.appearance,
+                ))
+                .on_click(cx.listener(move |launcher, _, _, cx| {
+                    cx.stop_propagation();
+                    launcher.select(id, cx);
+                    launcher.open_id(id, cx);
+                }))
+        });
         div()
-            .id(("saved", u64::try_from(id).unwrap_or_default()))
+            .id(("database", u64::try_from(group.id).unwrap_or_default()))
             .flex()
-            .items_center()
-            .gap(px(10.))
+            .flex_col()
+            .gap(px(6.))
             .px(px(10.))
-            .py(px(7.))
+            .py(px(S2))
             .rounded(px(RADIUS))
             .cursor_pointer()
             .when(picked, |d| d.bg(rgb(palette.chip)))
             .when(!picked, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
             .on_click(cx.listener(move |launcher, event: &ClickEvent, _, cx| {
-                launcher.select(id, cx);
-                // A double click opens it, as in Finder.
-                if event.click_count() == 2 {
-                    launcher.open_window(cx);
+                if let Some(id) = first {
+                    launcher.select(id, cx);
+                    // A double click opens it, as in Finder.
+                    if event.click_count() == 2 {
+                        launcher.open_id(id, cx);
+                    }
                 }
             }))
             .child(
                 div()
-                    .size(px(10.))
-                    .flex_none()
-                    .rounded(px(2.))
-                    .bg(rgb(palette.hue(saved.environment.hue))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_baseline()
+                    .gap(px(S2))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
-                            .mono()
                             .semibold()
                             .when(picked, |d| d.text_color(rgb(palette.accent)))
-                            .child(SharedString::from(saved.name.to_string())),
+                            .child(SharedString::from(group.name.to_string())),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(place),
+                    .children(
+                        last.map(|ago| div().caption().text_color(rgb(palette.muted)).child(ago)),
                     ),
             )
-            .child(state)
+            .child(div().flex().flex_wrap().gap(px(S1)).children(pills))
             .into_any_element()
     }
 
-    /// The selected connection: what it is, how it is kept safe, and what
-    /// was last done on it.
+    /// The selected database: its environments, each with how it is
+    /// reached and what the assistant may do there, and what was last
+    /// done on the one picked.
     fn detail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let body = div()
             .id("connection-detail")
@@ -803,12 +897,25 @@ impl Launcher {
                 div()
                     .p(px(S6))
                     .text_color(rgb(palette.muted))
-                    .child("Pick a connection on the left."),
+                    .child("Pick a database on the left."),
             );
         };
-        let database = self.database_card(saved, palette, cx);
-        let head = Self::detail_head(saved, palette, cx);
-        let (connection, safety) = Self::detail_cards(saved, palette);
+        let members = self.members(saved.group.id);
+        let environments = members.iter().filter(|s| !s.replica).count();
+        let replicas = members.len() - environments;
+        let about = match (environments, replicas) {
+            (1, 0) => "One environment. Add staging or production to it, and they share what is learned here.".to_owned(),
+            (n, 0) => format!("{n} environments, sharing knowledge, saved SQL and history."),
+            (n, r) => format!(
+                "{n} environment{} and {r} replica{}, sharing knowledge, saved SQL and history.",
+                if n == 1 { "" } else { "s" },
+                if r == 1 { "" } else { "s" }
+            ),
+        };
+        let cards: Vec<AnyElement> = members
+            .iter()
+            .map(|member| self.environment_card(member, member.id == saved.id, palette, cx))
+            .collect();
         body.child(
             div()
                 .w_full()
@@ -817,206 +924,114 @@ impl Launcher {
                 .py(px(S6))
                 .flex()
                 .flex_col()
-                .gap(px(18.))
-                .child(database)
-                .child(head)
+                .gap(px(S4))
                 .child(
                     div()
                         .flex()
-                        .items_start()
-                        .gap(px(18.))
-                        .child(connection)
-                        .child(safety),
+                        .flex_col()
+                        .gap(px(S1))
+                        .child(div().headline().child(saved.group.name.to_string()))
+                        .child(div().small().text_color(rgb(palette.muted)).child(about)),
                 )
-                .child(self.pick_up(palette, cx)),
+                .child(div().flex().flex_col().gap(px(S2)).children(cards))
+                .child(self.pick_up(saved, palette, cx)),
         )
     }
 
-    /// The selected connection's database: each of its environments, one
-    /// pressed to show it below, and what they share.
-    fn database_card(&self, saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> Div {
-        let all = self.saved.as_deref().unwrap_or_default();
-        let mut members: Vec<&SavedConnection> = all
-            .iter()
-            .filter(|s| s.group.id == saved.group.id)
-            .collect();
-        members.sort_by_key(|s| (s.replica, self.pipeline_position(s.environment.id)));
-        let count = members.iter().filter(|s| !s.replica).count();
-        let about = match (count, members.len() - count) {
-            (1, 0) => "One environment so far. Add staging or production as another environment of it, and they share what is learned here.".to_owned(),
-            (n, 0) => format!("{n} environments, sharing knowledge, saved SQL and history."),
-            (n, r) => format!(
-                "{n} environment{} and {r} replica{}, sharing knowledge, saved SQL and history.",
-                if n == 1 { "" } else { "s" },
-                if r == 1 { "" } else { "s" }
-            ),
-        };
-        let pills = members.into_iter().map(|member| {
-            let id = member.id;
-            let on = member.id == saved.id;
-            let color = palette.hue(member.environment.hue);
-            div()
-                .id(("member", u64::try_from(id).unwrap_or_default()))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(S2))
-                .h(px(26.))
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(rgb(if on { color } else { palette.border }))
-                .when(on, |d| d.bg(rgb(palette.work)))
-                .cursor_pointer()
-                .small()
-                .child(dot(color, 7.))
-                .child(div().semibold().child(member.environment.name.to_string()))
-                .when(member.replica, |d| {
-                    d.child(div().text_color(rgb(palette.muted)).child("replica"))
-                })
-                .when(*member.name != *member.environment.name, |d| {
-                    d.child(
-                        div()
-                            .mono()
-                            .text_color(rgb(palette.muted))
-                            .child(member.name.to_string()),
-                    )
-                })
-                .on_click(cx.listener(move |launcher, _, _, cx| launcher.select(id, cx)))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(S2))
-                    .child(
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child("DATABASE"),
-                    )
-                    .child(div().headline().child(saved.group.name.to_string())),
-            )
-            .child(div().flex().flex_wrap().gap(px(S2)).children(pills))
-            .child(div().small().text_color(rgb(palette.muted)).child(about))
-    }
-
-    /// The connection's colour, name and what it runs, and its actions.
-    fn detail_head(saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> Div {
+    /// One environment of the database: its colour and name, how it is
+    /// reached, and its actions. Pressed, it is the one picked.
+    fn environment_card(
+        &self,
+        saved: &SavedConnection,
+        picked: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let id = saved.id;
+        let open = self.open.contains(&id);
         let color = palette.hue(saved.environment.hue);
-        let about = match &saved.server_version {
-            Some(version) => format!(
-                "{} · {} {version}",
-                saved.environment.name,
-                saved.engine.display_name()
-            ),
-            None => format!(
-                "{} · {}",
-                saved.environment.name,
-                saved.engine.display_name()
-            ),
+        let (go, go_label) = if open {
+            ("show", "Show")
+        } else {
+            ("open", "Open")
         };
         div()
+            .id(("environment", u64::try_from(id).unwrap_or_default()))
             .flex()
             .items_center()
             .gap(px(14.))
-            .child(div().w(px(8.)).h(px(44.)).rounded(px(3.)).bg(rgb(color)))
+            .p(px(S3))
+            .pl(px(S3))
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(if picked {
+                palette.strong
+            } else {
+                palette.border
+            }))
+            .bg(rgb(palette.work))
+            .cursor_pointer()
+            .on_click(cx.listener(move |launcher, event: &ClickEvent, _, cx| {
+                launcher.select(id, cx);
+                if event.click_count() == 2 {
+                    launcher.open_id(id, cx);
+                }
+            }))
+            .child(div().w(px(4.)).h(px(40.)).rounded(px(2.)).bg(rgb(color)))
+            .child(environment_words(saved, open, palette))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .mono()
-                            .headline()
-                            .child(SharedString::from(saved.name.to_string())),
-                    )
-                    .child(div().text_color(rgb(palette.muted)).child(about)),
-            )
-            .child(
-                Button::new("edit", "Edit")
+                Button::new(("edit", u64::try_from(id).unwrap_or_default()), "Edit")
+                    .kind(Kind::Quiet)
+                    .small()
                     .render(palette)
                     .on_click(cx.listener(move |launcher, _, window, cx| {
+                        cx.stop_propagation();
                         launcher.show(Ask::Edit(id), window, cx);
                     })),
             )
             .child(
-                Button::new("duplicate", "Duplicate")
+                Button::new(
+                    ("duplicate", u64::try_from(id).unwrap_or_default()),
+                    "Duplicate",
+                )
+                .kind(Kind::Quiet)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |launcher, _, window, cx| {
+                    cx.stop_propagation();
+                    // The form edits its own copy until it is saved.
+                    let original = launcher
+                        .saved
+                        .as_deref()
+                        .and_then(|all| all.iter().find(|s| s.id == id))
+                        .cloned();
+                    launcher.open_form(original, true, window, cx, |_, _| {});
+                })),
+            )
+            .child(
+                Button::new((go, u64::try_from(id).unwrap_or_default()), go_label)
+                    .kind(if picked {
+                        Kind::Primary
+                    } else {
+                        Kind::Secondary
+                    })
+                    .small()
                     .render(palette)
-                    .on_click(cx.listener(move |launcher, _, window, cx| {
-                        let original = launcher.selected_connection().cloned();
-                        launcher.open_form(original, true, window, cx, |_, _| {});
+                    .on_click(cx.listener(move |launcher, _, _, cx| {
+                        cx.stop_propagation();
+                        launcher.open_id(id, cx);
                     })),
             )
-            .child(
-                Button::new("open-window", "Open window")
-                    .kind(Kind::Primary)
-                    .render(palette)
-                    .on_click(cx.listener(|launcher, _, _, cx| launcher.open_window(cx))),
-            )
-    }
-
-    /// The Connection and Safety cards.
-    fn detail_cards(saved: &SavedConnection, palette: &Palette) -> (Div, Div) {
-        let color = palette.hue(saved.environment.hue);
-        let route = saved.route.as_ref().map_or_else(
-            || "Direct".to_owned(),
-            |route| format!("SSH {}@{}:{}", route.user, route.host, route.port),
-        );
-        let connection = card(palette)
-            .flex_1()
-            .min_w_0()
-            .child(div().semibold().child("Connection"))
-            .child(fact(
-                palette,
-                "Host",
-                format!("{}:{}", saved.host, saved.port),
-                true,
-            ))
-            .child(fact(palette, "Database", saved.database.to_string(), true))
-            .child(fact(palette, "User", saved.user.to_string(), true))
-            .child(fact(palette, "Password", "macOS Keychain".into(), false))
-            .child(fact(palette, "TLS", saved.tls.display_name().into(), false))
-            .child(fact(palette, "Route", route, false));
-        let assistant = match saved.ai_access {
-            AiAccess::SuggestOnly => "Suggests SQL; runs nothing",
-            AiAccess::Read => "May run reads, in a read-only session",
-            AiAccess::DraftWrites => "Drafts writes; each waits for your approval",
-        };
-        let safety = card(palette)
-            .flex_1()
-            .min_w_0()
-            .child(div().semibold().child("Safety"))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(S3))
-                    .child(fact_name(palette, "Colour"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S2))
-                            .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(color)))
-                            .child(format!(
-                                "{}: the window’s title bar",
-                                saved.environment.name
-                            )),
-                    ),
-            )
-            .child(fact(palette, "Assistant", assistant.into(), false));
-        (connection, safety)
+            .into_any_element()
     }
 
     /// "Pick up where you left off": the latest statements on it.
-    fn pick_up(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn pick_up(
+        &self,
+        saved: &SavedConnection,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let now = now();
         let rows = self.recent.iter().enumerate().map(|(index, entry)| {
             let first = entry
@@ -1063,12 +1078,10 @@ impl Launcher {
             .child(
                 div()
                     .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .semibold()
-                            .child("Pick up where you left off"),
-                    )
+                    .child(div().flex_1().semibold().child(format!(
+                        "Pick up where you left off on {}",
+                        saved.environment.name
+                    )))
                     .child(
                         div()
                             .small()
@@ -1340,29 +1353,6 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn fact_name(palette: &Palette, name: &'static str) -> Div {
-    div()
-        .w(px(140.))
-        .flex_none()
-        .text_color(rgb(palette.muted))
-        .child(name)
-}
-
-/// One fact in a card: its name, then its value (typed values in mono).
-fn fact(palette: &Palette, name: &'static str, value: String, typed: bool) -> Div {
-    div()
-        .flex()
-        .gap(px(S3))
-        .child(fact_name(palette, name))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when(typed, crate::theme::ty::Type::mono)
-                .child(value),
-        )
-}
-
 /// The height of a row under Found on this Mac.
 const ROW: f32 = 28.;
 
@@ -1415,4 +1405,114 @@ fn found_url(port: u16) -> String {
     } else {
         format!("postgres://{user}@127.0.0.1:{port}/postgres")
     }
+}
+
+/// A heading over a part of the list.
+fn section(title: &'static str, palette: &Palette) -> Div {
+    div()
+        .px(px(10.))
+        .pt(px(S2))
+        .pb(px(2.))
+        .child(caption(title, palette))
+}
+
+/// A connection's environment, as a small coloured tag.
+fn env_tag(saved: &SavedConnection, palette: &Palette) -> Div {
+    let color = palette.hue(saved.environment.hue);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .caption()
+        .text_color(rgb(palette.muted))
+        .child(dot(color, 6.))
+        .child(SharedString::from(saved.environment.name.to_string()))
+}
+
+/// An environment card's words: its name, how it is reached, and what the
+/// assistant may do there.
+fn environment_words(saved: &SavedConnection, open: bool, palette: &Palette) -> Div {
+    // The connection's own name, only where it says more than the
+    // environment's and the database's.
+    let own_name = (*saved.name != *saved.environment.name && *saved.name != *saved.group.name)
+        .then(|| saved.name.to_string());
+    let server = match &saved.server_version {
+        Some(version) => format!("{} {version}", saved.engine.display_name()),
+        None => saved.engine.display_name().to_owned(),
+    };
+    let route = saved
+        .route
+        .as_ref()
+        .map(|route| format!("through {}@{}", route.user, route.host));
+    let address = format!(
+        "{}@{}:{}/{}",
+        saved.user, saved.host, saved.port, saved.database
+    );
+    let tls = match saved.tls {
+        TlsMode::Off => "no TLS",
+        TlsMode::Require => "TLS, certificate unchecked",
+        TlsMode::Verify => "TLS verified",
+    };
+    let how = [Some(server), Some(tls.to_owned()), route]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let assistant = match saved.ai_access {
+        AiAccess::SuggestOnly => "Assistant suggests SQL and runs nothing",
+        AiAccess::Read => "Assistant may run reads, in a read-only session",
+        AiAccess::DraftWrites => "Assistant drafts writes; each waits for your approval",
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(div().semibold().child(saved.environment.name.to_string()))
+                .when(saved.replica, |d| {
+                    d.child(
+                        div()
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("replica"),
+                    )
+                })
+                .children(
+                    own_name.map(|name| div().small().text_color(rgb(palette.muted)).child(name)),
+                )
+                .when(open, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S1))
+                            .small()
+                            .text_color(rgb(palette.ok))
+                            .child(dot(palette.ok, 6.))
+                            .child("open"),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(S2))
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(div().min_w_0().truncate().mono().child(address))
+                .child(div().flex_none().child(how)),
+        )
+        .child(
+            div()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(assistant),
+        )
 }

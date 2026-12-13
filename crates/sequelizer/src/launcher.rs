@@ -7,9 +7,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
-    WindowControlArea, div, prelude::*, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, WindowControlArea, div,
+    prelude::*, px, rgb,
 };
 use sequelizer_engine::{AiAccess, TlsMode};
 use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope};
@@ -17,9 +17,7 @@ use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope}
 use crate::assets::Icon;
 use crate::checks::{TestEvent, TestScreen};
 use crate::connections::{ConnectionForm, FormEvent, card, note_text};
-use crate::db::{self, LocalServer};
 use crate::field::{FieldEvent, TextField};
-use crate::io::Io;
 use crate::local::Local;
 use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TITLE_BAR};
 use crate::theme::ty::Type as _;
@@ -75,28 +73,10 @@ pub struct Launcher {
     test: Option<TestHolder>,
     /// Asked for before the list arrived.
     pending: Option<Ask>,
-    /// Servers answering on this Mac, looked for while there is no saved
-    /// connection yet.
-    found: Found,
     /// The saved connections open in the window now.
     open: Vec<i64>,
     _filter_events: Subscription,
 }
-
-/// "Found on this Mac": not looked for, looking, or what answered.
-enum Found {
-    NotLooked,
-    /// Kept so the look is not dropped; dropping it would stop it.
-    Looking {
-        _task: Task<()>,
-    },
-    Done(Vec<LocalServer>),
-}
-
-/// The command "Start a local one" offers to copy: PostgreSQL 17 in
-/// Docker, listening on this Mac only.
-const DOCKER_RUN: &str =
-    "docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17";
 
 impl Focusable for Launcher {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -140,7 +120,6 @@ impl Launcher {
             form: None,
             test: None,
             pending: None,
-            found: Found::NotLooked,
             open: Vec::new(),
             _filter_events: filter_events,
         };
@@ -170,11 +149,6 @@ impl Launcher {
                     launcher.selected = keep
                         .filter(|id| saved.iter().any(|s| s.id == *id))
                         .or_else(|| saved.first().map(|s| s.id));
-                    // Only while there is nothing saved: the first-run
-                    // screen is the one that offers what was found.
-                    if saved.is_empty() && matches!(launcher.found, Found::NotLooked) {
-                        launcher.look_locally(cx);
-                    }
                     launcher.saved = Some(saved);
                     launcher.environments = environments;
                     launcher.groups = groups;
@@ -187,23 +161,6 @@ impl Launcher {
                 .ok();
         })
         .detach();
-    }
-
-    /// Asks this Mac's local ports and sockets which answer as PostgreSQL.
-    fn look_locally(&mut self, cx: &mut Context<Self>) {
-        let looking = db::local_servers(cx.global::<Io>());
-        let task = cx.spawn(async move |launcher, cx| {
-            let found = looking.await;
-            launcher
-                .update(cx, |launcher, cx| {
-                    launcher.found = Found::Done(found);
-                    cx.notify();
-                })
-                // The window closed meanwhile: nobody to tell.
-                .ok();
-        });
-        self.found = Found::Looking { _task: task };
-        cx.notify();
     }
 
     /// Shows what `ask` names. Before the list has arrived it waits for it.
@@ -490,7 +447,7 @@ impl Render for Launcher {
             match &self.saved {
                 None => div().into_any_element(),
                 Some(saved) if saved.is_empty() => {
-                    self.first_database(palette, cx).into_any_element()
+                    Self::first_database(palette, cx).into_any_element()
                 }
                 Some(_) => div()
                     .size_full()
@@ -1064,7 +1021,7 @@ impl Launcher {
     }
 
     /// No saved connection yet: the ways in (`V_ConnEmpty`).
-    fn first_database(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn first_database(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let way = |id: &'static str, title: &'static str, ask: Ask, words: AnyElement| {
             div()
                 .id(id)
@@ -1136,106 +1093,8 @@ impl Launcher {
                                     .child("postgres://user@host:5432/db")
                                     .into_any_element(),
                             )),
-                    )
-                    .child(Self::docker(palette, cx))
-                    .child(self.found_here(palette, cx)),
-            )
-    }
-
-    /// "Start a local one": the Docker command to copy. Sequelizer does not
-    /// run it; once it is running it shows under Found on this Mac.
-    fn docker(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .p(px(S4))
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .rounded(px(RADIUS_LARGE))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.work))
-            .child(div().semibold().child("Start a local one"))
-            .child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child("With Docker running, this starts PostgreSQL 17 that only this Mac can reach. Then Look again, below."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(S2))
-                            .py(px(S1))
-                            .rounded(px(RADIUS))
-                            .bg(rgb(palette.input))
-                            .mono()
-                            .small()
-                            .truncate()
-                            .child(DOCKER_RUN),
-                    )
-                    .child(
-                        Button::new("copy-docker", "Copy")
-                            .kind(Kind::Secondary)
-                            .render(palette)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    DOCKER_RUN.to_owned(),
-                                ));
-                            })),
                     ),
             )
-    }
-
-    /// Servers that answered on this Mac, each with Use it: the new
-    /// connection screen with its address typed in.
-    fn found_here(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let heading = div()
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .child(div().semibold().child("Found on this Mac"))
-            .child(div().flex_1().small().text_color(rgb(palette.muted)).child(
-                "The usual PostgreSQL ports and sockets on this Mac; nothing is sent anywhere",
-            ))
-            .child(
-                Button::new("look-again", "Look again")
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(|launcher, _, _, cx| launcher.look_locally(cx))),
-            );
-        let note = |text: &'static str| {
-            div()
-                .h(px(ROW))
-                .flex()
-                .items_center()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(text)
-                .into_any_element()
-        };
-        let rows: Vec<AnyElement> = match &self.found {
-            Found::NotLooked | Found::Looking { .. } => vec![note("Looking…")],
-            Found::Done(found) if found.is_empty() => {
-                vec![note("No PostgreSQL is answering here.")]
-            }
-            Found::Done(found) => found
-                .iter()
-                .map(|server| found_row(*server, palette, cx))
-                .collect(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S1))
-            .child(heading)
-            .children(rows)
     }
 }
 
@@ -1244,60 +1103,6 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
-}
-
-/// The height of a row under Found on this Mac.
-const ROW: f32 = 28.;
-
-/// One server found here: where it answered, and Use it when it can be
-/// reached over TCP (Sequelizer connects over TCP, not sockets).
-fn found_row(server: LocalServer, palette: &Palette, cx: &Context<Launcher>) -> AnyElement {
-    let port = server.port;
-    let how = match (server.tcp, server.socket) {
-        (true, true) => "TCP and socket",
-        (true, false) => "TCP",
-        _ => "socket only: Sequelizer connects over TCP (listen_addresses)",
-    };
-    div()
-        .id(("found", usize::from(port)))
-        .h(px(ROW))
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .child(dot(palette.ok, 7.))
-        .child(div().mono().child(format!("127.0.0.1:{port}")))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(how),
-        )
-        .when(server.tcp, |d| {
-            d.child(
-                Button::new(("use-found", usize::from(port)), "Use it")
-                    .kind(Kind::Secondary)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(move |launcher, _, window, cx| {
-                        launcher.show(Ask::New(Some(found_url(port).into())), window, cx);
-                    })),
-            )
-        })
-        .into_any_element()
-}
-
-/// A local server's URL, with this Mac's user name: Postgres.app and
-/// Homebrew make a role of that name.
-fn found_url(port: u16) -> String {
-    let user = std::env::var("USER").unwrap_or_default();
-    if user.is_empty() {
-        format!("postgres://127.0.0.1:{port}/postgres")
-    } else {
-        format!("postgres://{user}@127.0.0.1:{port}/postgres")
-    }
 }
 
 /// A heading over a part of the list.

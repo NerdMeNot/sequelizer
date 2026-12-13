@@ -273,7 +273,7 @@ impl ConnectionForm {
             cx,
         );
 
-        let password_source = password::PasswordSource::new(saved, &password, appearance, cx);
+        let password_source = password::PasswordSource::new(saved, &password, cx);
         let mut subscriptions: Vec<Subscription> = [
             &name,
             &host,
@@ -286,7 +286,6 @@ impl ConnectionForm {
             &ssh_user,
             &ssh_key,
             &ssh_passphrase,
-            &password_source.command,
         ]
         .into_iter()
         .map(|field| {
@@ -549,7 +548,7 @@ impl ConnectionForm {
             route: self.route(cx)?,
             group: self.group,
             replica: self.replica && self.group.is_some(),
-            password: self.password_source.chosen(cx)?,
+            password: self.password_source.chosen(),
         })
     }
 
@@ -597,20 +596,10 @@ impl ConnectionForm {
     /// ones when editing, else none. Nothing typed is stored.
     fn credentials(&self, cx: &App) -> Credentials {
         let editing = self.editing.as_ref().map(|saved| saved.id);
-        let text = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
         let typed = self.password.read(cx).text();
-        let wanted = db::LibpqFor {
-            host: text(&self.host),
-            port: text(&self.port)
-                .parse()
-                .unwrap_or_else(|_| self.engine.default_port()),
-            database: text(&self.database),
-            user: text(&self.user),
-        };
         Credentials {
             password: if typed.is_empty() {
-                self.password_source
-                    .untyped(editing.map(db::account_for), wanted, cx)
+                self.password_source.untyped(editing.map(db::account_for))
             } else {
                 Password::Given(typed.into())
             },

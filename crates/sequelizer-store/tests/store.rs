@@ -1599,20 +1599,9 @@ fn each_environment_has_the_table_its_last_catalog_had() {
 #[test]
 fn each_connection_keeps_where_its_password_comes_from() {
     let mut store = Store::open_in_memory().unwrap();
-    let command = PasswordFrom::Command("op read op://Team/orders/password".into());
     let id = store
         .save_connection(
             None,
-            &ConnectionSettings {
-                password: &command,
-                ..settings("prod-orders")
-            },
-        )
-        .unwrap();
-    assert_eq!(store.connections().unwrap()[0].password, command);
-    store
-        .save_connection(
-            Some(id),
             &ConnectionSettings {
                 password: &PasswordFrom::Ask,
                 ..settings("prod-orders")
@@ -1620,13 +1609,29 @@ fn each_connection_keeps_where_its_password_comes_from() {
         )
         .unwrap();
     assert_eq!(store.connections().unwrap()[0].password, PasswordFrom::Ask);
-    for from in [
-        PasswordFrom::System,
-        PasswordFrom::Ask,
-        PasswordFrom::Libpq,
-        command,
-    ] {
-        assert_eq!(PasswordFrom::from_key(&from.key()), Some(from));
+    store
+        .save_connection(
+            Some(id),
+            &ConnectionSettings {
+                password: &PasswordFrom::System,
+                ..settings("prod-orders")
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.connections().unwrap()[0].password,
+        PasswordFrom::System
+    );
+    for from in [PasswordFrom::System, PasswordFrom::Ask] {
+        assert_eq!(PasswordFrom::from_key(from.key()), Some(from));
     }
     assert_eq!(PasswordFrom::from_key("keychain-ish"), None);
+}
+
+#[test]
+fn a_password_once_read_from_outside_is_asked_for_instead() {
+    // Saved before Sequelizer stopped reading .pgpass and running commands.
+    for old in ["libpq", "command:op read op://Team/orders/password"] {
+        assert_eq!(PasswordFrom::from_key(old), Some(PasswordFrom::Ask));
+    }
 }

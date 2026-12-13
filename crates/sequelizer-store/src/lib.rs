@@ -195,43 +195,36 @@ pub struct ConnectionSettings<'a> {
 }
 
 /// Where a saved connection's password comes from, as the person chose.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Nothing outside Sequelizer is read for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PasswordFrom {
-    /// The system's credential store: the Keychain, Credential Manager.
+    /// Kept by Sequelizer once the server accepts it.
     #[default]
     System,
     /// Asked each time the connection opens; never kept.
     Ask,
-    /// libpq's own: `PGPASSWORD`, the password file (`~/.pgpass`), or a
-    /// service file entry for the same server, read when it opens.
-    Libpq,
-    /// The first line a command prints, run when it opens:
-    /// `op read op://Team/orders/password`.
-    Command(Box<str>),
 }
 
 impl PasswordFrom {
     /// As the store keeps it.
     #[must_use]
-    pub fn key(&self) -> String {
+    pub const fn key(self) -> &'static str {
         match self {
-            Self::System => "system".to_owned(),
-            Self::Ask => "ask".to_owned(),
-            Self::Libpq => "libpq".to_owned(),
-            Self::Command(command) => format!("command:{command}"),
+            Self::System => "system",
+            Self::Ask => "ask",
         }
     }
 
-    /// From [`Self::key`].
+    /// From [`Self::key`]. A source no longer offered (libpq's files, a
+    /// command) reads as [`Self::Ask`]: the password is typed in the
+    /// window, never read from outside.
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             "system" => Some(Self::System),
-            "ask" => Some(Self::Ask),
-            "libpq" => Some(Self::Libpq),
-            _ => key
-                .strip_prefix("command:")
-                .map(|command| Self::Command(command.into())),
+            "ask" | "libpq" => Some(Self::Ask),
+            _ if key.starts_with("command:") => Some(Self::Ask),
+            _ => None,
         }
     }
 }

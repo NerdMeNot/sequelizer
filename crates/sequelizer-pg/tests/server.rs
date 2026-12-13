@@ -1698,12 +1698,6 @@ async fn peeking_reads_a_views_columns_in_order_and_skips_dropped_ones() {
 }
 
 #[tokio::test]
-async fn a_real_server_answers_the_local_probe() {
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], setup::port()));
-    assert!(sequelizer_pg::discover::answers_on_tcp(address).await);
-}
-
-#[tokio::test]
 async fn signing_in_over_tls_binds_the_channel() {
     // Required, so this fails unless the server took SCRAM-SHA-256-PLUS
     // with the certificate hash Sequelizer sent.

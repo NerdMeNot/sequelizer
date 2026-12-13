@@ -1,8 +1,7 @@
-//! The Connections window, from the design's `Connections`, `V_ConnEmpty`
-//! and `FirstRun` boards: every saved connection grouped by environment,
-//! one connection's details and where you left off, and the ways in for a
-//! first run. New, Edit and Test open in this window; a connection opens
-//! in its own window.
+//! Home: the page of a window that holds no connection. Every saved
+//! database with its environments, one connection's details and where you
+//! left off, and the ways in for a first run. New, Edit and Test open
+//! here; a connection opens in a window of its own.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,7 +72,7 @@ pub struct Launcher {
     test: Option<TestHolder>,
     /// Asked for before the list arrived.
     pending: Option<Ask>,
-    /// The saved connections open in the window now.
+    /// The saved connections that have a window open.
     open: Vec<i64>,
     _filter_events: Subscription,
 }
@@ -413,7 +412,17 @@ impl Launcher {
         cx.emit(crate::frame::PageEvent::Looked(appearance));
     }
 
-    /// The saved connections open in the window now, marked in the list.
+    /// Whether a form or a check is open, which closing would lose.
+    pub const fn busy(&self) -> bool {
+        self.form.is_some() || self.test.is_some()
+    }
+
+    /// Light or dark, as drawn now.
+    pub const fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// The saved connections that have a window, marked in the list.
     pub fn set_open(&mut self, open: Vec<i64>, cx: &mut Context<Self>) {
         self.open = open;
         cx.notify();
@@ -584,7 +593,7 @@ impl Launcher {
         members
     }
 
-    /// The list: what is open in the window now, then the databases, the
+    /// The list: what has a window open now, then the databases, the
     /// most recently used first, each with its environments; filtered as
     /// typed.
     fn list(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -684,7 +693,7 @@ impl Launcher {
             )
     }
 
-    /// A connection open in the window: pressed, the window shows it.
+    /// A connection with a window open: pressed, that window comes forward.
     fn open_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let id = saved.id;
         div()

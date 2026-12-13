@@ -229,7 +229,8 @@ fn bind_app(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-.", Cancel, None),
         KeyBinding::new("cmd-n", NewConnection, None),
-        KeyBinding::new("cmd-shift-o", ShowConnections, None),
+        KeyBinding::new("cmd-shift-h", ShowConnections, None),
+        KeyBinding::new("cmd-shift-n", ShowConnections, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
@@ -270,8 +271,8 @@ fn menus() -> Vec<Menu> {
             name: "File".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("New Window", ShowConnections),
                 MenuItem::action("New Connection…", NewConnection),
-                MenuItem::action("Connections", ShowConnections),
                 MenuItem::separator(),
                 MenuItem::action("New Query Tab", shell::NewTab),
                 MenuItem::separator(),
@@ -330,7 +331,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
                 MenuItem::separator(),
-                MenuItem::action("Connections", ShowConnections),
+                MenuItem::action("Home", ShowConnections),
             ],
         },
         // Named Help, so macOS adds its menu search to it.

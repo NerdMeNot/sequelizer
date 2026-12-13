@@ -1,7 +1,8 @@
 //! The title bar's connection menu: every saved database with its
-//! environments as pills, one pressed to open it in this window; then
-//! Connections, a new connection, and Disconnect. Moving to another
-//! database never needs the Connections page.
+//! environments as pills, one pressed to open it in its own window (or
+//! bring that window forward); then Home, a new connection, and Close
+//! window, which closes this connection. Moving to another database never
+//! needs Home.
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -111,12 +112,12 @@ impl Shell {
             .children(databases)
             .child(menu_rule(palette))
             .child(
-                menu_row("places-all", "All connections", Some("⇧⌘O"), true, palette).on_click(
-                    cx.listener(|shell, _, _, cx| {
+                menu_row("places-all", "Home", Some("⇧⌘H"), true, palette).on_click(cx.listener(
+                    |shell, _, _, cx| {
                         shell.places.open = false;
                         Self::show_launcher(Ask::List, cx);
-                    }),
-                ),
+                    },
+                )),
             )
             .child(
                 menu_row("places-new", "New connection…", None, true, palette).on_click(
@@ -130,7 +131,7 @@ impl Shell {
             .child(
                 menu_row(
                     "places-disconnect",
-                    "Disconnect",
+                    "Close window",
                     Some("⇧⌘W"),
                     true,
                     palette,
@@ -184,7 +185,8 @@ fn database_row(
         .into_any_element()
 }
 
-/// An environment's pill: pressed, it opens that environment here.
+/// An environment's pill: pressed, it opens that environment in its own
+/// window, or brings that window forward.
 fn pill(
     member: &SavedConnection,
     here: Option<i64>,

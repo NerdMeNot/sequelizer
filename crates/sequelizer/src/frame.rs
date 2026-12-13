@@ -1,17 +1,19 @@
-//! The app's one window. It shows one page at a time: Connections (the
-//! home), a workspace for each open connection, or Settings, Keyboard
+//! A window of the app. It holds one database connection completely, as
+//! an IDE's window holds one project, or none: then it is Home, the
+//! welcome window, where connections are made and kept. It shows one page
+//! at a time: Home or the connection's workspace, or Settings, Keyboard
 //! Shortcuts and Licences, which come over whatever was shown and go back
-//! to it with the bar's back button or esc. Open connections stay
-//! connected while another page is shown; a page not drawn reads nothing.
+//! to it with the bar's back button or esc. The connection stays open
+//! while another page is shown; a page not drawn reads nothing.
 //!
-//! Light or dark is the window's: a page that switches it tells the frame,
-//! which tells the others.
+//! Light or dark is the app's: a page that switches it tells its frame,
+//! which tells every window (`windows::look_everywhere`).
 
 use gpui::{
-    AnyView, App, AppContext as _, ClickEvent, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, WindowControlArea, actions, div, px, rgb,
+    AnyView, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowControlArea, actions, div, px, rgb,
 };
 
 use crate::assets::Icon;
@@ -58,7 +60,7 @@ impl EventEmitter<PageEvent> for Launcher {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
-    Work(EntityId),
+    Work,
     Settings,
     Shortcuts,
     Licences,
@@ -71,7 +73,7 @@ impl Page {
     }
 }
 
-/// An open connection's workspace.
+/// The window's connection's workspace.
 struct Open {
     /// The saved connection it works on; `None` for one opened from a URL
     /// or the development switches.
@@ -86,7 +88,8 @@ pub struct Frame {
     /// Where a page that came over goes back to.
     back: Page,
     home: Entity<Launcher>,
-    work: Vec<Open>,
+    /// The connection this window holds; `None` makes it Home.
+    work: Option<Open>,
     /// Made on first visit and kept: a page Settings was on stays.
     settings: Option<Entity<Settings>>,
     shortcuts: Option<Entity<Shortcuts>>,
@@ -97,17 +100,14 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
-        // SEQUELIZER_DEV_DARK, for screenshots.
-        let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-            Appearance::Dark
-        } else {
-            Appearance::default()
-        };
+    pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Launcher::new(window, cx));
-        let events = cx.subscribe_in(&home, window, |frame, home, event, _, cx| {
+        if home.read(cx).appearance() != appearance {
+            home.update(cx, |home, cx| home.set_look(appearance, cx));
+        }
+        let events = cx.subscribe_in(&home, window, |_, _, event, _, cx| {
             if let PageEvent::Looked(appearance) = *event {
-                frame.look(appearance, home.entity_id(), cx);
+                Self::looked(appearance, cx);
             }
         });
         let this = cx.entity().downgrade();
@@ -121,7 +121,7 @@ impl Frame {
             page: Page::Home,
             back: Page::Home,
             home,
-            work: Vec::new(),
+            work: None,
             settings: None,
             shortcuts: None,
             licences: None,
@@ -136,9 +136,25 @@ impl Frame {
         self.go(Page::Home, window, cx);
     }
 
-    /// The workspace for `opening`: the one its saved connection already
-    /// has, or a new one (a connection opened meanwhile is dropped: the
-    /// workspace keeps its own).
+    /// The saved connection this window holds, if it holds one.
+    pub fn saved(&self) -> Option<i64> {
+        self.work.as_ref().and_then(|open| open.saved)
+    }
+
+    /// Whether this is Home: a window holding no connection.
+    pub const fn is_home(&self) -> bool {
+        self.work.is_none()
+    }
+
+    /// Whether Home is in the middle of something (a form, a check) that
+    /// closing it would lose.
+    pub fn busy(&self, cx: &App) -> bool {
+        self.home.read(cx).busy()
+    }
+
+    /// The workspace for `opening`, in this window: the one it holds if it
+    /// is the same saved connection, else a new one. Only a Home window is
+    /// given a new connection (`windows::open_work` sees to it).
     pub fn open_work(
         &mut self,
         opening: Opening,
@@ -146,33 +162,33 @@ impl Frame {
         cx: &mut Context<Self>,
     ) -> Entity<Shell> {
         let saved = opening.saved_id();
-        if let Some(open) = saved.and_then(|id| self.work.iter().find(|w| w.saved == Some(id))) {
+        if let Some(open) = self
+            .work
+            .as_ref()
+            .filter(|w| saved.is_some() && w.saved == saved)
+        {
             // Entity handles are cheap references.
             let shell = open.shell.clone();
-            self.go(Page::Work(shell.entity_id()), window, cx);
+            self.go(Page::Work, window, cx);
             return shell;
         }
         let shell = cx.new(|cx| Shell::new(opening, window, cx));
-        let events = cx.subscribe_in(
-            &shell,
-            window,
-            |frame, shell, event, window, cx| match *event {
-                PageEvent::Leave => frame.leave(shell.entity_id(), window, cx),
-                PageEvent::Looked(appearance) => frame.look(appearance, shell.entity_id(), cx),
-            },
-        );
+        let events = cx.subscribe_in(&shell, window, |frame, _, event, window, cx| match *event {
+            PageEvent::Leave => frame.leave(window, cx),
+            PageEvent::Looked(appearance) => Self::looked(appearance, cx),
+        });
         if shell.read(cx).appearance() != self.appearance {
             let appearance = self.appearance;
             shell.update(cx, |shell, cx| shell.set_look(appearance, cx));
         }
-        self.work.push(Open {
+        self.work = Some(Open {
             saved,
             // Entity handles are cheap references.
             shell: shell.clone(),
             _events: events,
         });
-        self.tell_home(cx);
-        self.go(Page::Work(shell.entity_id()), window, cx);
+        cx.defer(crate::windows::tell_homes);
+        self.go(Page::Work, window, cx);
         shell
     }
 
@@ -223,8 +239,8 @@ impl Frame {
         }
         self.page = page;
         let title = match page {
-            Page::Home => SharedString::from("Connections"),
-            Page::Work(id) => self.shell(id).map_or_else(
+            Page::Home => SharedString::from("Home"),
+            Page::Work => self.shell().map_or_else(
                 || SharedString::from("Sequelizer"),
                 |shell| shell.read(cx).label(),
             ),
@@ -235,8 +251,8 @@ impl Frame {
         window.set_window_title(&title);
         match page {
             Page::Home => window.focus(&self.home.focus_handle(cx), cx),
-            Page::Work(id) => {
-                if let Some(shell) = self.shell(id) {
+            Page::Work => {
+                if let Some(shell) = self.shell() {
                     shell.update(cx, |shell, cx| shell.focus_here(window, cx));
                 }
             }
@@ -254,47 +270,44 @@ impl Frame {
     /// Back from a page that came over another.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = match self.back {
-            Page::Work(id) if self.shell(id).is_none() => Page::Home,
+            Page::Work if self.work.is_none() => Page::Home,
             back => back,
         };
         self.go(back, window, cx);
     }
 
-    fn shell(&self, id: EntityId) -> Option<&Entity<Shell>> {
-        self.work
-            .iter()
-            .map(|open| &open.shell)
-            .find(|shell| shell.entity_id() == id)
+    fn shell(&self) -> Option<&Entity<Shell>> {
+        self.work.as_ref().map(|open| &open.shell)
     }
 
-    /// A workspace closed: its connection goes with it, and the window
-    /// shows another open one, or Connections.
-    fn leave(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        self.work.retain(|open| open.shell.entity_id() != id);
-        self.tell_home(cx);
-        if self.page == Page::Work(id) {
-            let next = self
-                .work
-                .last()
-                .map_or(Page::Home, |open| Page::Work(open.shell.entity_id()));
-            self.go(next, window, cx);
+    /// The workspace closed: its connection goes with it, and so does the
+    /// window, unless it is the last one, which becomes Home.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work = None;
+        cx.defer(crate::windows::tell_homes);
+        if crate::windows::count(cx) > 1 {
+            window.remove_window();
+        } else {
+            self.go(Page::Home, window, cx);
         }
     }
 
-    /// Connections marks the saved connections open here.
-    fn tell_home(&self, cx: &mut Context<Self>) {
-        let open: Vec<i64> = self.work.iter().filter_map(|open| open.saved).collect();
+    /// Light or dark, switched on a page here: every window follows.
+    fn looked(appearance: Appearance, cx: &mut Context<Self>) {
+        cx.defer(move |cx| crate::windows::look_everywhere(appearance, cx));
+    }
+
+    /// Home marks the saved connections that have a window.
+    pub fn set_open(&self, open: Vec<i64>, cx: &mut Context<Self>) {
         self.home.update(cx, |home, cx| home.set_open(open, cx));
     }
 
-    /// Light or dark, switched on the page `from`, for every other page.
-    fn look(&mut self, appearance: Appearance, from: EntityId, cx: &mut Context<Self>) {
+    /// Light or dark, for every page of this window.
+    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        if self.home.entity_id() != from {
-            self.home
-                .update(cx, |home, cx| home.set_look(appearance, cx));
-        }
-        for open in self.work.iter().filter(|o| o.shell.entity_id() != from) {
+        self.home
+            .update(cx, |home, cx| home.set_look(appearance, cx));
+        if let Some(open) = &self.work {
             open.shell
                 .update(cx, |shell, cx| shell.set_look(appearance, cx));
         }
@@ -310,7 +323,7 @@ impl Frame {
     /// The window's close button: a workspace with a transaction open asks
     /// first.
     fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.work.iter().all(|open| {
+        self.work.as_ref().is_none_or(|open| {
             open.shell
                 .update(cx, |shell, cx| shell.may_close(Closing::Window, window, cx))
         })
@@ -320,16 +333,16 @@ impl Frame {
     /// page's name.
     fn bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let back: SharedString = match self.back {
-            Page::Work(id) => self
-                .shell(id)
-                .map_or_else(|| "Connections".into(), |shell| shell.read(cx).label()),
-            _ => "Connections".into(),
+            Page::Work => self
+                .shell()
+                .map_or_else(|| "Home".into(), |shell| shell.read(cx).label()),
+            _ => "Home".into(),
         };
         let title = match self.page {
             Page::Settings => "Settings",
             Page::Shortcuts => "Keyboard Shortcuts",
             Page::Licences => "Licences",
-            Page::Home | Page::Work(_) => "",
+            Page::Home | Page::Work => "",
         };
         div()
             .id("frame-bar")
@@ -371,7 +384,7 @@ impl Render for Frame {
         // Entity handles are cheap references.
         let page: Option<AnyView> = match self.page {
             Page::Home => Some(self.home.clone().into()),
-            Page::Work(id) => self.shell(id).map(|shell| shell.clone().into()),
+            Page::Work => self.shell().map(|shell| shell.clone().into()),
             Page::Settings => self.settings.clone().map(Into::into),
             Page::Shortcuts => self.shortcuts.clone().map(Into::into),
             Page::Licences => self.licences.clone().map(Into::into),

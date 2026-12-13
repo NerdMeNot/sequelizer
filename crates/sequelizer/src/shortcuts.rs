@@ -24,7 +24,7 @@ fn sections() -> [Section; 6] {
             "Connections and windows",
             vec![
                 ("New connection", Box::new(crate::NewConnection)),
-                ("Show Connections", Box::new(crate::ShowConnections)),
+                ("Home, or a new window", Box::new(crate::ShowConnections)),
                 ("Close window", Box::new(crate::CloseWindow)),
                 ("Minimise", Box::new(crate::Minimize)),
             ],
@@ -148,7 +148,7 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Previous tab", Box::new(shell::PreviousTab)),
         ("Close tab", Box::new(shell::CloseTab)),
         ("New connection", Box::new(crate::NewConnection)),
-        ("Show Connections", Box::new(crate::ShowConnections)),
+        ("Home, or a new window", Box::new(crate::ShowConnections)),
         ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
     ]
 }

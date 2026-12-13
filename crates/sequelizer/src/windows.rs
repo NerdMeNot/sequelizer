@@ -1,10 +1,13 @@
-//! The app's one window (`frame`): Connections, a workspace per open
-//! connection, and Settings, Keyboard Shortcuts and Licences, each a page
-//! of it. Opening a saved connection that already has a workspace shows
-//! that one.
+//! The app's windows (`frame`). Each holds one database connection
+//! completely, as an IDE's window holds one project; a window holding none
+//! is Home, where connections are made and kept. Opening a saved
+//! connection that already has a window brings that window forward;
+//! otherwise it gets a window of its own, and a Home window that was only
+//! waiting closes. Settings, Keyboard Shortcuts and Licences come over the
+//! window in front.
 //!
-//! The window's handle is app state, changed only from the UI thread
-//! through `cx.update_global`; it drops out when GPUI says it closed.
+//! The windows' handles are app state, changed only from the UI thread
+//! through `cx.update_global`; each drops out when GPUI says it closed.
 
 use std::future::Future;
 
@@ -20,6 +23,7 @@ use crate::launcher::Ask;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::Shell;
+use crate::theme::Appearance;
 
 /// How a work window gets its connection.
 pub enum Opening {
@@ -50,10 +54,10 @@ impl Opening {
     }
 }
 
-/// The app's window, while it is open.
-#[derive(Default)]
+/// The app's windows, while they are open, and the look they share.
 pub struct Windows {
-    frame: Option<WindowHandle<Frame>>,
+    frames: Vec<WindowHandle<Frame>>,
+    appearance: Appearance,
 }
 
 impl gpui::Global for Windows {}
@@ -101,24 +105,36 @@ pub fn in_background() -> bool {
     std::env::var_os("SEQUELIZER_DEV_BACKGROUND").is_some()
 }
 
-/// Starts keeping track of the window. The app quits when it closes.
+/// Starts keeping track of the windows. The app quits when the last one
+/// closes.
 pub fn start(cx: &mut App) {
-    cx.set_global(Windows::default());
+    // SEQUELIZER_DEV_DARK, for screenshots.
+    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+        Appearance::Dark
+    } else {
+        Appearance::default()
+    };
+    cx.set_global(Windows {
+        frames: Vec::new(),
+        appearance,
+    });
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
         cx.update_global::<Windows, _>(|windows, _| {
-            windows.frame = windows
-                .frame
-                .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()));
+            windows
+                .frames
+                .retain(|f| open.iter().any(|w| w.window_id() == f.window_id()));
         });
         if open.is_empty() {
             cx.quit();
+        } else {
+            tell_homes(cx);
         }
     })
     .detach();
 }
 
-/// A page's view in the window, to act on later.
+/// A page's view in a window, to act on later.
 pub struct InWindow<V> {
     frame: WindowHandle<Frame>,
     pub view: Entity<V>,
@@ -137,29 +153,45 @@ impl<V: 'static> InWindow<V> {
     }
 }
 
-/// The window, opened now if it isn't open. GPUI's `open_window` waits a
-/// run-loop turn (about 25 ms at start); `open_window_sync` is made public
-/// for this by `vendor/PATCHES.md`. A window that could not open is
-/// reported and gives `None`.
-fn frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
+/// The windows open now.
+fn frames(cx: &App) -> Vec<WindowHandle<Frame>> {
     let open = cx.windows();
-    let alive = cx
-        .global::<Windows>()
-        .frame
-        .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()));
-    if alive.is_some() {
-        return alive;
-    }
+    cx.global::<Windows>()
+        .frames
+        .iter()
+        .copied()
+        .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()))
+        .collect()
+}
+
+/// How many windows are open.
+pub fn count(cx: &App) -> usize {
+    frames(cx).len()
+}
+
+/// The first open window `which` picks.
+fn find(cx: &App, which: impl Fn(&Frame, &App) -> bool) -> Option<WindowHandle<Frame>> {
+    frames(cx)
+        .into_iter()
+        .find(|f| f.read(cx).is_ok_and(|frame| which(frame, cx)))
+}
+
+/// A new window, Home until it is given a connection. GPUI's
+/// `open_window` waits a run-loop turn (about 25 ms at start);
+/// `open_window_sync` is made public for this by `vendor/PATCHES.md`. A
+/// window that could not open is reported and gives `None`.
+fn new_frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
+    let appearance = cx.global::<Windows>().appearance;
     let opened = cx.open_window_sync(
         options("Sequelizer", WINDOW, WINDOW_MIN, cx),
         |window, cx| {
             time_first_frame(window, cx);
-            cx.new(|cx| Frame::new(window, cx))
+            cx.new(|cx| Frame::new(appearance, window, cx))
         },
     );
     match opened {
         Ok(handle) => {
-            cx.update_global::<Windows, _>(|windows, _| windows.frame = Some(handle));
+            cx.update_global::<Windows, _>(|windows, _| windows.frames.push(handle));
             Some(handle)
         }
         Err(error) => {
@@ -169,13 +201,26 @@ fn frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
     }
 }
 
-/// Acts on the window's frame, opening the window if need be, and brings
-/// it forward. `None` when there is no window to act on.
+/// The Home window, opened now if none is open.
+fn home(cx: &mut App) -> Option<WindowHandle<Frame>> {
+    find(cx, |frame, _| frame.is_home()).or_else(|| new_frame(cx))
+}
+
+/// The window in front, if it is one of ours; else Home.
+fn front(cx: &mut App) -> Option<WindowHandle<Frame>> {
+    let front = cx.active_window().and_then(|w| w.downcast::<Frame>());
+    front
+        .filter(|f| frames(cx).contains(f))
+        .or_else(|| home(cx))
+}
+
+/// Acts on `handle`'s frame and brings its window forward. `None` when the
+/// window closed as it was asked for.
 fn in_frame<R>(
+    handle: WindowHandle<Frame>,
     cx: &mut App,
     act: impl FnOnce(&mut Frame, &mut Window, &mut Context<Frame>) -> R,
-) -> Option<(WindowHandle<Frame>, R)> {
-    let handle = frame(cx)?;
+) -> Option<R> {
     handle
         .update(cx, |frame, window, cx| {
             let done = act(frame, window, cx);
@@ -186,7 +231,34 @@ fn in_frame<R>(
         })
         // A window closing as it is asked for: nothing to show it in.
         .ok()
-        .map(|done| (handle, done))
+}
+
+/// Every Home window marks the saved connections that have a window.
+pub fn tell_homes(cx: &mut App) {
+    let all = frames(cx);
+    let open: Vec<i64> = all
+        .iter()
+        .filter_map(|f| f.read(cx).ok().and_then(Frame::saved))
+        .collect();
+    for handle in all {
+        let open = open.clone(); // Each Home window keeps its own list.
+        handle
+            .update(cx, |frame, _, cx| frame.set_open(open, cx))
+            // Closing meanwhile: nothing to mark.
+            .ok();
+    }
+}
+
+/// Light or dark, switched in one window: every window follows, and new
+/// ones open in it.
+pub fn look_everywhere(appearance: Appearance, cx: &mut App) {
+    cx.update_global::<Windows, _>(|windows, _| windows.appearance = appearance);
+    for handle in frames(cx) {
+        handle
+            .update(cx, |frame, _, cx| frame.set_look(appearance, cx))
+            // Closing meanwhile: nothing to repaint.
+            .ok();
+    }
 }
 
 /// When the app started, kept while the start-up baseline times the first
@@ -212,39 +284,76 @@ fn time_first_frame(window: &Window, cx: &mut App) {
     });
 }
 
-/// Help › Keyboard Shortcuts, in the window.
+/// Help › Keyboard Shortcuts, over the window in front.
 pub fn show_shortcuts(cx: &mut App) {
-    in_frame(cx, Frame::show_shortcuts);
+    if let Some(handle) = front(cx) {
+        in_frame(handle, cx, Frame::show_shortcuts);
+    }
 }
 
-/// Settings… (⌘,), in the window on `page`.
+/// Settings… (⌘,), over the window in front, on `page`.
 pub fn show_settings(page: Page, cx: &mut App) {
     settings_at(page, cx);
 }
 
-/// Settings in the window on `page`, to act on.
+/// Settings over the window in front, on `page`, to act on.
 pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
-    in_frame(cx, |frame, window, cx| {
+    let frame = front(cx)?;
+    in_frame(frame, cx, |frame, window, cx| {
         frame.show_settings(page, window, cx)
     })
-    .map(|(frame, view)| InWindow { frame, view })
+    .map(|view| InWindow { frame, view })
 }
 
-/// Help › Licences, in the window.
+/// Help › Licences, over the window in front.
 pub fn show_licences(cx: &mut App) {
-    in_frame(cx, Frame::show_licences);
+    if let Some(handle) = front(cx) {
+        in_frame(handle, cx, Frame::show_licences);
+    }
 }
 
-/// Connections, asked to show `ask`.
+/// Home, in its window, asked to show `ask`.
 pub fn show_launcher(ask: Ask, cx: &mut App) {
-    in_frame(cx, |frame, window, cx| frame.show_home(ask, window, cx));
+    if let Some(handle) = home(cx) {
+        in_frame(handle, cx, |frame, window, cx| {
+            frame.show_home(ask, window, cx);
+        });
+    }
 }
 
-/// The workspace for `opening`: a new one, or the one its saved connection
-/// already has.
+/// The workspace for `opening`: the window its saved connection already
+/// has, brought forward, or a window of its own. A Home window left idle
+/// by it closes (one in the middle of a form stays).
 pub fn open_work(opening: Opening, cx: &mut App) -> Option<InWindow<Shell>> {
-    in_frame(cx, |frame, window, cx| frame.open_work(opening, window, cx))
-        .map(|(frame, view)| InWindow { frame, view })
+    let saved = opening.saved_id();
+    let existing = saved.and_then(|id| find(cx, |frame, _| frame.saved() == Some(id)));
+    let fresh = existing.is_none();
+    let frame = match existing {
+        Some(frame) => frame,
+        None => new_frame(cx)?,
+    };
+    let view = in_frame(frame, cx, |frame, window, cx| {
+        frame.open_work(opening, window, cx)
+    })?;
+    if fresh {
+        let idle: Vec<_> = frames(cx)
+            .into_iter()
+            .filter(|f| *f != frame)
+            .filter(|f| {
+                f.read(cx)
+                    .is_ok_and(|home| home.is_home() && !home.busy(cx))
+            })
+            .collect();
+        cx.defer(move |cx| {
+            for handle in idle {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    // Already closed: nothing to do.
+                    .ok();
+            }
+        });
+    }
+    Some(InWindow { frame, view })
 }
 
 /// Opens a saved connection's workspace, with its password from the

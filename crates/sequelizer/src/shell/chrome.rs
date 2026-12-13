@@ -68,8 +68,8 @@ impl Shell {
             .hover(|s| s.bg(rgb(palette.hover_side)))
             .when(!self.places.open, |d| {
                 d.tooltip(tip(
-                    "Switch database, or disconnect",
-                    Some("⇧⌘O"),
+                    "Open another database in its window, or close this one",
+                    None,
                     self.appearance,
                 ))
             })

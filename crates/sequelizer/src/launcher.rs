@@ -174,7 +174,16 @@ impl Launcher {
                     launcher.selected = keep
                         .filter(|id| saved.iter().any(|s| s.id == *id))
                         .or_else(|| saved.first().map(|s| s.id));
-                    if saved.is_empty() && launcher.form.is_none() {
+                    let first_run = saved.is_empty();
+                    launcher.saved = Some(saved);
+                    // The box keeps its own list, to guess from.
+                    let for_box = environments.clone();
+                    launcher
+                        .arrive
+                        .update(cx, |arrive, cx| arrive.set_environments(for_box, cx));
+                    launcher.environments = environments;
+                    launcher.groups = groups;
+                    if first_run && launcher.form.is_none() {
                         let place = launcher.arrive.read(cx).focus_handle(cx);
                         window.focus(&place, cx);
                         // SEQUELIZER_DEV_ARRIVE=<text>[!]: typed in the
@@ -190,14 +199,6 @@ impl Launcher {
                                 .update(cx, |arrive, cx| arrive.drive(text, connect, cx));
                         }
                     }
-                    launcher.saved = Some(saved);
-                    // The box keeps its own list, to guess from.
-                    let for_box = environments.clone();
-                    launcher
-                        .arrive
-                        .update(cx, |arrive, cx| arrive.set_environments(for_box, cx));
-                    launcher.environments = environments;
-                    launcher.groups = groups;
                     if let Some(ask) = launcher.pending.take() {
                         launcher.show(ask, window, cx);
                     }
@@ -548,7 +549,7 @@ impl Launcher {
                     }))
                     .into_any_element()
             }
-            (Some(_), None) => Button::new("bar-back", "Connections")
+            (Some(_), None) => Button::new("bar-back", "Home")
                 .kind(Kind::Quiet)
                 .icon(Icon::ChevronLeft)
                 .small()
@@ -560,7 +561,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(6.))
                 .child(div().semibold().child("Sequelizer"))
-                .child(div().text_color(rgb(palette.muted)).child("· Connections"))
+                .child(div().text_color(rgb(palette.muted)).child("· Home"))
                 .into_any_element(),
         };
         let middle = match (&self.form, &self.test) {

@@ -210,8 +210,14 @@ impl Arrive {
         let guess = Protection::guess(&read.host, read.database().unwrap_or_default())
             .filter(|kind| !(self.not_protected && *kind == Protection::Protected));
         let first = |kind: Protection| self.environments.iter().find(|e| e.protection == kind);
+        let named = |kind: Protection| {
+            self.environments
+                .iter()
+                .filter(|e| e.protection == kind)
+                .find(|e| names(&read.host, read.database().unwrap_or_default(), &e.name))
+        };
         guess
-            .and_then(first)
+            .and_then(|kind| named(kind).or_else(|| first(kind)))
             .or_else(|| first(Protection::Shared))
             .or_else(|| self.environments.iter().find(|e| !e.is_protected()))
     }
@@ -229,7 +235,10 @@ impl Arrive {
         if matches!(self.state, State::Connecting { .. }) {
             return Some("Connecting…");
         }
-        let protected = self.environment().is_some_and(Environment::is_protected);
+        let Some(environment) = self.environment() else {
+            return Some("Sequelizer's own file isn't read yet, so there is nowhere to save it.");
+        };
+        let protected = environment.is_protected();
         let typed = self.confirm.read(cx).text().trim();
         (protected && Some(typed) != read.database())
             .then_some("Type the database's name to connect.")
@@ -287,7 +296,7 @@ impl Arrive {
     /// It failed: checked step by step, in place.
     fn failed(&mut self, request: TestRequest, cx: &mut Context<Self>) {
         let appearance = self.appearance;
-        let check = cx.new(|cx| TestScreen::start(request, appearance, cx));
+        let check = cx.new(|cx| TestScreen::start(request, appearance, cx).compact());
         self.state = State::Failed(check);
         cx.notify();
     }
@@ -428,6 +437,29 @@ impl Saving {
     }
 }
 
+/// Whether the host or database names an environment, as teams shorten
+/// them: `db-stg` is staging, `prd` production.
+fn names(host: &str, database: &str, environment: &str) -> bool {
+    const SHORT: [(&str, &str); 6] = [
+        ("stg", "staging"),
+        ("stage", "staging"),
+        ("prod", "production"),
+        ("prd", "production"),
+        ("dev", "development"),
+        ("test", "testing"),
+    ];
+    let environment = environment.to_ascii_lowercase();
+    let (host, database) = (host.to_ascii_lowercase(), database.to_ascii_lowercase());
+    host.split(|c: char| !c.is_ascii_alphanumeric())
+        .chain(database.split(|c: char| !c.is_ascii_alphanumeric()))
+        .any(|word| {
+            word == environment
+                || SHORT
+                    .iter()
+                    .any(|(short, long)| word == *short && environment == *long)
+        })
+}
+
 fn on_this_mac(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
@@ -441,19 +473,10 @@ impl Render for Arrive {
         let field = div()
             .flex_1()
             .min_w_0()
-            .h(px(42.))
-            .px(px(S3))
-            .flex()
-            .items_center()
-            .rounded(px(RADIUS_LARGE))
-            .border_1()
-            .border_color(rgb(if failed {
-                palette.danger
-            } else {
-                palette.border
-            }))
-            .bg(rgb(palette.input))
-            .child(div().flex_1().min_w_0().child(self.address.clone()));
+            .rounded(px(RADIUS))
+            .when(failed, |d| d.border_1().border_color(rgb(palette.danger)))
+            // Entity handles are cheap references.
+            .child(self.address.clone());
         let row = div().flex().gap(px(S2)).items_center().child(field).child(
             Button::new("arrive-connect", label)
                 .kind(Kind::Primary)
@@ -466,16 +489,8 @@ impl Render for Arrive {
                 .flex()
                 .flex_col()
                 .gap(px(S2))
-                .child(
-                    div()
-                        .h(px(420.))
-                        .rounded(px(RADIUS_LARGE))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .overflow_hidden()
-                        // Entity handles are cheap references.
-                        .child(check.clone()),
-                )
+                // Entity handles are cheap references.
+                .child(check.clone())
                 .child(Self::more_line("Nothing was saved.", palette, cx))
                 .into_any_element(),
             (_, State::NotSaved(why)) => note(palette.danger, why.clone()).into_any_element(),
@@ -569,7 +584,9 @@ impl Arrive {
             TlsMode::Require => "require",
             TlsMode::Verify => "verify full",
         };
-        let parts = div()
+        let chips = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
             .items_center()
@@ -591,8 +608,12 @@ impl Arrive {
                     .as_deref()
                     .map(|u| part("user", u.to_owned().into())),
             )
-            .child(part("TLS", tls.into()))
-            .child(div().flex_1())
+            .child(part("TLS", tls.into()));
+        let parts = div()
+            .flex()
+            .items_start()
+            .gap(px(S2))
+            .child(chips)
             .child(Self::more_button(palette, cx));
         let password = read
             .password
@@ -747,4 +768,19 @@ impl Arrive {
 
 fn note(color: u32, words: impl Into<SharedString>) -> Div {
     div().small().text_color(rgb(color)).child(words.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn a_host_names_the_environment_as_teams_shorten_it() {
+        assert!(names("db-stg.internal", "orders", "staging"));
+        assert!(names("db.internal", "orders_uat", "UAT"));
+        assert!(names("prd-1.internal", "orders", "production"));
+        assert!(!names("db-stg.internal", "orders", "development"));
+        // Inside another word it isn't one: "product" is not "prod".
+        assert!(!names("products.internal", "orders", "production"));
+    }
 }

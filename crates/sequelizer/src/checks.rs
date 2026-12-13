@@ -83,6 +83,8 @@ pub struct TestScreen {
     bastion: Option<(Box<str>, u16)>,
     steps: Vec<Checked>,
     outcome: Option<Outcome>,
+    /// Drawn in place, in Home's one box: the steps and what to do.
+    compact: bool,
     _task: Task<()>,
 }
 
@@ -169,8 +171,69 @@ impl TestScreen {
             bastion,
             steps: Vec::new(),
             outcome: None,
+            compact: false,
             _task: task,
         }
+    }
+
+    /// Drawn in place (Home's one box) rather than as a screen.
+    #[must_use]
+    pub const fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    /// In place: the headline and how far it got, each step, and what to
+    /// try, with no buttons (the box has Retry and More options).
+    fn in_place(&self, palette: &Palette) -> Div {
+        let failed = matches!(self.outcome, Some(Outcome::Failed { .. }));
+        let advice = match &self.outcome {
+            Some(Outcome::Failed { problem, .. }) => Some(explain(*problem).1),
+            _ => None,
+        };
+        let stopped = self.outcome.is_some();
+        let rows = self.expected.iter().enumerate().map(|(index, step)| {
+            let taken = self.steps.iter().find(|c| c.step == *step);
+            let running = !stopped && index == self.steps.len();
+            self.step_row(*step, taken, running, palette)
+        });
+        div()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(if failed {
+                palette.danger
+            } else {
+                palette.border
+            }))
+            .bg(rgb(palette.work))
+            .text_color(rgb(palette.work_text))
+            .body()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .px(px(18.))
+                    .py(px(S3))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .semibold()
+                            .when(failed, |d| d.text_color(rgb(palette.danger)))
+                            .child(self.headline()),
+                    )
+                    .child(
+                        div()
+                            .small()
+                            .tabular()
+                            .text_color(rgb(palette.muted))
+                            .child(self.progress()),
+                    ),
+            )
+            .children(rows)
+            .children(advice.map(|advice| div().px(px(18.)).py(px(S3)).child(advice)))
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -258,6 +321,9 @@ impl Render for TestScreen {
         } else {
             "New connection · Test"
         };
+        if self.compact {
+            return self.in_place(palette).into_any_element();
+        }
         let failed = matches!(self.outcome, Some(Outcome::Failed { .. }));
         div()
             .id("test-body")
@@ -309,6 +375,7 @@ impl Render for TestScreen {
                             ),
                     ),
             )
+            .into_any_element()
     }
 }
 

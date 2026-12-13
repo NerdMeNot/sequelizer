@@ -67,6 +67,64 @@ pub fn parse_url(text: &str) -> Result<ParsedUrl, Error> {
     })
 }
 
+/// Reads what a person types or pastes in Home's one box: a URL, a
+/// key=value string, or a bare address (`host`, `host:port`,
+/// `user@host:port/database`).
+pub fn read_address(text: &str) -> Result<ParsedUrl, Error> {
+    let text = text.trim();
+    if text.contains("://") || text.contains('=') {
+        return parse_url(text);
+    }
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return Err(Error::Unexpected(
+            "type a postgres:// URL, host=… dbname=…, or host:port".into(),
+        ));
+    }
+    let (user, rest) = match text.rsplit_once('@') {
+        Some((user, rest)) if !user.is_empty() => (Some(user), rest),
+        _ => (None, text),
+    };
+    let (address, database) = match rest.split_once('/') {
+        Some((address, database)) => (address, Some(database).filter(|d| !d.is_empty())),
+        None => (rest, None),
+    };
+    // An IPv6 address keeps its colons inside brackets.
+    let (host, port) = match address.strip_prefix('[') {
+        Some(bracketed) => match bracketed.split_once(']') {
+            Some((host, after)) => (host, after.strip_prefix(':')),
+            None => {
+                return Err(Error::Unexpected(
+                    "an IPv6 address needs its closing ]".into(),
+                ));
+            }
+        },
+        None => match address.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (address, None),
+        },
+    };
+    if host.is_empty() {
+        return Err(Error::Unexpected("the address has no host".into()));
+    }
+    let port = match port {
+        Some(port) => Some(
+            port.parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or_else(|| Error::Unexpected(format!("port {port:?}").into()))?,
+        ),
+        None => Some(5432),
+    };
+    Ok(ParsedUrl {
+        host: Some(host.into()),
+        port,
+        user: user.map(Box::from),
+        database: database.map(Box::from),
+        password: None,
+        tls: None,
+    })
+}
+
 /// Splits `sslmode` out of a URL's query or a key=value string, since the
 /// driver does not accept the verify modes.
 fn take_sslmode(text: &str) -> (String, Option<&str>) {
@@ -98,7 +156,7 @@ fn take_sslmode(text: &str) -> (String, Option<&str>) {
 mod tests {
     use sequelizer_engine::TlsMode;
 
-    use super::parse_url;
+    use super::{parse_url, read_address};
 
     #[test]
     fn a_full_url_is_read_including_the_verify_modes_the_driver_refuses() {
@@ -136,6 +194,45 @@ mod tests {
         assert_eq!(url.port, Some(5433));
         assert_eq!(url.database.as_deref(), Some("shop"));
         assert_eq!(url.tls, Some(TlsMode::Verify));
+    }
+
+    #[test]
+    fn a_bare_address_is_read_as_typed() {
+        let url = read_address("db-stg.internal:6432").unwrap();
+        assert_eq!(url.host.as_deref(), Some("db-stg.internal"));
+        assert_eq!(url.port, Some(6432));
+        assert_eq!((url.user, url.database), (None, None));
+        let url = read_address(" sam@db-stg.internal/orders ").unwrap();
+        assert_eq!(url.user.as_deref(), Some("sam"));
+        assert_eq!(url.port, Some(5432));
+        assert_eq!(url.database.as_deref(), Some("orders"));
+        assert_eq!(
+            read_address("[::1]:5433").unwrap().host.as_deref(),
+            Some("::1")
+        );
+        // URLs and key=value strings go the usual way.
+        let url = read_address("postgres://sam@h:5433/orders?sslmode=require").unwrap();
+        assert_eq!((url.port, url.tls), (Some(5433), Some(TlsMode::Require)));
+        assert_eq!(
+            read_address("host=h dbname=d").unwrap().host.as_deref(),
+            Some("h")
+        );
+    }
+
+    #[test]
+    fn a_bad_address_says_why() {
+        for bad in [
+            "",
+            "   ",
+            "h:port",
+            "h:0",
+            "h:70000",
+            ":5432",
+            "[::1",
+            "two words",
+        ] {
+            assert!(read_address(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

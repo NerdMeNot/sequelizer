@@ -20,6 +20,39 @@ impl Protection {
     /// Strictest first: the order a person picks from.
     pub const ALL: [Self; 3] = [Self::Protected, Self::Shared, Self::Personal];
 
+    /// A first guess at a new connection's kind, from its host and
+    /// database names alone, for the person to confirm: a server on this
+    /// Mac is personal, a name with a word such as `prod` or `live` is
+    /// protected, one with `staging`, `uat`, `qa` or `test` is shared.
+    /// `None` when the names say nothing.
+    #[must_use]
+    pub fn guess(host: &str, database: &str) -> Option<Self> {
+        let host = host.trim().to_ascii_lowercase();
+        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+            || host.ends_with(".localhost")
+        {
+            return Some(Self::Personal);
+        }
+        let database = database.to_ascii_lowercase();
+        let words = || {
+            host.split(|c: char| !c.is_ascii_alphanumeric())
+                .chain(database.split(|c: char| !c.is_ascii_alphanumeric()))
+                .filter(|word| !word.is_empty())
+        };
+        let any = |names: &[&str]| words().any(|word| names.contains(&word));
+        if any(&["prod", "production", "prd", "live"]) {
+            Some(Self::Protected)
+        } else if any(&[
+            "staging", "stg", "stage", "uat", "qa", "test", "preprod", "sandbox",
+        ]) {
+            Some(Self::Shared)
+        } else if any(&["dev", "local", "development"]) {
+            Some(Self::Personal)
+        } else {
+            None
+        }
+    }
+
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {

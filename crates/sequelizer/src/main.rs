@@ -2,6 +2,7 @@
 
 mod ai;
 mod ai_reader;
+mod arrive;
 mod assets;
 mod checks;
 mod connections;

@@ -749,6 +749,17 @@ pub fn parse_url(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl,
     }
 }
 
+/// Reads what is typed in Home's one box: a URL, key=value, or an address.
+pub fn read_address(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl, Error> {
+    match engine {
+        Engine::Postgres => sequelizer_pg::read_address(text),
+        // A newer engine without an address reader yet.
+        other => Err(Error::Unexpected(
+            format!("a connection address for {other}").into(),
+        )),
+    }
+}
+
 /// A plan for the AI's own login, and whether the person may run it.
 #[derive(Debug)]
 pub struct AiLoginReady {
@@ -829,6 +840,17 @@ pub fn account_for(id: i64) -> Box<str> {
 /// The Keychain account a saved connection's SSH key passphrase lives under.
 pub fn passphrase_account_for(id: i64) -> Box<str> {
     format!("connection-{id}-ssh-key").into()
+}
+
+/// Keeps a saved connection's password, once the server has accepted it,
+/// off the UI thread.
+pub fn keep_password(
+    io: &Io,
+    id: i64,
+    password: Box<str>,
+) -> impl Future<Output = Result<(), Error>> + use<> {
+    let task = io.spawn(remember(account_for(id), password));
+    async move { task.await.map_err(|_| gone())? }
 }
 
 /// Forgets a saved connection's password and key passphrase, off the UI

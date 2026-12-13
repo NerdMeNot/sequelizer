@@ -13,6 +13,7 @@ use gpui::{
 use sequelizer_engine::{AiAccess, TlsMode};
 use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope};
 
+use crate::arrive::{Arrive, ArriveEvent};
 use crate::assets::Icon;
 use crate::checks::{TestEvent, TestScreen};
 use crate::connections::{ConnectionForm, FormEvent, card, note_text};
@@ -32,8 +33,6 @@ pub enum Ask {
     List,
     /// A new connection; with a URL, typed into the URL tab.
     New(Option<Box<str>>),
-    /// The URL tab, empty, for pasting.
-    Paste,
     Edit(i64),
     /// Select it and open its window.
     Open(i64),
@@ -74,7 +73,10 @@ pub struct Launcher {
     pending: Option<Ask>,
     /// The saved connections that have a window open.
     open: Vec<i64>,
+    /// The one box (R1), on the first run.
+    arrive: Entity<Arrive>,
     _filter_events: Subscription,
+    _arrive_events: Subscription,
 }
 
 impl Focusable for Launcher {
@@ -107,6 +109,28 @@ impl Launcher {
             FieldEvent::Changed => cx.notify(),
             FieldEvent::Submit => {}
         });
+        let arrive = cx.new(|cx| Arrive::new(appearance, Vec::new(), cx));
+        let arrive_events = cx.subscribe_in(&arrive, window, |launcher, _, event, window, cx| {
+            match event {
+                ArriveEvent::More(text) => {
+                    // The form keeps its own copy of what was typed.
+                    let text = (!text.is_empty()).then(|| text.clone());
+                    launcher.show(Ask::New(text), window, cx);
+                }
+                ArriveEvent::Opened { saved, connection } => {
+                    // Its own window gets the open connection: a handle on
+                    // the connection's task and a copy of the settings.
+                    let opening = Opening::Open {
+                        saved: SavedConnection::clone(saved),
+                        connection: connection.clone(),
+                    };
+                    cx.defer(move |cx| {
+                        windows::open_work(opening, cx);
+                    });
+                    Self::reload(Some(saved.id), window, cx);
+                }
+            }
+        });
         let launcher = Self {
             appearance,
             focus: cx.focus_handle(),
@@ -120,7 +144,9 @@ impl Launcher {
             test: None,
             pending: None,
             open: Vec::new(),
+            arrive,
             _filter_events: filter_events,
+            _arrive_events: arrive_events,
         };
         Self::reload(None, window, cx);
         launcher
@@ -148,7 +174,28 @@ impl Launcher {
                     launcher.selected = keep
                         .filter(|id| saved.iter().any(|s| s.id == *id))
                         .or_else(|| saved.first().map(|s| s.id));
+                    if saved.is_empty() && launcher.form.is_none() {
+                        let place = launcher.arrive.read(cx).focus_handle(cx);
+                        window.focus(&place, cx);
+                        // SEQUELIZER_DEV_ARRIVE=<text>[!]: typed in the
+                        // box, and with `!` Connect pressed. For
+                        // development, never in normal use.
+                        if let Ok(text) = std::env::var("SEQUELIZER_DEV_ARRIVE") {
+                            let (text, connect) = match text.strip_suffix('!') {
+                                Some(text) => (text, true),
+                                None => (text.as_str(), false),
+                            };
+                            launcher
+                                .arrive
+                                .update(cx, |arrive, cx| arrive.drive(text, connect, cx));
+                        }
+                    }
                     launcher.saved = Some(saved);
+                    // The box keeps its own list, to guess from.
+                    let for_box = environments.clone();
+                    launcher
+                        .arrive
+                        .update(cx, |arrive, cx| arrive.set_environments(for_box, cx));
                     launcher.environments = environments;
                     launcher.groups = groups;
                     if let Some(ask) = launcher.pending.take() {
@@ -184,9 +231,6 @@ impl Launcher {
                     let press = std::env::var("SEQUELIZER_DEV_PRESS").ok();
                     form.drive(&url, press.as_deref(), cx);
                 }
-            }),
-            Ask::Paste => self.open_form(None, false, window, cx, |form, cx| {
-                form.drive("", None, cx);
             }),
             Ask::Edit(id) => {
                 // The form edits its own copy until it is saved.
@@ -441,6 +485,8 @@ impl Launcher {
             test.view
                 .update(cx, |test, cx| test.set_appearance(appearance, cx));
         }
+        self.arrive
+            .update(cx, |arrive, cx| arrive.set_look(appearance, cx));
         cx.notify();
     }
 }
@@ -455,9 +501,7 @@ impl Render for Launcher {
         } else {
             match &self.saved {
                 None => div().into_any_element(),
-                Some(saved) if saved.is_empty() => {
-                    Self::first_database(palette, cx).into_any_element()
-                }
+                Some(saved) if saved.is_empty() => self.first_database(palette).into_any_element(),
                 Some(_) => div()
                     .size_full()
                     .flex()
@@ -1029,38 +1073,8 @@ impl Launcher {
             .children(empty)
     }
 
-    /// No saved connection yet: the ways in (`V_ConnEmpty`).
-    fn first_database(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let way = |id: &'static str, title: &'static str, ask: Ask, words: AnyElement| {
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .p(px(S4))
-                .flex()
-                .flex_col()
-                .gap(px(S1))
-                .rounded(px(RADIUS_LARGE))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.work))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(palette.accent)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .when(id == "first-new", |d| {
-                            d.child(icon(Icon::Plus, ICON, palette.work_text))
-                        })
-                        .child(div().semibold().child(title)),
-                )
-                .child(words)
-                .on_click(cx.listener(move |launcher, _, window, cx| {
-                    launcher.show(ask.clone(), window, cx);
-                }))
-        };
+    /// No saved connection yet (R1): the one box, nothing looked for.
+    fn first_database(&self, palette: &Palette) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -1072,37 +1086,26 @@ impl Launcher {
                     .flex()
                     .flex_col()
                     .gap(px(S4))
-                    .child(div().headline().child("Connect to your first database"))
-                    .child(div().text_color(rgb(palette.muted)).child(concat!(
-                        "Sequelizer works with PostgreSQL 14 or newer. Your password is kept in ",
-                        crate::secrets::store_name!(),
-                        ", which only you can read; nothing about the connection leaves this Mac."
-                    )))
                     .child(
                         div()
                             .flex()
-                            .gap(px(S3))
-                            .child(way(
-                                "first-new",
-                                "New connection",
-                                Ask::New(None),
+                            .items_baseline()
+                            .gap(px(S2))
+                            .child(div().headline().child("Connect to a database"))
+                            .child(
                                 div()
-                                    .small()
                                     .text_color(rgb(palette.muted))
-                                    .child("Host, port and user. TLS and SSH if you need them.")
-                                    .into_any_element(),
-                            ))
-                            .child(way(
-                                "first-url",
-                                "Paste a URL",
-                                Ask::Paste,
-                                div()
-                                    .mono()
-                                    .text_color(rgb(palette.muted))
-                                    .child("postgres://user@host:5432/db")
-                                    .into_any_element(),
-                            )),
-                    ),
+                                    .child("PostgreSQL 14 or newer."),
+                            ),
+                    )
+                    // Entity handles are cheap references.
+                    .child(self.arrive.clone())
+                    .child(div().pt(px(S6)).small().text_color(rgb(palette.muted)).child(concat!(
+                        "Nothing is looked for on this Mac: you type it, Sequelizer keeps it. · ",
+                        "Passwords stay in ",
+                        crate::secrets::store_name!(),
+                        "."
+                    ))),
             )
     }
 }

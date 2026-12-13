@@ -57,7 +57,7 @@ pub use connect::{Report, Tested, test};
 pub use drafted::{Write, Wrote};
 pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
-pub use url::{ParsedUrl, parse_url};
+pub use url::{ParsedUrl, parse_url, read_address};
 
 /// What can go wrong talking to PostgreSQL.
 #[derive(Debug, thiserror::Error)]

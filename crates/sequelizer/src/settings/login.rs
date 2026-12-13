@@ -111,7 +111,7 @@ fn keep_password(
         match task.await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(error))) => Err(error.to_string().into()),
-            _ => Err("the Keychain didn't answer".into()),
+            _ => Err(concat!(crate::secrets::store_name!(), " didn't answer").into()),
         }
     }
 }
@@ -125,12 +125,14 @@ fn read_password(io: &Io, id: i64) -> impl Future<Output = Result<Box<str>, Box<
     async move {
         match task.await {
             Ok(Ok(Ok(Some(password)))) => Ok(password),
-            Ok(Ok(Ok(None))) => Err(
-                "Its password isn't in the Keychain. Run or copy the SQL again: it sets a new one."
-                    .into(),
-            ),
+            Ok(Ok(Ok(None))) => Err(concat!(
+                "Its password isn't in ",
+                crate::secrets::store_name!(),
+                ". Run or copy the SQL again: it sets a new one."
+            )
+            .into()),
             Ok(Ok(Err(error))) => Err(error.to_string().into()),
-            _ => Err("the Keychain didn't answer".into()),
+            _ => Err(concat!(crate::secrets::store_name!(), " didn't answer").into()),
         }
     }
 }
@@ -317,7 +319,12 @@ impl Settings {
         let task = cx.spawn(async move |settings, cx| {
             let outcome = match keeping.await {
                 Err(error) => Err(format!(
-                    "The password couldn't be kept in the Keychain, so nothing ran: {error}"
+                    concat!(
+                        "The password couldn't be kept in ",
+                        crate::secrets::store_name!(),
+                        ", so nothing ran: {error}"
+                    ),
+                    error = error
                 )
                 .into_boxed_str()),
                 Ok(()) => applying
@@ -416,7 +423,7 @@ impl Settings {
                     if let Some(page) = settings.login.as_mut().filter(|page| page.id == id) {
                         page.applying = match kept {
                             Ok(()) => Applying::Done("Copied. It carries the password's SCRAM verifier, never the password. Once your DBA has run it, press Check."),
-                            Err(error) => Applying::Failed(format!("Copied, but the password couldn't be kept in the Keychain: {error}").into()),
+                            Err(error) => Applying::Failed(format!(concat!("Copied, but the password couldn't be kept in ", crate::secrets::store_name!(), ": {error}"), error = error).into()),
                         };
                     }
                     Self::reload(cx);
@@ -677,7 +684,7 @@ fn facts_card(page: &LoginPage, conn: &Conn, palette: &Palette) -> Div {
         .child(note(
             palette,
             format!(
-                "{} random characters, made on this Mac and kept in the Keychain. The server receives only a SCRAM verifier, and the SQL you see and audit shows '…' in its place.",
+                concat!("{} random characters, made on this Mac and kept in ", crate::secrets::store_name!(), ". The server receives only a SCRAM verifier, and the SQL you see and audit shows '…' in its place."),
                 page.password.len()
             ),
         ))

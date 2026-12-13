@@ -1095,46 +1095,51 @@ impl Launcher {
                     launcher.show(ask.clone(), window, cx);
                 }))
         };
-        div().size_full().flex().justify_center().pt(px(160.)).child(
-            div()
-                .w(px(720.))
-                .flex()
-                .flex_col()
-                .gap(px(S4))
-                .child(div().headline().child("Connect to your first database"))
-                .child(
-                    div()
-                        .text_color(rgb(palette.muted))
-                        .child("Sequelizer works with PostgreSQL 14 or newer. Your password goes to the macOS Keychain; nothing about the connection leaves this Mac."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(S3))
-                        .child(way(
-                            "first-new",
-                            "New connection",
-                            Ask::New(None),
-                            div()
-                                .small()
-                                .text_color(rgb(palette.muted))
-                                .child("Host, port and user. TLS and SSH if you need them.")
-                                .into_any_element(),
-                        ))
-                        .child(way(
-                            "first-url",
-                            "Paste a URL",
-                            Ask::Paste,
-                            div()
-                                .mono()
-                                .text_color(rgb(palette.muted))
-                                .child("postgres://user@host:5432/db")
-                                .into_any_element(),
-                        )),
-                )
-                .child(Self::docker(palette, cx))
-                .child(self.found_here(palette, cx)),
-        )
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .pt(px(160.))
+            .child(
+                div()
+                    .w(px(720.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S4))
+                    .child(div().headline().child("Connect to your first database"))
+                    .child(div().text_color(rgb(palette.muted)).child(concat!(
+                        "Sequelizer works with PostgreSQL 14 or newer. Your password is kept in ",
+                        crate::secrets::store_name!(),
+                        ", which only you can read; nothing about the connection leaves this Mac."
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(S3))
+                            .child(way(
+                                "first-new",
+                                "New connection",
+                                Ask::New(None),
+                                div()
+                                    .small()
+                                    .text_color(rgb(palette.muted))
+                                    .child("Host, port and user. TLS and SSH if you need them.")
+                                    .into_any_element(),
+                            ))
+                            .child(way(
+                                "first-url",
+                                "Paste a URL",
+                                Ask::Paste,
+                                div()
+                                    .mono()
+                                    .text_color(rgb(palette.muted))
+                                    .child("postgres://user@host:5432/db")
+                                    .into_any_element(),
+                            )),
+                    )
+                    .child(Self::docker(palette, cx))
+                    .child(self.found_here(palette, cx)),
+            )
     }
 
     /// "Start a local one": the Docker command to copy. Sequelizer does not

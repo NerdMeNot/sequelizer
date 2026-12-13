@@ -26,16 +26,19 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # features, for gpui, so it adds no code.
 jiff = { workspace = true, features = ["std", "tz-system"] }
 
-# Passwords and keys in the system's credential store: Security.framework's
-# Keychain on macOS (already built for the TLS check, so it adds no code);
-# Credential Manager on Windows through keyring-core and its Windows store
-# (no default features: `search`, which brings regex, is never used).
+# With the `keychain` feature, passwords and keys go to the system's
+# credential store: Security.framework's Keychain on macOS (already built
+# for the TLS check, so it adds no code); Credential Manager on Windows
+# through keyring-core and its Windows store (no default features:
+# `search`, which brings regex, is never used). Off by default: until the
+# app is signed with a stable Team ID, the Keychain asks again after every
+# build, so secrets are kept in a file only the person can read.
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework.workspace = true
+security-framework = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-keyring-core.workspace = true
-windows-native-keyring-store.workspace = true
+keyring-core = { workspace = true, optional = true }
+windows-native-keyring-store = { workspace = true, optional = true }
 
 [dev-dependencies]
 # GPUI's test context (`TestAppContext`, `#[gpui::test]`): views driven by
@@ -46,8 +49,11 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 [features]
 # Tests that need a running PostgreSQL (SEQUELIZER_PG_PORT); see scripts/test-servers.sh.
 server-tests = []
+# Passwords and keys in the system's credential store instead of
+# Sequelizer's own secrets file.
+keychain = ["dep:security-framework", "dep:keyring-core", "dep:windows-native-keyring-store"]
 # Tests that write to the login Keychain (service dev.sequelizer.test).
-keychain-tests = []
+keychain-tests = ["keychain"]
 
 [lints]
 workspace = true

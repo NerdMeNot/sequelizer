@@ -1439,7 +1439,7 @@ impl Settings {
             })
             .count();
         let kind = match provider.key_from {
-            KeyFrom::Keychain => "API key in the Keychain",
+            KeyFrom::Keychain => concat!("API key in ", crate::secrets::store_name!()),
             KeyFrom::Environment => "API key from the environment",
             KeyFrom::None if sequelizer_ai::group(vendor) == Group::OnThisMac => "On this Mac",
             KeyFrom::None => "No key",
@@ -1733,7 +1733,11 @@ impl Settings {
             .and_then(ModelInfo::price_per_million)
             .map(|(input, output)| (10. * input + 16. * output) / 1e6);
         let key_note = format!(
-            "{}Stored in the macOS Keychain (dev.sequelizer.ai, {vendor}), never in Sequelizer's own file.",
+            concat!(
+                "{}Stored in ",
+                crate::secrets::store_name!(),
+                ", which only you can read."
+            ),
             sequelizer_ai::key_page(vendor)
                 .map_or_else(String::new, |page| format!("Get one at {page}. "))
         );
@@ -1742,7 +1746,7 @@ impl Settings {
             .when_some(ai::key_in_environment(vendor).filter(|_| needs_key), |d, env| {
                 d.child(note(
                     palette,
-                    format!("Found {env} in this app's environment. Use it as is (read at launch, never stored), or paste a key to keep in the Keychain."),
+                    format!(concat!("Found {env} in this app's environment. Use it as is (read at launch, never stored), or paste a key to keep in ", crate::secrets::store_name!(), "."), env = env),
                 ))
             })
             .when(needs_key, |d| {
@@ -1849,14 +1853,7 @@ impl Settings {
         cx: &Context<Self>,
     ) -> Div {
         let running = matches!(self.checking, Checking::Running { .. });
-        let key = match provider.key_from {
-            KeyFrom::Keychain => format!("In the macOS Keychain (dev.sequelizer.ai, {vendor})"),
-            KeyFrom::Environment => format!(
-                "Read from {} when Sequelizer opens; never stored",
-                ai::key_in_environment(vendor).unwrap_or("the environment")
-            ),
-            KeyFrom::None => "None needed".into(),
-        };
+        let (key, environment) = key_words(provider.key_from, vendor);
         let check = provider.checked.as_ref().map_or_else(
             || "Not checked yet".to_owned(),
             |c| {
@@ -1872,11 +1869,6 @@ impl Settings {
                 )
             },
         );
-        let environment = match (ai::key_in_environment(vendor), provider.key_from) {
-            (Some(env), KeyFrom::Keychain) => format!("{env} is set too. The Keychain key wins."),
-            (Some(env), _) => format!("{env} is set."),
-            (None, _) => "No key for it in this app's environment.".to_owned(),
-        };
         let key_buttons = Self::key_buttons(provider.key_from, vendor, palette, cx);
         let check_again = Button::new(
             "check-again",
@@ -2218,6 +2210,32 @@ const fn job_index(job: Job) -> usize {
         Job::Review => 1,
         Job::Memory => 2,
     }
+}
+
+/// Where a provider's key comes from, and whether the environment has
+/// one too, as Settings says them.
+fn key_words(from: KeyFrom, vendor: &'static str) -> (String, String) {
+    let key = match from {
+        KeyFrom::Keychain => concat!("In ", crate::secrets::store_name!()).to_owned(),
+        KeyFrom::Environment => format!(
+            "Read from {} when Sequelizer opens; never stored",
+            ai::key_in_environment(vendor).unwrap_or("the environment")
+        ),
+        KeyFrom::None => "None needed".into(),
+    };
+    let environment = match (ai::key_in_environment(vendor), from) {
+        (Some(env), KeyFrom::Keychain) => format!(
+            concat!(
+                "{env} is set too. The key in ",
+                crate::secrets::store_name!(),
+                " wins."
+            ),
+            env = env
+        ),
+        (Some(env), _) => format!("{env} is set."),
+        (None, _) => "No key for it in this app's environment.".to_owned(),
+    };
+    (key, environment)
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ use gpui::{
     Window, actions, div, prelude::*, px,
 };
 use sequelizer_engine::plan::Explain;
-use sequelizer_engine::{ObjectKind, Surface};
+use sequelizer_engine::{ConnectProblem, ObjectKind, Surface};
 use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
@@ -921,30 +921,46 @@ impl Shell {
                 shell.txn.ended();
                 // ⌘P's results point into the old database's listing.
                 shell.finding = false;
-                shell.link = match opened {
-                    Ok(connection) => {
-                        let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
-                        Self::opened(&connection, &label, saved, lists, cx);
-                        // Open tables are read again from the new database.
-                        for tab in &shell.tabs {
-                            if let Some(object) = &tab.object {
-                                object.reload(&label, &connection, cx);
+                shell.link =
+                    match opened {
+                        Ok(connection) => {
+                            // A saved password, now kept, isn't asked for again.
+                            if shell.saved.as_ref().is_some_and(|s| {
+                                s.password == sequelizer_store::PasswordFrom::System
+                            }) {
+                                shell.asked = None;
+                            }
+                            let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
+                            Self::opened(&connection, &label, saved, lists, cx);
+                            // Open tables are read again from the new database.
+                            for tab in &shell.tabs {
+                                if let Some(object) = &tab.object {
+                                    object.reload(&label, &connection, cx);
+                                }
+                            }
+                            Link::Open {
+                                label,
+                                connection: Box::new(connection),
                             }
                         }
-                        Link::Open {
-                            label,
-                            connection: Box::new(connection),
+                        Err(error) => {
+                            shell.explorer.update(cx, Explorer::clear);
+                            // A saved password not kept yet (or no longer
+                            // right): asked for here, and kept once it works.
+                            let wanted = matches!(
+                                error.connect_problem(),
+                                ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
+                            );
+                            if wanted && shell.asked.is_none() {
+                                shell.asked = shell.password_field(true, cx);
+                            }
+                            Link::Failed {
+                                label,
+                                message: error.to_string().into(),
+                                target: kept,
+                            }
                         }
-                    }
-                    Err(error) => {
-                        shell.explorer.update(cx, Explorer::clear);
-                        Link::Failed {
-                            label,
-                            message: error.to_string().into(),
-                            target: kept,
-                        }
-                    }
-                };
+                    };
                 shell.place_assistant(cx);
                 // The list shown reads this connection's conversations.
                 if shell.side == Side::Conversations && shell.list_open {
@@ -2363,13 +2379,24 @@ impl Shell {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
-        let asks = self
-            .saved
-            .as_ref()
-            .is_some_and(|s| s.password == sequelizer_store::PasswordFrom::Ask);
-        if !asks {
-            return None;
-        }
+        self.password_field(false, cx)
+    }
+
+    /// The password field: for a connection that asks each time, or, when
+    /// `refused`, for one whose saved password the server wanted and
+    /// didn't get (none kept yet, or a changed one), which keeps it.
+    fn password_field(
+        &self,
+        refused: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
+        use sequelizer_store::PasswordFrom;
+        let from = self.saved.as_ref().map(|s| &s.password);
+        let placeholder = match from {
+            Some(PasswordFrom::Ask) => "Password, not kept",
+            Some(PasswordFrom::System) if refused => "Password, kept for next time",
+            _ => return None,
+        };
         let appearance = self.appearance;
         let field = cx.new(|cx| {
             // `SEQUELIZER_DEV_ASKED=<password>` types it, and Connect is
@@ -2377,7 +2404,7 @@ impl Shell {
             let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
             let mut field = crate::field::TextField::new(&typed, cx)
                 .secret()
-                .with_placeholder("Password, not kept");
+                .with_placeholder(placeholder);
             field.set_appearance(appearance, cx);
             field
         });
@@ -2389,7 +2416,8 @@ impl Shell {
         Some((field, events))
     }
 
-    /// Connects with the password just typed; it is used once, never kept.
+    /// Connects with the password just typed: used once, or for a saved
+    /// password, kept once the server accepts it.
     pub(super) fn connect_asked(&mut self, cx: &mut Context<Self>) {
         let (Link::Failed { label, target, .. }, Some(saved), Some((field, _))) =
             (&self.link, &self.saved, &self.asked)
@@ -2400,9 +2428,18 @@ impl Shell {
         if typed.is_empty() {
             return;
         }
-        let credentials = Credentials {
+        let password = if saved.password == sequelizer_store::PasswordFrom::System {
+            // Kept once the server accepts it.
+            Password::Remember {
+                account: crate::db::account_for(saved.id),
+                password: typed.into(),
+            }
+        } else {
             // Used for this connection only, then dropped with it.
-            password: Password::Given(typed.into()),
+            Password::Given(typed.into())
+        };
+        let credentials = Credentials {
+            password,
             passphrase: Credentials::of(saved).passphrase,
         };
         // The new attempt's own copies: the failed link is replaced.

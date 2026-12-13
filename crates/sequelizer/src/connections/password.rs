@@ -82,7 +82,7 @@ impl ConnectionForm {
     pub(super) fn password_picker(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let store = crate::secrets::STORE_NAME;
         let choices = [
-            (Source::System, capitalised(store), None),
+            (Source::System, crate::secrets::CHOICE.to_owned(), None),
             (Source::Ask, "Ask each time".to_owned(), None),
             (Source::Libpq, ".pgpass and PGPASSWORD".to_owned(), None),
             (Source::Command, "A command".to_owned(), None),
@@ -124,13 +124,6 @@ impl ConnectionForm {
             )
             .child(note_text(palette, note))
     }
-}
-
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// What the password field says, empty, for each source.

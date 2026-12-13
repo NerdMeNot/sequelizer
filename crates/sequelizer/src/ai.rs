@@ -71,13 +71,21 @@ async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Troubl
             match read.await {
                 Ok(Ok(Some(key))) => Ok(Credential::key(String::from(key))),
                 Ok(Ok(None)) => Err(trouble(
-                    "No key in the Keychain",
-                    "Its key was removed from the Keychain. Paste it again.",
+                    concat!("No key in ", crate::secrets::store_name!()),
+                    concat!(
+                        "Its key was removed from ",
+                        crate::secrets::store_name!(),
+                        ". Paste it again."
+                    ),
                 )
                 .because(Cause::Key)),
                 Ok(Err(error)) => Err(trouble(
                     error.to_string(),
-                    "Allow Sequelizer to read its own Keychain item, then try again.",
+                    concat!(
+                        "Sequelizer couldn't read ",
+                        crate::secrets::store_name!(),
+                        ". Paste the key again."
+                    ),
                 )
                 .because(Cause::Key)),
                 Err(_) => Err(trouble("The check was stopped", "")),
@@ -251,7 +259,11 @@ pub fn keep_key(
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(trouble(
                 error.to_string(),
-                "The key passed its check but the Keychain refused to keep it. Nothing was saved.",
+                concat!(
+                    "The key passed its check but ",
+                    crate::secrets::store_name!(),
+                    " refused to keep it. Nothing was saved."
+                ),
             )),
             _ => Err(trouble("Saving was stopped", "Nothing was saved.")),
         }
@@ -270,7 +282,7 @@ pub fn forget_key(
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(trouble(
                 error.to_string(),
-                "The key is still in the Keychain.",
+                concat!("The key is still in ", crate::secrets::store_name!(), "."),
             )),
             _ => Err(trouble("Removing was stopped", "")),
         }

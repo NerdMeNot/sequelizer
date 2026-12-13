@@ -515,7 +515,11 @@ impl AdminView {
                     palette,
                     "admin-keep-password",
                     [
-                        (true, "Keep it in the Keychain", None),
+                        (
+                            true,
+                            concat!("Keep it in ", crate::secrets::store_name!()),
+                            None,
+                        ),
                         (false, "This time only", None),
                     ],
                     sheet.keep,

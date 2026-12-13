@@ -718,11 +718,15 @@ fn structure_changes_are_kept_between_catalog_reads() {
         )])
     };
     let first = catalog(&[("id", "int"), ("reason", "text")]);
+    // Nothing cached: no count, rather than none.
+    assert_eq!(store.cached_tables(PROD).unwrap(), None);
     // The first catalog seen is only cached.
     assert_eq!(
         store.note_catalog(PROD, "f1", &first, now).unwrap(),
         Vec::<String>::new()
     );
+    assert_eq!(store.cached_tables(PROD).unwrap(), Some(1));
+    assert_eq!(store.cached_tables(DEV).unwrap(), None);
     assert!(store.load_catalog(PROD).unwrap().is_some());
     // The same fingerprint again: nothing to compare.
     assert_eq!(
@@ -1653,8 +1657,10 @@ fn a_connections_tls_files_are_kept_and_go_with_it() {
     };
     store.set_tls_files(id, &files).unwrap();
     assert_eq!(store.tls_files(id).unwrap(), files);
+    assert_eq!(store.kept_certificates().unwrap(), (1, 0));
     store.set_tls_files(id, &TlsFiles::default()).unwrap();
     assert_eq!(store.tls_files(id).unwrap(), TlsFiles::default());
+    assert_eq!(store.kept_certificates().unwrap(), (0, 0));
     store.set_tls_files(id, &files).unwrap();
     store.forget_connection(id).unwrap();
     assert_eq!(store.tls_files(id).unwrap(), TlsFiles::default());

@@ -202,6 +202,13 @@ fn dev_ask() -> Ask {
     if let Ok(url) = std::env::var("SEQUELIZER_DEV_OPEN") {
         return Ask::New(Some(url.into()));
     }
+    // SEQUELIZER_DEV_EDIT_CONNECTION=<id>: the sheet, editing that one.
+    if let Some(id) = std::env::var("SEQUELIZER_DEV_EDIT_CONNECTION")
+        .ok()
+        .and_then(|id| id.parse().ok())
+    {
+        return Ask::Edit(id);
+    }
     std::env::var("SEQUELIZER_DEV_SAVED")
         .ok()
         .and_then(|id| id.parse().ok())

@@ -78,6 +78,9 @@ pub struct Arrive {
     environments: Vec<Environment>,
     /// "Not production" pressed: the guess is set aside.
     not_protected: bool,
+    /// Home has databases saved (R8): the box is a strip over them, for
+    /// another one.
+    another: bool,
     state: State,
     _fields: Vec<Subscription>,
 }
@@ -126,6 +129,7 @@ impl Arrive {
             read: None,
             environments,
             not_protected: false,
+            another: false,
             state: State::Idle,
             _fields: fields,
         }
@@ -284,6 +288,25 @@ impl Arrive {
         };
         let task = cx.spawn(async move |arrive, cx| attempt.run(arrive, cx).await);
         self.state = State::Connecting { _task: task };
+        cx.notify();
+    }
+
+    /// Whether Home has databases saved: the box then asks for another,
+    /// with More options beside Connect (R8).
+    pub fn set_another(&mut self, another: bool, cx: &mut Context<Self>) {
+        if self.another == another {
+            return;
+        }
+        self.another = another;
+        let hint = if another {
+            "Connect to another database: paste a postgres:// URL, or type a host"
+        } else {
+            "Paste a postgres:// URL, or type a host"
+        };
+        self.address.update(cx, |field, cx| {
+            field.set_placeholder(hint);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -496,13 +519,25 @@ impl Render for Arrive {
             .when(failed, |d| d.border_1().border_color(rgb(palette.danger)))
             // Entity handles are cheap references.
             .child(self.address.clone());
-        let row = div().flex().gap(px(S2)).items_center().child(field).child(
-            Button::new("arrive-connect", label)
-                .kind(Kind::Primary)
-                .disabled(blocked.is_some())
-                .render(palette)
-                .on_click(cx.listener(|arrive, _, _, cx| arrive.connect(cx))),
-        );
+        let row = div()
+            .flex()
+            .gap(px(S2))
+            .items_center()
+            .child(field)
+            .child(
+                Button::new("arrive-connect", label)
+                    .kind(Kind::Primary)
+                    .disabled(blocked.is_some())
+                    .render(palette)
+                    .on_click(cx.listener(|arrive, _, _, cx| arrive.connect(cx))),
+            )
+            .when(self.another, |row| {
+                row.child(
+                    Button::new("arrive-more-strip", "More options")
+                        .render(palette)
+                        .on_click(cx.listener(|arrive, _, _, cx| arrive.more(cx))),
+                )
+            });
         let below: AnyElement = match (&self.read, &self.state) {
             (_, State::Failed(check)) => div()
                 .flex()
@@ -513,6 +548,7 @@ impl Render for Arrive {
                 .child(Self::more_line("Nothing was saved.", palette, cx))
                 .into_any_element(),
             (_, State::NotSaved(why)) => note(palette.danger, why.clone()).into_any_element(),
+            (None, _) if self.another => div().into_any_element(),
             (None, _) => Self::takes(palette, cx).into_any_element(),
             (Some(Err(why)), _) => div()
                 .flex()

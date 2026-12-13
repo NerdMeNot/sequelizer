@@ -10,18 +10,20 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Window, WindowControlArea, div,
     prelude::*, px, rgb,
 };
-use sequelizer_engine::{AiAccess, TlsMode};
-use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope};
+use sequelizer_engine::{AiAccess, SshKey, TlsMode};
+use sequelizer_store::{Environment, Group, HistoryEntry, PasswordFrom, SavedConnection, Scope};
 
 use crate::arrive::{Arrive, ArriveEvent};
 use crate::assets::Icon;
-use crate::connections::{ConnectionForm, FormEvent, card, note_text};
+use crate::connections::{ConnectionForm, FormEvent, note_text};
+use crate::db;
 use crate::field::{FieldEvent, TextField};
+use crate::io::Io;
 use crate::local::Local;
-use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TITLE_BAR};
+use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, caption, dot, icon};
+use crate::ui::{Button, Kind, caption, dot};
 use crate::units;
 use crate::windows::{self, Opening};
 
@@ -43,6 +45,13 @@ const LIST: f32 = 300.;
 const DETAIL_MAX: f32 = 1040.;
 /// Recent statements under "Pick up where you left off".
 const RECENT: u32 = 4;
+/// Rename, pressed: the database and the field for its new name.
+struct Renaming {
+    group: i64,
+    field: Entity<TextField>,
+    _events: Subscription,
+}
+
 struct FormScreen {
     view: Entity<ConnectionForm>,
     _events: Subscription,
@@ -57,7 +66,6 @@ pub struct Launcher {
     environments: Vec<Environment>,
     /// The databases, by name, read with `saved`.
     groups: Vec<Group>,
-    filter: Entity<TextField>,
     selected: Option<i64>,
     /// The selected connection's latest statements, for Pick up.
     recent: Vec<HistoryEntry>,
@@ -67,9 +75,17 @@ pub struct Launcher {
     pending: Option<Ask>,
     /// The saved connections that have a window open.
     open: Vec<i64>,
-    /// The one box (R1), on the first run.
+    /// The one box: R1 on the first run, the strip over the databases
+    /// after (R8).
     arrive: Entity<Arrive>,
-    _filter_events: Subscription,
+    /// Each saved connection's tables, from its cached catalog.
+    tables: Vec<(i64, u64)>,
+    /// CA certificates and client certificates kept.
+    certificates: (u64, u64),
+    /// The connection whose Forget is being asked about.
+    forgetting: Option<i64>,
+    /// The database being renamed, and its field.
+    renaming: Option<Renaming>,
     _arrive_events: Subscription,
 }
 
@@ -94,15 +110,6 @@ impl Launcher {
         } else {
             Appearance::default()
         };
-        let filter = cx.new(|cx| {
-            let mut field = TextField::new("", cx).with_placeholder("Filter connections");
-            field.set_appearance(appearance, cx);
-            field
-        });
-        let filter_events = cx.subscribe(&filter, |_, _, event: &FieldEvent, cx| match event {
-            FieldEvent::Changed => cx.notify(),
-            FieldEvent::Submit => {}
-        });
         let arrive = cx.new(|cx| Arrive::new(appearance, Vec::new(), cx));
         let arrive_events = cx.subscribe_in(&arrive, window, |launcher, _, event, window, cx| {
             match event {
@@ -131,14 +138,16 @@ impl Launcher {
             saved: None,
             environments: Vec::new(),
             groups: Vec::new(),
-            filter,
             selected: None,
             recent: Vec::new(),
             form: None,
             pending: None,
             open: Vec::new(),
             arrive,
-            _filter_events: filter_events,
+            tables: Vec::new(),
+            certificates: (0, 0),
+            forgetting: None,
+            renaming: None,
             _arrive_events: arrive_events,
         };
         Self::reload(None, window, cx);
@@ -149,17 +158,33 @@ impl Launcher {
     /// selection) and shows what was asked meanwhile.
     fn reload(select: Option<i64>, window: &Window, cx: &Context<Self>) {
         let loading = cx.global::<Local>().ask(|store| {
+            let saved = store.connections()?;
+            // Counted from what is cached; a count that can't be read is
+            // left out.
+            let tables = saved
+                .iter()
+                .filter_map(|s| {
+                    let scope = Scope {
+                        connection: &s.name,
+                        database: &s.database,
+                    };
+                    store.cached_tables(scope).ok().flatten().map(|n| (s.id, n))
+                })
+                .collect::<Vec<_>>();
+            let certificates = store.kept_certificates().unwrap_or_default();
             Ok::<_, sequelizer_store::Error>((
-                store.connections()?,
+                saved,
                 store.environments()?,
                 store.groups()?,
+                tables,
+                certificates,
             ))
         });
         cx.spawn_in(window, async move |launcher, cx| {
-            let (saved, environments, groups) = match loading.await {
+            let (saved, environments, groups, tables, certificates) = match loading.await {
                 Some(Ok(read)) => read,
                 // An unreadable file lists nothing; the store said why on stderr.
-                _ => (Vec::new(), Vec::new(), Vec::new()),
+                _ => (Vec::new(), Vec::new(), Vec::new(), Vec::new(), (0, 0)),
             };
             launcher
                 .update_in(cx, |launcher, window, cx| {
@@ -169,6 +194,11 @@ impl Launcher {
                         .or_else(|| saved.first().map(|s| s.id));
                     let first_run = saved.is_empty();
                     launcher.saved = Some(saved);
+                    launcher.tables = tables;
+                    launcher.certificates = certificates;
+                    launcher
+                        .arrive
+                        .update(cx, |arrive, cx| arrive.set_another(!first_run, cx));
                     // The box keeps its own list, to guess from.
                     let for_box = environments.clone();
                     launcher
@@ -407,8 +437,11 @@ impl Launcher {
     /// Light or dark, for the list, the form and the test.
     pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        self.filter
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
+        if let Some(renaming) = &self.renaming {
+            renaming
+                .field
+                .update(cx, |field, cx| field.set_appearance(appearance, cx));
+        }
         if let Some(form) = &self.form {
             form.view
                 .update(cx, |form, cx| form.set_appearance(appearance, cx));
@@ -428,8 +461,27 @@ impl Render for Launcher {
             Some(_) => div()
                 .size_full()
                 .flex()
-                .child(self.list(palette, cx))
-                .child(self.detail(palette, cx))
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(28.))
+                        .pt(px(18.))
+                        .pb(px(S4))
+                        .border_b_1()
+                        .border_color(rgb(palette.border))
+                        .bg(rgb(palette.work))
+                        // Entity handles are cheap references.
+                        .child(self.arrive.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(self.list(palette, cx))
+                        .child(self.detail(palette, cx)),
+                )
                 .into_any_element(),
         };
         // The sheet over Home, Home dimmed behind it.
@@ -550,44 +602,17 @@ impl Launcher {
         members
     }
 
-    /// The list: what has a window open now, then the databases, the
-    /// most recently used first, each with its environments; filtered as
-    /// typed.
+    /// The list (R8): the databases, the most recently used first, each
+    /// with its environments as pills pressed to open them; and how open
+    /// windows are found.
     fn list(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let words = self.filter.read(cx).text().trim().to_lowercase();
         let now = now();
         let saved = self.saved.as_deref().unwrap_or_default();
-        let matches = |s: &SavedConnection| {
-            words.is_empty()
-                || [&s.name, &s.host, &s.database, &s.environment.name]
-                    .iter()
-                    .any(|text| text.to_lowercase().contains(&words))
-                || s.group.name.to_lowercase().contains(&words)
-        };
         let databases = saved.iter().fold(Vec::<&Group>::new(), |mut found, s| {
-            if !found.iter().any(|g| g.id == s.group.id)
-                && saved.iter().any(|m| m.group.id == s.group.id && matches(m))
-            {
+            if !found.iter().any(|g| g.id == s.group.id) {
                 found.push(&s.group);
             }
             found
-        });
-        let open: Vec<&SavedConnection> =
-            saved.iter().filter(|s| self.open.contains(&s.id)).collect();
-        let open_now = (!open.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(section("Open now", palette))
-                .children(open.into_iter().map(|s| Self::open_row(s, palette, cx)))
-        });
-        let nothing = databases.is_empty().then(|| {
-            div()
-                .p(px(S2))
-                .small()
-                .text_color(rgb(palette.muted))
-                .child("No database matches.")
         });
         div()
             .w(px(LIST))
@@ -598,88 +623,39 @@ impl Launcher {
             .bg(rgb(palette.tree))
             .border_r_1()
             .border_color(rgb(palette.border))
-            .child(div().p(px(S3)).flex().flex_col().child(self.filter.clone()))
             .child(
                 div()
                     .id("connection-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(S2))
+                    .px(px(S3))
+                    .py(px(14.))
                     .flex()
                     .flex_col()
-                    .gap(px(S2))
-                    .children(open_now)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(section("Databases", palette))
-                            .children(
-                                databases
-                                    .into_iter()
-                                    .map(|group| self.database_row(group, now, palette, cx)),
-                            )
-                            .children(nothing),
+                    .gap(px(S1))
+                    .child(section("Databases · most recent first", palette))
+                    .children(
+                        databases
+                            .into_iter()
+                            .map(|group| self.database_row(group, now, palette, cx)),
                     ),
             )
             .child(
-                div().p(px(S3)).flex().flex_col().child(
-                    div()
-                        .id("new-connection")
-                        .w_full()
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .rounded(px(RADIUS))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(rgb(palette.strong))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(palette.hover_side)))
-                        .medium()
-                        .child(icon(Icon::Plus, ICON, palette.muted))
-                        .child("New connection")
-                        .on_click(cx.listener(|launcher, _, window, cx| {
-                            launcher.show(Ask::New(None), window, cx);
-                        })),
-                ),
-            )
-    }
-
-    /// A connection with a window open: pressed, that window comes forward.
-    fn open_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let id = saved.id;
-        div()
-            .id(("open", u64::try_from(id).unwrap_or_default()))
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .px(px(10.))
-            .h(px(30.))
-            .rounded(px(RADIUS))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover_side)))
-            .on_click(cx.listener(move |launcher, _, _, cx| launcher.open_id(id, cx)))
-            .child(dot(palette.ok, 7.))
-            .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .medium()
-                    .child(SharedString::from(saved.group.name.to_string())),
+                    .px(px(22.))
+                    .py(px(S3))
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        "Press a pill to open it in a window of its own; one already open comes to the front. Open windows are in the Window menu, ⌘` cycles them.",
+                    ),
             )
-            .child(env_tag(saved, palette))
-            .into_any_element()
     }
 
-    /// A database: its name, when it was last used, and its environments
-    /// as pills, each pressed to open it. The row pressed shows the
-    /// database beside the list.
+    /// A database: its name, how many tables and environments, and its
+    /// environments as pills, each pressed to open it. The row pressed
+    /// shows the database beside the list.
     fn database_row(
         &self,
         group: &Group,
@@ -697,33 +673,26 @@ impl Launcher {
             .max()
             .and_then(|at| u64::try_from(at).ok())
             .map(|at| units::ago(now, at));
+        let about = [self.tables_of(&members).map(|n| plural(n, "table")), last]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         // The environment last used is the one shown when the row is pressed.
         let first = members.iter().max_by_key(|s| s.last_used_at).map(|s| s.id);
         let pills = members.iter().map(|member| {
             let id = member.id;
             let open = self.open.contains(&id);
-            let color = palette.hue(member.environment.hue);
-            div()
+            env_pill(member, open, palette)
                 .id(("pill", u64::try_from(id).unwrap_or_default()))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .px(px(6.))
-                .h(px(20.))
-                .rounded(px(RADIUS_SMALL))
-                .border_1()
-                .border_color(rgb(if open { palette.ok } else { palette.border }))
-                .bg(rgb(palette.work))
                 .cursor_pointer()
-                .hover(|s| s.border_color(rgb(color)))
-                .caption()
-                .child(dot(color, 6.))
-                .child(SharedString::from(member.environment.name.to_string()))
-                .when(member.replica, |d| {
-                    d.child(div().text_color(rgb(palette.muted)).child("replica"))
-                })
+                .hover(|s| s.border_color(rgb(palette.strong)))
                 .tooltip(crate::ui::tip(
-                    if open { "Show it" } else { "Open it" },
+                    if open {
+                        "Show its window"
+                    } else {
+                        "Open it in a window"
+                    },
                     None,
                     self.appearance,
                 ))
@@ -760,24 +729,43 @@ impl Launcher {
                     .gap(px(S2))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
+                            .mono()
                             .semibold()
                             .when(picked, |d| d.text_color(rgb(palette.accent)))
                             .child(SharedString::from(group.name.to_string())),
                     )
-                    .children(
-                        last.map(|ago| div().caption().text_color(rgb(palette.muted)).child(ago)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .caption()
+                            .text_color(rgb(palette.muted))
+                            .child(about),
                     ),
             )
             .child(div().flex().flex_wrap().gap(px(S1)).children(pills))
             .into_any_element()
     }
 
-    /// The selected database: its environments, each with how it is
-    /// reached and what the assistant may do there, and what was last
-    /// done on the one picked.
+    /// The most tables any of `members`' cached catalogs holds.
+    fn tables_of(&self, members: &[&SavedConnection]) -> Option<u64> {
+        members
+            .iter()
+            .filter_map(|m| {
+                self.tables
+                    .iter()
+                    .find(|(id, _)| *id == m.id)
+                    .map(|(_, n)| *n)
+            })
+            .max()
+    }
+
+    /// The selected database (R8): its name and what it holds, its
+    /// environments in a grid, what was last run on the one picked, and
+    /// what Sequelizer keeps.
     fn detail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let body = div()
             .id("connection-detail")
@@ -794,46 +782,156 @@ impl Launcher {
             );
         };
         let members = self.members(saved.group.id);
-        let environments = members.iter().filter(|s| !s.replica).count();
-        let replicas = members.len() - environments;
-        let about = match (environments, replicas) {
-            (1, 0) => "One environment. Add staging or production to it, and they share what is learned here.".to_owned(),
-            (n, 0) => format!("{n} environments, sharing knowledge, saved SQL and history."),
-            (n, r) => format!(
-                "{n} environment{} and {r} replica{}, sharing knowledge, saved SQL and history.",
-                if n == 1 { "" } else { "s" },
-                if r == 1 { "" } else { "s" }
-            ),
-        };
-        let cards: Vec<AnyElement> = members
-            .iter()
-            .map(|member| self.environment_card(member, member.id == saved.id, palette, cx))
-            .collect();
         body.child(
             div()
                 .w_full()
                 .max_w(px(DETAIL_MAX))
                 .px(px(28.))
-                .py(px(S6))
+                .py(px(22.))
                 .flex()
                 .flex_col()
                 .gap(px(S4))
+                .child(self.database_head(saved, &members, palette, cx))
+                .child(self.environment_grid(saved, &members, palette, cx))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(S1))
-                        .child(div().headline().child(saved.group.name.to_string()))
-                        .child(div().small().text_color(rgb(palette.muted)).child(about)),
-                )
-                .child(div().flex().flex_col().gap(px(S2)).children(cards))
-                .child(self.pick_up(saved, palette, cx)),
+                        .gap(px(14.))
+                        .child(self.last_run(saved, palette, cx))
+                        .child(self.kept_card(palette)),
+                ),
         )
     }
 
-    /// One environment of the database: its colour and name, how it is
-    /// reached, and its actions. Pressed, it is the one picked.
-    fn environment_card(
+    /// The database's name (or the field renaming it), what it holds, and
+    /// Rename and Add an environment.
+    fn database_head(
+        &self,
+        saved: &SavedConnection,
+        members: &[&SavedConnection],
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let environments = members.iter().filter(|s| !s.replica).count();
+        let replicas = members.len() - environments;
+        let mut about: Vec<String> = Vec::new();
+        about.extend(self.tables_of(members).map(|n| plural(n, "table")));
+        about.push(match replicas {
+            0 => plural(count(environments), "environment"),
+            1 => format!(
+                "{} and a replica",
+                plural(count(environments), "environment")
+            ),
+            r => format!(
+                "{} and {}",
+                plural(count(environments), "environment"),
+                plural(count(r), "replica")
+            ),
+        });
+        let group = saved.group.id;
+        let name: AnyElement = match &self.renaming {
+            Some(renaming) if renaming.group == group => div()
+                .w(px(320.))
+                // Entity handles are cheap references.
+                .child(renaming.field.clone())
+                .into_any_element(),
+            _ => div()
+                .mono()
+                .headline()
+                .child(SharedString::from(saved.group.name.to_string()))
+                .into_any_element(),
+        };
+        let renaming = self.renaming.as_ref().is_some_and(|r| r.group == group);
+        div()
+            .flex()
+            .items_end()
+            .gap(px(10.))
+            .child(
+                div().flex().flex_col().gap(px(3.)).child(name).child(
+                    div()
+                        .text_color(rgb(palette.muted))
+                        .child(about.join(" · ")),
+                ),
+            )
+            .child(div().flex_1())
+            .when(renaming, |d| {
+                d.child(
+                    Button::new("rename-cancel", "Cancel")
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .on_click(cx.listener(|launcher, _, _, cx| {
+                            launcher.renaming = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("rename-save", "Save name")
+                        .kind(Kind::Primary)
+                        .render(palette)
+                        .on_click(cx.listener(|launcher, _, window, cx| {
+                            launcher.rename_done(window, cx);
+                        })),
+                )
+            })
+            .when(!renaming, |d| {
+                d.child(
+                    Button::new("rename", "Rename")
+                        .render(palette)
+                        .on_click(cx.listener(move |launcher, _, window, cx| {
+                            launcher.start_rename(group, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("add-environment", "Add an environment")
+                        .icon(Icon::Plus)
+                        .render(palette)
+                        .on_click(cx.listener(move |launcher, _, window, cx| {
+                            launcher.open_form(None, false, window, cx, move |form, cx| {
+                                form.join(group, cx);
+                            });
+                        })),
+                )
+            })
+    }
+
+    /// The database's environments, one row each: its pill, the login and
+    /// where it is, the server, TLS, what the assistant may do, and Open
+    /// (or Show), Edit, Duplicate and Forget.
+    fn environment_grid(
+        &self,
+        picked: &SavedConnection,
+        members: &[&SavedConnection],
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let head = grid_row([
+            "Environment".into_any_element(),
+            "Connection".into_any_element(),
+            "Server".into_any_element(),
+            "TLS".into_any_element(),
+            "AI may".into_any_element(),
+            div().into_any_element(),
+        ])
+        .caption()
+        .semibold()
+        .text_color(rgb(palette.muted))
+        .bg(rgb(palette.input));
+        let rows = members
+            .iter()
+            .map(|member| self.environment_row(member, member.id == picked.id, palette, cx));
+        div()
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.work))
+            .overflow_hidden()
+            .child(head)
+            .children(rows)
+    }
+
+    /// One environment in the grid. Pressed, it is the one picked for
+    /// Last run.
+    fn environment_row(
         &self,
         saved: &SavedConnection,
         picked: bool,
@@ -841,68 +939,118 @@ impl Launcher {
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = saved.id;
+        let key = u64::try_from(id).unwrap_or_default();
         let open = self.open.contains(&id);
-        let color = palette.hue(saved.environment.hue);
+        let environment = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(S1))
+            .child(env_pill(saved, open, palette))
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .caption()
+                        .text_color(rgb(palette.ok))
+                        .child("● Its window is open"),
+                )
+            });
+        let place = match &saved.route {
+            Some(route) => format!(
+                "{}:{}/{} · via {}",
+                saved.host, saved.port, saved.database, route.host
+            ),
+            None => format!("{}:{}/{}", saved.host, saved.port, saved.database),
+        };
+        let connection = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(
+                div()
+                    .mono()
+                    .semibold()
+                    .small()
+                    .child(SharedString::from(saved.user.to_string())),
+            )
+            .child(
+                div()
+                    .mono()
+                    .caption()
+                    .truncate()
+                    .text_color(rgb(palette.muted))
+                    .child(place),
+            );
+        let server = saved
+            .server_version
+            .as_ref()
+            .map_or_else(|| "not opened yet".to_owned(), ToString::to_string);
+        let tls = match saved.tls {
+            TlsMode::Off => "off",
+            TlsMode::Require => "require",
+            TlsMode::Verify => "verify full",
+        };
+        let ai = match saved.ai_access {
+            AiAccess::SuggestOnly => "suggest only",
+            AiAccess::Read => "read",
+            AiAccess::DraftWrites => "draft writes",
+        };
+        let muted = |text: String| {
+            div()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(text)
+                .into_any_element()
+        };
+        let actions = if self.forgetting == Some(id) {
+            Self::forget_confirm(saved, palette, cx)
+        } else {
+            self.row_actions(saved, open, picked, palette, cx)
+        };
+        grid_row([
+            environment.into_any_element(),
+            connection.into_any_element(),
+            muted(server),
+            muted(tls.to_owned()),
+            muted(ai.to_owned()),
+            actions,
+        ])
+        .id(("environment", key))
+        .border_t_1()
+        .border_color(rgb(palette.line))
+        .when(picked, |d| d.bg(rgb(palette.chip)))
+        .cursor_pointer()
+        .on_click(cx.listener(move |launcher, event: &ClickEvent, _, cx| {
+            launcher.select(id, cx);
+            if event.click_count() == 2 {
+                launcher.open_id(id, cx);
+            }
+        }))
+        .into_any_element()
+    }
+
+    /// Open (or Show), Edit, Duplicate and Forget.
+    fn row_actions(
+        &self,
+        saved: &SavedConnection,
+        open: bool,
+        picked: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = saved.id;
+        let key = u64::try_from(id).unwrap_or_default();
         let (go, go_label) = if open {
             ("show", "Show")
         } else {
             ("open", "Open")
         };
         div()
-            .id(("environment", u64::try_from(id).unwrap_or_default()))
             .flex()
-            .items_center()
-            .gap(px(14.))
-            .p(px(S3))
-            .pl(px(S3))
-            .rounded(px(RADIUS_LARGE))
-            .border_1()
-            .border_color(rgb(if picked {
-                palette.strong
-            } else {
-                palette.border
-            }))
-            .bg(rgb(palette.work))
-            .cursor_pointer()
-            .on_click(cx.listener(move |launcher, event: &ClickEvent, _, cx| {
-                launcher.select(id, cx);
-                if event.click_count() == 2 {
-                    launcher.open_id(id, cx);
-                }
-            }))
-            .child(div().w(px(4.)).h(px(40.)).rounded(px(2.)).bg(rgb(color)))
-            .child(environment_words(saved, open, palette))
+            .justify_end()
+            .gap(px(S1))
             .child(
-                Button::new(("edit", u64::try_from(id).unwrap_or_default()), "Edit")
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(move |launcher, _, window, cx| {
-                        cx.stop_propagation();
-                        launcher.show(Ask::Edit(id), window, cx);
-                    })),
-            )
-            .child(
-                Button::new(
-                    ("duplicate", u64::try_from(id).unwrap_or_default()),
-                    "Duplicate",
-                )
-                .kind(Kind::Quiet)
-                .small()
-                .render(palette)
-                .on_click(cx.listener(move |launcher, _, window, cx| {
-                    cx.stop_propagation();
-                    // The form edits its own copy until it is saved.
-                    let original = launcher
-                        .saved
-                        .as_deref()
-                        .and_then(|all| all.iter().find(|s| s.id == id))
-                        .cloned();
-                    launcher.open_form(original, true, window, cx, |_, _| {});
-                })),
-            )
-            .child(
-                Button::new((go, u64::try_from(id).unwrap_or_default()), go_label)
+                Button::new((go, key), go_label)
                     .kind(if picked {
                         Kind::Primary
                     } else {
@@ -915,75 +1063,279 @@ impl Launcher {
                         launcher.open_id(id, cx);
                     })),
             )
+            .child(
+                Button::new(("edit", key), "Edit")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(move |launcher, _, window, cx| {
+                        cx.stop_propagation();
+                        launcher.show(Ask::Edit(id), window, cx);
+                    })),
+            )
+            .child(
+                Button::new(("duplicate", key), "Duplicate")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(move |launcher, _, window, cx| {
+                        cx.stop_propagation();
+                        // The sheet edits its own copy until it is saved.
+                        let original = launcher
+                            .saved
+                            .as_deref()
+                            .and_then(|all| all.iter().find(|s| s.id == id))
+                            .cloned();
+                        launcher.open_form(original, true, window, cx, |_, _| {});
+                    })),
+            )
+            .child(
+                // A connection whose window is open is closed first.
+                Button::new(("forget", key), "Forget")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .disabled(open)
+                    .render(palette)
+                    .when(!open, |d| {
+                        d.text_color(rgb(palette.danger)).on_click(cx.listener(
+                            move |launcher, _, _, cx| {
+                                cx.stop_propagation();
+                                launcher.forgetting = Some(id);
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .when(open, |d| {
+                        d.tooltip(crate::ui::tip(
+                            "Close its window first",
+                            None,
+                            self.appearance,
+                        ))
+                    }),
+            )
             .into_any_element()
     }
 
-    /// "Pick up where you left off": the latest statements on it.
-    fn pick_up(
+    /// Forget, asked in place: what goes with it, Forget and Keep.
+    fn forget_confirm(
+        saved: &SavedConnection,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = saved.id;
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(S1))
+            .child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(format!(
+                        "Forget {}, its password and files?",
+                        saved.environment.name
+                    )),
+            )
+            .child(
+                Button::new("forget-keep", "Keep")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|launcher, _, _, cx| {
+                        cx.stop_propagation();
+                        launcher.forgetting = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("forget-yes", "Forget")
+                    .small()
+                    .render(palette)
+                    .text_color(rgb(palette.danger))
+                    .on_click(cx.listener(move |launcher, _, window, cx| {
+                        cx.stop_propagation();
+                        launcher.forget(id, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// What was last run on the environment picked, pressed to open it
+    /// there in a new tab, unrun.
+    fn last_run(
         &self,
         saved: &SavedConnection,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let now = now();
-        let rows = self.recent.iter().enumerate().map(|(index, entry)| {
-            let first = entry
-                .sql
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or_default()
-                .trim();
-            let when = u64::try_from(entry.ran_at).map_or_default(|at| units::ago(now, at));
-            div()
-                .id(("recent", index))
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .py(px(10.))
-                .px(px(S2))
-                .mx(px(-S2))
-                .rounded(px(RADIUS_SMALL))
-                .border_t_1()
-                .border_color(rgb(palette.line))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(palette.hover)))
-                .on_click(cx.listener(move |launcher, _, _, cx| launcher.pick_up_at(index, cx)))
-                .child(icon(Icon::Code, ICON, palette.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .mono()
-                        // Shown text is owned by the element.
-                        .child(SharedString::from(first.to_owned())),
-                )
-                .child(div().small().text_color(rgb(palette.muted)).child(when))
-        });
-        let empty = self.recent.is_empty().then(|| {
-            note_text(
+        let card = div()
+            .id("last-run")
+            .flex_1()
+            .min_w_0()
+            .p(px(S3))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.work))
+            .child(caption(
+                &format!("Last run on {}", saved.environment.name),
                 palette,
-                "Nothing yet: statements you run on this connection show here.",
-            )
-        });
-        card(palette)
-            .gap(px(S2))
+            ));
+        let Some(entry) = self.recent.first() else {
+            return card.child(note_text(
+                palette,
+                "Nothing yet: statements run here show, to pick up where you left off.",
+            ));
+        };
+        let when = u64::try_from(entry.ran_at).map_or_default(|at| units::ago(now(), at));
+        let rows = entry.rows.map(|n| plural(n, "row"));
+        let said = [Some(when), rows, Some(format!("{} ms", entry.duration_ms))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        card.cursor_pointer()
+            .hover(|s| s.border_color(rgb(palette.strong)))
+            .on_click(cx.listener(|launcher, _, _, cx| launcher.pick_up_at(0, cx)))
             .child(
                 div()
-                    .flex()
-                    .child(div().flex_1().semibold().child(format!(
-                        "Pick up where you left off on {}",
-                        saved.environment.name
-                    )))
-                    .child(
-                        div()
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("from Sequelizer’s history on this Mac"),
-                    ),
+                    .mono()
+                    .small()
+                    .line_clamp(2)
+                    // Shown text is owned by the element.
+                    .child(SharedString::from(entry.sql.trim().to_owned())),
             )
-            .children(rows)
-            .children(empty)
+            .child(div().caption().text_color(rgb(palette.muted)).child(said))
+    }
+
+    /// What Sequelizer keeps: passwords, certificates and keys, only those
+    /// the person typed or chose.
+    fn kept_card(&self, palette: &Palette) -> impl IntoElement {
+        let saved = self.saved.as_deref().unwrap_or_default();
+        let passwords = saved
+            .iter()
+            .filter(|s| s.password == PasswordFrom::System)
+            .count();
+        let keys = saved
+            .iter()
+            .filter(|s| {
+                s.route
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.key, SshKey::Kept(_)))
+            })
+            .count();
+        let (ca, client) = self.certificates;
+        let counted = [
+            Some(plural(count(passwords), "password")),
+            (ca > 0).then(|| plural(ca, "CA certificate")),
+            (client > 0).then(|| plural(client, "client certificate")),
+            (keys > 0).then(|| plural(count(keys), "SSH key")),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(["only what you typed or chose".to_owned()])
+        .collect::<Vec<_>>()
+        .join(" · ");
+        div()
+            .flex_1()
+            .min_w_0()
+            .p(px(S3))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.work))
+            .child(caption("Kept by Sequelizer", palette))
+            .child(div().small().child(counted))
+            .child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(concat!(
+                        "Certificates in its own file; passwords and keys in ",
+                        crate::secrets::store_name!(),
+                        ", beside it."
+                    )),
+            )
+    }
+
+    /// Rename, pressed: the name becomes a field.
+    fn start_rename(&mut self, group: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .saved
+            .as_deref()
+            .and_then(|all| all.iter().find(|s| s.group.id == group))
+            .map(|s| s.group.name.to_string())
+        else {
+            return;
+        };
+        let appearance = self.appearance;
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(&name, cx).mono();
+            field.set_appearance(appearance, cx);
+            field
+        });
+        let events = cx.subscribe_in(&field, window, |launcher, _, event, window, cx| {
+            if let FieldEvent::Submit = event {
+                launcher.rename_done(window, cx);
+            }
+        });
+        let place = field.read(cx).focus_handle(cx);
+        window.focus(&place, cx);
+        self.renaming = Some(Renaming {
+            group,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// The new name, kept; a blank one changes nothing.
+    fn rename_done(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let (group, name): (i64, Box<str>) =
+            (renaming.group, renaming.field.read(cx).text().trim().into());
+        let renamed = cx
+            .global::<Local>()
+            .ask(move |store| store.rename_group(group, &name));
+        let select = self.selected;
+        cx.spawn_in(window, async move |launcher, cx| {
+            // A name that wasn't kept stays as it was; the list says so.
+            renamed.await;
+            launcher
+                .update_in(cx, |_, window, cx| Self::reload(select, window, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Forgets saved connection `id`: its settings, files and secrets.
+    fn forget(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        self.forgetting = None;
+        let forgetting = db::forget_password(cx.global::<Io>(), id);
+        let removing = cx
+            .global::<Local>()
+            .ask(move |store| store.forget_connection(id));
+        cx.spawn_in(window, async move |launcher, cx| {
+            // The secrets go first; a store that kept the connection
+            // still lists it, to try again.
+            forgetting.await.ok();
+            removing.await;
+            launcher
+                .update_in(cx, |_, window, cx| Self::reload(None, window, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// No saved connection yet (R1): the one box, nothing looked for.
@@ -1039,103 +1391,74 @@ fn section(title: &'static str, palette: &Palette) -> Div {
         .child(caption(title, palette))
 }
 
-/// A connection's environment, as a small coloured tag.
-fn env_tag(saved: &SavedConnection, palette: &Palette) -> Div {
+/// An environment as a pill: its colour, its name, and "replica".
+/// Ringed when its window is open.
+fn env_pill(saved: &SavedConnection, open: bool, palette: &Palette) -> Div {
     let color = palette.hue(saved.environment.hue);
     div()
         .flex()
         .items_center()
         .gap(px(5.))
+        .px(px(7.))
+        .h(px(20.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgb(if open { palette.ok } else { palette.border }))
+        .bg(rgb(palette.work))
         .caption()
-        .text_color(rgb(palette.muted))
         .child(dot(color, 6.))
         .child(SharedString::from(saved.environment.name.to_string()))
+        .when(saved.replica, |d| {
+            d.child(div().text_color(rgb(palette.muted)).child("replica"))
+        })
 }
 
-/// An environment card's words: its name, how it is reached, and what the
-/// assistant may do there.
-fn environment_words(saved: &SavedConnection, open: bool, palette: &Palette) -> Div {
-    // The connection's own name, only where it says more than the
-    // environment's and the database's.
-    let own_name = (*saved.name != *saved.environment.name && *saved.name != *saved.group.name)
-        .then(|| saved.name.to_string());
-    let server = match &saved.server_version {
-        Some(version) => format!("{} {version}", saved.engine.display_name()),
-        None => saved.engine.display_name().to_owned(),
-    };
-    let route = saved
-        .route
-        .as_ref()
-        .map(|route| format!("through {}@{}", route.user, route.host));
-    let address = format!(
-        "{}@{}:{}/{}",
-        saved.user, saved.host, saved.port, saved.database
-    );
-    let tls = match saved.tls {
-        TlsMode::Off => "no TLS",
-        TlsMode::Require => "TLS, certificate unchecked",
-        TlsMode::Verify => "TLS verified",
-    };
-    let how = [Some(server), Some(tls.to_owned()), route]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let assistant = match saved.ai_access {
-        AiAccess::SuggestOnly => "Assistant suggests SQL and runs nothing",
-        AiAccess::Read => "Assistant may run reads, in a read-only session",
-        AiAccess::DraftWrites => "Assistant drafts writes; each waits for your approval",
-    };
+/// How many, for `plural`.
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// "1 table", "64 tables".
+fn plural(n: u64, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    }
+}
+
+/// A row of the environment grid, its columns at the board's widths.
+fn grid_row(cells: [AnyElement; 6]) -> Div {
+    const WIDTHS: [Option<f32>; 6] = [
+        Some(150.),
+        None,
+        Some(110.),
+        Some(90.),
+        Some(100.),
+        Some(270.),
+    ];
     div()
-        .flex_1()
-        .min_w_0()
         .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .child(div().semibold().child(saved.environment.name.to_string()))
-                .when(saved.replica, |d| {
-                    d.child(
-                        div()
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("replica"),
-                    )
-                })
-                .children(
-                    own_name.map(|name| div().small().text_color(rgb(palette.muted)).child(name)),
-                )
-                .when(open, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S1))
-                            .small()
-                            .text_color(rgb(palette.ok))
-                            .child(dot(palette.ok, 6.))
-                            .child("open"),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(S2))
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(div().min_w_0().truncate().mono().child(address))
-                .child(div().flex_none().child(how)),
-        )
-        .child(
-            div()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(assistant),
-        )
+        .items_center()
+        .gap(px(S3))
+        .px(px(14.))
+        .py(px(10.))
+        .children(cells.into_iter().zip(WIDTHS).map(|(cell, width)| {
+            let column = div().min_w_0().child(cell);
+            match width {
+                Some(width) => column.w(px(width)).flex_none(),
+                None => column.flex_1(),
+            }
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count, plural};
+
+    #[test]
+    fn counts_are_said_as_people_say_them() {
+        assert_eq!(plural(1, "table"), "1 table");
+        assert_eq!(plural(0, "replica"), "0 replicas");
+        assert_eq!(plural(count(64), "table"), "64 tables");
+    }
 }

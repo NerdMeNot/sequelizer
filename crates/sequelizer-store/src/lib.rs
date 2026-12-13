@@ -724,6 +724,39 @@ impl Store {
         Ok(read.unwrap_or_default())
     }
 
+    /// How many tables the catalog cached for `scope` holds; `None` when
+    /// none is cached. Counted, never read whole: for Home.
+    pub fn cached_tables(&self, scope: Scope<'_>) -> Result<Option<u64>> {
+        let cached: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ctx_meta WHERE connection = ?1 AND database = ?2)",
+            params![scope.connection, scope.database],
+            |row| row.get(0),
+        )?;
+        if !cached {
+            return Ok(None);
+        }
+        let count: i64 = self.db.query_row(
+            "SELECT count(*) FROM ctx_table WHERE connection = ?1 AND database = ?2",
+            params![scope.connection, scope.database],
+            |row| row.get(0),
+        )?;
+        Ok(Some(u64::try_from(count).unwrap_or_default()))
+    }
+
+    /// How many CA certificates and client certificates are kept, across
+    /// every saved connection.
+    pub fn kept_certificates(&self) -> Result<(u64, u64)> {
+        let (ca, client): (i64, i64) = self.db.query_row(
+            "SELECT count(ca), count(client_cert) FROM connection_tls",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((
+            u64::try_from(ca).unwrap_or_default(),
+            u64::try_from(client).unwrap_or_default(),
+        ))
+    }
+
     /// The host keys trusted for the SSH server at `host:port`.
     pub fn trusted_host_keys(&self, host: &str, port: u16) -> Result<Vec<Box<str>>> {
         let mut statement = self.db.prepare(

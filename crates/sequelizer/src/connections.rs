@@ -689,6 +689,15 @@ impl ConnectionForm {
         }
     }
 
+    /// Add an environment: the new connection joins database `group`.
+    pub fn join(&mut self, group: i64, cx: &mut Context<Self>) {
+        if self.groups.iter().any(|g| g.id == group) {
+            self.group = Some(group);
+            self.replica = false;
+            cx.notify();
+        }
+    }
+
     /// Turns an edit into a new connection with the same settings: Duplicate.
     /// The password and keys stay with the original; a copy asks for them.
     pub fn make_copy(&mut self, cx: &mut Context<Self>) {

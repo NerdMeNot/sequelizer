@@ -38,12 +38,11 @@ use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Reads, ToolSp
 use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
-    Actor, AiLogin, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope,
-    Written,
+    Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
 };
 
 use crate::ai::{self, Key};
-use crate::ai_reader::{AiReader, Login};
+use crate::ai_reader::AiReader;
 use crate::db::{Connection, Credentials, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
@@ -148,7 +147,6 @@ pub(super) struct Rules {
     address: Option<Box<str>>,
     access: AiAccess,
     privacy: AiPrivacy,
-    login: Option<AiLogin>,
     /// The month's limit set in Settings and the spend so far, if there
     /// is a limit.
     budget: Option<MonthLimit>,
@@ -633,7 +631,6 @@ impl Assistant {
             address: None,
             access,
             privacy: AiPrivacy::default_for(Protection::Personal),
-            login: None,
             budget: None,
             knowledge: Arc::default(),
         });
@@ -752,7 +749,7 @@ impl Assistant {
     }
 
     /// Starts a new conversation: the turns go, and so does the AI's
-    /// connection, so a changed login is used from the next question.
+    /// connection, so a changed password is used from the next question.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
         self.asking_task = None;
@@ -1230,7 +1227,6 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             address: provider.and_then(|p| p.address),
             access,
             privacy: ai.privacy,
-            login: ai.login,
             budget: limit.map(|limit| MonthLimit { limit, spent }),
             knowledge: knowledge.into(),
         }
@@ -1300,7 +1296,6 @@ pub(super) const fn settings_words(page: Page) -> &'static str {
         Page::Pick(_) => "Pick a model",
         Page::Access => "Open AI access",
         Page::Privacy => "Open AI privacy",
-        Page::Login(_) => "Open the AI's login",
         Page::Environments => "Open Settings › Environments",
         Page::Overview | Page::Add(_) => "Open Settings › AI",
     }
@@ -1851,7 +1846,7 @@ async fn database_tool(
     question: &str,
     cx: &mut AsyncApp,
 ) -> Result<(String, String), String> {
-    open_reader(this, asked.rules.login.as_ref(), cx).await?;
+    open_reader(this, cx).await?;
     let access = asked.rules.access;
     let personal = asked.rules.privacy.personal;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
@@ -2032,13 +2027,9 @@ async fn wait_for_person(
     }
 }
 
-/// Opens the AI's connection if it isn't open: as the AI's own login where
-/// one is set up, otherwise as the person, read-only.
-async fn open_reader(
-    this: &WeakEntity<Assistant>,
-    own: Option<&AiLogin>,
-    cx: &mut AsyncApp,
-) -> Result<(), String> {
+/// Opens the AI's connection if it isn't open: as the connection's own
+/// login, in a read-only session.
+async fn open_reader(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) -> Result<(), String> {
     let needed = this
         .update(cx, |assistant, cx| {
             if assistant.reader.is_some() {
@@ -2046,21 +2037,15 @@ async fn open_reader(
             }
             let place = assistant.place.as_ref()?;
             Some(match &place.saved {
-                Some(saved) => {
-                    let login = match own {
-                        Some(login) => Login::Own {
-                            role: login.role.clone(),
-                            id: saved.id,
-                        },
-                        // Like the window's own session: no Keychain read.
-                        None => Login::Person(Credentials::like(&place.connection.spare())),
-                    };
-                    Ok((windows::prepared(windows::target_of(saved), cx), login))
-                }
+                // Like the window's own session: no Keychain read.
+                Some(saved) => Ok((
+                    windows::prepared(windows::target_of(saved), cx),
+                    Credentials::like(&place.connection.spare()),
+                )),
                 None => match super::dev_target() {
                     Some((target, password)) => Ok((
                         windows::prepared(target, cx),
-                        Login::Person(Credentials::password(password)),
+                        Credentials::password(password),
                     )),
                     None => Err("No connection to read through.".to_owned()),
                 },
@@ -2071,17 +2056,12 @@ async fn open_reader(
     let Some(needed) = needed else {
         return Ok(());
     };
-    let (target, login) = needed?;
-    let own = matches!(login, Login::Own { .. });
+    let (target, credentials) = needed?;
     let target: Target = target.await;
-    let opening = cx.update(|cx| AiReader::open(cx.global::<Io>(), target, login));
-    let reader = opening.await.map_err(|error| {
-        if own {
-            format!("The AI's own login couldn't connect: {error}")
-        } else {
-            format!("Couldn't connect: {error}")
-        }
-    })?;
+    let opening = cx.update(|cx| AiReader::open(cx.global::<Io>(), target, credentials));
+    let reader = opening
+        .await
+        .map_err(|error| format!("Couldn't connect: {error}"))?;
     this.update(cx, |assistant, _| assistant.reader = Some(reader))
         .map_err(|_| "Closed".to_owned())
 }
@@ -2206,7 +2186,6 @@ mod tests {
                 sample_rows: rows,
                 ..AiPrivacy::default_for(Protection::Personal)
             },
-            login: None,
             budget: None,
             knowledge: Arc::default(),
         };

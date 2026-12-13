@@ -5,7 +5,7 @@
 
 use sequelizer_context::ask::overview::{GROUPS_SHOWN, MONTHS_SHOWN, Plan, VALUES_SHOWN};
 
-use crate::ai_login::quote_ident;
+use crate::quote::quote_ident;
 
 /// The table, quoted, with its sample.
 fn from(plan: &Plan<'_>) -> String {

@@ -9,7 +9,6 @@
 
 mod access;
 mod environments;
-mod login;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,8 +49,6 @@ pub enum Page {
     Access,
     /// What the assistant may send, per saved connection.
     Privacy,
-    /// The AI's own login on one saved connection.
-    Login(i64),
     /// The person's environments: names, order, kinds and colours.
     Environments,
 }
@@ -105,8 +102,6 @@ pub struct Settings {
     raise: Option<access::Raise>,
     /// Where that name is typed.
     confirm: Entity<TextField>,
-    /// The AI login page, while it is open: it holds a connection.
-    login: Option<login::LoginPage>,
     environments: environments::EnvironmentsPage,
     _events: Vec<Subscription>,
 }
@@ -315,7 +310,6 @@ impl Settings {
             show_older: false,
             raise: None,
             confirm,
-            login: None,
             environments: environments::EnvironmentsPage::new(rename, add),
             _events: events,
         };
@@ -346,11 +340,6 @@ impl Settings {
         self.page = page;
         self.raise = None;
         self.environments.reset();
-        // Leaving the login page closes its connection; opening it connects.
-        self.login = None;
-        if let Page::Login(id) = page {
-            self.open_login(id, cx);
-        }
         self.checking = Checking::Idle;
         self.replacing = false;
         self.show_older = false;
@@ -469,13 +458,6 @@ impl Settings {
             settings
                 .update(cx, |settings, cx| {
                     settings.saved = Some(saved);
-                    // Opened straight on a login page: it connects once the
-                    // connection it is for is known.
-                    if let Page::Login(id) = settings.page
-                        && settings.login.is_none()
-                    {
-                        settings.open_login(id, cx);
-                    }
                     cx.notify();
                 })
                 .ok();
@@ -698,9 +680,6 @@ impl Render for Settings {
             (Some(saved), Page::Access) => self.access_page(saved, palette, cx).into_any_element(),
             (Some(saved), Page::Privacy) => {
                 self.privacy_page(saved, palette, cx).into_any_element()
-            }
-            (Some(saved), Page::Login(id)) => {
-                self.login_page(saved, id, palette, cx).into_any_element()
             }
             (Some(saved), Page::Environments) => self
                 .environments_page(saved, palette, cx)
@@ -994,7 +973,7 @@ impl Settings {
     fn side(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let here = match self.page {
             Page::Overview | Page::Add(_) | Page::Provider(_) | Page::Pick(_) => Page::Overview,
-            Page::Access | Page::Login(_) => Page::Access,
+            Page::Access => Page::Access,
             Page::Privacy => Page::Privacy,
             Page::Environments => Page::Environments,
         };
@@ -2124,7 +2103,6 @@ pub fn dev_page(text: &str) -> Option<Page> {
         None if text == "access" => Some(Page::Access),
         None if text == "privacy" => Some(Page::Privacy),
         None if text == "environments" => Some(Page::Environments),
-        Some(("login", id)) => id.parse().ok().map(Page::Login),
         Some(("add", v)) => vendor(v).map(|v| Page::Add(Some(v))),
         Some(("provider", v)) => vendor(v).map(Page::Provider),
         Some(("pick", job)) => Job::from_key(job).map(Page::Pick),

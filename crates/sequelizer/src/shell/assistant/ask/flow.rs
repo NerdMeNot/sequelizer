@@ -616,7 +616,7 @@ async fn check(
             None => Err("not connected".into()),
         };
     }
-    open_reader(this, session.rules.login.as_ref(), cx).await?;
+    open_reader(this, cx).await?;
     let planning = this
         .read_with(cx, |assistant, _| {
             assistant
@@ -656,7 +656,7 @@ async fn read_for(
     (sql, most, why): (&str, u32, &str),
     cx: &mut AsyncApp,
 ) -> Result<sequelizer_pg::Rows, String> {
-    open_reader(this, session.rules.login.as_ref(), cx).await?;
+    open_reader(this, cx).await?;
     let reading = this
         .read_with(cx, |assistant, _| {
             assistant.reader.as_ref().map(|reader| {

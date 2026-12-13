@@ -1720,7 +1720,8 @@ impl Shell {
         if let Some((target, password)) = dev_target() {
             return Some((Target { database, ..target }, admin::Own::of(password)));
         }
-        // Opened from a URL: its password wasn't kept, so Admin asks.
+        // Opened from a URL: its password wasn't kept, so only the open
+        // connection can lend it.
         self.unsaved_target.as_ref().map(|target| {
             (
                 Target {
@@ -1770,7 +1771,6 @@ impl Shell {
             label: Box::clone(label),
             production: self.protected(),
             target,
-            saved: self.saved.as_ref().map(|saved| saved.id),
             own,
             io_stats: connection.capabilities().io_stats,
         };

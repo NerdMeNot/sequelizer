@@ -908,7 +908,6 @@ fn a_connection_without_ai_settings_has_its_environments_defaults() {
     let ai = store.connection_ai(prod, Protection::Protected).unwrap();
     assert_eq!(ai, ConnectionAi::default_for(Protection::Protected));
     assert!(!ai.privacy.sends_data());
-    assert_eq!(ai.login, None);
 }
 
 #[test]
@@ -1007,87 +1006,6 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
 }
 
 #[test]
-fn an_ai_login_is_untrusted_until_checked_and_goes_with_its_connection() {
-    let mut store = Store::open_in_memory().unwrap();
-    let prod = store
-        .save_connection(None, &settings("prod-orders"))
-        .unwrap();
-    assert!(!store.ai_login_checked(prod, SystemTime::now()).unwrap());
-
-    store
-        .set_ai_login(
-            prod,
-            Protection::Protected,
-            "sequelizer_ai",
-            &["public", "billing"],
-        )
-        .unwrap();
-    let login = store
-        .connection_ai(prod, Protection::Protected)
-        .unwrap()
-        .login
-        .unwrap();
-    assert_eq!(&*login.role, "sequelizer_ai");
-    assert_eq!(login.schemas, ["public".into(), "billing".into()].into());
-    assert_eq!(login.checked_at, None);
-    // Privacy starts at the environment's defaults.
-    assert!(
-        !store
-            .connection_ai(prod, Protection::Protected)
-            .unwrap()
-            .privacy
-            .sends_data()
-    );
-
-    assert!(store.ai_login_checked(prod, SystemTime::now()).unwrap());
-    assert!(
-        store
-            .connection_ai(prod, Protection::Protected)
-            .unwrap()
-            .login
-            .unwrap()
-            .checked_at
-            .is_some()
-    );
-
-    // Granting another schema means checking again.
-    store
-        .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["public"])
-        .unwrap();
-    let again = store.connection_ai(prod, Protection::Protected).unwrap();
-    assert_eq!(again.login.unwrap().checked_at, None);
-
-    // A line break would split one schema into two.
-    assert!(
-        store
-            .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["a\nb"])
-            .is_err()
-    );
-
-    store.forget_ai_login(prod).unwrap();
-    assert_eq!(
-        store
-            .connection_ai(prod, Protection::Protected)
-            .unwrap()
-            .login,
-        None
-    );
-
-    store
-        .set_ai_login(prod, Protection::Protected, "sequelizer_ai", &["public"])
-        .unwrap();
-    assert!(store.forget_connection(prod).unwrap());
-    let back = store
-        .save_connection(None, &settings("prod-orders"))
-        .unwrap();
-    // Even if SQLite hands out the same id again, nothing is left over.
-    assert_eq!(
-        store.connection_ai(back, Protection::Protected).unwrap(),
-        ConnectionAi::default_for(Protection::Protected)
-    );
-}
-
-#[test]
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     use sequelizer_store::{StepKind, ThreadStep, ThreadTurn};
     let mut store = Store::open_in_memory().unwrap();
@@ -1155,26 +1073,6 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     assert_eq!(store.thread(first).unwrap().len(), 0);
     assert_eq!(store.threads(PROD, 10).unwrap().len(), 0);
     assert_eq!(store.threads(DEV, 10).unwrap()[0].id, other);
-}
-
-#[test]
-fn admin_signs_in_as_its_own_login_until_forgotten_with_the_connection() {
-    let mut store = Store::open_in_memory().unwrap();
-    let id = store
-        .save_connection(None, &settings("prod-orders"))
-        .unwrap();
-    assert_eq!(store.admin_login(id).unwrap(), None);
-    store.set_admin_login(id, "srini_rw").unwrap();
-    store.set_admin_login(id, "orders_dba").unwrap();
-    assert_eq!(
-        store.admin_login(id).unwrap().as_deref(),
-        Some("orders_dba")
-    );
-    store.forget_admin_login(id).unwrap();
-    assert_eq!(store.admin_login(id).unwrap(), None);
-    store.set_admin_login(id, "srini_rw").unwrap();
-    assert!(store.forget_connection(id).unwrap());
-    assert_eq!(store.admin_login(id).unwrap(), None);
 }
 
 #[test]

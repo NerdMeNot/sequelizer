@@ -62,7 +62,6 @@ impl AdminView {
         let read = read_at.is_some();
         match (&self.link, read, self.page) {
             (Link::Opening { .. }, _, _) => "Connecting…".to_owned(),
-            (Link::SignIn, _, _) => "Not signed in".to_owned(),
             (Link::Failed(_), _, _) => "Not connected".to_owned(),
             (Link::Open { login, .. }, _, Page::Access) => format!(
                 "Signed in as {login} · {}",
@@ -212,7 +211,7 @@ impl AdminView {
     }
 
     /// What a login that can't see others' sessions misses, what would
-    /// show them, and the ways to more: its access, or another login.
+    /// show them, and the way to more: its access, with the grant to ask for.
     fn limited_card(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let login = self.login().unwrap_or("This login");
         let needs = self
@@ -245,27 +244,13 @@ impl AdminView {
                     .child(limited_words(login, needs)),
             )
             .child(
-                div()
-                    .flex()
-                    .gap(px(S2))
-                    .pt(px(S1))
-                    .child(
-                        Button::new("admin-see-access", "What this login can do")
-                            .kind(Kind::Secondary)
-                            .small()
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.show(Page::Access, cx))),
-                    )
-                    .children(self.reconnect_button("admin-limited-sibling", palette, cx))
-                    .child(
-                        Button::new("admin-limited-sign-in", "Sign Admin in as another login…")
-                            .kind(Kind::Quiet)
-                            .small()
-                            .render(palette)
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.open_sign_in(window, cx)),
-                            ),
-                    ),
+                div().flex().gap(px(S2)).pt(px(S1)).child(
+                    Button::new("admin-see-access", "What this login can do")
+                        .kind(Kind::Secondary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.show(Page::Access, cx))),
+                ),
             )
             .into_any_element()
     }
@@ -652,20 +637,6 @@ pub(super) fn note_card(
     palette: &Palette,
 ) -> AnyElement {
     note_div(title, text, ink, palette).into_any_element()
-}
-
-/// A note with a way out under it, such as signing Admin in as a login
-/// saved for this server.
-pub(super) fn note_card_with(
-    title: &'static str,
-    text: String,
-    ink: u32,
-    action: Option<AnyElement>,
-    palette: &Palette,
-) -> AnyElement {
-    note_div(title, text, ink, palette)
-        .children(action.map(|action| div().flex().pt(px(S1)).child(action)))
-        .into_any_element()
 }
 
 fn note_div(title: &'static str, text: String, ink: u32, palette: &Palette) -> Div {

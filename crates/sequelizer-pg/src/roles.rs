@@ -13,7 +13,7 @@ use sequelizer_engine::roles::{
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
-use crate::ai_login::{Statement, quote_ident, quote_literal};
+use crate::quote::{Statement, quote_ident, quote_literal};
 use crate::table::unsigned;
 use crate::{Error, Result, Server};
 

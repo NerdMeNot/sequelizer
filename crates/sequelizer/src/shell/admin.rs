@@ -25,13 +25,13 @@ mod access;
 mod confirm;
 mod health;
 mod home;
+mod link;
 mod maintenance;
 mod nav;
 mod newrole;
 mod roles;
 mod server;
 mod sessions;
-mod signin;
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -44,11 +44,11 @@ use sequelizer_pg::admin::{idle_timeout_sql, signal_sql};
 use sequelizer_pg::health::CREATE_STATEMENTS_SQL;
 use sequelizer_pg::settings::setting_sql;
 
-use crate::db::{Connection, Target};
+use crate::db::Connection;
 use crate::field::TextField;
 use crate::theme::Appearance;
 
-pub(super) use signin::{Own, Place};
+pub(super) use link::{Own, Place};
 
 /// How often Sessions reads again while shown (and a running job's
 /// progress, on Maintenance).
@@ -81,14 +81,9 @@ enum Link {
     },
     Open {
         connection: Box<Connection>,
-        /// The login it signed in as.
+        /// The login it signed in as: the window's.
         login: Box<str>,
-        /// It is the window's own login.
-        own: bool,
-        way: Box<signin::Way>,
     },
-    /// Admin has no password to sign in with: the person gives a login.
-    SignIn,
     Failed(Box<str>),
 }
 
@@ -264,19 +259,12 @@ pub(super) struct AdminView {
     paused: bool,
     hovering: bool,
     confirm: Option<Confirm>,
-    sign_in: Option<signin::SignIn>,
-    /// A sign-in as another login, while the current connection stays.
-    switching: Option<Task<()>>,
-    /// Logins saved for this server as other connections, Admin may use.
-    siblings: Vec<signin::Sibling>,
     /// How far this Mac's clock is ahead of UTC, for times of day.
     offset: Option<i64>,
     /// What the last action did, said in the status line.
     said: Option<SharedString>,
     /// `SEQUELIZER_DEV_ADMIN_END`, waiting for the sessions to be read.
     dev_end: Option<String>,
-    /// `SEQUELIZER_DEV_ADMIN_LOGIN`, waiting for Admin to sign in.
-    dev_login: Option<String>,
     /// `SEQUELIZER_DEV_ADMIN_RUN`, waiting for its page's read.
     dev_run: Option<String>,
 }
@@ -300,7 +288,7 @@ impl AdminView {
             place,
             page: Page::from_dev(std::env::var("SEQUELIZER_DEV_ADMIN").ok().as_deref()),
             list: true,
-            link: Link::SignIn,
+            link: Link::Failed(Box::default()),
             access: None,
             read: Read::Nothing,
             upkeep: Got::Nothing,
@@ -323,13 +311,9 @@ impl AdminView {
             paused: false,
             hovering: false,
             confirm: None,
-            sign_in: None,
-            switching: None,
-            siblings: Vec::new(),
             offset: None,
             said: None,
             dev_end: std::env::var("SEQUELIZER_DEV_ADMIN_END").ok(),
-            dev_login: std::env::var("SEQUELIZER_DEV_ADMIN_LOGIN").ok(),
             dev_run: std::env::var("SEQUELIZER_DEV_ADMIN_RUN").ok(),
         };
         view.start(cx);
@@ -350,7 +334,7 @@ impl AdminView {
     const fn connection(&self) -> Option<&Connection> {
         match &self.link {
             Link::Open { connection, .. } => Some(connection),
-            Link::Opening { .. } | Link::SignIn | Link::Failed(_) => None,
+            Link::Opening { .. } | Link::Failed(_) => None,
         }
     }
 
@@ -358,7 +342,7 @@ impl AdminView {
     fn login(&self) -> Option<&str> {
         match &self.link {
             Link::Open { login, .. } => Some(login),
-            Link::Opening { .. } | Link::SignIn | Link::Failed(_) => None,
+            Link::Opening { .. } | Link::Failed(_) => None,
         }
     }
 
@@ -483,7 +467,7 @@ impl AdminView {
             Page::Maintenance => self.running.is_some(),
             Page::Settings | Page::Roles | Page::Access => false,
         };
-        page && !self.paused && !self.hovering && self.confirm.is_none() && self.sign_in.is_none()
+        page && !self.paused && !self.hovering && self.confirm.is_none()
     }
 
     /// Starts the two-second loop if it isn't running. Called while
@@ -635,39 +619,12 @@ impl AdminView {
     }
 }
 
-impl AdminView {
-    /// `SEQUELIZER_DEV_ADMIN_LOGIN=<login>:<password>[!]`: opens the
-    /// sign-in sheet with them typed, once Admin is signed in; a trailing
-    /// `!` presses Sign in. Never kept in the Keychain from a window that
-    /// isn't saved.
-    fn dev_sign_in(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (spec, press) = spec
-            .strip_suffix('!')
-            .map_or((spec, false), |spec| (spec, true));
-        let Some((login, password)) = spec.split_once(':') else {
-            return;
-        };
-        self.open_sign_in(window, cx);
-        if let Some(sheet) = &self.sign_in {
-            sheet.type_in(login, password, cx);
-        }
-        if press {
-            self.submit_sign_in(cx);
-        }
-    }
-}
-
 impl Render for AdminView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if matches!(self.read, Read::Ready { .. })
             && let Some(spec) = self.dev_end.take()
         {
             self.dev_end(&spec, window, cx);
-        }
-        if self.connection().is_some()
-            && let Some(spec) = self.dev_login.take()
-        {
-            self.dev_sign_in(&spec, window, cx);
         }
         if let Some(spec) = self.dev_run.take()
             && !self.dev_run(&spec, window, cx)
@@ -721,11 +678,6 @@ impl Render for AdminView {
                     .as_ref()
                     .map(|confirm| self.confirm_view(confirm, palette, cx)),
             )
-            .children(
-                self.sign_in
-                    .as_ref()
-                    .map(|sign_in| self.sign_in_view(sign_in, palette, cx)),
-            )
     }
 }
 
@@ -733,14 +685,5 @@ fn got<T>(read: Result<T, sequelizer_pg::Error>, at: SystemTime) -> Got<T> {
     match read {
         Ok(value) => Got::Ready(Box::new(value), at),
         Err(error) => Got::Failed(error.to_string().into()),
-    }
-}
-
-/// The window's target with another login.
-fn as_login(target: &Target, user: &str) -> Target {
-    Target {
-        user: user.into(),
-        // The rest is the window's, copied for Admin's own connection.
-        ..target.clone()
     }
 }

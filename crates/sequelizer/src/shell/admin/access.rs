@@ -2,7 +2,8 @@
 //! signed in as may see and do, area by area, and what would give it the
 //! rest. Nothing on Admin is greyed out without a reason: where a page
 //! can't do something for this login, it says so there too, and this page
-//! sets it all out at once, with a way to sign Admin in as another login.
+//! sets it all out at once. Admin signs in as the connection's own login,
+//! never another: what it misses is given by a grant, shown here.
 
 use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px, rgb,

@@ -174,9 +174,6 @@ impl ThreadView {
             .map_or("No model set up", |model| {
                 model.split_once('/').map_or(model, |(_, name)| name)
             });
-        let as_who = rules
-            .and_then(|rules| rules.login.as_ref())
-            .map_or("your login", |login| &*login.role);
         let fact = |label: &'static str, value: String| {
             div()
                 .flex()
@@ -200,7 +197,7 @@ impl ThreadView {
             .child(fact(
                 "Connection",
                 place.map_or_else(String::new, |place| {
-                    format!("{} · {} · as {as_who}", place.label, place.database)
+                    format!("{} · {} · as your login", place.label, place.database)
                 }),
             ))
             .child(fact("Model", model.to_owned()))

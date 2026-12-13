@@ -6,16 +6,16 @@
 //! estimates) in one pipelined round trip, and [`Server::fingerprint`] says
 //! cheaply whether that has changed since it was cached.
 //!
-//! The AI reaches the database only through [`AiSession`], which can read
-//! and nothing else. See the [`ai`] module for how that is enforced, and
-//! [`ai_login`] for the AI's own login, which limits it in the database too.
+//! The AI reaches the database only through [`AiSession`]: a read-only
+//! session over the connection's own login, which can read and nothing
+//! else whatever that login may do. See the [`ai`] module for how that is
+//! enforced.
 //!
 //! Everything here is `async` on tokio: call it from a background task,
 //! inside a tokio runtime, never from the UI thread.
 
 pub mod admin;
 pub mod ai;
-pub mod ai_login;
 mod catalog;
 mod connect;
 pub mod ddl;
@@ -31,6 +31,7 @@ mod objects;
 mod overview;
 mod personal;
 mod problem;
+mod quote;
 pub mod results;
 pub mod roles;
 pub mod settings;
@@ -52,7 +53,6 @@ use tokio_postgres::config::{ChannelBinding, SslMode};
 use tokio_postgres::{Client, NoTls};
 
 pub use ai::{AiSession, Limits, Refused, Rows};
-pub use ai_login::{AiLoginPlan, AiLoginSpec, AiServer, LoginProblem, new_password};
 pub use connect::{Report, Tested, test};
 pub use drafted::{Write, Wrote};
 pub use objects::{column_privilege_check, columns_sql, open_sql};
@@ -73,8 +73,6 @@ pub enum Error {
     Refused(#[from] Refused),
     #[error("the server sent {0}, which this build cannot read")]
     Unexpected(Box<str>),
-    #[error("the system's secure random number generator failed")]
-    Random,
     /// The password couldn't be had where the connection says it is: none
     /// typed, nothing in libpq's files, or its command failed.
     #[error("{0}")]

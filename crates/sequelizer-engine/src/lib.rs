@@ -12,7 +12,7 @@
 //!
 //! How far the AI may touch a database is [`AiAccess`], chosen per connection.
 //! The checks here decide what to *offer*; the driver enforces it in the
-//! database (a read-only session, timeouts, its own login), because a model
+//! database (a read-only session, timeouts, plan checks), because a model
 //! that is wrong or manipulated must still be unable to write.
 
 use std::fmt;

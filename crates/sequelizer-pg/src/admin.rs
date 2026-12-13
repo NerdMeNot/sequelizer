@@ -149,8 +149,8 @@ struct Grants {
 #[must_use]
 pub fn idle_timeout_sql(applies: &Applies, database: &str, minutes: u32) -> String {
     let target = match applies {
-        Applies::Login(login) => format!("ROLE {}", crate::ai_login::quote_ident(login)),
-        Applies::Database => format!("DATABASE {}", crate::ai_login::quote_ident(database)),
+        Applies::Login(login) => format!("ROLE {}", crate::quote::quote_ident(login)),
+        Applies::Database => format!("DATABASE {}", crate::quote::quote_ident(database)),
     };
     format!("ALTER {target} SET idle_in_transaction_session_timeout = '{minutes}min';")
 }
@@ -163,7 +163,7 @@ pub fn idle_timeout_sql(applies: &Applies, database: &str, minutes: u32) -> Stri
 /// not its privileges.
 #[must_use]
 pub fn idle_timeout_refused(applies: &Applies, me: &str, database: &str) -> String {
-    let quote = crate::ai_login::quote_ident;
+    let quote = crate::quote::quote_ident;
     match applies {
         Applies::Login(login) => format!(
             "To allow it, a superuser can run GRANT {} TO {} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE; \
@@ -183,8 +183,8 @@ pub fn idle_timeout_refused(applies: &Applies, me: &str, database: &str) -> Stri
 #[must_use]
 pub fn idle_timeout_undo_sql(applies: &Applies, database: &str) -> String {
     let target = match applies {
-        Applies::Login(login) => format!("ROLE {}", crate::ai_login::quote_ident(login)),
-        Applies::Database => format!("DATABASE {}", crate::ai_login::quote_ident(database)),
+        Applies::Login(login) => format!("ROLE {}", crate::quote::quote_ident(login)),
+        Applies::Database => format!("DATABASE {}", crate::quote::quote_ident(database)),
     };
     format!("ALTER {target} RESET idle_in_transaction_session_timeout;")
 }
@@ -341,7 +341,7 @@ fn area(key: AreaKey, level: Level, sees: &str, needs: Option<String>) -> Area {
 /// Each area of Admin, worded for this login from its grants. `role` is
 /// the login as SQL, for the statements a DBA would run.
 fn access(login: &str, g: Grants, version: Version) -> Access {
-    let role = crate::ai_login::quote_ident(login);
+    let role = crate::quote::quote_ident(login);
     let monitor = format!("GRANT pg_monitor TO {role};");
     let (rights, because) = if g.superuser {
         (Rights::Superuser, format!("{login} is a superuser"))

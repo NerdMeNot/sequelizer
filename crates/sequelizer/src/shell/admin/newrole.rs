@@ -484,9 +484,7 @@ impl AdminView {
                 plan,
                 problems.any(),
                 (may, needs),
-                (!may)
-                    .then(|| self.reconnect_button("admin-newrole-sibling", palette, cx))
-                    .flatten(),
+                None,
                 palette,
                 cx,
             ))

@@ -550,6 +550,16 @@ const MIGRATIONS: &[&str] = &[
         client_name   TEXT
     );
     ",
+    // One login per connection (the person decided, 2026-12-13): Work,
+    // Admin and the AI all use the login the connection was set up with.
+    // The AI's own login and Admin's other login go; their passwords leave
+    // the secrets file as each connection is next edited or forgotten.
+    "
+    DROP TABLE connection_admin;
+    ALTER TABLE connection_ai DROP COLUMN login;
+    ALTER TABLE connection_ai DROP COLUMN login_schemas;
+    ALTER TABLE connection_ai DROP COLUMN login_checked_at;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -751,6 +761,46 @@ mod tests {
                 ("prod-orders".into(), "other_db".into(), "elsewhere".into()),
                 ("dev/x".into(), "orders".into(), "unsaved".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn one_login_per_connection_keeps_each_connections_privacy() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for step in &MIGRATIONS[..before] {
+            db.execute_batch(step).unwrap();
+        }
+        db.pragma_update(None, "user_version", i64::try_from(before).unwrap())
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO saved_connection (id, name, engine, host, port, database, login, tls, environment_id, ai_access, created_at)
+               VALUES (1, 'prod', 'postgres', 'h', 5432, 'd', 'srini', 'off', 4, 'suggest', 0);
+             INSERT INTO connection_ai (connection, query_text, sample_rows, personal, login, login_schemas, login_checked_at)
+               VALUES (1, 1, 5, 'redacted', 'sequelizer_ai', 'public', 0);
+             INSERT INTO connection_admin (connection, login) VALUES (1, 'orders_dba');",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let kept: (bool, i64, String) = db
+            .query_row(
+                "SELECT * FROM connection_ai WHERE connection = 1",
+                [],
+                |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (true, 5, "redacted".into()));
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM pragma_table_info('connection_ai')"),
+            4,
+            "only privacy is left"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),
+            0
         );
     }
 

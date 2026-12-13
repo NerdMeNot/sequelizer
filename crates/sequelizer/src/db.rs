@@ -108,10 +108,7 @@ use sequelizer_pg::admin::Signalled;
 pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
-use sequelizer_pg::{
-    AiLoginPlan, AiLoginSpec, Canceller, ConnectOptions, Error, LoginProblem, Outcome, Page,
-    Server, Tested, Tls,
-};
+use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::io::Io;
@@ -424,16 +421,6 @@ enum Request {
     },
     Databases {
         reply: oneshot::Sender<Result<Vec<Box<str>>, Error>>,
-    },
-    PlanAiLogin {
-        role: Box<str>,
-        schemas: Box<[Box<str>]>,
-        password: Box<str>,
-        reply: oneshot::Sender<Result<AiLoginReady, Error>>,
-    },
-    ApplyAiLogin {
-        plan: Box<AiLoginPlan>,
-        reply: oneshot::Sender<Result<(), Error>>,
     },
     Columns {
         schema: Box<str>,
@@ -792,76 +779,15 @@ pub fn read_address(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedU
     }
 }
 
-/// A plan for the AI's own login, and whether the person may run it.
-#[derive(Debug)]
-pub struct AiLoginReady {
-    pub plan: AiLoginPlan,
-    pub can_create_roles: bool,
-}
-
-/// The plan for the AI's login and whether this login may run it, in one
-/// round trip.
-async fn plan_ai_login(
-    server: &Server,
-    role: &str,
-    schemas: &[Box<str>],
-    password: &str,
-) -> Result<AiLoginReady, Error> {
-    let schemas: Vec<&str> = schemas.iter().map(AsRef::as_ref).collect();
-    let spec = AiLoginSpec::new(&schemas).with_role(role);
-    let (plan, can_create_roles) = tokio::try_join!(
-        server.plan_ai_login(&spec, password),
-        server.can_create_roles()
-    )?;
-    Ok(AiLoginReady {
-        plan,
-        can_create_roles,
-    })
-}
-
-/// Logs in to `target` as the AI's login, `role`, and asks the server what
-/// it can do beyond reading. Never the person's login: the role replaces it.
-pub fn check_ai_login(
-    io: &Io,
-    target: Target,
-    role: &str,
-    password: Box<str>,
-) -> impl Future<Output = Result<Vec<LoginProblem>, Error>> + use<> {
-    let target = Target {
-        user: role.into(),
-        ..target
-    };
-    let task = io.spawn(async move {
-        let server = connect(&target, Credentials::password(Password::Given(password))).await?;
-        server.ai_login_problems().await
-    });
-    async move { task.await.map_err(|_| gone())? }
-}
-
-/// The Keychain account of the login Admin signs in as on saved
-/// connection `id`, when it is one typed for Admin.
-pub fn admin_login_account_for(id: i64) -> Box<str> {
-    format!("admin-login-{id}").into()
-}
-
-/// Deletes one Keychain item, on the blocking pool.
-pub fn forget_secret(
-    io: &Io,
-    account: Box<str>,
-) -> impl Future<Output = Result<(), Error>> + 'static {
-    let task = io.spawn(async move {
-        tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.delete(&account))
-            .await
-            .map_err(|_| gone())?
-            .map_err(|error| Error::Unexpected(error.to_string().into()))
-    });
-    async move { task.await.map_err(|_| gone())? }
-}
-
-/// The Keychain account the AI's own login's password lives under, for a
-/// saved connection.
-pub fn ai_login_account_for(id: i64) -> Box<str> {
-    format!("connection-{id}-ai").into()
+/// Where older builds kept a second login's password for saved connection
+/// `id`: the AI's own login's, and the one Admin signed in as. One login
+/// per connection now (the person decided, 2026-12-13): they are only
+/// ever forgotten, when the connection is next edited or forgotten.
+pub fn retired_accounts_for(id: i64) -> [Box<str>; 2] {
+    [
+        format!("connection-{id}-ai").into(),
+        format!("admin-login-{id}").into(),
+    ]
 }
 
 /// The Keychain account a saved connection's password lives under.
@@ -923,6 +849,7 @@ pub fn unused_accounts(
     ]
     .into_iter()
     .flatten()
+    .chain(retired_accounts_for(id))
     .collect()
 }
 
@@ -953,7 +880,10 @@ pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Erro
             Secrets::CONNECTIONS.delete(&account_for(id))?;
             Secrets::CONNECTIONS.delete(&passphrase_account_for(id))?;
             Secrets::CONNECTIONS.delete(&key_file_account_for(id))?;
-            Secrets::CONNECTIONS.delete(&tls_key_account_for(id))
+            Secrets::CONNECTIONS.delete(&tls_key_account_for(id))?;
+            retired_accounts_for(id)
+                .iter()
+                .try_for_each(|account| Secrets::CONNECTIONS.delete(account))
         })
         .await
         .map_err(|_| gone())?
@@ -1452,37 +1382,6 @@ impl Connection {
         self.request(|reply| Request::Objects { reply })
     }
 
-    /// The SQL that gives `role` a login reading only `schemas`, with
-    /// `password`; and whether this connection's login may run it.
-    pub fn plan_ai_login(
-        &self,
-        role: &str,
-        schemas: &[&str],
-        password: &str,
-    ) -> impl Future<Output = Result<AiLoginReady, Error>> + 'static {
-        // Owned: they travel to the connection's task.
-        let (role, password): (Box<str>, Box<str>) = (role.into(), password.into());
-        let schemas = schemas.iter().map(|s| Box::from(*s)).collect();
-        self.request(|reply| Request::PlanAiLogin {
-            role,
-            schemas,
-            password,
-            reply,
-        })
-    }
-
-    /// Runs a plan as this connection's login: an Admin action, for the
-    /// audit log with [`AiLoginPlan::shown`].
-    pub fn apply_ai_login(
-        &self,
-        plan: AiLoginPlan,
-    ) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.request(|reply| Request::ApplyAiLogin {
-            plan: Box::new(plan),
-            reply,
-        })
-    }
-
     /// The databases the login may connect to, for the scope bar.
     pub fn databases(&self) -> impl Future<Output = Result<Vec<Box<str>>, Error>> + 'static {
         self.request(|reply| Request::Databases { reply })
@@ -1971,19 +1870,6 @@ async fn answer(server: &mut Server, request: Request) {
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();
         }
-        Request::PlanAiLogin {
-            role,
-            schemas,
-            password,
-            reply,
-        } => {
-            reply
-                .send(plan_ai_login(server, &role, &schemas, &password).await)
-                .ok();
-        }
-        Request::ApplyAiLogin { plan, reply } => {
-            reply.send(server.apply_ai_login(&plan).await).ok();
-        }
         Request::Databases { reply } => {
             reply.send(server.databases().await).ok();
         }
@@ -2238,54 +2124,6 @@ pub(crate) mod server_tests {
     }
 
     #[test]
-    fn the_ai_login_is_planned_run_and_checked_through_the_connection() {
-        let io = Io::start().unwrap();
-        let person = wait(Connection::open(
-            &io,
-            target(),
-            super::Credentials::password(super::Password::Given("sqz".into())),
-        ))
-        .unwrap();
-        // Its own role and schema: roles belong to the whole server, and
-        // the driver's tests make theirs at the same time.
-        wait(person.run(
-            "DO $$ BEGIN
-               PERFORM pg_advisory_xact_lock(hashtext('sequelizer.ai_login'));
-               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sqz_ai_app') THEN
-                 EXECUTE 'DROP OWNED BY sqz_ai_app'; EXECUTE 'DROP ROLE sqz_ai_app';
-               END IF;
-             END $$",
-            1,
-        ))
-        .unwrap();
-        wait(person.run(
-            "DROP SCHEMA IF EXISTS sqz_app_ai CASCADE; CREATE SCHEMA sqz_app_ai",
-            1,
-        ))
-        .unwrap();
-
-        let password = sequelizer_pg::new_password().unwrap();
-        let ready = wait(person.plan_ai_login("sqz_ai_app", &["sqz_app_ai"], &password)).unwrap();
-        assert!(ready.can_create_roles, "postgres is a superuser");
-        assert!(ready.plan.creates());
-        wait(person.apply_ai_login(ready.plan)).unwrap();
-
-        let problems = wait(super::check_ai_login(&io, target(), "sqz_ai_app", password)).unwrap();
-        assert!(problems.iter().all(|p| !p.blocks()), "{problems:?}");
-
-        // The wrong password is the server's refusal, not a pass.
-        assert!(
-            wait(super::check_ai_login(
-                &io,
-                target(),
-                "sqz_ai_app",
-                "wrong".into()
-            ))
-            .is_err()
-        );
-    }
-
-    #[test]
     fn a_view_can_query_page_and_cancel_without_tokio() {
         let mut io = Io::start().unwrap();
         let connection = wait(Connection::open(
@@ -2439,8 +2277,8 @@ mod tests {
     #[test]
     fn an_edit_forgets_the_secrets_it_no_longer_reads() {
         use crate::db::{
-            account_for, key_file_account_for, passphrase_account_for, tls_key_account_for,
-            unused_accounts,
+            account_for, key_file_account_for, passphrase_account_for, retired_accounts_for,
+            tls_key_account_for, unused_accounts,
         };
         use sequelizer_engine::{AiAccess, Engine, Route, SshKey, TlsMode};
         use sequelizer_store::{Environment, Group, PasswordFrom, SavedConnection};
@@ -2473,20 +2311,33 @@ mod tests {
             replica: false,
             password,
         };
-        // Everything in use: nothing to forget.
+        // A second login's password, which older builds kept, always goes.
+        let [ai, admin] = retired_accounts_for(7);
+        assert_eq!((&*ai, &*admin), ("connection-7-ai", "admin-login-7"));
+        let and_retired = |accounts: &[Box<str>]| {
+            accounts
+                .iter()
+                .cloned()
+                .chain(retired_accounts_for(7))
+                .collect::<Vec<_>>()
+        };
+        // Everything in use: nothing else to forget.
         let kept = saved(PasswordFrom::System, route(SshKey::Kept("id".into())));
-        assert_eq!(unused_accounts(&kept, true), Vec::<Box<str>>::new());
+        assert_eq!(unused_accounts(&kept, true), and_retired(&[]));
         // The client certificate removed: its key goes.
-        assert_eq!(unused_accounts(&kept, false), [tls_key_account_for(7)]);
+        assert_eq!(
+            unused_accounts(&kept, false),
+            and_retired(&[tls_key_account_for(7)])
+        );
         // Asked each time, and the tunnel off: the password, the key and
         // its passphrase go.
         assert_eq!(
             unused_accounts(&saved(PasswordFrom::Ask, None), true),
-            [
+            and_retired(&[
                 account_for(7),
                 passphrase_account_for(7),
                 key_file_account_for(7)
-            ]
+            ])
         );
         // A key file read from disk keeps its passphrase, not a copy.
         assert_eq!(
@@ -2494,7 +2345,7 @@ mod tests {
                 &saved(PasswordFrom::System, route(SshKey::File("k".into()))),
                 true
             ),
-            [key_file_account_for(7)]
+            and_retired(&[key_file_account_for(7)])
         );
     }
 

@@ -12,7 +12,7 @@ use sequelizer_engine::{AiAccess, AiPrivacy, Hue, Personal, SAMPLE_ROWS, Surface
 use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
-use super::{Page, Saved, Settings, card, cell, header, heading, note};
+use super::{Saved, Settings, card, cell, header, heading, note};
 use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
@@ -86,13 +86,7 @@ fn runs_as(conn: &Conn) -> String {
     if conn.saved.ai_access == AiAccess::SuggestOnly {
         return "Nothing runs from the AI".to_owned();
     }
-    match &conn.ai.login {
-        Some(login) if login.checked_at.is_some() => {
-            format!("AI login {} · read-only session", login.role)
-        }
-        Some(login) => format!("AI login {}, not checked yet", login.role),
-        None => format!("your login {} · read-only", conn.saved.user),
-    }
+    format!("your login {} · read-only", conn.saved.user)
 }
 
 impl Settings {
@@ -138,7 +132,7 @@ impl Settings {
                 crate::units::grouped(u64::from(limits.rows))
             ),
             "Some SELECTs act on the server (pg_terminate_backend, pg_cancel_backend, pg_reload_conf, dblink_exec, lo_import). The AI's session refuses them by name; a read-only transaction alone would let them through.".to_owned(),
-            "Optionally the AI uses its own login, with SELECT on the schemas you choose only, so even a bug in Sequelizer cannot widen what it reaches.".to_owned(),
+            "The AI signs in as the connection's login, the one you set it up with, never another. A function defined in the database is refused too: its body isn't in the plan, and that login may be able to do anything.".to_owned(),
             "Writes are never run from the AI's session. An approved write runs in yours, after you press Approve, one statement at a time.".to_owned(),
             "Everything the AI ran, and every change on this page, is in the audit log on this Mac. The log cannot be edited.".to_owned(),
         ];
@@ -236,28 +230,14 @@ impl Settings {
                         },
                     )))
                     .child(
-                        cell(0.)
-                            .flex()
-                            .items_center()
-                            .gap(px(S2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .small()
-                                    .text_color(rgb(palette.muted))
-                                    .child(runs_as(conn)),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("login-{id}")), "AI login…")
-                                    .kind(Kind::Quiet)
-                                    .small()
-                                    .render(palette)
-                                    .on_click(cx.listener(move |settings, _, window, cx| {
-                                        settings.show(Page::Login(id), window, cx);
-                                    })),
-                            ),
+                        cell(0.).child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .small()
+                                .text_color(rgb(palette.muted))
+                                .child(runs_as(conn)),
+                        ),
                     )
             }))
     }

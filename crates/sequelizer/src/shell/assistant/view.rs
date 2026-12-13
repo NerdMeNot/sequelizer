@@ -493,19 +493,13 @@ impl Assistant {
     /// hover.
     pub(super) fn scope_label(&self, id: &'static str) -> impl IntoElement {
         let scope = self.place.as_ref().map_or("", |place| &*place.label);
-        // Who the AI's reads run as: its own login, or the person's.
-        let as_who = self
-            .rules
-            .as_ref()
-            .and_then(|rules| rules.login.as_ref())
-            .map_or("your login", |login| &*login.role);
         div()
             .id(id)
             .flex_1()
             .min_w_0()
             .truncate()
             .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
-            .child(format!("{scope} · as {as_who}"))
+            .child(format!("{scope} · as your login"))
     }
 
     /// The answers model's name, without its provider.

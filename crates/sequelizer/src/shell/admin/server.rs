@@ -104,7 +104,7 @@ impl AdminView {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .children((!may_any).then(|| self.read_only_card(palette, cx)))
+            .children((!may_any).then(|| self.read_only_card(palette)))
             .child(self.settings_bar(settings, palette, cx))
             .child(if kept.is_empty() {
                 note_card(
@@ -188,14 +188,14 @@ impl AdminView {
             )
     }
 
-    fn read_only_card(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    fn read_only_card(&self, palette: &Palette) -> AnyElement {
         let login = self.login().unwrap_or("This login");
         let needs = self
             .access
             .as_ref()
             .and_then(|access| access.area(AreaKey::Settings))
             .and_then(|area| area.needs.as_deref());
-        super::sessions::note_card_with(
+        note_card(
             "Read only: this login may not change settings",
             format!(
                 "{login} sees every setting and its value. Changing one takes a superuser, or \
@@ -207,7 +207,6 @@ impl AdminView {
                 })
             ),
             palette.warning,
-            self.reconnect_button("admin-settings-sibling", palette, cx),
             palette,
         )
     }

@@ -17,10 +17,10 @@
 //! 4. Some functions act on the server even in a read-only transaction
 //!    (ending sessions, reloading settings, advisory locks, reading files,
 //!    `dblink`). The query's plan, as the server resolved it, is checked
-//!    for calls to them before anything runs. A function the user wrote
-//!    that calls one of them inside its body is not visible in the plan;
-//!    the AI's own login (SELECT on chosen schemas only) is the answer to
-//!    that, and is set per connection.
+//!    for calls to them before anything runs. A function defined in the
+//!    database (not one an extension brought) is refused too, whatever
+//!    its body does: its body is not in the plan, and the AI runs as the
+//!    connection's own login, which may be able to do anything.
 //!
 //! 5. Personal columns (those commented `[pii]`) are left out or redacted
 //!    when the connection's [`Personal`] setting says so. Which result
@@ -84,8 +84,10 @@ pub enum Refused {
     AccessTooLow,
     #[error("the query calls {0}(), which acts on the server; the AI never runs it")]
     ServerAction(Box<str>),
-    #[error("the AI's login can do more than read: {}", crate::ai_login::list(.0))]
-    UnsafeLogin(Box<[crate::ai_login::LoginProblem]>),
+    #[error(
+        "the query calls {0}(), a function defined in this database; its body isn't in the plan, so the AI doesn't run it: run it yourself if you mean to"
+    )]
+    DefinedFunction(Box<str>),
     #[error(
         "the query works {0} into its result, and this connection never sends personal columns; select it plainly, or leave it out"
     )]
@@ -295,13 +297,7 @@ async fn prepare(
                 None
             }
         },
-        async {
-            if guarded {
-                Some(tx.query_typed(personal::FUNCTIONS, &[]).await)
-            } else {
-                None
-            }
-        },
+        tx.query_typed(personal::FUNCTIONS, &[]),
         async {
             if guarded {
                 Some(tx.prepare(sql).await)
@@ -319,10 +315,13 @@ async fn prepare(
     if let Some(function) = plan.iter().find_map(|line| server_action(line)) {
         return Err(Refused::ServerAction(function.into()).into());
     }
-    let withheld = match (columns, functions, origins) {
-        (Some(columns), Some(functions), Some(origins)) => {
+    let functions = personal::functions(&functions?);
+    if let Some(function) = personal::called(&plan, &functions) {
+        return Err(Refused::DefinedFunction(function).into());
+    }
+    let withheld = match (columns, origins) {
+        (Some(columns), Some(origins)) => {
             let columns = personal::columns(&columns?);
-            let functions = personal::functions(&functions?);
             let origins: Vec<_> = origins?
                 .columns()
                 .iter()

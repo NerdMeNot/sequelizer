@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::ai_login::{quote_ident, quote_literal};
+use crate::quote::{quote_ident, quote_literal};
 use crate::{Result, Server};
 
 /// A text column, with what the statistics say of it.

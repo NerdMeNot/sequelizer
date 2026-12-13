@@ -12,10 +12,7 @@ use sequelizer_context::Name;
 use sequelizer_engine::{
     AiAccess, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
 };
-use sequelizer_pg::{
-    AiLoginSpec, AiServer, AiSession, Cell, Error, Limits, LoginProblem, Outcome, Refused, Server,
-    Tls, new_password,
-};
+use sequelizer_pg::{AiSession, Cell, Error, Limits, Outcome, Refused, Server, Tls};
 
 /// Setup shared by the tests; a test that cannot reach its server fails.
 #[cfg(test)]
@@ -370,6 +367,7 @@ async fn every_way_round_is_refused(ai: &mut AiSession<'_>) {
                         | Refused::Statistics
                         | Refused::Condition(_)
                         | Refused::Function(_)
+                        | Refused::DefinedFunction(_)
                 ))
             ),
             "{sql}: {refused:?}"
@@ -590,218 +588,65 @@ async fn the_ai_is_stopped_by_the_timeout() {
     assert_eq!(rows.rows.len(), 1);
 }
 
-/// Setup for the AI login tests.
-#[cfg(test)]
-mod login {
-    use super::setup::{admin, options, server};
-    use sequelizer_pg::AiLoginSpec;
-
-    /// Two fresh schemas, `sqz_<tag>_a` and `sqz_<tag>_b`, each with a table of
-    /// two rows, and no role `sqz_ai_<tag>`. Each test has its own tag, as
-    /// roles belong to the whole server and tests run at once.
-    pub async fn login_fixture(tag: &str) -> tokio_postgres::Client {
-        let db = admin().await;
-        let role = format!("sqz_ai_{tag}");
-        db.batch_execute(&format!(
-            "DO $$ BEGIN
-               -- The same lock apply_ai_login takes: both rewrite the database's ACL.
-               PERFORM pg_advisory_xact_lock(hashtext('sequelizer.ai_login'));
-               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
-                 EXECUTE 'DROP OWNED BY {role}'; EXECUTE 'DROP ROLE {role}';
-               END IF;
-             END $$;
-             DROP SCHEMA IF EXISTS sqz_{tag}_a CASCADE; DROP SCHEMA IF EXISTS sqz_{tag}_b CASCADE;
-             CREATE SCHEMA sqz_{tag}_a; CREATE SCHEMA sqz_{tag}_b;
-             CREATE TABLE sqz_{tag}_a.t (id int); INSERT INTO sqz_{tag}_a.t VALUES (1), (2);
-             CREATE TABLE sqz_{tag}_b.t (id int); INSERT INTO sqz_{tag}_b.t VALUES (1), (2);"
-        ))
-        .await
-        .unwrap();
-        db
-    }
-
-    /// Creates or updates the AI login for `tag` with `schemas`, as the
-    /// person (a superuser here), and returns how to log in as it.
-    pub async fn give_ai_login(
-        tag: &str,
-        schemas: &[&str],
-        password: &str,
-    ) -> sequelizer_pg::AiLoginPlan {
-        let role = format!("sqz_ai_{tag}");
-        let spec = AiLoginSpec::new(schemas).with_role(&role);
-        let mut person = server().await;
-        let plan = person.plan_ai_login(&spec, password).await.unwrap();
-        person.apply_ai_login(&plan).await.unwrap();
-        plan
-    }
-
-    pub fn as_ai<'a>(role: &'a str, password: &'a str) -> sequelizer_pg::ConnectOptions<'a> {
-        options().with_user(role).with_password(password)
-    }
-}
-
-use login::{as_ai, give_ai_login, login_fixture};
-
+/// The AI runs as the connection's own login, which may be able to do
+/// anything: a function defined in the database is refused, whatever its
+/// body does, since its body is not in the plan. Here one ends another
+/// session; neither the call nor the session's end happens.
 #[tokio::test]
-async fn the_ai_login_reads_only_what_it_was_given() {
-    let db = login_fixture("l1").await;
-    let password = new_password().unwrap();
-    let plan = give_ai_login("l1", &["sqz_l1_a"], &password).await;
-    assert!(plan.creates());
-
-    let mut ai = AiServer::connect(&as_ai("sqz_ai_l1", &password))
-        .await
-        .unwrap();
-    assert!(ai.warnings().iter().all(|w| !w.blocks()));
-    let catalog = ai.server().catalog().await.unwrap();
-    assert!(catalog.get(&Name::new("sqz_l1_a", "t")).is_some());
-    assert!(
-        catalog.get(&Name::new("sqz_l1_b", "t")).is_some(),
-        "the catalog lists names; reading rows is what is limited"
-    );
-
-    let mut session = ai.session(AiAccess::Read, Limits::default()).unwrap();
-    let rows = session
-        .read("SELECT count(*) FROM sqz_l1_a.t")
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.rows.first().unwrap().first().unwrap().as_deref(),
-        Some("2")
-    );
-    let denied = session.read("SELECT * FROM sqz_l1_b.t").await.unwrap_err();
-    assert!(denied.to_string().contains("permission denied"), "{denied}");
-
-    // Straight past Sequelizer's checks, on a plain connection as the AI's
-    // login: the database itself still says no.
-    let url = format!(
-        "host=127.0.0.1 port={} user=sqz_ai_l1 password={password} dbname=postgres",
-        setup::port()
-    );
-    let (raw, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
+async fn a_function_defined_in_the_database_is_never_run_by_the_ai() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_defined CASCADE; CREATE SCHEMA sqz_defined;
+         -- PL/pgSQL is never inlined: its body stays out of the plan.
+         CREATE FUNCTION sqz_defined.ender(target int) RETURNS boolean
+           LANGUAGE plpgsql AS 'BEGIN RETURN pg_terminate_backend(target); END';
+         CREATE FUNCTION sqz_defined.twice(n int) RETURNS int
+           LANGUAGE plpgsql AS 'BEGIN RETURN n * 2; END';
+         -- A SQL function PostgreSQL inlines is in the plan as its body.
+         CREATE FUNCTION sqz_defined.thrice(n int) RETURNS int
+           LANGUAGE sql IMMUTABLE AS 'SELECT n * 3';",
+    )
+    .await
+    .unwrap();
     let pid: i32 = db
         .query_one("SELECT pg_backend_pid()", &[])
         .await
         .unwrap()
         .get(0);
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
     for sql in [
-        "SET default_transaction_read_only = off; DELETE FROM sqz_l1_a.t".to_owned(),
-        "SET default_transaction_read_only = off; CREATE TABLE sqz_l1_a.made (id int)".to_owned(),
-        format!("SELECT pg_terminate_backend({pid})"),
-        "SET default_transaction_read_only = off; DROP TABLE sqz_l1_a.t".to_owned(),
+        format!("SELECT sqz_defined.ender({pid})"),
+        "SELECT sqz_defined.twice(id) FROM generate_series(1, 3) id".to_owned(),
+        "SELECT * FROM sqz_defined.twice(2)".to_owned(),
     ] {
-        assert!(
-            raw.batch_execute(&sql).await.is_err(),
-            "the AI's login ran: {sql}"
-        );
+        // Personal columns sent or not: the function is refused either way.
+        for personal in [Personal::Sent, Personal::Never] {
+            let refused = ai.read_as(&sql, personal).await;
+            assert!(
+                matches!(&refused, Err(Error::Refused(Refused::DefinedFunction(name))) if name.starts_with("sqz_defined.")),
+                "{sql}: {refused:?}"
+            );
+        }
     }
-    let left: i64 = db
-        .query_one("SELECT count(*) FROM sqz_l1_a.t", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(left, 2);
-    assert!(!db.is_closed(), "the person's session was not ended");
-}
-
-#[tokio::test]
-async fn updating_the_login_takes_away_schemas_no_longer_chosen() {
-    let _db = login_fixture("l2").await;
-    let password = new_password().unwrap();
-    give_ai_login("l2", &["sqz_l2_a", "sqz_l2_b"], &password).await;
-    let plan = give_ai_login("l2", &["sqz_l2_a"], &password).await;
-    assert!(!plan.creates());
+    assert!(!db.is_closed(), "the other session was not ended");
+    // Built-in functions still run, and so does a function inlined into
+    // the plan, whose body is checked as any query is.
     assert!(
-        plan.shown()
-            .contains("REVOKE SELECT ON ALL TABLES IN SCHEMA \"sqz_l2_b\"")
+        ai.read("SELECT lower('A'), now() IS NOT NULL")
+            .await
+            .is_ok()
     );
-    assert!(!plan.shown().contains(&*password));
-
-    let mut ai = AiServer::connect(&as_ai("sqz_ai_l2", &password))
+    assert!(
+        ai.read("SELECT sqz_defined.thrice(id) FROM generate_series(1, 3) id")
+            .await
+            .is_ok()
+    );
+    db.batch_execute("DROP SCHEMA sqz_defined CASCADE")
         .await
         .unwrap();
-    let mut session = ai.session(AiAccess::Read, Limits::default()).unwrap();
-    assert!(session.read("SELECT * FROM sqz_l2_a.t").await.is_ok());
-    assert!(session.read("SELECT * FROM sqz_l2_b.t").await.is_err());
-}
-
-#[tokio::test]
-async fn a_login_that_can_do_more_than_read_is_refused() {
-    let db = login_fixture("l3").await;
-    let password = new_password().unwrap();
-    give_ai_login("l3", &["sqz_l3_a"], &password).await;
-
-    db.batch_execute("GRANT INSERT ON sqz_l3_a.t TO sqz_ai_l3")
-        .await
-        .unwrap();
-    let refused = AiServer::connect(&as_ai("sqz_ai_l3", &password))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&refused, Error::Refused(Refused::UnsafeLogin(p)) if p.contains(&LoginProblem::Writes { tables: 1 })),
-        "{refused}"
-    );
-
-    db.batch_execute(
-        "REVOKE INSERT ON sqz_l3_a.t FROM sqz_ai_l3; GRANT pg_signal_backend TO sqz_ai_l3",
-    )
-    .await
-    .unwrap();
-    let refused = AiServer::connect(&as_ai("sqz_ai_l3", &password))
-        .await
-        .unwrap_err();
-    assert!(
-        refused.to_string().contains("member of pg_signal_backend"),
-        "{refused}"
-    );
-
-    db.batch_execute("REVOKE pg_signal_backend FROM sqz_ai_l3; ALTER ROLE sqz_ai_l3 RESET default_transaction_read_only")
-        .await
-        .unwrap();
-    let refused = AiServer::connect(&as_ai("sqz_ai_l3", &password))
-        .await
-        .unwrap_err();
-    assert!(
-        refused.to_string().contains("not read-only by default"),
-        "{refused}"
-    );
-}
-
-#[tokio::test]
-async fn a_dba_running_the_copied_plan_gives_the_login_this_mac_holds() {
-    let db = login_fixture("l4").await;
-    let password = new_password().unwrap();
-    let spec = AiLoginSpec::new(&["sqz_l4_a"]).with_role("sqz_ai_l4");
-    let person = server().await;
-    let plan = person.plan_ai_login(&spec, &password).await.unwrap();
-    let copied = plan.for_dba();
-    assert!(copied.starts_with("BEGIN;"));
-    assert!(
-        copied.contains("pg_advisory_xact_lock"),
-        "it waits for other runs"
-    );
-    assert!(copied.contains("SCRAM-SHA-256$"), "it carries the verifier");
-    assert!(!copied.contains(&*password), "never the password");
-
-    // As the DBA would: on a plain connection, outside Sequelizer.
-    db.batch_execute(&copied).await.unwrap();
-    let ai = AiServer::connect(&as_ai("sqz_ai_l4", &password))
-        .await
-        .unwrap();
-    assert!(!ai.server().can_create_roles().await.unwrap());
-    assert!(person.can_create_roles().await.unwrap());
-}
-
-#[tokio::test]
-async fn the_persons_own_login_is_not_an_ai_login() {
-    let refused = AiServer::connect(&options()).await.unwrap_err();
-    assert!(
-        matches!(&refused, Error::Refused(Refused::UnsafeLogin(p)) if p.contains(&LoginProblem::Superuser)),
-        "{refused}"
-    );
 }
 
 #[tokio::test]

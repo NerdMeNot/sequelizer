@@ -202,7 +202,7 @@ async fn samples(
     name: &Name,
     cx: &mut AsyncApp,
 ) -> Result<String, Trouble> {
-    super::open_reader(this, rules.login.as_ref(), cx)
+    super::open_reader(this, cx)
         .await
         .map_err(|why| refused("Couldn't read sample rows", &why))?;
     let rows = rules.privacy.sample_rows.min(SAMPLE_ROWS);

@@ -253,21 +253,13 @@ impl KnowledgeView {
                 table.name
             )
         };
-        let login = ready
-            .ai
-            .as_ref()
-            .and_then(|ai| ai.login.as_ref())
-            .map_or_else(
-                || "Your login".to_owned(),
-                |login| format!("The AI's own login, {}", login.role),
-            );
         let tokens = estimate(table, self.text(), values.then_some(rows));
         vec![
             fact("Reads", read, palette),
             fact(
                 "As",
                 if values {
-                    format!("{login}, read-only, audited")
+                    "Your login, read-only, audited".to_owned()
                 } else {
                     "Nothing is read from the database".to_owned()
                 },

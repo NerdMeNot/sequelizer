@@ -13,7 +13,6 @@
 
 mod ai;
 mod catalog;
-mod connection_admin;
 mod connection_ai;
 mod environment;
 mod group;
@@ -25,7 +24,7 @@ mod values;
 mod verified;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
-pub use connection_ai::{AiLogin, ConnectionAi};
+pub use connection_ai::ConnectionAi;
 pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
@@ -741,6 +740,18 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(Some(u64::try_from(count).unwrap_or_default()))
+    }
+
+    /// How far this Mac's clock is ahead of UTC now, in seconds, as the
+    /// system's time zone says: SQLite reads it for us, so a time of day
+    /// can be shown without a time-zone library.
+    pub fn local_offset(&self) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT CAST(strftime('%s', 'now', 'localtime') AS INTEGER)
+                  - CAST(strftime('%s', 'now') AS INTEGER)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// How many CA certificates and client certificates are kept, across

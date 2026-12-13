@@ -1,0 +1,8 @@
+# `cargo run` on macOS signs the app with the stable development identity
+# first, so the Keychain's "Always Allow" lasts across builds
+# (scripts/dev-signing.sh; without the identity it runs the build as is).
+[target.aarch64-apple-darwin]
+runner = "scripts/dev-signing.sh run"
+
+[target.x86_64-apple-darwin]
+runner = "scripts/dev-signing.sh run"

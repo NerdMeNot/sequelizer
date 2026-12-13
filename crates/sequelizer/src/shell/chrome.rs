@@ -136,6 +136,22 @@ impl Shell {
             }))
     }
 
+    /// What the toolbar says while connecting. A password kept in the
+    /// Keychain may make macOS ask first, in a dialog of its own that is
+    /// easy to take for Sequelizer's.
+    fn connecting_note(&self) -> &'static str {
+        if self
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.password == sequelizer_store::PasswordFrom::System)
+        {
+            "Connecting… If macOS asks to use the Keychain, choose Always Allow: \
+             Sequelizer reads only this connection’s password."
+        } else {
+            "Connecting…"
+        }
+    }
+
     /// The title bar's switch for the assistant's dock, lit while it is
     /// open.
     fn assist_button(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -554,7 +570,9 @@ impl Shell {
         };
         let note: Div = match &self.link {
             Link::Open { .. } => div(),
-            Link::Connecting { .. } => div().text_color(rgb(palette.muted)).child("Connecting…"),
+            Link::Connecting { .. } => div()
+                .text_color(rgb(palette.muted))
+                .child(self.connecting_note()),
             Link::Failed { .. } => div()
                 .flex()
                 .items_center()

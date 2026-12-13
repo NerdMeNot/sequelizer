@@ -92,6 +92,7 @@ actions!(
         SaveSqlAs,
         ShowSaved,
         ShowOverview,
+        ShowKnown,
         ToggleAssistant,
         EditWithAi,
         ShowAdmin
@@ -1128,6 +1129,7 @@ impl Shell {
                 };
                 self.open_database(page, window, cx);
             }
+            ExplorerEvent::Known(schema) => self.open_known(schema.as_deref(), window, cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1524,6 +1526,21 @@ impl Shell {
         }
         self.refresh_tray(cx);
         cx.notify();
+    }
+
+    /// What is known about the database, on Database › Knowledge; with a
+    /// schema, that schema's form open.
+    fn open_known(&mut self, schema: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_database(DatabasePage::Knowledge, window, cx);
+        let (Some(schema), Some(Shown::Database(view))) = (
+            schema,
+            self.active_tab()
+                .and_then(|tab| tab.object.as_ref())
+                .map(|o| &o.view),
+        ) else {
+            return;
+        };
+        view.update(cx, |view, cx| view.edit_schema(schema, window, cx));
     }
 
     /// Whether Admin is shown: the rail's section is lit.
@@ -3532,6 +3549,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
                 shell.open_overview(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowKnown, window, cx| {
+                shell.open_known(None, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())

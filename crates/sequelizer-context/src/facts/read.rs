@@ -7,7 +7,7 @@ use std::fmt;
 use super::yaml::{self, Node};
 use super::{
     Code, ColumnFacts, Currency, DatabaseFacts, Facts, Filter, Join, Kind, LINE_CHARS, Line,
-    SQL_CHARS, TERM_NAME_CHARS, Term, TestData, Time, Unit, Watch, Zone,
+    SQL_CHARS, SchemaFacts, TERM_NAME_CHARS, Term, TestData, Time, Unit, Watch, Zone,
 };
 use crate::Name;
 
@@ -105,6 +105,37 @@ pub fn read_database(text: &str) -> Result<DatabaseFacts, ReadError> {
         (None, Some(_)) => return fail("currency", "needs `money`"),
         (None, None) => None,
     };
+    Ok(facts)
+}
+
+/// A schema's facts from `text`.
+///
+/// # Errors
+/// The first thing in it that isn't a fact, and where.
+pub fn read_schema(text: &str) -> Result<SchemaFacts, ReadError> {
+    let mut facts = SchemaFacts::default();
+    for (key, value) in &top(text)? {
+        let at = &**key;
+        match at {
+            "holds" => facts.holds = Some(line(at, value, LINE_CHARS)?),
+            "leave_out" => facts.leave_out = flag(at, value)?,
+            "notes" => {
+                facts.notes = match value {
+                    Node::Scalar(one) if one.is_empty() => Vec::new(),
+                    Node::Scalar(one) => vec![line_text(at, one, LINE_CHARS)?],
+                    Node::List(items) => items
+                        .iter()
+                        .map(|item| line(at, item, LINE_CHARS))
+                        .collect::<Result<_, _>>()?,
+                    Node::Map(_) => return fail(at, "expected a list of notes"),
+                };
+                if facts.notes.len() > super::SCHEMA_NOTES {
+                    return fail(at, format!("has more than {} notes", super::SCHEMA_NOTES));
+                }
+            }
+            _ => return fail(at, "isn't a fact a schema has"),
+        }
+    }
     Ok(facts)
 }
 

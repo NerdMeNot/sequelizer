@@ -93,6 +93,9 @@ pub enum ExplorerEvent {
     Database(Box<str>),
     /// Show this database's Overview.
     Overview,
+    /// Show what is known about the database (Database › Knowledge), with
+    /// this schema's form open when one is named.
+    Known(Option<Box<str>>),
     /// Show the database's environments (only from
     /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it):
     /// its Knowledge page when true.
@@ -437,9 +440,13 @@ impl Explorer {
         if std::env::var_os("SEQUELIZER_DEV_OVERVIEW").is_some() {
             cx.emit(ExplorerEvent::Overview);
         }
-        // SEQUELIZER_DEV_DATABASE=1: the database's Environments.
+        // SEQUELIZER_DEV_DATABASE=1: the database's Environments
+        // (`knowledge`: its Knowledge; `schema:<name>`: that schema's form).
         if let Ok(page) = std::env::var("SEQUELIZER_DEV_DATABASE") {
-            cx.emit(ExplorerEvent::Environments(page == "knowledge"));
+            match page.strip_prefix("schema:") {
+                Some(schema) => cx.emit(ExplorerEvent::Known(Some(schema.into()))),
+                None => cx.emit(ExplorerEvent::Environments(page == "knowledge")),
+            }
         }
         // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
         if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {
@@ -1657,6 +1664,18 @@ impl Explorer {
                     cx.notify();
                 }))
                 .into_any_element();
+                let known = item(
+                    ("database-known", 0),
+                    format!("About {}", self.database),
+                    "its facts, schemas, terms".to_owned(),
+                    false,
+                )
+                .on_click(cx.listener(|explorer, _, _, cx| {
+                    explorer.menu = None;
+                    cx.emit(ExplorerEvent::Known(None));
+                    cx.notify();
+                }))
+                .into_any_element();
                 let switch = menu_caption("Switch database", palette);
                 let others = if shown.is_empty() {
                     vec![
@@ -1670,32 +1689,70 @@ impl Explorer {
                 } else {
                     shown
                 };
-                [overview, switch].into_iter().chain(others).collect()
+                [overview, known, switch]
+                    .into_iter()
+                    .chain(others)
+                    .collect()
             }
-            Menu::Schema => self
-                .listing
-                .schemas()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, schema)| {
-                    let index = u32::try_from(i).ok()?;
-                    let tables = self.listing.span(index, ObjectKind::Table).len();
-                    Some(
-                        item(
-                            ("schema", i),
-                            schema.name.to_string(),
-                            units::count(u64::try_from(tables).unwrap_or(0), "table", "tables"),
-                            self.schema == Some(index),
-                        )
-                        .on_click(
-                            cx.listener(move |explorer, _, _, cx| explorer.pick_schema(index, cx)),
-                        )
-                        .into_any_element(),
-                    )
-                })
-                .collect(),
+            Menu::Schema => self.schema_menu(palette, cx),
             Menu::Kinds => self.kinds_menu(palette, cx),
         };
+        Self::menu_box(menu, items, palette)
+    }
+
+    /// The schema menu: what is known about the schema shown, then the
+    /// schemas to switch to.
+    fn schema_menu(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let item = |id, text, detail, current| menu_item(id, text, detail, current, palette);
+        let shown = self
+            .schema
+            .and_then(|index| self.listing.schemas().get(usize::try_from(index).ok()?))
+            .map(|schema| schema.name.to_string());
+        let known = shown.map(|schema| {
+            // The menu's own copy, for its click.
+            let named: Box<str> = schema.as_str().into();
+            item(
+                ("schema-known", 0),
+                format!("About {schema}"),
+                "what it holds, notes".to_owned(),
+                false,
+            )
+            .on_click(cx.listener(move |explorer, _, _, cx| {
+                explorer.menu = None;
+                cx.emit(ExplorerEvent::Known(Some(named.clone())));
+                cx.notify();
+            }))
+            .into_any_element()
+        });
+        let schemas = self
+            .listing
+            .schemas()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, schema)| {
+                let index = u32::try_from(i).ok()?;
+                let tables = self.listing.span(index, ObjectKind::Table).len();
+                Some(
+                    item(
+                        ("schema", i),
+                        schema.name.to_string(),
+                        units::count(u64::try_from(tables).unwrap_or(0), "table", "tables"),
+                        self.schema == Some(index),
+                    )
+                    .on_click(
+                        cx.listener(move |explorer, _, _, cx| explorer.pick_schema(index, cx)),
+                    )
+                    .into_any_element(),
+                )
+            });
+        known
+            .into_iter()
+            .chain(std::iter::once(menu_caption("Switch schema", palette)))
+            .chain(schemas)
+            .collect()
+    }
+
+    fn menu_box(menu: Menu, items: Vec<AnyElement>, palette: &Palette) -> impl IntoElement {
         let top = match menu {
             Menu::Database | Menu::Schema => TABS,
             Menu::Kinds => TABS + 66.,

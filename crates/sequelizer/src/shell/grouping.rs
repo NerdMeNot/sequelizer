@@ -204,7 +204,7 @@ impl Shell {
                             .pb(px(S1))
                             .small()
                             .text_color(rgb(palette.muted))
-                            .child("Opens in its own window, with this tab's SQL in a new tab. Nothing runs until you run it."),
+                            .child("Opens in this window, with this tab's SQL in a new tab. Nothing runs until you run it."),
                     ),
             ),
         ))

@@ -8,7 +8,8 @@
 use std::fmt::Write as _;
 
 use super::{
-    Code, ColumnFacts, DatabaseFacts, Facts, Filter, Join, MARK, Term, TestData, Time, Watch,
+    Code, ColumnFacts, DatabaseFacts, Facts, Filter, Join, MARK, SchemaFacts, Term, TestData, Time,
+    Watch,
 };
 
 /// The most of a text that is read, in bytes: far more than any table's
@@ -467,6 +468,32 @@ fn write_time(out: &mut String, pad: &str, time: &Time) -> std::fmt::Result {
     writeln!(out, "{pad}time: {}", name(time.stored.as_str()))?;
     if let Some(reported) = &time.reported {
         writeln!(out, "{pad}reported: {}", name(reported.as_str()))?;
+    }
+    Ok(())
+}
+
+/// A schema's facts as the store keeps them, starting with [`MARK`].
+#[must_use]
+pub fn write_schema(facts: &SchemaFacts) -> String {
+    let mut out = String::new();
+    // Writing to a String can't fail.
+    write_schema_into(&mut out, facts).ok();
+    out
+}
+
+fn write_schema_into(out: &mut String, facts: &SchemaFacts) -> std::fmt::Result {
+    writeln!(out, "{MARK}")?;
+    if let Some(holds) = &facts.holds {
+        writeln!(out, "holds: {}", quoted(holds.as_str()))?;
+    }
+    if facts.leave_out {
+        writeln!(out, "leave_out: yes")?;
+    }
+    if !facts.notes.is_empty() {
+        writeln!(out, "notes:")?;
+        for note in &facts.notes {
+            writeln!(out, "  - {}", quoted(note.as_str()))?;
+        }
     }
     Ok(())
 }

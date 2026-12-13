@@ -306,6 +306,35 @@ impl Brief<'_> {
         }
     }
 
+    /// What people wrote about schemas: those the chosen tables are in,
+    /// and every one whose tables are to be left out. A schema's text is
+    /// the knowledge with no table name.
+    fn write_schemas(&self, text: &mut String, selection: &Selection<'_>) {
+        let said: String = self
+            .knowledge
+            .iter()
+            .filter(|known| known.table.table.is_empty() && facts::is_facts(known.text))
+            .filter_map(|known| {
+                let schema = &*known.table.schema;
+                let facts = facts::read_schema(known.text).ok()?;
+                let chosen = selection.tables.iter().any(|t| *t.name.schema == *schema);
+                (chosen || facts.leave_out).then(|| facts::render_schema(schema, &facts))
+            })
+            .collect();
+        if said.is_empty() {
+            return;
+        }
+        let (sent, cut) = knowledge::within(&said);
+        text.push_str(
+            "\nWhat people wrote about the schemas (kept by a person; trust it over guesses):\n",
+        );
+        text.push_str(sent.trim_end());
+        text.push('\n');
+        if cut {
+            text.push_str("(The rest was cut for size.)\n");
+        }
+    }
+
     /// What people wrote about the chosen tables.
     fn write_knowledge(
         &self,
@@ -404,6 +433,7 @@ impl Brief<'_> {
             writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
         }
         self.write_about(text);
+        self.write_schemas(text, selection);
         self.write_knowledge(text, catalog, selection)?;
         if !catalog.is_empty() {
             text.push_str("\nTables that may matter (from the catalog):\n");
@@ -482,6 +512,7 @@ impl Brief<'_> {
             }
         }
         self.write_about(text);
+        self.write_schemas(text, selection);
         if let Some(why) = self.unread {
             writeln!(
                 text,
@@ -1030,6 +1061,41 @@ mod tests {
             knowing(None, &broken).preamble_noticing(&shop, "orders", Budget::default());
         assert_eq!(used, []);
         assert!(!text.contains("open"));
+    }
+
+    #[test]
+    fn a_schemas_facts_go_with_its_tables_and_a_left_out_one_always() {
+        let (sales, audit, hr) = (
+            Name::new("sales", ""),
+            Name::new("audit", ""),
+            Name::new("hr", ""),
+        );
+        let knowledge = [
+            Known {
+                table: &sales,
+                text: "# sequelizer facts 1\nholds: \"Checkouts and what they cost\"\n",
+                shape: None,
+            },
+            Known {
+                table: &audit,
+                text: "# sequelizer facts 1\nleave_out: yes\n",
+                shape: None,
+            },
+            Known {
+                table: &hr,
+                text: "# sequelizer facts 1\nholds: \"People and pay\"\n",
+                shape: None,
+            },
+        ];
+        let brief = knowing(None, &knowledge);
+        let (text, used) = brief.preamble_noticing(&catalog(), "orders total", Budget::default());
+        assert!(
+            text.contains("Schema sales holds: Checkouts and what they cost"),
+            "{text}"
+        );
+        assert!(text.contains("Leave schema audit's tables out"), "{text}");
+        assert!(!text.contains("People and pay"), "no hr table was chosen");
+        assert_eq!(used, [], "a schema's text is no table's");
     }
 
     #[test]

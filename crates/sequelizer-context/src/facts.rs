@@ -26,8 +26,8 @@ use std::fmt;
 
 pub use check::{Finding, Problem, check, check_database, holds_number, holds_time};
 pub use diff::{Field, FieldChange, apply, changes};
-pub use read::{ReadError, read_database, read_table};
-pub use render::{Touch, render, render_database, terms_in, touched};
+pub use read::{ReadError, read_database, read_schema, read_table};
+pub use render::{Touch, render, render_database, render_schema, terms_in, touched};
 
 use crate::Name;
 
@@ -572,6 +572,34 @@ impl DatabaseFacts {
     }
 }
 
+/// At most this many notes on a schema.
+pub const SCHEMA_NOTES: usize = 5;
+
+/// What is known about one schema, for every table in it. Kept as the
+/// knowledge of the schema's name with no table.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SchemaFacts {
+    /// What the schema holds, in a line: "the shop's orders and payments".
+    pub holds: Option<Line>,
+    /// Its tables are left out of answers unless a question names them:
+    /// copies, archives, another team's tables.
+    pub leave_out: bool,
+    /// What else to know about it, a line each, at most [`SCHEMA_NOTES`].
+    pub notes: Vec<Line>,
+}
+
+impl SchemaFacts {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.holds.is_none() && !self.leave_out && self.notes.is_empty()
+    }
+
+    #[must_use]
+    pub fn to_yaml(&self) -> String {
+        yaml::write_schema(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,5 +627,35 @@ mod tests {
         assert!(Watch::from_words("  ", &table).is_none());
         let facts = Facts::default().with_watch(watch.clone()).with_watch(watch);
         assert_eq!(facts.watch.len(), 1, "said once");
+    }
+
+    #[test]
+    fn a_schemas_facts_are_written_and_read_back() {
+        let facts = SchemaFacts {
+            holds: Line::new("The shop's orders, payments and refunds").ok(),
+            leave_out: true,
+            notes: vec![
+                Line::new("Copied from production every night at 02:00").unwrap(),
+                Line::new("Amounts: \"cents\", not dollars").unwrap(),
+            ],
+        };
+        let text = facts.to_yaml();
+        assert!(is_facts(&text));
+        assert_eq!(read_schema(&text).unwrap(), facts);
+        assert_eq!(
+            read_schema(&SchemaFacts::default().to_yaml()).unwrap(),
+            SchemaFacts::default()
+        );
+        assert!(
+            read_schema("holds: x\ncolumns: y\n").is_err(),
+            "a table's field"
+        );
+        let many = format!("notes:\n{}", "  - a note\n".repeat(SCHEMA_NOTES + 1));
+        assert!(read_schema(&many).is_err(), "too many notes");
+        let said = render_schema("shop", &facts);
+        assert!(
+            said.contains("shop") && said.contains("orders, payments") && said.contains("02:00")
+        );
+        assert!(said.contains("Leave"), "{said}");
     }
 }

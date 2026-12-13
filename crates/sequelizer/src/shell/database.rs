@@ -30,6 +30,7 @@ use crate::windows;
 
 mod about;
 mod known;
+mod schemas;
 
 /// The tab's two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +67,11 @@ struct Ready {
 }
 
 enum Read {
-    Reading { _task: Task<()> },
-    Ready(Ready),
+    Reading {
+        _task: Task<()>,
+    },
+    /// Boxed: far larger than the others.
+    Ready(Box<Ready>),
     Failed(SharedString),
 }
 
@@ -83,6 +87,10 @@ pub(super) struct DatabaseView {
     about: Option<about::AboutForm>,
     /// Why the last save of them failed.
     about_failed: Option<SharedString>,
+    /// A schema's facts, while their form is open.
+    schema_form: Option<schemas::SchemaForm>,
+    /// A schema whose form was asked for before the page was read.
+    wanted_schema: Option<Box<str>>,
     /// Try a question's question.
     trying: Entity<TextField>,
     _trying_events: Subscription,
@@ -183,6 +191,8 @@ impl DatabaseView {
             read: Read::Failed("Not read yet.".into()),
             about: None,
             about_failed: None,
+            schema_form: None,
+            wanted_schema: None,
             trying,
             _trying_events: events,
         };
@@ -215,7 +225,7 @@ impl DatabaseView {
             let read = asking.await;
             view.update(cx, |view, cx| {
                 view.read = match read {
-                    Some(Ok(ready)) => Read::Ready(ready),
+                    Some(Ok(ready)) => Read::Ready(Box::new(ready)),
                     Some(Err(error)) => Read::Failed(error.to_string().into()),
                     None => Read::Failed("Sequelizer's own file isn't open.".into()),
                 };
@@ -540,7 +550,12 @@ fn head(title: &'static str, note: &'static str, palette: &Palette) -> Div {
 }
 
 impl Render for DatabaseView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.read, Read::Ready(_))
+            && let Some(schema) = self.wanted_schema.take()
+        {
+            self.edit_schema(&schema, window, cx);
+        }
         let palette = self.appearance.palette();
         let base = div()
             .track_focus(&self.focus)
@@ -570,6 +585,7 @@ impl Render for DatabaseView {
                         .child(Self::drift_card(ready, palette, cx)),
                     Page::Knowledge => body
                         .child(self.about_card(ready, palette, cx))
+                        .child(self.schemas_card(ready, palette, cx))
                         .child(self.try_card(ready, palette, cx))
                         .child(Self::tables_card(ready, palette, cx)),
                 })

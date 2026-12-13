@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use super::{Code, ColumnFacts, DatabaseFacts, Facts, Time, Unit};
+use super::{Code, ColumnFacts, DatabaseFacts, Facts, SchemaFacts, Time, Unit};
 use crate::Name;
 
 /// Which columns' own facts go.
@@ -236,6 +236,24 @@ fn render_into(out: &mut String, table: &Name, facts: &Facts, touch: &Touch) -> 
         }
     }
     Ok(())
+}
+
+/// A schema's facts as the model reads them: what it holds, whether to
+/// leave its tables out, and its notes, a line each.
+#[must_use]
+pub fn render_schema(schema: &str, facts: &SchemaFacts) -> String {
+    let holds = facts
+        .holds
+        .iter()
+        .map(|holds| format!("- Schema {schema} holds: {}\n", holds.as_str()));
+    let leave = facts.leave_out.then(|| {
+        format!("- Leave schema {schema}'s tables out of answers unless the question names one.\n")
+    });
+    let notes = facts
+        .notes
+        .iter()
+        .map(|note| format!("- Schema {schema}: {}\n", note.as_str()));
+    holds.chain(leave).chain(notes).collect()
 }
 
 /// What the model is told about the database as a whole.

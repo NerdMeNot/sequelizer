@@ -1017,6 +1017,7 @@ impl Attempt {
         } = self;
         let id = editing.as_ref().map(|saved| saved.id);
         let new = id.is_none();
+        let client_certificate = typed.files.client_cert.is_some();
         let saving = cx.update(|cx| {
             cx.global::<Local>().ask(move |store| {
                 let id = store.save_connection(id, &typed.settings(engine))?;
@@ -1063,6 +1064,13 @@ impl Attempt {
             let keeping = cx.update(|cx| db::keep_secret(cx.global::<Io>(), account, secret));
             // Not kept: the window asks for it next time, and keeps it then.
             keeping.await.ok();
+        }
+        if !new {
+            // An edit may leave secrets the connection no longer reads.
+            let unused = db::unused_accounts(&saved, client_certificate);
+            let forgetting = cx.update(|cx| db::forget_secrets(cx.global::<Io>(), unused));
+            // Not forgotten: unread, and gone with the connection when it is.
+            forgetting.await.ok();
         }
         form.update(cx, |_, cx| {
             cx.emit(FormEvent::Opened {

@@ -905,6 +905,46 @@ pub fn tls_key_account_for(id: i64) -> Box<str> {
     format!("connection-{id}-tls-key").into()
 }
 
+/// The secrets a saved connection no longer uses, once an edit is saved:
+/// a password now asked each time, an SSH key or passphrase with no
+/// tunnel or with ssh-agent, a client key with no client certificate.
+/// Left behind, they would sit in the secrets file unread.
+pub fn unused_accounts(
+    saved: &sequelizer_store::SavedConnection,
+    client_certificate: bool,
+) -> Vec<Box<str>> {
+    let id = saved.id;
+    let key = saved.route.as_ref().map(|route| &route.key);
+    [
+        (saved.password == sequelizer_store::PasswordFrom::Ask).then(|| account_for(id)),
+        matches!(key, None | Some(SshKey::Agent)).then(|| passphrase_account_for(id)),
+        (!matches!(key, Some(SshKey::Kept(_)))).then(|| key_file_account_for(id)),
+        (!client_certificate).then(|| tls_key_account_for(id)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Forgets each of `accounts`, off the UI thread. One already gone is
+/// not an error.
+pub fn forget_secrets(
+    io: &Io,
+    accounts: Vec<Box<str>>,
+) -> impl Future<Output = Result<(), Error>> + use<> {
+    let task = io.spawn(async move {
+        tokio::task::spawn_blocking(move || {
+            accounts
+                .iter()
+                .try_for_each(|account| Secrets::CONNECTIONS.delete(account))
+        })
+        .await
+        .map_err(|_| gone())?
+        .map_err(|error| Error::Unexpected(error.to_string().into()))
+    });
+    async move { task.await.map_err(|_| gone())? }
+}
+
 /// Forgets a saved connection's password and key passphrase, off the UI
 /// thread.
 pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Error>> + 'static {
@@ -2396,6 +2436,68 @@ mod tests {
     /// A key copied in, and a client certificate's key, are read only when
     /// the connection uses them; each is kept only when it was typed or
     /// chosen to be.
+    #[test]
+    fn an_edit_forgets_the_secrets_it_no_longer_reads() {
+        use crate::db::{
+            account_for, key_file_account_for, passphrase_account_for, tls_key_account_for,
+            unused_accounts,
+        };
+        use sequelizer_engine::{AiAccess, Engine, Route, SshKey, TlsMode};
+        use sequelizer_store::{Environment, Group, PasswordFrom, SavedConnection};
+        let route = |key: SshKey| {
+            Some(Route {
+                host: "bastion".into(),
+                port: 22,
+                user: "me".into(),
+                key,
+            })
+        };
+        let saved = |password: PasswordFrom, route: Option<Route>| SavedConnection {
+            id: 7,
+            name: "orders".into(),
+            engine: Engine::Postgres,
+            host: "db".into(),
+            port: 5432,
+            database: "orders".into(),
+            user: "me".into(),
+            tls: TlsMode::Verify,
+            environment: Environment::starting("staging").unwrap(),
+            ai_access: AiAccess::Read,
+            route,
+            server_version: None,
+            last_used_at: None,
+            group: Group {
+                id: 1,
+                name: "orders".into(),
+            },
+            replica: false,
+            password,
+        };
+        // Everything in use: nothing to forget.
+        let kept = saved(PasswordFrom::System, route(SshKey::Kept("id".into())));
+        assert_eq!(unused_accounts(&kept, true), Vec::<Box<str>>::new());
+        // The client certificate removed: its key goes.
+        assert_eq!(unused_accounts(&kept, false), [tls_key_account_for(7)]);
+        // Asked each time, and the tunnel off: the password, the key and
+        // its passphrase go.
+        assert_eq!(
+            unused_accounts(&saved(PasswordFrom::Ask, None), true),
+            [
+                account_for(7),
+                passphrase_account_for(7),
+                key_file_account_for(7)
+            ]
+        );
+        // A key file read from disk keeps its passphrase, not a copy.
+        assert_eq!(
+            unused_accounts(
+                &saved(PasswordFrom::System, route(SshKey::File("k".into()))),
+                true
+            ),
+            [key_file_account_for(7)]
+        );
+    }
+
     #[test]
     fn a_copied_key_and_a_client_key_are_read_only_when_used() {
         use super::{Credentials, Read, TlsCopies};

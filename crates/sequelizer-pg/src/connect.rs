@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use sequelizer_engine::{Checked, Engine, Level, Reach, Step, Version};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, NoTls};
 
@@ -22,6 +22,8 @@ pub type Report<'r> = &'r mut (dyn FnMut(Checked) + Send);
 pub struct Opened {
     pub client: Client,
     pub driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
+    /// Becomes true once the socket ended, however it ended.
+    pub ended: watch::Receiver<bool>,
     pub dialer: Dialer,
     pub version: Version,
 }
@@ -113,7 +115,7 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
         (Box::new(stream), Dialer::Direct(address))
     };
 
-    let (client, driver) = sign_in(options, stream, report).await?;
+    let (client, driver, ended) = sign_in(options, stream, report).await?;
 
     let started = Instant::now();
     let version = async {
@@ -132,9 +134,21 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
     Ok(Opened {
         client,
         driver,
+        ended,
         dialer,
         version,
     })
+}
+
+/// Drives the connection's socket, then says it ended, however it ended:
+/// the server went away, the network dropped, or the client was dropped.
+async fn drive(
+    connection: impl Future<Output = std::result::Result<(), tokio_postgres::Error>>,
+    ended: watch::Sender<bool>,
+) -> std::result::Result<(), tokio_postgres::Error> {
+    let result = connection.await;
+    ended.send_replace(true);
+    result
 }
 
 /// TLS, then signing in, as two steps: tokio-postgres negotiates TLS and
@@ -146,15 +160,17 @@ async fn sign_in(
 ) -> Result<(
     Client,
     JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
+    watch::Receiver<bool>,
 )> {
     let config = pg_config(options);
     let started = Instant::now();
     let (handshake_to, handshake) = oneshot::channel();
+    let (ended_to, ended) = watch::channel(false);
     let connecting = async {
         match options.tls {
             Tls::Off => {
                 let (client, connection) = config.connect_raw(stream, NoTls).await?;
-                Ok((client, tokio::spawn(connection)))
+                Ok((client, tokio::spawn(drive(connection, ended_to))))
             }
             Tls::Require | Tls::VerifyFull => {
                 let connect =
@@ -162,7 +178,7 @@ async fn sign_in(
                         .connect_to(options.host, Some(handshake_to))
                         .map_err(|error| Error::Unexpected(error.to_string().into()))?;
                 let (client, connection) = config.connect_raw(stream, connect).await?;
-                Ok((client, tokio::spawn(connection)))
+                Ok((client, tokio::spawn(drive(connection, ended_to))))
             }
         }
     };
@@ -207,7 +223,7 @@ async fn sign_in(
                 error: error.map(Into::into),
                 took: started.elapsed(),
             });
-            return connected;
+            return connected.map(|(client, driver)| (client, driver, ended));
         }
     }
 
@@ -232,7 +248,8 @@ async fn sign_in(
                 error: None,
                 took,
             });
-            Ok(opened)
+            let (client, driver) = opened;
+            Ok((client, driver, ended))
         }
         Err(error) => {
             report(Checked {

@@ -59,6 +59,7 @@ impl Shell {
                 shell
                     .update(cx, |shell, cx| {
                         shell.switcher.siblings = members;
+                        shell.dev_step(cx);
                         cx.notify();
                     })
                     .ok();
@@ -67,9 +68,24 @@ impl Shell {
         .detach();
     }
 
+    /// `SEQUELIZER_DEV_STEP=down|up`: ⌃⌘↓ or ⌃⌘↑ once the environments
+    /// are read, in the window `SEQUELIZER_DEV_SAVED` opened only (the
+    /// one it opens doesn't step on). For development, never in normal use.
+    fn dev_step(&mut self, cx: &mut Context<Self>) {
+        let Ok(step) = std::env::var("SEQUELIZER_DEV_STEP") else {
+            return;
+        };
+        let first = std::env::var("SEQUELIZER_DEV_SAVED")
+            .ok()
+            .and_then(|id| id.parse::<i64>().ok());
+        if first.is_some() && first == self.saved.as_ref().map(|s| s.id) {
+            self.step_environment(step == "down", cx);
+        }
+    }
+
     /// Opens (or brings forward) `id`'s window, with this tab's SQL in a
     /// new tab there, unrun.
-    fn switch_to(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub(super) fn switch_to(&mut self, id: i64, cx: &mut Context<Self>) {
         self.switcher.open = false;
         let Some(other) = self.switcher.siblings.iter().find(|s| s.id == id) else {
             return;
@@ -80,9 +96,11 @@ impl Shell {
             .filter(|sql| !sql.is_empty())
             // The other window's tab owns its copy.
             .map(Box::<str>::from);
-        // That window keeps its own copy of the settings.
+        // That window keeps its own copies of the settings and of where
+        // the SQL came from.
         let other = other.clone();
-        cx.defer(move |cx| windows::open_saved(other, sql, cx));
+        let from = self.environment().map(|e| Box::<str>::from(&*e.name));
+        cx.defer(move |cx| windows::open_saved_from(other, sql, from, cx));
         cx.notify();
     }
 

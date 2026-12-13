@@ -7,6 +7,7 @@ mod admin;
 mod arrived;
 mod assistant;
 mod batch;
+mod carried;
 mod chrome;
 mod conversations;
 mod database;
@@ -15,6 +16,7 @@ mod filters;
 mod finder;
 mod grouping;
 mod history;
+mod moving;
 mod object;
 mod overview;
 mod peek;
@@ -98,7 +100,13 @@ actions!(
         ShowKnown,
         ToggleAssistant,
         EditWithAi,
-        ShowAdmin
+        ShowAdmin,
+        ShowHistory,
+        ShowChats,
+        NextEnvironment,
+        PreviousEnvironment,
+        Reconnect,
+        EditConnection
     ]
 );
 
@@ -127,6 +135,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleAssistant, None),
         KeyBinding::new("cmd-shift-i", EditWithAi, None),
         KeyBinding::new("cmd-shift-a", ShowAdmin, None),
+        KeyBinding::new("ctrl-cmd-down", NextEnvironment, None),
+        KeyBinding::new("ctrl-cmd-up", PreviousEnvironment, None),
+        KeyBinding::new("cmd-o", GoToObject, None),
         KeyBinding::new("cmd-p", GoToObject, None),
         KeyBinding::new("cmd-k", Commands, None),
         KeyBinding::new("cmd-s", SaveSql, None),
@@ -246,6 +257,11 @@ pub struct Shell {
     /// `SEQUELIZER_DEV_EDIT_AI`'s instruction, waiting for the next frame.
     dev_edit: Option<String>,
     _assistant_events: Subscription,
+    /// The hold on the connection: getting it back once it drops, and its
+    /// card over the status bar.
+    moving: moving::Moving,
+    /// A table ⌘P picked in another window, opened here once connected.
+    pending_table: Option<(Box<str>, Box<str>)>,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -282,6 +298,8 @@ pub(super) struct QueryTab {
     /// The saved SQL the tab holds, once saved or opened from Saved: ⌘S
     /// saves it again under its name, the tab's title.
     saved: Option<i64>,
+    /// SQL carried here from another environment's window.
+    arrived: Option<carried::Arrived>,
     _events: [Subscription; 4],
 }
 
@@ -672,6 +690,11 @@ impl Shell {
         let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
         let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
         let mut shell = Self {
+            pending_table: None,
+            moving: moving::Moving {
+                since: matches!(link, Link::Open { .. }).then(SystemTime::now),
+                ..moving::Moving::default()
+            },
             editing: None,
             dev_edit: None,
             assistant,
@@ -843,6 +866,7 @@ impl Shell {
             object: None,
             plan,
             saved: None,
+            arrived: None,
             _events: [run, finished, moved, confirm],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -961,6 +985,7 @@ impl Shell {
                             }
                             let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
                             Self::opened(&connection, &label, saved, lists, cx);
+                            shell.moving.since = Some(SystemTime::now());
                             // Open tables are read again from the new database.
                             for tab in &shell.tabs {
                                 if let Some(object) = &tab.object {
@@ -996,6 +1021,12 @@ impl Shell {
                     shell.load_conversations(cx);
                 }
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
+                shell.dev_carried(cx);
+                // `SEQUELIZER_DEV_CARD=1`: the status bar's connection card.
+                if std::env::var_os("SEQUELIZER_DEV_CARD").is_some() && shell.moving.card.is_none()
+                {
+                    shell.toggle_card(cx);
+                }
                 if std::env::var_os("SEQUELIZER_DEV_ASKED").is_some() {
                     shell.connect_asked(cx);
                 }
@@ -1051,6 +1082,7 @@ impl Shell {
         (explorer, saved_sql, history): Lists<'_>,
         cx: &mut Context<Self>,
     ) {
+        Self::watch_ended(connection, cx);
         explorer.update(cx, |explorer, cx| explorer.load(connection, label, cx));
         let database = connection.database();
         saved_sql.update(cx, |list, cx| list.load(label, database, cx));
@@ -1914,8 +1946,33 @@ impl Shell {
                         };
                         finder.update(cx, |finder, cx| {
                             finder.search_mentions(connection, cx);
+                            finder.search_elsewhere(cx);
                             finder.recall(scope, cx);
                         });
+                    }
+                }
+                FinderEvent::GoTo(id) => {
+                    shell.finding = false;
+                    let here = shell.saved.as_ref().is_some_and(|s| s.id == *id);
+                    // The other window keeps its own copy of the settings.
+                    let other = finder.read(cx).place(*id).cloned();
+                    match other {
+                        Some(other) if !here => {
+                            cx.defer(move |cx| windows::open_saved(other, None, cx));
+                        }
+                        _ => {
+                            let active = shell.active;
+                            shell.show_tab(active, window, cx);
+                        }
+                    }
+                }
+                FinderEvent::GoToTable { id, schema, name } => {
+                    shell.finding = false;
+                    // The other window keeps its own copies.
+                    let other = finder.read(cx).place(*id).cloned();
+                    let table = (schema.clone(), name.clone());
+                    if let Some(other) = other {
+                        cx.defer(move |cx| windows::open_saved_table(other, table, cx));
                     }
                 }
                 FinderEvent::Command(index) => {
@@ -2456,7 +2513,60 @@ impl Shell {
             finder.open(text, mode, window, cx);
             finder.recall(scope, cx);
         });
+        if mode == Mode::Go {
+            self.read_places(cx);
+        }
         cx.notify();
+    }
+
+    /// Every saved connection, for ⌘P to go to: which has a window, and
+    /// which is this one's.
+    fn read_places(&self, cx: &Context<Self>) {
+        let here = self.saved.as_ref().map(|s| s.id);
+        let windows = windows::open_ids(cx);
+        let reading = cx.global::<Local>().ask(|store| store.connections());
+        let finder = self.finder.downgrade();
+        cx.spawn(async move |_, cx| {
+            // Without the list, ⌘P still finds this database's objects.
+            let Some(Ok(saved)) = reading.await else {
+                return;
+            };
+            let places = saved
+                .into_iter()
+                .map(|saved| finder::Place {
+                    window: windows.contains(&saved.id),
+                    here: Some(saved.id) == here,
+                    saved,
+                })
+                .collect();
+            finder
+                .update(cx, |finder, cx| finder.set_places(places, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Opens `table` once the window is connected: now, if it is.
+    pub fn open_table_when_connected(
+        &mut self,
+        table: (Box<str>, Box<str>),
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_table = Some(table);
+        cx.notify();
+    }
+
+    /// A table asked for before the connection opened, opened at the first
+    /// frame after it did.
+    fn open_pending_table(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.link.connection().is_none() {
+            return;
+        }
+        if let Some((schema, name)) = self.pending_table.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.open_object(&schema, &name, ObjectKind::Table, false, false, window, cx);
+            });
+        }
     }
 
     /// A preview tab the person edits is theirs: the next object opened
@@ -2678,6 +2788,9 @@ impl Shell {
         let Some(index) = self.tab_index(number) else {
             return;
         };
+        if self.hold_carried(index, ranges, cx) {
+            return;
+        }
         // The connection holds one cursor: running here replaces the one
         // another tab is reading from, so that tab stops reading.
         if let Some(owner) = self.cursor_owner.filter(|owner| *owner != number)
@@ -3635,12 +3748,41 @@ fn split_at(y: f32, top: f32, bottom: f32) -> f32 {
     }
 }
 
+impl Shell {
+    /// The window's actions for moving about: the rail's lists, the other
+    /// environments, and the connection.
+    fn moving_actions<E: InteractiveElement>(element: E, cx: &Context<Self>) -> E {
+        element
+            .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
+                shell.show_side(Side::History, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowChats, window, cx| {
+                shell.show_side(Side::Conversations, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &NextEnvironment, _, cx| {
+                shell.step_environment(true, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PreviousEnvironment, _, cx| {
+                shell.step_environment(false, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &Reconnect, _, cx| {
+                shell.reconnect_any(cx);
+            }))
+            .on_action(cx.listener(|shell, _: &EditConnection, _, cx| {
+                if let Some(id) = shell.saved.as_ref().map(|s| s.id) {
+                    Self::show_launcher(Ask::Edit(id), cx);
+                }
+            }))
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dev_edit_now(window, cx);
+        self.open_pending_table(window, cx);
         let palette = self.appearance.palette();
         let work = self.work_area(palette, cx);
-        div()
+        Self::moving_actions(div(), cx)
             .ui()
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &NewTab, window, cx| {

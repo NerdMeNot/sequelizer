@@ -78,6 +78,25 @@ async fn connects_and_knows_the_version() {
 }
 
 #[tokio::test]
+async fn says_at_once_when_the_server_ends_the_connection() {
+    let server = server().await;
+    let mut ended = server.ended();
+    assert!(!*ended.borrow());
+    let pid = server.backend_pid().await.unwrap();
+    admin()
+        .await
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    // Nothing asked of the connection: the end is noticed by itself.
+    tokio::time::timeout(Duration::from_secs(10), ended.wait_for(|ended| *ended))
+        .await
+        .expect("the end was noticed in time")
+        .unwrap();
+    assert!(!server.is_open());
+}
+
+#[tokio::test]
 async fn connects_over_tls_when_the_certificate_is_not_checked() {
     let server = Server::connect(&options().with_tls(Tls::Require))
         .await

@@ -36,7 +36,10 @@ fn sections() -> [Section; 6] {
                 ("Close tab", Box::new(shell::CloseTab)),
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),
-                ("Go to a table, view, column…", Box::new(shell::GoToObject)),
+                (
+                    "Go to anything: a table, a column, another connection",
+                    Box::new(shell::GoToObject),
+                ),
                 ("Commands…", Box::new(shell::Commands)),
                 ("Show or hide the list", Box::new(shell::ToggleList)),
                 (
@@ -147,9 +150,28 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Next tab", Box::new(shell::NextTab)),
         ("Previous tab", Box::new(shell::PreviousTab)),
         ("Close tab", Box::new(shell::CloseTab)),
+        ("Show history", Box::new(shell::ShowHistory)),
+        ("Show chats", Box::new(shell::ShowChats)),
+        (
+            "Same SQL in the next environment's window",
+            Box::new(shell::NextEnvironment),
+        ),
+        (
+            "Same SQL in the previous environment's window",
+            Box::new(shell::PreviousEnvironment),
+        ),
+        ("Reconnect", Box::new(shell::Reconnect)),
+        ("Edit connection", Box::new(shell::EditConnection)),
+        ("Close window", Box::new(crate::CloseWindow)),
+        (
+            "Other windows: cycle through them",
+            Box::new(crate::CycleWindows),
+        ),
         ("New connection", Box::new(crate::NewConnection)),
         ("Home, or a new window", Box::new(crate::ShowConnections)),
+        ("Settings", Box::new(crate::ShowSettings)),
         ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
+        ("Licences", Box::new(crate::ShowLicences)),
     ]
 }
 

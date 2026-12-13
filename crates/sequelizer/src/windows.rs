@@ -132,6 +132,7 @@ pub fn start(cx: &mut App) {
             cx.quit();
         } else {
             tell_homes(cx);
+            refresh_menus(cx);
         }
     })
     .detach();
@@ -195,6 +196,7 @@ fn new_frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
     match opened {
         Ok(handle) => {
             cx.update_global::<Windows, _>(|windows, _| windows.frames.push(handle));
+            refresh_menus(cx);
             Some(handle)
         }
         Err(error) => {
@@ -234,6 +236,101 @@ fn in_frame<R>(
         })
         // A window closing as it is asked for: nothing to show it in.
         .ok()
+}
+
+/// The Window menu, made again from the windows open now: each by what
+/// it holds, the one in front ticked. Called as windows open, close, come
+/// forward or are named again.
+pub fn refresh_menus(cx: &mut App) {
+    let front = cx.active_window().map(|w| w.window_id());
+    let listed: Vec<crate::Listed> = frames(cx)
+        .into_iter()
+        .filter_map(|f| {
+            let title = f.read(cx).ok()?.holds(cx);
+            Some(crate::Listed {
+                id: f.window_id().as_u64(),
+                title,
+                front: front == Some(f.window_id()),
+            })
+        })
+        .collect();
+    cx.set_menus(crate::menus(&listed));
+}
+
+/// The saved connections that have a window open.
+pub fn open_ids(cx: &App) -> Vec<i64> {
+    frames(cx)
+        .into_iter()
+        .filter_map(|f| f.read(cx).ok().and_then(Frame::saved))
+        .collect()
+}
+
+/// Opens (or brings forward) `saved`'s window, with `table` opened in it
+/// once it is connected: a table ⌘P found on another environment.
+pub fn open_saved_table(saved: SavedConnection, table: (Box<str>, Box<str>), cx: &mut App) {
+    let id = saved.id;
+    if let Some(handle) = find(cx, |frame, _| frame.saved() == Some(id)) {
+        in_frame(handle, cx, |frame, _, cx| frame.open_table(table, cx));
+        return;
+    }
+    let credentials = Credentials::of(&saved);
+    let target = target_of(&saved);
+    let label = saved.name.clone();
+    let ready = prepared(target, cx);
+    cx.spawn(async move |cx| {
+        let target = ready.await;
+        let opening = Opening::Connect {
+            target,
+            credentials: Box::new(credentials),
+            label,
+            saved: Some(saved),
+        };
+        let Some(shell) = cx.update(|cx| open_work(opening, cx)) else {
+            return;
+        };
+        // A window closed meanwhile has no table to open.
+        shell
+            .update(cx, |shell, _, cx| {
+                shell.open_table_when_connected(table, cx);
+            })
+            .ok();
+    })
+    .detach();
+}
+
+/// What every other open window holds, in the order they opened: all but
+/// the one holding the workspace `this`.
+pub fn others(this: gpui::EntityId, cx: &App) -> Vec<gpui::SharedString> {
+    frames(cx)
+        .into_iter()
+        .filter_map(|f| f.read(cx).ok())
+        .filter(|frame| frame.workspace() != Some(this))
+        .map(|frame| frame.holds(cx))
+        .collect()
+}
+
+/// Brings the window the Window menu named forward.
+pub fn bring(id: u64, cx: &mut App) {
+    if let Some(handle) = frames(cx)
+        .into_iter()
+        .find(|f| f.window_id().as_u64() == id)
+    {
+        in_frame(handle, cx, |_, _, _| ());
+    }
+}
+
+/// Cycle Through Windows: the next window forward, in the order they
+/// opened.
+pub fn cycle(cx: &mut App) {
+    let all = frames(cx);
+    let front = cx.active_window().map(|w| w.window_id());
+    let next = match all.iter().position(|f| Some(f.window_id()) == front) {
+        Some(at) => all.get((at + 1) % all.len()),
+        None => all.first(),
+    };
+    if let Some(&next) = next {
+        in_frame(next, cx, |_, _, _| ());
+    }
 }
 
 /// Every Home window marks the saved connections that have a window.
@@ -376,6 +473,18 @@ pub fn open_work(opening: Opening, cx: &mut App) -> Option<InWindow<Shell>> {
 /// With `statement`, the workspace then opens it in a new tab, unrun: a
 /// statement picked from "Pick up where you left off".
 pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App) {
+    open_saved_from(saved, statement, None, cx);
+}
+
+/// [`open_saved`], with `statement` carried from the window of the
+/// environment `from`: its tab says so, and on a protected environment
+/// its first run waits for the database's name.
+pub fn open_saved_from(
+    saved: SavedConnection,
+    statement: Option<Box<str>>,
+    from: Option<Box<str>>,
+    cx: &App,
+) {
     let credentials = Credentials::of(&saved);
     let target = target_of(&saved);
     let label = saved.name.clone();
@@ -394,7 +503,10 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
         };
         // A window closed meanwhile has no tab to open.
         shell
-            .update(cx, |shell, window, cx| shell.new_tab(&sql, window, cx))
+            .update(cx, |shell, window, cx| match from {
+                Some(from) => shell.carry_in(&sql, from, window, cx),
+                None => shell.new_tab(&sql, window, cx),
+            })
             .ok();
     })
     .detach();

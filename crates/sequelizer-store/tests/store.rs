@@ -1674,3 +1674,43 @@ fn a_key_copied_in_is_told_from_a_key_file() {
     assert!(keys.contains(&SshKey::Kept("id_ed25519".into())));
     assert!(keys.contains(&SshKey::File("/Users/me/.ssh/id".into())));
 }
+
+#[test]
+fn tables_on_another_environment_are_found_by_name_from_its_cached_catalog() {
+    use std::time::SystemTime;
+    let mut store = Store::open_in_memory().unwrap();
+    let tables = ["invoices", "invoice_lines", "orders", "late_invoices"];
+    let catalog = Catalog::new(
+        tables
+            .iter()
+            .map(|t| Table::new(Name::new("billing", t), vec![Column::new("id", "int")]))
+            .collect(),
+    );
+    store
+        .note_catalog(PROD, "f1", &catalog, SystemTime::now())
+        .unwrap();
+    let names = |needle: &str, limit: u32| -> Vec<String> {
+        store
+            .cached_tables_named(PROD, needle, limit)
+            .unwrap()
+            .into_iter()
+            .map(|(schema, table)| format!("{schema}.{table}"))
+            .collect()
+    };
+    // Case ignored, anywhere in the name, the shortest first.
+    assert_eq!(
+        names("INV", 10),
+        [
+            "billing.invoices",
+            "billing.invoice_lines",
+            "billing.late_invoices"
+        ]
+    );
+    assert_eq!(names("inv", 1), ["billing.invoices"]);
+    assert_eq!(names("refund", 10), Vec::<String>::new());
+    // Nothing cached for the other: nothing found, and no error.
+    assert_eq!(
+        store.cached_tables_named(DEV, "inv", 10).unwrap(),
+        Vec::new()
+    );
+}

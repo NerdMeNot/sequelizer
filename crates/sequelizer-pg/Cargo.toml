@@ -25,7 +25,7 @@ russh.workspace = true
 # `rt` to drive each connection on its own task; `macros` for `try_join!`, which
 # sends pipelined statements in one round trip; `net` and `time` to dial and time
 # each step of connecting (tokio-postgres's `runtime` already compiles both).
-tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

@@ -740,6 +740,9 @@ pub struct Connection {
     capabilities: Capabilities,
     /// The server's version, read once at connect, for the status bar.
     version: Version,
+    /// Becomes true once the socket ended: the window says so at once and
+    /// reconnects, rather than waiting for the next statement to fail.
+    ended: watch::Receiver<bool>,
 }
 
 /// Connects step by step, checks what the login can see, and disconnects:
@@ -1107,6 +1110,7 @@ impl Connection {
                 canceller: server.canceller(),
                 capabilities: server.capabilities(),
                 version: server.version(),
+                ended: server.ended(),
             };
             // Detached on purpose: the task ends when the last handle drops.
             drop(tokio::spawn(serve(server, kept, queue)));
@@ -1125,6 +1129,23 @@ impl Connection {
 
     pub fn database(&self) -> &str {
         &self.database
+    }
+
+    /// Whether the connection's socket has ended.
+    pub fn has_ended(&self) -> bool {
+        *self.ended.borrow()
+    }
+
+    /// Waits until the connection's socket ends: the server went away, or
+    /// the network or the tunnel dropped. Never ends while it stays open;
+    /// dropping the future stops the wait. Nothing is polled.
+    pub fn ended(&self) -> impl Future<Output = ()> + 'static {
+        // The wait's own handle on the channel.
+        let mut ended = self.ended.clone();
+        async move {
+            // The sender gone means the socket's task is gone with it.
+            ended.wait_for(|ended| *ended).await.ok();
+        }
     }
 
     pub fn user(&self) -> &str {

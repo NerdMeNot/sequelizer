@@ -192,7 +192,7 @@ impl Shell {
             }))
     }
 
-    /// The title bar's way into ⌘P.
+    /// The title bar's way into ⌘O: objects here, and other connections.
     fn go_to_button(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("go-to-object")
@@ -209,8 +209,8 @@ impl Shell {
             .hover(|s| s.bg(rgb(palette.hover_side)))
             .body()
             .text_color(rgb(palette.muted))
-            .child("Go to object")
-            .child(keys_chip("⌘P", palette, false))
+            .child("Go to anything")
+            .child(keys_chip("⌘O", palette, false))
             .on_click(cx.listener(|shell, _, window, cx| {
                 shell.go_to_object("", window, cx);
             }))
@@ -365,8 +365,10 @@ impl Shell {
                 .min_w_0()
                 .flex()
                 .flex_col()
+                .relative()
                 .child(self.tab_strip(palette, cx))
-                .child(div().flex_1().min_h_0().w_full().child(object.element()));
+                .child(div().flex_1().min_h_0().w_full().child(object.element()))
+                .children(self.lost_banner(palette, cx));
         }
         let accent = palette.focus;
         div()
@@ -374,6 +376,7 @@ impl Shell {
             .min_w_0()
             .flex()
             .flex_col()
+            .relative()
             .child(self.tab_strip(palette, cx))
             .child(self.toolbar(palette, cx))
             .child(
@@ -429,14 +432,19 @@ impl Shell {
                             .min_h_0()
                             .flex()
                             .flex_col()
+                            .relative()
                             .child(Self::panel_head(tab, palette, cx))
                             .child(div().flex_1().min_h_0().map(|d| match tab.panel {
                                 // Entity handles are cheap references.
                                 Panel::Result(_) => d.child(tab.shown().clone()),
                                 Panel::Plan => d.child(tab.plan.clone()),
-                            })),
+                            }))
+                            .children(self.carried_card(tab, palette, cx)),
                     ),
             )
+            // Over the toolbar, which can't run anything meanwhile, so
+            // nothing below it moves.
+            .children(self.lost_banner(palette, cx))
     }
 
     /// One tab per query. The active one joins the surface below it and
@@ -492,6 +500,13 @@ impl Shell {
                             .unwrap_or_else(|| SharedString::from(format!("Query {}", tab.number))),
                     ),
                 )
+                .children(tab.arrived.as_ref().map(|arrived| {
+                    div()
+                        .flex_none()
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child(format!("from {}", arrived.from))
+                }))
                 .child(
                     div()
                         .id(("close-tab", tab.number))
@@ -650,13 +665,18 @@ impl Shell {
                 bar.child(self.connect_again(palette, cx))
             })
             .child(div().flex_1())
-            .children(context.map(|context| {
-                div()
-                    .small()
-                    .truncate()
-                    .text_color(rgb(palette.muted))
-                    .child(context)
-            }))
+            // With other environments, the way to the same query there;
+            // else which connection and login it runs as.
+            .map(|bar| match self.same_query_on(palette, cx) {
+                Some(strip) => bar.child(strip),
+                None => bar.children(context.map(|context| {
+                    div()
+                        .small()
+                        .truncate()
+                        .text_color(rgb(palette.muted))
+                        .child(context)
+                })),
+            })
     }
 
     /// The person's transaction, once they typed BEGIN: how long and how
@@ -866,10 +886,15 @@ impl Shell {
 
     /// Connection health, then the active tab's last run and the cursor.
     /// Always there, and only ever what is true now.
-    pub(super) fn status_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let (light, state) = match &self.link {
-            Link::Connecting { .. } => (palette.amber, "Connecting…".to_owned()),
-            Link::Open { connection, .. } => (
+    /// The status bar's light and words for the connection.
+    fn connection_state(&self, palette: &Palette) -> (u32, String) {
+        match (&self.link, self.reconnecting()) {
+            (_, Some(attempt)) => (
+                palette.warning,
+                format!("Reconnecting… try {attempt} of {}", super::moving::TRIES),
+            ),
+            (Link::Connecting { .. }, None) => (palette.amber, "Connecting…".to_owned()),
+            (Link::Open { connection, .. }, None) => (
                 palette.ok,
                 format!(
                     "{} {}",
@@ -877,10 +902,15 @@ impl Shell {
                     connection.version()
                 ),
             ),
-            Link::Failed { message, .. } => {
+            (Link::Failed { message, .. }, None) => {
                 (palette.danger, format!("Couldn’t connect: {message}"))
             }
-        };
+        }
+    }
+
+    pub(super) fn status_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let (light, state) = self.connection_state(palette);
+        let card_open = self.moving.card.is_some();
         let environment = self.environment().map(|environment| {
             div()
                 .flex()
@@ -924,14 +954,31 @@ impl Shell {
             .caption()
             .tabular()
             .text_color(rgb(palette.status_text))
+            .when(self.reconnecting().is_some(), |d| {
+                d.bg(rgb(palette.pending)).text_color(rgb(palette.warning))
+            })
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
+                    .relative()
                     .min_w_0()
-                    .child(dot(light, 7.))
-                    .child(div().truncate().child(state)),
+                    .child(
+                        div()
+                            .id("connection-status")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .px(px(6.))
+                            .mx(px(-6.))
+                            .rounded(px(RADIUS))
+                            .cursor_pointer()
+                            .when(card_open, |d| d.bg(rgb(palette.hover_side)))
+                            .hover(|s| s.bg(rgb(palette.hover_side)))
+                            .child(dot(light, 7.))
+                            .child(div().truncate().child(state))
+                            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_card(cx))),
+                    )
+                    .children(self.connection_card(palette, cx)),
             )
             .children(environment)
             .child(div().flex_1())

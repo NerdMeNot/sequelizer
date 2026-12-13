@@ -52,9 +52,23 @@ actions!(
         Zoom,
         ShowShortcuts,
         ShowLicences,
-        ShowSettings
+        ShowSettings,
+        CycleWindows
     ]
 );
+
+/// The Window menu's item for one window: brings it forward.
+#[derive(Debug, Clone, PartialEq, Eq, gpui::Action)]
+#[action(namespace = sequelizer, no_json)]
+pub struct ShowWindow(pub u64);
+
+/// One open window, as the Window menu lists it.
+#[derive(Debug)]
+pub struct Listed {
+    pub id: u64,
+    pub title: gpui::SharedString,
+    pub front: bool,
+}
 
 fn main() {
     let launched = std::time::Instant::now();
@@ -101,7 +115,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);
-    cx.set_menus(menus());
+    cx.set_menus(menus(&[]));
     if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
         // SEQUELIZER_BENCH_START: the first window reports the time to its
         // first frame, then quits. For the start-up baseline only.
@@ -228,6 +242,8 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx));
     cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx));
+    cx.on_action(|ShowWindow(id): &ShowWindow, cx| windows::bring(*id, cx));
+    cx.on_action(|_: &CycleWindows, cx| windows::cycle(cx));
     cx.on_action(|_: &ShowSettings, cx| {
         windows::show_settings(settings::Page::Overview, cx);
     });
@@ -242,6 +258,7 @@ fn bind_app(cx: &mut App) {
         KeyBinding::new("cmd-shift-n", ShowConnections, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-`", CycleWindows, None),
     ]);
 }
 
@@ -258,8 +275,24 @@ fn with_window(cx: &mut App, act: impl FnOnce(&mut Window)) {
 }
 
 /// The menu bar. Edit's items are the editor's: elsewhere (a field, the
-/// results) the same keys work, and the items wait for the editor.
-fn menus() -> Vec<Menu> {
+/// results) the same keys work, and the items wait for the editor. The
+/// Window menu lists `open`, each window one connection (or Home), the
+/// one in front ticked.
+pub fn menus(open: &[Listed]) -> Vec<Menu> {
+    let window_menu = [
+        MenuItem::action("Minimize", Minimize),
+        MenuItem::action("Zoom", Zoom),
+        MenuItem::separator(),
+        MenuItem::action("Home", ShowConnections),
+        MenuItem::action("Cycle Through Windows", CycleWindows),
+    ]
+    .into_iter()
+    .chain((!open.is_empty()).then(MenuItem::separator))
+    .chain(open.iter().map(|w| {
+        // The menu keeps its own copy of the title.
+        MenuItem::action(w.title.clone(), ShowWindow(w.id)).checked(w.front)
+    }))
+    .collect::<Vec<_>>();
     vec![
         Menu {
             name: "Sequelizer".into(),
@@ -311,7 +344,7 @@ fn menus() -> Vec<Menu> {
             name: "View".into(),
             disabled: false,
             items: vec![
-                MenuItem::action("Go to Object…", shell::GoToObject),
+                MenuItem::action("Go to Anything…", shell::GoToObject),
                 MenuItem::action("Commands…", shell::Commands),
                 MenuItem::action("Show or Hide the List", shell::ToggleList),
                 MenuItem::action("Saved SQL", shell::ShowSaved),
@@ -336,12 +369,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "Window".into(),
             disabled: false,
-            items: vec![
-                MenuItem::action("Minimize", Minimize),
-                MenuItem::action("Zoom", Zoom),
-                MenuItem::separator(),
-                MenuItem::action("Home", ShowConnections),
-            ],
+            items: window_menu,
         },
         // Named Help, so macOS adds its menu search to it.
         Menu {
@@ -357,4 +385,58 @@ fn menus() -> Vec<Menu> {
 
 fn quit(_: &Quit, cx: &mut App) {
     cx.quit();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::MenuItem;
+
+    use super::{Listed, ShowWindow, menus};
+
+    #[test]
+    fn the_window_menu_lists_each_window_with_the_one_in_front_ticked() {
+        let open = [
+            Listed {
+                id: 7,
+                title: "orders staging".into(),
+                front: true,
+            },
+            Listed {
+                id: 9,
+                title: "Home".into(),
+                front: false,
+            },
+        ];
+        let all = menus(&open);
+        let window = all.iter().find(|m| m.name == "Window").unwrap();
+        let listed: Vec<(String, bool, Option<u64>)> = window
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action {
+                    name,
+                    action,
+                    checked,
+                    ..
+                } => Some((
+                    name.to_string(),
+                    *checked,
+                    action.as_any().downcast_ref::<ShowWindow>().map(|w| w.0),
+                )),
+                _ => None,
+            })
+            .filter(|(_, _, id)| id.is_some())
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("orders staging".to_owned(), true, Some(7)),
+                ("Home".to_owned(), false, Some(9)),
+            ]
+        );
+        // With no window listed, no separator is left hanging at the end.
+        let none = menus(&[]);
+        let window = none.iter().find(|m| m.name == "Window").unwrap();
+        assert!(matches!(window.items.last(), Some(MenuItem::Action { .. })));
+    }
 }

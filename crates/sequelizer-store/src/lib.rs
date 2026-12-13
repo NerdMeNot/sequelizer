@@ -758,6 +758,30 @@ impl Store {
         Ok(schemas)
     }
 
+    /// Tables of the catalog cached for `scope` whose name holds `needle`,
+    /// case ignored, shortest name first, at most `limit`: ⌘P's tables on
+    /// a database's other environments, found without connecting there.
+    pub fn cached_tables_named(
+        &self,
+        scope: Scope<'_>,
+        needle: &str,
+        limit: u32,
+    ) -> Result<Vec<(Box<str>, Box<str>)>> {
+        let mut statement = self.db.prepare(
+            "SELECT DISTINCT schema, tbl FROM ctx_table
+             WHERE connection = ?1 AND database = ?2 AND instr(lower(tbl), lower(?3)) > 0
+             ORDER BY length(tbl), tbl, schema LIMIT ?4",
+        )?;
+        let found = statement
+            .query_map(
+                params![scope.connection, scope.database, needle, limit],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?
+            .map(|found| found.map(|(s, t)| (s.into_boxed_str(), t.into_boxed_str())))
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    }
+
     /// How far this Mac's clock is ahead of UTC now, in seconds, as the
     /// system's time zone says: SQLite reads it for us, so a time of day
     /// can be shown without a time-zone library.

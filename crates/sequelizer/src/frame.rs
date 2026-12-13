@@ -97,10 +97,12 @@ pub struct Frame {
     /// The keyboard's place on a page that takes no keys but esc.
     focus: FocusHandle,
     _events: Subscription,
+    /// The Window menu ticks the window in front: made again as it changes.
+    _activation: Subscription,
 }
 
 impl Frame {
-    pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(appearance: Appearance, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Launcher::new(window, cx));
         if home.read(cx).appearance() != appearance {
             home.update(cx, |home, cx| home.set_look(appearance, cx));
@@ -116,6 +118,9 @@ impl Frame {
                 // The frame is gone: nothing to keep the window for.
                 .unwrap_or(true)
         });
+        let activation = cx.observe_window_activation(window, |_, _, cx| {
+            cx.defer(crate::windows::refresh_menus);
+        });
         Self {
             appearance,
             page: Page::Home,
@@ -127,6 +132,7 @@ impl Frame {
             licences: None,
             focus: cx.focus_handle(),
             _events: events,
+            _activation: activation,
         }
     }
 
@@ -239,16 +245,13 @@ impl Frame {
         }
         self.page = page;
         let title = match page {
-            Page::Home => SharedString::from("Home"),
-            Page::Work => self.shell().map_or_else(
-                || SharedString::from("Sequelizer"),
-                |shell| shell.read(cx).label(),
-            ),
+            Page::Home | Page::Work => self.holds(cx),
             Page::Settings => SharedString::from("Settings"),
             Page::Shortcuts => SharedString::from("Keyboard Shortcuts"),
             Page::Licences => SharedString::from("Licences"),
         };
         window.set_window_title(&title);
+        cx.defer(crate::windows::refresh_menus);
         match page {
             Page::Home => window.focus(&self.home.focus_handle(cx), cx),
             Page::Work => {
@@ -274,6 +277,27 @@ impl Frame {
             back => back,
         };
         self.go(back, window, cx);
+    }
+
+    /// What this window holds, as its title and the Window menu say:
+    /// its connection's name, or Home.
+    pub fn holds(&self, cx: &App) -> SharedString {
+        self.shell().map_or_else(
+            || SharedString::from("Home"),
+            |shell| shell.read(cx).label(),
+        )
+    }
+
+    /// Opens `table` in this window's workspace once it is connected.
+    pub fn open_table(&self, table: (Box<str>, Box<str>), cx: &mut Context<Self>) {
+        if let Some(shell) = self.shell() {
+            shell.update(cx, |shell, cx| shell.open_table_when_connected(table, cx));
+        }
+    }
+
+    /// The workspace this window holds, by its view's id.
+    pub fn workspace(&self) -> Option<gpui::EntityId> {
+        self.shell().map(Entity::entity_id)
     }
 
     fn shell(&self) -> Option<&Entity<Shell>> {

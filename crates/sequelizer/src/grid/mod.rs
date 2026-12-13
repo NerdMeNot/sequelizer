@@ -371,6 +371,8 @@ pub enum Released {
     /// The window moved to another database: the result's connection is
     /// closed.
     Switched,
+    /// The connection dropped: what was read is kept, the rest is gone.
+    Lost,
 }
 
 /// How long the rows in view must stay put before a page far from any
@@ -897,9 +899,19 @@ impl ResultGrid {
     /// reads no further, and lets go of the old connection (a cursor on it
     /// closes with it).
     pub fn switched(&mut self, cx: &mut Context<Self>) {
+        self.let_go_as(Released::Switched, cx);
+    }
+
+    /// The connection dropped: the rows read are kept, nothing more is
+    /// read from it.
+    pub fn lost(&mut self, cx: &mut Context<Self>) {
+        self.let_go_as(Released::Lost, cx);
+    }
+
+    fn let_go_as(&mut self, why: Released, cx: &mut Context<Self>) {
         if let State::Rows(rows) = &mut self.state {
             if rows.released.is_none() {
-                rows.released = Some(Released::Switched);
+                rows.released = Some(why);
             }
             rows.pages.stop();
             rows.connection = None;
@@ -1415,6 +1427,9 @@ impl ResultGrid {
                     Some(Released::Switched) => {
                         format!("{text} · released when the database changed")
                     }
+                    Some(Released::Lost) => format!(
+                        "{text} · kept from before the connection dropped: run again to read further"
+                    ),
                 };
                 Some(Summary {
                     countable: rows.pages.len().is_none()

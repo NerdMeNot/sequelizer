@@ -1,0 +1,638 @@
+//! Keeping hold of the window's connection, and seeing it: the boards'
+//! M5 and M6.
+//!
+//! A connection whose socket ends (the server restarted, the network or
+//! the tunnel dropped) is noticed at once, from the driver, with nothing
+//! polled. The window says so over its work and reconnects by itself, up
+//! to five times with growing waits, with the secrets the old connection
+//! still holds; tabs, their SQL and the results already read stay. Once
+//! back, the explorer and catalog are read again. After the fifth try it
+//! is an ordinary failed connection, with Reconnect.
+//!
+//! The status bar's connection opens a card: where it is connected and as
+//! whom, since when, Reconnect, Close window, Edit connection, and the
+//! other windows (each window holds one connection).
+
+use std::time::{Duration, SystemTime};
+
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, anchored, deferred, div,
+    point, prelude::FluentBuilder as _, px, rgb,
+};
+use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
+
+use super::{Link, Shell, dev_target};
+use crate::assets::Icon;
+use crate::db::{Connection, Credentials, Target};
+use crate::grid::ResultGrid;
+use crate::io::Io;
+use crate::launcher::Ask;
+use crate::local::Local;
+use crate::theme::Palette;
+use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS, TABS, TOOLBAR};
+use crate::theme::ty::Type as _;
+use crate::ui::{Button, Kind, badge, dot, icon, keys_chip, popover_shadow};
+use crate::units;
+use crate::windows;
+
+/// Tries to reconnect before it is left to the person.
+pub(super) const TRIES: u8 = 5;
+/// The wait before the first try, doubled before each after it.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+/// The card's width.
+const CARD: f32 = 420.;
+
+/// The window's hold on its connection, beyond the link itself.
+#[derive(Default)]
+pub(super) struct Moving {
+    /// The connection dropped and is being got back.
+    pub(super) lost: Option<Lost>,
+    /// The connection card over the status bar, while open: the other
+    /// windows' names, read as it opened.
+    pub(super) card: Option<Box<[SharedString]>>,
+    /// When the connection opened, for the card.
+    pub(super) since: Option<SystemTime>,
+}
+
+/// A connection that dropped, while it is tried again.
+pub(super) struct Lost {
+    /// When it dropped, on this Mac's clock ("14:02"), once read.
+    at: Option<Box<str>>,
+    /// The try under way or waited for, from 1.
+    attempt: u8,
+    /// A transaction was open: the server ended it, uncommitted.
+    ended_transaction: bool,
+    /// The tries; replacing it stops them.
+    tries: Task<()>,
+}
+
+impl Shell {
+    /// Waits, without polling, for `connection`'s socket to end; then, if
+    /// it is still the window's connection, says so and reconnects.
+    pub(super) fn watch_ended(connection: &Connection, cx: &Context<Self>) {
+        let ended = connection.ended();
+        cx.spawn(async move |shell, cx| {
+            ended.await;
+            // The window closed meanwhile: nobody to tell.
+            shell.update(cx, Self::dropped).ok();
+        })
+        .detach();
+    }
+
+    /// The connection's socket ended. One the window already let go of
+    /// (another database, a reconnect) ends this way too, and is ignored.
+    fn dropped(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.link.connection() else {
+            return;
+        };
+        if !connection.has_ended() || self.moving.lost.is_some() {
+            return;
+        }
+        for tab in &self.tabs {
+            for grid in tab.grids() {
+                grid.update(cx, ResultGrid::lost);
+            }
+            if let Some(view) = tab.object.as_ref().and_then(super::ObjectTab::table) {
+                view.update(cx, super::TableView::let_go);
+            }
+        }
+        let ended_transaction = self.txn.state() != Transaction::Idle;
+        self.txn.ended();
+        self.cursor_owner = None;
+        self.moving.card = None;
+        self.moving.lost = Some(Lost {
+            at: None,
+            attempt: 1,
+            ended_transaction,
+            tries: Self::try_again(1, FIRST_WAIT, cx),
+        });
+        // The time it dropped, on this Mac's clock: the store reads the
+        // time zone.
+        let dropped = SystemTime::now();
+        let asking = cx.global::<Local>().ask(|store| store.local_offset().ok());
+        cx.spawn(async move |shell, cx| {
+            let Some(Some(offset)) = asking.await else {
+                return;
+            };
+            shell
+                .update(cx, |shell, cx| {
+                    if let Some(lost) = &mut shell.moving.lost {
+                        lost.at = clock(dropped, offset).map(Into::into);
+                        cx.notify();
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Tries to reconnect, from try `from`, waiting `wait` before it and
+    /// twice as long before each after it.
+    fn try_again(from: u8, wait: Duration, cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |shell, cx| {
+            let mut wait = wait;
+            let mut last = None;
+            for attempt in from..=TRIES {
+                cx.background_executor().timer(wait).await;
+                wait = wait.saturating_mul(2);
+                let Ok(Some((ready, credentials))) =
+                    shell.update(cx, |shell, cx| shell.ready_again(attempt, cx))
+                else {
+                    return;
+                };
+                let target = ready.await;
+                let opening =
+                    cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));
+                match opening.await {
+                    Ok(connection) => {
+                        // The window closed meanwhile: the connection goes.
+                        shell
+                            .update(cx, |shell, cx| shell.regained(connection, cx))
+                            .ok();
+                        return;
+                    }
+                    Err(error) => {
+                        // A password the server no longer takes won't be
+                        // taken on the next try either.
+                        let refused = matches!(
+                            error.connect_problem(),
+                            ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
+                        );
+                        last = Some(error.to_string());
+                        if refused {
+                            break;
+                        }
+                    }
+                }
+            }
+            shell
+                .update(cx, |shell, cx| shell.gave_up(last.as_deref(), cx))
+                .ok();
+        })
+    }
+
+    /// Where to connect again and with what, for try `attempt`: the same
+    /// place and database, with the secrets the dropped connection holds,
+    /// so nothing is read or asked again.
+    fn ready_again(
+        &mut self,
+        attempt: u8,
+        cx: &mut Context<Self>,
+    ) -> Option<(impl Future<Output = Target> + use<>, Credentials)> {
+        let lost = self.moving.lost.as_mut()?;
+        lost.attempt = attempt;
+        cx.notify();
+        let connection = self.link.connection()?;
+        let credentials = Credentials::like(&connection.spare());
+        let target = Target {
+            database: connection.database().into(),
+            ..self.where_connected()?
+        };
+        Some((windows::prepared(target, cx), credentials))
+    }
+
+    /// Where the window connects: its saved connection's place, else the
+    /// place it was opened at.
+    fn where_connected(&self) -> Option<Target> {
+        match (&self.saved, &self.unsaved_target) {
+            (Some(saved), _) => Some(windows::target_of(saved)),
+            // The new attempt's own copy.
+            (None, Some(target)) => Some(target.clone()),
+            (None, None) => dev_target().map(|(target, _)| target),
+        }
+    }
+
+    /// Connected again: the explorer, catalog and open tables read again
+    /// from it; tabs and their SQL were never let go.
+    fn regained(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        let Link::Open { label, .. } = &self.link else {
+            return;
+        };
+        // The new link's own copy of the name.
+        let label = label.clone();
+        self.moving.lost = None;
+        self.moving.since = Some(SystemTime::now());
+        let saved = self.saved.as_ref().map(|s| s.id);
+        let lists = (&self.explorer, &self.saved_sql, &self.history);
+        Self::opened(&connection, &label, saved, lists, cx);
+        for tab in &self.tabs {
+            if let Some(object) = &tab.object {
+                object.reload(&label, &connection, cx);
+            }
+        }
+        self.link = Link::Open {
+            label,
+            connection: Box::new(connection),
+        };
+        self.place_assistant(cx);
+        cx.notify();
+    }
+
+    /// Every try failed: an ordinary failed connection, with Reconnect.
+    fn gave_up(&mut self, error: Option<&str>, cx: &mut Context<Self>) {
+        let lost = self.moving.lost.take();
+        let (Link::Open { label, .. }, Some(target)) = (&self.link, self.where_connected()) else {
+            return;
+        };
+        let at = lost
+            .as_ref()
+            .and_then(|lost| lost.at.as_deref())
+            .map_or_else(String::new, |at| format!(" at {at}"));
+        let message = format!(
+            "lost{at}, and reconnecting failed: {}",
+            error.unwrap_or("the server didn't answer")
+        );
+        self.link = Link::Failed {
+            // The failed link's own copy of the name.
+            label: label.clone(),
+            message: message.into(),
+            target,
+        };
+        cx.notify();
+    }
+
+    /// Reconnect now: the next try starts at once.
+    fn reconnect_now(&mut self, cx: &mut Context<Self>) {
+        let Some(attempt) = self.moving.lost.as_ref().map(|lost| lost.attempt) else {
+            return;
+        };
+        let tries = Self::try_again(attempt, Duration::ZERO, cx);
+        if let Some(lost) = &mut self.moving.lost {
+            lost.tries = tries;
+        }
+        cx.notify();
+    }
+
+    /// Whether the connection dropped and is being got back.
+    pub(super) const fn reconnecting(&self) -> Option<u8> {
+        match &self.moving.lost {
+            Some(lost) => Some(lost.attempt),
+            None => None,
+        }
+    }
+
+    /// Over the work while the connection is being got back: what was
+    /// lost, the try under way, and that nothing in the tabs was.
+    pub(super) fn lost_banner(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let lost = self.moving.lost.as_ref()?;
+        let name = self.label();
+        let when = lost
+            .at
+            .as_deref()
+            .map_or_else(String::new, |at| format!(" at {at}"));
+        let kept = if lost.ended_transaction {
+            "Your tabs are kept; the transaction you had open ended uncommitted."
+        } else {
+            "Your tabs, their SQL and the rows already read are kept."
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(TABS))
+                .left_0()
+                .right_0()
+                .h(px(TOOLBAR))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .px(px(S4))
+                .bg(rgb(palette.pending))
+                .text_color(rgb(palette.warning))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .body()
+                .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                .child(
+                    div()
+                        .flex_none()
+                        .semibold()
+                        .child(format!("Lost {name}{when}.")),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(format!(
+                    "Reconnecting… try {} of {TRIES}. {kept}",
+                    lost.attempt
+                )))
+                .child(
+                    Button::new("reconnect-now", "Reconnect now")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.reconnect_now(cx))),
+                ),
+        )
+    }
+
+    // ---- The connection card ----
+
+    /// Opens or closes the card over the status bar.
+    pub(super) fn toggle_card(&mut self, cx: &mut Context<Self>) {
+        self.moving.card = match self.moving.card {
+            Some(_) => None,
+            None => Some(windows::others(cx.entity_id(), cx).into()),
+        };
+        cx.notify();
+    }
+
+    /// The card: this window's connection, and the other windows.
+    pub(super) fn connection_card(
+        &self,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let others = self.moving.card.as_ref()?;
+        let card = div()
+            .id("connection-card")
+            .w(px(CARD))
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.work))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded(px(RADIUS_LARGE))
+            .shadow(popover_shadow(palette))
+            .text_color(rgb(palette.work_text))
+            .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
+                shell.moving.card = None;
+                cx.notify();
+            }))
+            .child(self.card_head(palette))
+            .child(self.card_facts(palette))
+            .child(self.card_buttons(palette, cx))
+            .child(card_others(others, palette))
+            .child(
+                div()
+                    .px(px(S4))
+                    .pb(px(S3))
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        "This window holds this connection only: closing it closes the \
+                         connection, and other windows stay.",
+                    ),
+            );
+        Some(
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .offset(point(px(-S1), px(-(STATUS / 2. + S2))))
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// The card's head: the connection, its environment and its state,
+    /// and where and how it is connected.
+    fn card_head(&self, palette: &Palette) -> Div {
+        let environment = self.environment();
+        let hue = environment.map_or(palette.muted, |e| palette.hue(e.hue));
+        let (state, ink) = match (&self.link, &self.moving.lost) {
+            (_, Some(_)) => ("Reconnecting…", palette.amber),
+            (Link::Open { .. }, None) => ("Connected", palette.ok),
+            (Link::Connecting { .. }, None) => ("Connecting…", palette.amber),
+            (Link::Failed { .. }, None) => ("Not connected", palette.danger),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S1))
+            .px(px(S4))
+            .py(px(S3))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(dot(hue, 8.))
+                    .child(div().body().semibold().child(self.label()))
+                    .children(environment.map(|e| badge(e.name.to_string(), hue)))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S1))
+                            .caption()
+                            .semibold()
+                            .text_color(rgb(ink))
+                            .child(dot(ink, 6.))
+                            .child(state),
+                    ),
+            )
+            .children(self.where_said().map(|place| {
+                div()
+                    .caption()
+                    .mono()
+                    .text_color(rgb(palette.muted))
+                    .child(place)
+            }))
+    }
+
+    /// How long it has been connected, and the tabs on it.
+    fn card_facts(&self, palette: &Palette) -> Div {
+        let since = self
+            .moving
+            .since
+            .filter(|_| self.link.connection().is_some())
+            .and_then(|since| since.elapsed().ok())
+            .map(|took| for_how_long(took.as_secs()));
+        let fact = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .flex_col()
+                .child(div().caption().text_color(rgb(palette.muted)).child(label))
+                .child(div().body().semibold().tabular().child(value))
+        };
+        div()
+            .flex()
+            .gap(px(S6))
+            .px(px(S4))
+            .py(px(S2))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .children(since.map(|since| fact("Connected", since)))
+            .child(fact("Tabs", self.tabs.len().to_string()))
+    }
+
+    /// Reconnect, Close window, and Edit connection for a saved one.
+    fn card_buttons(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let saved = self.saved.as_ref().map(|s| s.id);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .px(px(S4))
+            .py(px(S2))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                Button::new("card-reconnect", "Reconnect")
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.moving.card = None;
+                        shell.connect_afresh(cx);
+                    })),
+            )
+            .child(
+                Button::new("card-close", "Close window")
+                    .small()
+                    .keys("⇧⌘W")
+                    .render(palette)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.moving.card = None;
+                        shell.close_window(window, cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .children(saved.map(|id| {
+                Button::new("card-edit", "Edit connection")
+                    .small()
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.moving.card = None;
+                        Self::show_launcher(Ask::Edit(id), cx);
+                    }))
+            }))
+    }
+
+    /// Where the window is connected and how: "db.internal:5432 · as
+    /// `app_analyst` · PostgreSQL 16.4 · TLS verified".
+    fn where_said(&self) -> Option<String> {
+        let connection = self.link.connection();
+        let (host, port, tls, bastion) = match (&self.saved, &self.unsaved_target) {
+            (Some(saved), _) => (
+                &*saved.host,
+                saved.port,
+                Some(saved.tls),
+                saved.route.as_ref().map(|r| &*r.host),
+            ),
+            (None, Some(target)) => (&*target.host, target.port, None, None),
+            (None, None) => return None,
+        };
+        let parts = [
+            Some(format!("{host}:{port}")),
+            connection.map(|c| format!("as {}", c.user())),
+            connection.map(|c| {
+                format!(
+                    "{} {}",
+                    c.capabilities().dialect.display_name(),
+                    c.version()
+                )
+            }),
+            tls.map(|tls| {
+                match tls {
+                    TlsMode::Off => "TLS off",
+                    TlsMode::Require => "TLS, certificate not checked",
+                    TlsMode::Verify => "TLS verified",
+                }
+                .to_owned()
+            }),
+            bastion.map(|host| format!("through {host}")),
+        ];
+        Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+    }
+
+    /// ⌘K's Reconnect: now, if it dropped; afresh otherwise.
+    pub(super) fn reconnect_any(&mut self, cx: &mut Context<Self>) {
+        if self.moving.lost.is_some() {
+            self.reconnect_now(cx);
+        } else {
+            self.connect_afresh(cx);
+        }
+    }
+
+    /// Reconnect from the card: the same database, afresh.
+    fn connect_afresh(&mut self, cx: &mut Context<Self>) {
+        match &self.link {
+            Link::Open { connection, .. } => {
+                // The new connection's own copy of the name.
+                let database: Box<str> = connection.database().into();
+                self.switch_database(&database, cx);
+            }
+            Link::Failed { .. } => self.reconnect(cx),
+            Link::Connecting { .. } => {}
+        }
+    }
+}
+
+/// The other windows open, each holding its own connection.
+fn card_others(others: &[SharedString], palette: &Palette) -> Div {
+    let line = match others.len() {
+        0 => "No other window is open.".to_owned(),
+        n => format!(
+            "{} open: {}",
+            units::count(
+                u64::try_from(n).unwrap_or(u64::MAX),
+                "other window",
+                "other windows"
+            ),
+            others.join(", ")
+        ),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .px(px(S4))
+        .py(px(S2))
+        .body()
+        .child(div().flex_1().min_w_0().truncate().child(line))
+        .when(!others.is_empty(), |d| {
+            d.child(
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child("Window menu"),
+            )
+            .child(keys_chip("⌘`", palette, false))
+        })
+}
+
+/// How long a connection has been open, said roughly: "under a minute",
+/// "14 min", "2 h 5 min".
+fn for_how_long(secs: u64) -> String {
+    match (secs / 3_600, (secs % 3_600) / 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// A time of day on this Mac's clock, `offset` seconds ahead of UTC:
+/// "14:02".
+fn clock(at: SystemTime, offset: i64) -> Option<String> {
+    let utc = i64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let day = (utc + offset).rem_euclid(86_400);
+    Some(format!("{:02}:{:02}", day / 3_600, (day % 3_600) / 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::{clock, for_how_long};
+
+    #[test]
+    fn how_long_it_has_been_open_is_said_roughly() {
+        assert_eq!(for_how_long(42), "under a minute");
+        assert_eq!(for_how_long(14 * 60 + 9), "14 min");
+        assert_eq!(for_how_long(2 * 3_600), "2 h");
+        assert_eq!(for_how_long(2 * 3_600 + 5 * 60), "2 h 5 min");
+    }
+
+    #[test]
+    fn a_drop_is_said_on_this_macs_clock() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_mins(3 * 1_440 + 13 * 60 + 2);
+        assert_eq!(clock(at, 3_600).as_deref(), Some("14:02"));
+        // West of UTC, before midnight there.
+        assert_eq!(clock(at, -14 * 3_600).as_deref(), Some("23:02"));
+    }
+}

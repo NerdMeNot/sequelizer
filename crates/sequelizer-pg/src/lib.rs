@@ -363,6 +363,8 @@ pub struct Server {
     /// Drives the socket. Kept so the task is owned, not dropped by
     /// accident; it ends by itself when `client` is dropped.
     driver: JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
+    /// Becomes true once the socket ended: see [`Server::ended`].
+    ended: tokio::sync::watch::Receiver<bool>,
     version: Version,
 }
 
@@ -389,6 +391,7 @@ impl Server {
             in_transaction: false,
             failed: false,
             driver: opened.driver,
+            ended: opened.ended,
             version: opened.version,
         })
     }
@@ -431,6 +434,16 @@ impl Server {
     #[must_use]
     pub fn is_open(&self) -> bool {
         !self.client.is_closed()
+    }
+
+    /// Becomes true once the connection's socket ended (the server went
+    /// away, the network or a tunnel dropped), so whoever holds it can
+    /// tell at once rather than at the next statement. Nothing is polled:
+    /// it changes when the socket's task ends.
+    #[must_use]
+    pub fn ended(&self) -> tokio::sync::watch::Receiver<bool> {
+        // A receiver is a cheap handle on the one channel.
+        self.ended.clone()
     }
 }
 

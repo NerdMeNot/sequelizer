@@ -22,7 +22,7 @@ use gpui::{
 use sequelizer_context::Catalog;
 use sequelizer_engine::search::{self, Hit};
 use sequelizer_engine::{Listing, ObjectKind};
-use sequelizer_store::{HistoryEntry, Pin, Scope};
+use sequelizer_store::{HistoryEntry, Pin, SavedConnection, Scope};
 
 use super::explorer::{Explorer, letter, mark};
 use super::saved::{SavedList, first_line};
@@ -73,6 +73,13 @@ const RECALLED: usize = 5;
 const OBJECTS: usize = 5;
 /// Saved SQL listed in ⌘P at most.
 const SAVED: usize = 5;
+/// Saved connections ⌘P lists at most.
+const PLACES: usize = 4;
+/// Tables on each other environment ⌘P lists at most.
+const ELSEWHERE: u32 = 3;
+/// Tables on other environments are searched for at least this many
+/// characters.
+const ELSEWHERE_FROM: usize = 2;
 /// Commands ⌘K lists with nothing typed, so the statements run lately
 /// show without scrolling; typing finds the rest.
 const FIRST_COMMANDS: usize = 6;
@@ -113,7 +120,33 @@ pub(super) enum FinderEvent {
     Recall(Box<str>),
     /// Ask the assistant this (or open it, when nothing was typed).
     Ask(Box<str>),
+    /// Open (or bring forward) this saved connection's window.
+    GoTo(i64),
+    /// Open this table in that saved connection's window.
+    GoToTable {
+        id: i64,
+        schema: Box<str>,
+        name: Box<str>,
+    },
     Closed,
+}
+
+/// A saved connection ⌘P can go to.
+#[derive(Debug)]
+pub(super) struct Place {
+    pub(super) saved: SavedConnection,
+    /// It has a window open.
+    pub(super) window: bool,
+    /// It is this window's.
+    pub(super) here: bool,
+}
+
+/// Tables on this database's other environments whose names hold what
+/// was typed: by place, from their cached catalogs.
+#[derive(Debug, Default)]
+struct Elsewhere {
+    query: String,
+    found: Vec<(usize, Box<str>, Box<str>)>,
 }
 
 /// One line of the results.
@@ -136,6 +169,10 @@ pub(super) enum Line {
     Ask,
     /// Saved SQL, by its index in the Saved list.
     Saved(usize),
+    /// A saved connection, by its index in the places.
+    Place(usize),
+    /// A table on another environment, by its index in what was found.
+    Elsewhere(usize),
 }
 
 impl Line {
@@ -147,6 +184,8 @@ impl Line {
                 | Self::Command(_)
                 | Self::Recall(_)
                 | Self::Saved(_)
+                | Self::Place(_)
+                | Self::Elsewhere(_)
                 | Self::Ask
         )
     }
@@ -184,6 +223,11 @@ pub(super) struct Finder {
     mentions: Mentions,
     /// The pending search of view definitions; replacing it drops it.
     searching: Option<Task<()>>,
+    /// Every saved connection, read as ⌘P opens.
+    places: Vec<Place>,
+    elsewhere: Elsewhere,
+    /// The pending search of other environments; replacing it drops it.
+    looking: Option<Task<()>>,
     scroll: ScrollHandle,
     _field_events: Subscription,
 }
@@ -231,6 +275,9 @@ impl Finder {
             selected: None,
             mentions: Mentions::default(),
             searching: None,
+            places: Vec::new(),
+            elsewhere: Elsewhere::default(),
+            looking: None,
             scroll: ScrollHandle::new(),
             _field_events: events,
         }
@@ -247,6 +294,8 @@ impl Finder {
         self.mode = mode;
         self.mentions = Mentions::default();
         self.searching = None;
+        self.elsewhere = Elsewhere::default();
+        self.looking = None;
         self.recalling = None;
         self.recalled = Recalled::default();
         self.commands = match mode {
@@ -267,7 +316,7 @@ impl Finder {
                 .collect(),
         };
         let placeholder = match mode {
-            Mode::Go => "Go to a table, view, function, column…",
+            Mode::Go => "Go to a table, view, column, or another connection…",
             Mode::Commands => "Run a command, find a statement you ran, open an object…",
         };
         self.field.update(cx, |field, cx| {
@@ -276,6 +325,101 @@ impl Finder {
         });
         self.refresh(cx);
         self.field.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    /// Every saved connection, to go to; read as ⌘P opens.
+    pub(super) fn set_places(&mut self, places: Vec<Place>, cx: &mut Context<Self>) {
+        self.places = places;
+        // What was typed before they were read is looked for now.
+        self.search_elsewhere(cx);
+        self.refresh(cx);
+    }
+
+    /// The saved connection `id`, if ⌘P read it.
+    pub(super) fn place(&self, id: i64) -> Option<&SavedConnection> {
+        self.places
+            .iter()
+            .map(|p| &p.saved)
+            .find(|saved| saved.id == id)
+    }
+
+    /// Looks for what is typed among the tables cached for this
+    /// database's other environments, once typing pauses. Nothing
+    /// connects: the store has their catalogs from when they were open.
+    pub(super) fn search_elsewhere(&mut self, cx: &Context<Self>) {
+        if self.mode != Mode::Go {
+            return;
+        }
+        let query = self.query(cx);
+        let (scope, name) = search::split(&query);
+        let here = self
+            .places
+            .iter()
+            .find(|p| p.here)
+            .map(|p| p.saved.group.id);
+        if scope.is_some() || name.chars().count() < ELSEWHERE_FROM || here.is_none() {
+            self.looking = None;
+            return;
+        }
+        // The store job's own copies: where to look, and for what.
+        let others: Vec<(usize, Box<str>, Box<str>)> = self
+            .places
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.here && Some(p.saved.group.id) == here)
+            .map(|(at, p)| (at, p.saved.name.clone(), p.saved.database.clone()))
+            .collect();
+        let needle: Box<str> = name.into();
+        let timer = cx.background_executor().timer(PAUSE);
+        let asked = cx.global::<Local>().ask(move |store| {
+            others
+                .iter()
+                .flat_map(|(at, connection, database)| {
+                    let scope = Scope {
+                        connection,
+                        database,
+                    };
+                    // A catalog that can't be read finds nothing there.
+                    store
+                        .cached_tables_named(scope, &needle, ELSEWHERE)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(schema, table)| (*at, schema, table))
+                })
+                .collect::<Vec<_>>()
+        });
+        self.looking = Some(cx.spawn(async move |finder, cx| {
+            timer.await;
+            let Some(found) = asked.await else {
+                return;
+            };
+            finder
+                .update(cx, |finder, cx| {
+                    finder.elsewhere = Elsewhere { query, found };
+                    finder.refresh(cx);
+                    finder.dev_pick_elsewhere(cx);
+                })
+                .ok();
+        }));
+    }
+
+    /// `SEQUELIZER_DEV_FIND_ELSEWHERE=<n>`: picks the nth table found on
+    /// another environment (from 1) once found. For development, never in
+    /// normal use.
+    fn dev_pick_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = std::env::var("SEQUELIZER_DEV_FIND_ELSEWHERE")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return;
+        };
+        let at = self
+            .lines
+            .iter()
+            .position(|line| *line == Line::Elsewhere(n.saturating_sub(1)));
+        if let Some(at) = at {
+            self.pick_line(at, cx);
+        }
     }
 
     /// Searches this saved SQL too.
@@ -306,7 +450,7 @@ impl Finder {
                 } else {
                     &[]
                 };
-                let mut lines = results(
+                let here = results(
                     explorer.listing(),
                     explorer.catalog(),
                     explorer.pins(),
@@ -314,12 +458,28 @@ impl Finder {
                     &query,
                     mentions,
                 );
-                if let Some(saved) = &self.saved {
+                let saved = self.saved.as_ref().map_or_else(Vec::new, |saved| {
                     let names: Vec<&str> =
                         saved.read(cx).entries().iter().map(|s| &*s.name).collect();
-                    lines.extend(saved_lines(&names, &query));
-                }
-                lines
+                    saved_lines(&names, &query)
+                });
+                let elsewhere = if self.elsewhere.query == query {
+                    elsewhere_lines(self.elsewhere.found.len())
+                } else {
+                    Vec::new()
+                };
+                let more: Vec<Line> = saved
+                    .into_iter()
+                    .chain(place_lines(&self.places, &query))
+                    .chain(elsewhere)
+                    .collect();
+                // "Nothing matches" is said only when nothing does.
+                let here = if here.iter().any(Line::pickable) || more.is_empty() {
+                    here
+                } else {
+                    Vec::new()
+                };
+                here.into_iter().chain(more).collect()
             }
             Mode::Commands => {
                 let labels: Vec<&str> = self.commands.iter().map(|c| c.label).collect();
@@ -470,6 +630,26 @@ impl Finder {
                 }
                 return;
             }
+            Line::Place(index) => {
+                if let Some(place) = self.places.get(*index) {
+                    cx.emit(FinderEvent::GoTo(place.saved.id));
+                }
+                return;
+            }
+            Line::Elsewhere(index) => {
+                let found = self
+                    .elsewhere
+                    .found
+                    .get(*index)
+                    .and_then(|(at, schema, name)| {
+                        // The other window's own copies of the names.
+                        Some((self.places.get(*at)?.saved.id, schema.clone(), name.clone()))
+                    });
+                if let Some((id, schema, name)) = found {
+                    cx.emit(FinderEvent::GoToTable { id, schema, name });
+                }
+                return;
+            }
             _ => {}
         }
         let explorer = self.explorer.read(cx);
@@ -569,6 +749,8 @@ impl Finder {
                     )
                     .into_any_element()
             }
+            Line::Place(at) => self.place_line(index, *at, query, palette, cx),
+            Line::Elsewhere(at) => self.elsewhere_line(index, *at, query, palette, cx),
             Line::Column { table, column } => {
                 let Some((found, column)) = catalog.and_then(|c| {
                     let table = c.tables().get(*table)?;
@@ -589,6 +771,75 @@ impl Finder {
                 )
             }
         }
+    }
+
+    /// A saved connection: its name, environment, and what picking does.
+    fn place_line(
+        &self,
+        index: usize,
+        at: usize,
+        query: &str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(place) = self.places.get(at) else {
+            return div().into_any_element();
+        };
+        let saved = &place.saved;
+        let found = search::matched(&saved.name, query);
+        let does = match (place.here, place.window) {
+            (true, _) => "this window",
+            (false, true) => "shows its window",
+            (false, false) => "opens a window",
+        };
+        self.plain_row(index, &saved.name, &found, false, palette, cx)
+            .child(
+                div()
+                    .flex_none()
+                    .small()
+                    .text_color(rgb(palette.hue(saved.environment.hue)))
+                    .child(saved.environment.name.to_string()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(does),
+            )
+            .into_any_element()
+    }
+
+    /// A table on another environment, and whose window it opens in.
+    fn elsewhere_line(
+        &self,
+        index: usize,
+        at: usize,
+        query: &str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some((place, schema, table)) = self
+            .elsewhere
+            .found
+            .get(at)
+            .and_then(|(p, s, t)| Some((self.places.get(*p)?, s, t)))
+        else {
+            return div().into_any_element();
+        };
+        let environment = &place.saved.environment.name;
+        let (text, _) = mark(ObjectKind::Table, palette);
+        let (_, name_query) = search::split(query);
+        self.row(
+            index,
+            letter(text, palette.hue(place.saved.environment.hue)),
+            &[environment, schema],
+            table,
+            name_query,
+            format!("in {environment}'s window"),
+            palette,
+            cx,
+        )
     }
 
     /// One of ⌘K's own lines: a command, a statement from history, or
@@ -855,7 +1106,9 @@ fn target<'a>(
         | Line::Command(_)
         | Line::Recall(_)
         | Line::Ask
-        | Line::Saved(_) => None,
+        | Line::Saved(_)
+        | Line::Place(_)
+        | Line::Elsewhere(_) => None,
     }
 }
 
@@ -966,6 +1219,42 @@ fn saved_lines(names: &[&str], query: &str) -> Vec<Line> {
     found.sort_by_key(|(score, at)| (*score, *at));
     std::iter::once(Line::Caption("Saved SQL".into()))
         .chain(found.into_iter().take(SAVED).map(|(_, at)| Line::Saved(at)))
+        .collect()
+}
+
+/// Saved connections whose name or environment matches what is typed,
+/// best first: going to another database is one of ⌘P's places.
+fn place_lines(places: &[Place], query: &str) -> Vec<Line> {
+    let mut found: Vec<(u32, usize)> = places
+        .iter()
+        .enumerate()
+        .filter_map(|(at, p)| {
+            let score = search::score(&p.saved.name, query)
+                .or_else(|| search::score(&p.saved.environment.name, query).map(|s| s + 4))?;
+            Some((score, at))
+        })
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    found.sort_by_key(|(score, at)| (*score, *at));
+    std::iter::once(Line::Caption("Connections".into()))
+        .chain(
+            found
+                .into_iter()
+                .take(PLACES)
+                .map(|(_, at)| Line::Place(at)),
+        )
+        .collect()
+}
+
+/// The tables found on other environments, `count` of them.
+fn elsewhere_lines(count: usize) -> Vec<Line> {
+    if count == 0 {
+        return Vec::new();
+    }
+    std::iter::once(Line::Caption("On other environments".into()))
+        .chain((0..count).map(Line::Elsewhere))
         .collect()
 }
 

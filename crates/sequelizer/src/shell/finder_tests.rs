@@ -10,7 +10,8 @@ use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
 use sequelizer_store::{Actor, HistoryEntry, Pin};
 
 use super::{
-    Finder, FinderEvent, Line, Mode, command_lines, distinct, one_line, results, saved_lines,
+    Finder, FinderEvent, Line, Mode, Place, command_lines, distinct, elsewhere_lines, one_line,
+    place_lines, results, saved_lines,
 };
 use crate::shell::explorer::Explorer;
 use crate::theme::Appearance;
@@ -86,6 +87,8 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
             Line::Recall(at) => format!("recall {at}"),
             Line::Ask => "ask".to_owned(),
             Line::Saved(at) => format!("saved {at}"),
+            Line::Place(at) => format!("place {at}"),
+            Line::Elsewhere(at) => format!("elsewhere {at}"),
         })
         .collect()
 }
@@ -481,4 +484,71 @@ fn saved_sql_is_found_by_name_best_first() {
     assert_eq!(found, [2, 1]);
     assert_eq!(saved_lines(&names, "").len(), 0);
     assert_eq!(saved_lines(&names, "zzz").len(), 0);
+}
+
+fn place(id: i64, name: &str, environment: &str) -> Place {
+    use sequelizer_engine::{AiAccess, Engine, TlsMode};
+    use sequelizer_store::{Environment, Group, PasswordFrom, SavedConnection};
+    Place {
+        saved: SavedConnection {
+            id,
+            name: name.into(),
+            engine: Engine::Postgres,
+            host: "db".into(),
+            port: 5432,
+            database: "orders".into(),
+            user: "me".into(),
+            tls: TlsMode::Verify,
+            environment: Environment::starting(environment).unwrap(),
+            ai_access: AiAccess::Read,
+            route: None,
+            server_version: None,
+            last_used_at: None,
+            group: Group {
+                id: 1,
+                name: "orders".into(),
+            },
+            replica: false,
+            password: PasswordFrom::System,
+        },
+        window: false,
+        here: false,
+    }
+}
+
+#[test]
+fn go_to_anything_lists_connections_by_name_then_by_environment() {
+    let places = [
+        place(1, "orders staging", "staging"),
+        place(2, "orders", "production"),
+        place(3, "billing", "production"),
+        place(4, "production reports", "development"),
+    ];
+    // By name first ("production reports"), then by environment.
+    assert_eq!(
+        place_lines(&places, "production"),
+        [
+            Line::Caption("Connections".into()),
+            Line::Place(3),
+            Line::Place(1),
+            Line::Place(2),
+        ]
+    );
+    assert_eq!(
+        place_lines(&places, "bill"),
+        [Line::Caption("Connections".into()), Line::Place(2)]
+    );
+    // Nothing typed, or nothing matching: no connections listed.
+    assert_eq!(place_lines(&places, ""), []);
+    assert_eq!(place_lines(&places, "zzz"), []);
+    // Tables found on other environments come under their own caption.
+    assert_eq!(elsewhere_lines(0), []);
+    assert_eq!(
+        elsewhere_lines(2),
+        [
+            Line::Caption("On other environments".into()),
+            Line::Elsewhere(0),
+            Line::Elsewhere(1),
+        ]
+    );
 }

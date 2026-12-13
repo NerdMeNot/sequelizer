@@ -5,8 +5,8 @@ use std::time::SystemTime;
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{
-    AiAccess, AiPrivacy, Engine, Hue, ObjectKind, Personal, Protection, Route, SAMPLE_ROWS,
-    STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
+    AiAccess, AiPrivacy, AiScope, Engine, Hue, ObjectKind, Personal, Protection, Route,
+    SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
     Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining,
@@ -727,6 +727,9 @@ fn structure_changes_are_kept_between_catalog_reads() {
     );
     assert_eq!(store.cached_tables(PROD).unwrap(), Some(1));
     assert_eq!(store.cached_tables(DEV).unwrap(), None);
+    // Its schemas, for picking what the AI may read.
+    assert_eq!(store.cached_schemas(PROD).unwrap(), [Box::from("billing")]);
+    assert_eq!(store.cached_schemas(DEV).unwrap(), Vec::<Box<str>>::new());
     assert!(store.load_catalog(PROD).unwrap().is_some());
     // The same fingerprint again: nothing to compare.
     assert_eq!(
@@ -908,6 +911,42 @@ fn a_connection_without_ai_settings_has_its_environments_defaults() {
     let ai = store.connection_ai(prod, Protection::Protected).unwrap();
     assert_eq!(ai, ConnectionAi::default_for(Protection::Protected));
     assert!(!ai.privacy.sends_data());
+}
+
+#[test]
+fn what_the_ai_may_read_is_kept_with_its_change_audited() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let audit = Audit {
+        scope: PROD,
+        actor: Actor::Person,
+        surface: Surface::Work,
+        sql: "-- AI scope",
+        question: None,
+        approved_by: Some("srini"),
+        outcome: "ok",
+    };
+    let billing = AiScope::parse("billing, public.orders").unwrap();
+    store
+        .set_ai_scope(prod, Protection::Protected, &billing, &audit)
+        .unwrap();
+    let ai = store.connection_ai(prod, Protection::Protected).unwrap();
+    assert_eq!(ai.scope, billing);
+    // Privacy starts at the environment's defaults, untouched by the scope.
+    assert_eq!(ai.privacy, AiPrivacy::default_for(Protection::Protected));
+    store
+        .set_ai_scope(prod, Protection::Protected, &AiScope::everything(), &audit)
+        .unwrap();
+    assert!(
+        store
+            .connection_ai(prod, Protection::Protected)
+            .unwrap()
+            .scope
+            .is_everything()
+    );
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 2);
 }
 
 #[test]

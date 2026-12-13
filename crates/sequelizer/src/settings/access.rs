@@ -1,18 +1,21 @@
 //! Settings › AI access and AI privacy, from the design's `AiAccess` and
-//! `Models` (privacy) boards: per saved connection, what the AI may run and
-//! what the assistant may send. Both start at the safe end. Going further
-//! on production waits for the database's name to be typed; going back
-//! never asks. Every change lands in the audit log with the person's login.
+//! `Models` (privacy) boards: per saved connection, what the AI may run,
+//! what it may read (all its login can, or some schemas and tables), and
+//! what the assistant may send. All start at the safe end or the widest
+//! read. Going further on production waits for the database's name to be
+//! typed; going back never asks. Every change lands in the audit log with
+//! the person's login.
 
 use gpui::{
-    Context, Div, Focusable as _, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
-    rgb,
+    Context, Div, Entity, Focusable as _, ParentElement, SharedString, Styled, Subscription,
+    Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::{AiAccess, AiPrivacy, Hue, Personal, SAMPLE_ROWS, Surface};
+use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Hue, Personal, SAMPLE_ROWS, Surface};
 use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
 use super::{Saved, Settings, card, cell, header, heading, note};
+use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
@@ -24,18 +27,31 @@ use crate::ui::{Button, Kind, badge, dot, segmented};
 pub(super) struct Conn {
     pub saved: SavedConnection,
     pub ai: ConnectionAi,
+    /// The schemas of its cached catalog, to pick the AI's scope from.
+    pub schemas: Box<[Box<str>]>,
 }
 
 /// A change to one connection's AI settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Change {
     Access(AiAccess),
     Privacy(AiPrivacy),
+    Scope(AiScope),
+}
+
+/// What the AI may read on one connection, being edited in place.
+pub(super) struct Scoping {
+    pub id: i64,
+    /// Schemas and schema.tables, as typed.
+    pub field: Entity<TextField>,
+    /// Why the typed text couldn't be read.
+    pub error: Option<Box<str>>,
+    _events: Subscription,
 }
 
 /// A change that lets the AI do or see more of production, waiting for the
 /// database's name.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Raise {
     pub id: i64,
     pub change: Change,
@@ -81,21 +97,28 @@ fn secs(limit: std::time::Duration) -> String {
     format!("{} s", limit.as_secs())
 }
 
-/// Who the AI's statements run as on `conn`, at its level.
-fn runs_as(conn: &Conn) -> String {
+/// What the AI reads on `conn`, at its level, and as whom.
+fn reads(conn: &Conn) -> String {
+    let scope = &conn.ai.scope;
+    let what = if scope.is_everything() {
+        format!("All {} can read", conn.saved.user)
+    } else {
+        scope.text()
+    };
     if conn.saved.ai_access == AiAccess::SuggestOnly {
-        return "Nothing runs from the AI".to_owned();
+        format!("{what} · nothing runs")
+    } else {
+        format!("{what} · read-only")
     }
-    format!("your login {} · read-only", conn.saved.user)
 }
 
 impl Settings {
     /// The levels, each saved connection's level, and how it is enforced.
     pub(super) fn access_page(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        if let Some(raise) = self.raise
+        if let Some(raise) = &self.raise
             && let Some(conn) = saved.connections.iter().find(|c| c.saved.id == raise.id)
         {
-            return self.raise_card(conn, raise.change, palette, cx);
+            return self.raise_card(conn, &raise.change, palette, cx);
         }
         let limits = Limits::default();
         let levels = [
@@ -133,6 +156,7 @@ impl Settings {
             ),
             "Some SELECTs act on the server (pg_terminate_backend, pg_cancel_backend, pg_reload_conf, dblink_exec, lo_import). The AI's session refuses them by name; a read-only transaction alone would let them through.".to_owned(),
             "The AI signs in as the connection's login, the one you set it up with, never another. A function defined in the database is refused too: its body isn't in the plan, and that login may be able to do anything.".to_owned(),
+            "Where you limit what it reads, a read is refused if it reaches any other table or view, through a join, a subquery or a view: the server's own plan says which it reaches. The assistant is told only of the tables it may read.".to_owned(),
             "Writes are never run from the AI's session. An approved write runs in yours, after you press Approve, one statement at a time.".to_owned(),
             "Everything the AI ran, and every change on this page, is in the audit log on this Mac. The log cannot be edited.".to_owned(),
         ];
@@ -166,7 +190,7 @@ impl Settings {
                             .child(note(palette, when))
                     })),
             )
-            .child(Self::access_table(saved, palette, cx))
+            .child(self.access_table(saved, palette, cx))
             .child(
                 card(palette)
                     .child(heading(palette, "Enforced by the database, not by the prompt", ""))
@@ -188,9 +212,9 @@ impl Settings {
             )
     }
 
-    /// Every saved connection, its environment and level, and who the AI
-    /// runs as there.
-    fn access_table(saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
+    /// Every saved connection, its environment and level, and what the AI
+    /// reads there.
+    fn access_table(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
         card(palette)
             .child(header(
                 palette,
@@ -198,19 +222,20 @@ impl Settings {
                     ("Connection", 160.),
                     ("Environment", 110.),
                     ("The AI may", 290.),
-                    ("Runs as", 0.),
+                    ("It reads", 0.),
                 ],
             ))
             .when(saved.connections.is_empty(), |d| {
                 d.child(note(
                     palette,
-                    "No saved connections yet. Save one from the Connections window; a connection you don't save keeps its environment's defaults.",
+                    "No saved connections yet. Connect to a database from Home: each one you save is listed here. One you don't save keeps its environment's defaults.",
                 ))
             })
             .children(saved.connections.iter().map(|conn| {
                 let id = conn.saved.id;
                 let environment = &conn.saved.environment;
-                div()
+                let editing = self.scoping.as_ref().filter(|scoping| scoping.id == id);
+                let row = div()
                     .flex()
                     .items_center()
                     .gap(px(S3))
@@ -230,24 +255,121 @@ impl Settings {
                         },
                     )))
                     .child(
-                        cell(0.).child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .small()
-                                .text_color(rgb(palette.muted))
-                                .child(runs_as(conn)),
-                        ),
-                    )
+                        cell(0.)
+                            .flex()
+                            .items_center()
+                            .gap(px(S2))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .small()
+                                    .text_color(rgb(palette.muted))
+                                    .child(reads(conn)),
+                            )
+                            .when(editing.is_none(), |d| {
+                                d.child(
+                                    Button::new(
+                                        SharedString::from(format!("scope-{id}")),
+                                        if conn.ai.scope.is_everything() {
+                                            "Limit…"
+                                        } else {
+                                            "Change…"
+                                        },
+                                    )
+                                    .kind(Kind::Quiet)
+                                    .small()
+                                    .render(palette)
+                                    .on_click(cx.listener(
+                                        move |settings, _, window, cx| {
+                                            settings.edit_scope(id, window, cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(row)
+                    .children(editing.map(|scoping| scope_editor(conn, scoping, palette, cx)))
             }))
+    }
+
+    /// Opens the scope of connection `id` in place, as it is now.
+    pub(super) fn edit_scope(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.conn(id) else {
+            return;
+        };
+        let text = conn.ai.scope.text();
+        let appearance = self.appearance;
+        let field = cx.new(|cx| {
+            TextField::new(&text, cx)
+                .with_placeholder("billing, public.orders")
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe(&field, |settings, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Submit => settings.save_scope(cx),
+            FieldEvent::Changed => {
+                if let Some(scoping) = &mut settings.scoping {
+                    scoping.error = None;
+                }
+                cx.notify();
+            }
+        });
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        self.scoping = Some(Scoping {
+            id,
+            field,
+            error: None,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Puts `schema` in the typed scope, or takes it out.
+    fn toggle_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
+        let Some(scoping) = &mut self.scoping else {
+            return;
+        };
+        match AiScope::parse(scoping.field.read(cx).text()) {
+            Ok(scope) => {
+                let text = scope.toggled(schema).text();
+                scoping
+                    .field
+                    .update(cx, |field, cx| field.set_text(&text, cx));
+            }
+            Err(error) => scoping.error = Some(error.0),
+        }
+        cx.notify();
+    }
+
+    /// Reads the typed scope and asks for it: a wider one on production
+    /// waits for the database's name.
+    fn save_scope(&mut self, cx: &mut Context<Self>) {
+        let Some(scoping) = &mut self.scoping else {
+            return;
+        };
+        match AiScope::parse(scoping.field.read(cx).text()) {
+            Ok(scope) => {
+                let id = scoping.id;
+                self.scoping = None;
+                self.ask(id, Change::Scope(scope), cx);
+            }
+            Err(error) => {
+                scoping.error = Some(error.0);
+                cx.notify();
+            }
+        }
     }
 
     /// What the assistant may send about each saved connection.
     pub(super) fn privacy_page(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        if let Some(raise) = self.raise
+        if let Some(raise) = &self.raise
             && let Some(conn) = saved.connections.iter().find(|c| c.saved.id == raise.id)
         {
-            return self.raise_card(conn, raise.change, palette, cx);
+            return self.raise_card(conn, &raise.change, palette, cx);
         }
         div()
             .flex()
@@ -295,39 +417,47 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(conn) = self
-            .saved
-            .as_ref()
-            .and_then(|saved| saved.connections.iter().find(|c| c.saved.id == id))
-        else {
-            return;
+        if self.ask(id, change, cx) {
+            self.confirm
+                .update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
+        }
+    }
+
+    /// Makes `change` on connection `id`, or keeps it waiting for the
+    /// database's name; returns whether it waits.
+    fn ask(&mut self, id: i64, change: Change, cx: &mut Context<Self>) -> bool {
+        let Some(conn) = self.conn(id) else {
+            return false;
         };
         let protection = conn.saved.environment.protection;
-        let asks = match change {
-            Change::Access(level) if level == conn.saved.ai_access => return,
-            Change::Privacy(privacy) if privacy == conn.ai.privacy => return,
+        let asks = match &change {
+            Change::Access(level) if *level == conn.saved.ai_access => return false,
+            Change::Privacy(privacy) if *privacy == conn.ai.privacy => return false,
+            Change::Scope(scope) if *scope == conn.ai.scope => {
+                cx.notify();
+                return false;
+            }
             Change::Access(level) => {
-                level > conn.saved.ai_access && level.needs_typed_confirmation(protection)
+                *level > conn.saved.ai_access && level.needs_typed_confirmation(protection)
             }
             Change::Privacy(privacy) => {
                 privacy.needs_typed_confirmation(conn.ai.privacy, protection)
             }
+            Change::Scope(scope) => scope.needs_typed_confirmation(&conn.ai.scope, protection),
         };
         if asks {
             self.raise = Some(Raise { id, change });
-            self.confirm.update(cx, |field, cx| {
-                field.set_text("", cx);
-                field.focus_handle(cx).focus(window, cx);
-            });
-            cx.notify();
+            self.confirm.update(cx, |field, cx| field.set_text("", cx));
         } else {
             self.make_change(id, change, cx);
         }
+        cx.notify();
+        asks
     }
 
     /// Makes the change waiting for the database's name, once it matches.
     pub(super) fn allow(&mut self, cx: &Context<Self>) {
-        let Some(raise) = self.raise else {
+        let Some(raise) = self.raise.take() else {
             return;
         };
         let typed_right = self
@@ -336,32 +466,36 @@ impl Settings {
             .and_then(|saved| saved.connections.iter().find(|c| c.saved.id == raise.id))
             .is_some_and(|conn| self.confirm.read(cx).text() == &*conn.saved.database);
         if typed_right {
-            self.raise = None;
             self.make_change(raise.id, raise.change, cx);
+        } else {
+            self.raise = Some(raise);
         }
     }
 
     /// Saves `change` with its audit entry, then reads everything again.
     fn make_change(&self, id: i64, change: Change, cx: &Context<Self>) {
-        let Some(conn) = self
-            .saved
-            .as_ref()
-            .and_then(|saved| saved.connections.iter().find(|c| c.saved.id == id))
-        else {
+        let Some(conn) = self.conn(id) else {
             return;
         };
-        let what = match change {
+        let protection = conn.saved.environment.protection;
+        let what = match &change {
             Change::Access(level) => format!(
                 "-- AI access on {}: {} → {}",
                 conn.saved.name,
                 level_name(conn.saved.ai_access),
-                level_name(level)
+                level_name(*level)
             ),
             Change::Privacy(privacy) => format!(
                 "-- AI privacy on {}: {} → {}",
                 conn.saved.name,
                 privacy_words(conn.ai.privacy),
-                privacy_words(privacy)
+                privacy_words(*privacy)
+            ),
+            Change::Scope(scope) => format!(
+                "-- What the AI may read on {}: {} → {}",
+                conn.saved.name,
+                conn.ai.scope.words(),
+                scope.words()
             ),
         };
         // Copied for the store's thread.
@@ -386,6 +520,7 @@ impl Settings {
             match change {
                 Change::Access(level) => store.set_ai_access(id, level, &audit),
                 Change::Privacy(privacy) => store.set_ai_privacy(id, privacy, &audit),
+                Change::Scope(scope) => store.set_ai_scope(id, protection, &scope, &audit),
             }
         });
         cx.spawn(async move |settings, cx| {
@@ -401,7 +536,7 @@ impl Settings {
     fn raise_card(
         &self,
         conn: &Conn,
-        change: Change,
+        change: &Change,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
@@ -511,7 +646,7 @@ struct RaiseWords {
 }
 
 /// The question, what changes and what never happens, for `change`.
-fn raise_words(conn: &Conn, change: Change) -> RaiseWords {
+fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
     let name = &conn.saved.name;
     let database = &conn.saved.database;
     let limits = Limits::default();
@@ -569,7 +704,7 @@ fn raise_words(conn: &Conn, change: Change) -> RaiseWords {
             format!(
                 "Today it sends {}. This sends {}.",
                 privacy_words(conn.ai.privacy),
-                privacy_words(privacy)
+                privacy_words(*privacy)
             ),
             vec![
                 if privacy.sends_data() {
@@ -594,6 +729,7 @@ fn raise_words(conn: &Conn, change: Change) -> RaiseWords {
             "Send more",
             "Keep it as it is".to_owned(),
         ),
+        Change::Scope(scope) => return scope_words(conn, scope),
     };
     RaiseWords {
         question,
@@ -603,6 +739,121 @@ fn raise_words(conn: &Conn, change: Change) -> RaiseWords {
         allow,
         keep,
     }
+}
+
+/// What the raise card says for letting the AI read more: `scope`.
+fn scope_words(conn: &Conn, scope: &AiScope) -> RaiseWords {
+    RaiseWords {
+        question: format!("Let the AI read more of {}?", conn.saved.name),
+        today: format!(
+            "Today it may read {}. This lets it read {}.",
+            conn.ai.scope.words(),
+            scope.words()
+        ),
+        changes: vec![
+            if scope.is_everything() {
+                format!("Its reads reach every table {} can read", conn.saved.user)
+            } else {
+                format!("Its reads reach {}", scope.text())
+            },
+            "The assistant is told of those tables, names and columns".to_owned(),
+            "Reads as before: read-only session, with timeouts".to_owned(),
+            "What it may see of rows still follows AI privacy".to_owned(),
+        ],
+        never: vec![
+            "INSERT, UPDATE, DELETE without your approval",
+            "Schema changes, Admin actions",
+            "Another login: it is always the connection's own",
+        ],
+        allow: "Allow it",
+        keep: "Keep it as it is".to_owned(),
+    }
+}
+
+/// What the AI may read on `conn`, being changed: the typed schemas and
+/// tables, the cached schemas to press, and Save.
+fn scope_editor(conn: &Conn, scoping: &Scoping, palette: &Palette, cx: &Context<Settings>) -> Div {
+    let typed = AiScope::parse(scoping.field.read(cx).text()).ok();
+    let chosen = typed.as_ref().unwrap_or(&conn.ai.scope);
+    let user = &conn.saved.user;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .my(px(S2))
+        .p(px(S3))
+        .rounded(px(RADIUS))
+        .bg(rgb(palette.input))
+        .child(
+            div()
+                .small()
+                .semibold()
+                .child(format!("What the AI may read on {}", conn.saved.name)),
+        )
+        .child(note(
+            palette,
+            format!(
+                "Schemas, or schema.table, separated by commas. Leave it empty for all {user} can read. The assistant is told only of these tables, and a read that reaches any other is refused."
+            ),
+        ))
+        .child(div().max_w(px(560.)).child(scoping.field.clone()))
+        .when(!conn.schemas.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(conn.schemas.iter().enumerate().map(|(i, schema)| {
+                        let on = chosen.has_schema(schema);
+                        // The chip's own copy of the name, for its click.
+                        let name: Box<str> = schema.clone();
+                        div()
+                            .id(SharedString::from(format!("scope-schema-{i}")))
+                            .px(px(8.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(rgb(if on { palette.accent } else { palette.border }))
+                            .bg(rgb(if on { palette.accent } else { palette.work }))
+                            .text_color(rgb(if on { palette.on_accent } else { palette.work_text }))
+                            .caption()
+                            .cursor_pointer()
+                            .child(schema.to_string())
+                            .on_click(cx.listener(move |settings, _, _, cx| {
+                                settings.toggle_schema(&name, cx);
+                            }))
+                    })),
+            )
+        })
+        .children(scoping.error.as_ref().map(|error| {
+            div()
+                .small()
+                .text_color(rgb(palette.danger))
+                .child(error.to_string())
+        }))
+        .child(
+            div()
+                .flex()
+                .gap(px(S2))
+                .child(
+                    Button::new("scope-save", "Save")
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|settings, _, _, cx| settings.save_scope(cx))),
+                )
+                .child(
+                    Button::new("scope-cancel", "Cancel")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|settings, _, _, cx| {
+                            settings.scoping = None;
+                            cx.notify();
+                        })),
+                ),
+        )
 }
 
 /// An environment, with its colour.

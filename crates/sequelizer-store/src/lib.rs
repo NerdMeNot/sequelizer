@@ -742,6 +742,22 @@ impl Store {
         Ok(Some(u64::try_from(count).unwrap_or_default()))
     }
 
+    /// The schemas of the catalog cached for `scope`, by name: what the
+    /// AI's scope is picked from. Empty when none is cached.
+    pub fn cached_schemas(&self, scope: Scope<'_>) -> Result<Vec<Box<str>>> {
+        let mut statement = self.db.prepare(
+            "SELECT DISTINCT schema FROM ctx_table WHERE connection = ?1 AND database = ?2
+             ORDER BY schema",
+        )?;
+        let schemas = statement
+            .query_map(params![scope.connection, scope.database], |row| {
+                row.get::<_, String>(0)
+            })?
+            .map(|schema| schema.map(String::into_boxed_str))
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(schemas)
+    }
+
     /// How far this Mac's clock is ahead of UTC now, in seconds, as the
     /// system's time zone says: SQLite reads it for us, so a time of day
     /// can be shown without a time-zone library.

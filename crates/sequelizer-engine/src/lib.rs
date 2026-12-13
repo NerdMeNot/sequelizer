@@ -29,6 +29,8 @@ mod privacy;
 pub use environment::{Hue, Protection, STARTING_ENVIRONMENTS};
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
 pub use privacy::{AiPrivacy, Personal, SAMPLE_ROWS};
+mod scope;
+pub use scope::{AiScope, ScopeEntry, ScopeError};
 pub mod edit;
 pub mod export;
 pub mod filter;

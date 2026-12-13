@@ -122,6 +122,15 @@ async fn draft(
     cx: &mut AsyncApp,
 ) -> Drafted {
     let (rules, model, vendor) = allowed(rules, ask.values)?;
+    if !rules
+        .scope
+        .allows(&ask.table.name.schema, &ask.table.name.table)
+    {
+        return Err(refused(
+            "This table is outside what the AI may read here",
+            "Settings › AI access sets what it may read on this connection.",
+        ));
+    }
     let samples = if ask.values {
         Some(samples(this, place, &rules, &ask.table.name, cx).await?)
     } else {
@@ -212,7 +221,7 @@ async fn samples(
             assistant.reader.as_ref().map(|reader| {
                 reader.read(
                     &sql,
-                    rules.access,
+                    (rules.access, &rules.scope),
                     Limits::default().with_rows(u32::from(rows)),
                     rules.privacy.personal,
                 )

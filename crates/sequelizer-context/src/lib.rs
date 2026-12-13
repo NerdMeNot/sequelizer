@@ -229,4 +229,31 @@ impl Catalog {
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
     }
+
+    /// The tables `keep` keeps, with their references to the rest left
+    /// out: what the assistant is told when it may read only some of the
+    /// database. A copy, since the whole catalog stays for the person.
+    #[must_use]
+    pub fn within(&self, keep: impl Fn(&Name) -> bool) -> Self {
+        Self {
+            tables: self
+                .tables
+                .iter()
+                .filter(|table| keep(&table.name))
+                .map(|table| Table {
+                    name: table.name.clone(),
+                    comment: table.comment.clone(),
+                    row_estimate: table.row_estimate,
+                    columns: table.columns.clone(),
+                    references: table
+                        .references
+                        .iter()
+                        .filter(|reference| keep(&reference.target))
+                        .cloned()
+                        .collect(),
+                    uses: table.uses,
+                })
+                .collect(),
+        }
+    }
 }

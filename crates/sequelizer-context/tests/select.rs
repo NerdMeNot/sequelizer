@@ -179,3 +179,28 @@ fn names_reach_across_databases_only_when_the_engine_does() {
             .is_none()
     );
 }
+
+#[test]
+fn a_narrowed_catalog_keeps_only_what_it_may_read_and_no_way_out() {
+    use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+    let orders = Table::new(
+        Name::new("public", "orders"),
+        vec![Column::new("id", "int"), Column::new("customer_id", "int")],
+    )
+    .with_references(vec![Reference::new(
+        &["customer_id"],
+        Name::new("crm", "customers"),
+        &["id"],
+    )]);
+    let customers = Table::new(
+        Name::new("crm", "customers"),
+        vec![Column::new("id", "int")],
+    );
+    let all = Catalog::new(vec![orders, customers]);
+    let narrowed = all.within(|name| &*name.schema == "public");
+    assert_eq!(narrowed.len(), 1);
+    let kept = narrowed.get(&Name::new("public", "orders")).unwrap();
+    assert!(kept.references.is_empty(), "no way out to crm");
+    assert_eq!(kept.columns.len(), 2);
+    assert_eq!(all.len(), 2, "the whole catalog stays");
+}

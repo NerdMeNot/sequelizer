@@ -622,7 +622,7 @@ async fn check(
             assistant
                 .reader
                 .as_ref()
-                .map(|reader| reader.plan(sql, session.rules.access, None))
+                .map(|reader| reader.plan(sql, (session.rules.access, &session.rules.scope), None))
         })
         .ok()
         .flatten();
@@ -662,7 +662,7 @@ async fn read_for(
             assistant.reader.as_ref().map(|reader| {
                 reader.read(
                     sql,
-                    session.rules.access,
+                    (session.rules.access, &session.rules.scope),
                     Limits::default().with_rows(most),
                     session.rules.privacy.personal,
                 )

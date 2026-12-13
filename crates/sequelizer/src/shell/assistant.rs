@@ -35,7 +35,7 @@ use gpui::{
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
 use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Reads, ToolSpec};
-use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection};
+use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Personal, Protection};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
@@ -147,6 +147,9 @@ pub(super) struct Rules {
     address: Option<Box<str>>,
     access: AiAccess,
     privacy: AiPrivacy,
+    /// What the AI may read: its reads are refused outside it, and the
+    /// model is told only of the tables in it.
+    scope: AiScope,
     /// The month's limit set in Settings and the spend so far, if there
     /// is a limit.
     budget: Option<MonthLimit>,
@@ -381,8 +384,11 @@ impl Turn {
 pub struct Assistant {
     appearance: Appearance,
     place: Option<Place>,
-    /// The connection's catalog: the brief and the catalog tools read it.
+    /// The connection's catalog as the model is told it: only the tables
+    /// the AI may read. The brief and the catalog tools read it.
     catalog: Arc<Catalog>,
+    /// The whole catalog, narrowed into `catalog` by the rules' scope.
+    whole: Arc<Catalog>,
     tables: Tables,
     /// A question asked while another was answered, or before the tables
     /// were read: asked as soon as it can be.
@@ -487,6 +493,7 @@ impl Assistant {
             appearance,
             place: None,
             catalog: Arc::default(),
+            whole: Arc::default(),
             tables: Tables::Reading,
             queued: None,
             listed_newest: None,
@@ -574,7 +581,8 @@ impl Assistant {
     }
 
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
-        self.catalog = catalog;
+        self.whole = catalog;
+        self.narrow();
         self.tables = Tables::Read;
         self.regrounded(cx);
         self.ask_queued(cx);
@@ -631,6 +639,7 @@ impl Assistant {
             address: None,
             access,
             privacy: AiPrivacy::default_for(Protection::Personal),
+            scope: AiScope::everything(),
             budget: None,
             knowledge: Arc::default(),
         });
@@ -785,6 +794,7 @@ impl Assistant {
             let rules = reading.await;
             this.update(cx, |assistant, cx| {
                 assistant.rules = rules;
+                assistant.narrow();
                 assistant.loading = None;
                 assistant.follow_setup(cx);
                 assistant.regrounded(cx);
@@ -872,6 +882,18 @@ impl Assistant {
 
     pub fn catalog(&self) -> Arc<Catalog> {
         Arc::clone(&self.catalog)
+    }
+
+    /// Narrows the whole catalog to what the rules let the AI read: the
+    /// model is never told of a table its reads would be refused.
+    fn narrow(&mut self) {
+        self.catalog = match self.rules.as_ref().map(|rules| &rules.scope) {
+            Some(scope) if !scope.is_everything() => Arc::new(
+                self.whole
+                    .within(|name| scope.allows(&name.schema, &name.table)),
+            ),
+            _ => Arc::clone(&self.whole),
+        };
     }
 
     pub fn busy(&self) -> bool {
@@ -1227,6 +1249,7 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             address: provider.and_then(|p| p.address),
             access,
             privacy: ai.privacy,
+            scope: ai.scope,
             budget: limit.map(|limit| MonthLimit { limit, spent }),
             knowledge: knowledge.into(),
         }
@@ -1310,6 +1333,7 @@ async fn answer(
 ) {
     let prepared = this.update(cx, |assistant, cx| {
         assistant.rules.clone_from(&rules);
+        assistant.narrow();
         let prepared = prepare(assistant, rules, question);
         if let Err(state) = &prepared {
             assistant.update_turn(cx, |turn| turn.state = state.clone());
@@ -1847,7 +1871,7 @@ async fn database_tool(
     cx: &mut AsyncApp,
 ) -> Result<(String, String), String> {
     open_reader(this, cx).await?;
-    let access = asked.rules.access;
+    let access = (asked.rules.access, &asked.rules.scope);
     let personal = asked.rules.privacy.personal;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
     let started = Instant::now();
@@ -2186,6 +2210,7 @@ mod tests {
                 sample_rows: rows,
                 ..AiPrivacy::default_for(Protection::Personal)
             },
+            scope: AiScope::everything(),
             budget: None,
             knowledge: Arc::default(),
         };

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sequelizer_context::Name;
 use sequelizer_engine::{
-    AiAccess, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
+    AiAccess, AiScope, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
 };
 use sequelizer_pg::{AiSession, Cell, Error, Limits, Outcome, Refused, Server, Tls};
 
@@ -586,6 +586,96 @@ async fn the_ai_is_stopped_by_the_timeout() {
         .await
         .unwrap();
     assert_eq!(rows.rows.len(), 1);
+}
+
+/// The AI reads only what its scope names, however the query reaches the
+/// rest: a join, a subquery, a view in an allowed schema over one that
+/// isn't, a function that reads a table named only when it runs.
+#[tokio::test]
+async fn the_ai_reads_only_within_its_scope() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_scope_a CASCADE; DROP SCHEMA IF EXISTS sqz_scope_b CASCADE;
+         CREATE SCHEMA sqz_scope_a; CREATE SCHEMA sqz_scope_b;
+         CREATE TABLE sqz_scope_a.t (id int); INSERT INTO sqz_scope_a.t VALUES (1), (2);
+         CREATE TABLE sqz_scope_a.u (id int);
+         CREATE TABLE sqz_scope_b.secret (id int, word text); INSERT INTO sqz_scope_b.secret VALUES (1, 'x');
+         CREATE VIEW sqz_scope_a.peek AS SELECT word FROM sqz_scope_b.secret;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let scope = AiScope::parse("sqz_scope_a").unwrap();
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap()
+        .within(scope);
+    let rows = ai.read("SELECT count(*) FROM sqz_scope_a.t").await.unwrap();
+    assert_eq!(
+        rows.rows.first().unwrap().first().unwrap().as_deref(),
+        Some("2")
+    );
+    // The catalog is names, never rows: always readable.
+    assert!(
+        ai.read("SELECT relname FROM pg_class LIMIT 1")
+            .await
+            .is_ok()
+    );
+    for sql in [
+        "SELECT * FROM sqz_scope_b.secret",
+        "SELECT t.id FROM sqz_scope_a.t t JOIN sqz_scope_b.secret s USING (id)",
+        "SELECT id FROM sqz_scope_a.t WHERE id IN (SELECT id FROM sqz_scope_b.secret)",
+        "SELECT * FROM sqz_scope_a.peek",
+        "WITH s AS (SELECT * FROM sqz_scope_b.secret) SELECT count(*) FROM s",
+    ] {
+        for personal in [Personal::Sent, Personal::Never] {
+            let refused = ai.read_as(sql, personal).await;
+            assert!(
+                matches!(&refused, Err(Error::Refused(Refused::OutOfScope(name))) if &**name == "sqz_scope_b.secret"),
+                "{sql}: {refused:?}"
+            );
+        }
+        assert!(
+            matches!(
+                ai.explain(sql).await,
+                Err(Error::Refused(Refused::OutOfScope(_)))
+            ),
+            "{sql}"
+        );
+    }
+    // Read only when they run, so never at all.
+    for (sql, function) in [
+        (
+            "SELECT table_to_xml('sqz_scope_b.secret'::regclass, true, false, '')",
+            "table_to_xml",
+        ),
+        (
+            "SELECT * FROM ts_stat('SELECT to_tsvector(word) FROM sqz_scope_b.secret')",
+            "ts_stat",
+        ),
+    ] {
+        let refused = ai.read(sql).await;
+        assert!(
+            matches!(&refused, Err(Error::Refused(Refused::ServerAction(name))) if name.eq_ignore_ascii_case(function)),
+            "{sql}: {refused:?}"
+        );
+    }
+    drop(ai);
+
+    // One table, not its schema.
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap()
+        .within(AiScope::parse("sqz_scope_a.t").unwrap());
+    assert!(ai.read("SELECT * FROM sqz_scope_a.t").await.is_ok());
+    assert!(matches!(
+        ai.read("SELECT * FROM sqz_scope_a.u").await,
+        Err(Error::Refused(Refused::OutOfScope(_)))
+    ));
+    drop(ai);
+    db.batch_execute("DROP SCHEMA sqz_scope_a CASCADE; DROP SCHEMA sqz_scope_b CASCADE")
+        .await
+        .unwrap();
 }
 
 /// The AI runs as the connection's own login, which may be able to do

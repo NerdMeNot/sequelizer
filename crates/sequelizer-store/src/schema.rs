@@ -560,6 +560,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE connection_ai DROP COLUMN login_schemas;
     ALTER TABLE connection_ai DROP COLUMN login_checked_at;
     ",
+    // What the AI may read on a connection, within what its login can:
+    // schemas and schema.tables as typed (`AiScope::text`), or NULL for
+    // everything.
+    "
+    ALTER TABLE connection_ai ADD COLUMN scope TEXT;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -767,7 +773,8 @@ mod tests {
     #[test]
     fn one_login_per_connection_keeps_each_connections_privacy() {
         let mut db = Connection::open_in_memory().unwrap();
-        let before = MIGRATIONS.len() - 1;
+        // Just before one login per connection, two steps from the newest.
+        let before = MIGRATIONS.len() - 2;
         for step in &MIGRATIONS[..before] {
             db.execute_batch(step).unwrap();
         }
@@ -795,8 +802,8 @@ mod tests {
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM pragma_table_info('connection_ai')"),
-            4,
-            "only privacy is left"
+            5,
+            "privacy is left, and the scope added after"
         );
         assert_eq!(
             count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),

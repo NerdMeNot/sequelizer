@@ -9,7 +9,7 @@
 
 use std::future::Future;
 
-use sequelizer_engine::{AiAccess, Personal};
+use sequelizer_engine::{AiAccess, AiScope, Personal};
 use sequelizer_pg::{Error, Limits, Rows, Server};
 use tokio::sync::{mpsc, oneshot};
 
@@ -20,6 +20,7 @@ enum Request {
     Read {
         sql: Box<str>,
         access: AiAccess,
+        scope: AiScope,
         limits: Limits,
         personal: Personal,
         reply: oneshot::Sender<Result<Rows, Error>>,
@@ -27,11 +28,13 @@ enum Request {
     Explain {
         sql: Box<str>,
         access: AiAccess,
+        scope: AiScope,
         reply: oneshot::Sender<Result<Box<[Box<str>]>, Error>>,
     },
     Timed {
         sql: Box<str>,
         access: AiAccess,
+        scope: AiScope,
         personal: Personal,
         reply: oneshot::Sender<Result<Box<[Box<str>]>, Error>>,
     },
@@ -61,11 +64,11 @@ impl AiReader {
         async move { task.await.map_err(|_| gone())? }
     }
 
-    /// One read, as `AiSession::read_as`.
+    /// One read, as `AiSession::read_as`, within `scope`.
     pub fn read(
         &self,
         sql: &str,
-        access: AiAccess,
+        (access, scope): (AiAccess, &AiScope),
         limits: Limits,
         personal: Personal,
     ) -> impl Future<Output = Result<Rows, Error>> + use<> {
@@ -73,6 +76,8 @@ impl AiReader {
         let request = Request::Read {
             sql: sql.into(),
             access,
+            // A pointer copy: it travels with the request.
+            scope: scope.clone(),
             limits,
             personal,
             reply,
@@ -86,19 +91,27 @@ impl AiReader {
     pub fn plan(
         &self,
         sql: &str,
-        access: AiAccess,
+        (access, scope): (AiAccess, &AiScope),
         timed: Option<Personal>,
     ) -> impl Future<Output = Result<Box<[Box<str>]>, Error>> + use<> {
         let (reply, answer) = oneshot::channel();
         let sql = sql.into();
+        // A pointer copy: it travels with the request.
+        let scope = scope.clone();
         let request = match timed {
             Some(personal) => Request::Timed {
                 sql,
                 access,
+                scope,
                 personal,
                 reply,
             },
-            None => Request::Explain { sql, access, reply },
+            None => Request::Explain {
+                sql,
+                access,
+                scope,
+                reply,
+            },
         };
         self.send(request, answer)
     }
@@ -126,12 +139,13 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
             Request::Read {
                 sql,
                 access,
+                scope,
                 limits,
                 personal,
                 reply,
             } => {
                 let read = match held.ai_session(access, limits) {
-                    Ok(mut session) => session.read_as(&sql, personal).await,
+                    Ok(session) => session.within(scope).read_as(&sql, personal).await,
                     Err(refused) => Err(refused.into()),
                 };
                 // The asker may have gone; the read is over either way.
@@ -140,18 +154,24 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
             Request::Timed {
                 sql,
                 access,
+                scope,
                 personal,
                 reply,
             } => {
                 let plan = match held.ai_session(access, Limits::default()) {
-                    Ok(mut session) => session.explain_analyze(&sql, personal).await,
+                    Ok(session) => session.within(scope).explain_analyze(&sql, personal).await,
                     Err(refused) => Err(refused.into()),
                 };
                 reply.send(plan).ok();
             }
-            Request::Explain { sql, access, reply } => {
+            Request::Explain {
+                sql,
+                access,
+                scope,
+                reply,
+            } => {
                 let plan = match held.ai_session(access, Limits::default()) {
-                    Ok(mut session) => session.explain(&sql).await,
+                    Ok(session) => session.within(scope).explain(&sql).await,
                     Err(refused) => Err(refused.into()),
                 };
                 reply.send(plan).ok();

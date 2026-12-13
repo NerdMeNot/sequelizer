@@ -35,7 +35,7 @@
 
 use std::time::Duration;
 
-use sequelizer_engine::{AiAccess, AiVerdict, Personal, StatementKind};
+use sequelizer_engine::{AiAccess, AiScope, AiVerdict, Personal, StatementKind};
 use tokio_postgres::{SimpleQueryMessage, Transaction};
 
 use crate::personal::{self, Withheld};
@@ -88,6 +88,10 @@ pub enum Refused {
         "the query calls {0}(), a function defined in this database; its body isn't in the plan, so the AI doesn't run it: run it yourself if you mean to"
     )]
     DefinedFunction(Box<str>),
+    #[error(
+        "the query reads {0}, which this connection's AI may not read; what it may read is set in Settings › AI access"
+    )]
+    OutOfScope(Box<str>),
     #[error(
         "the query works {0} into its result, and this connection never sends personal columns; select it plainly, or leave it out"
     )]
@@ -142,6 +146,15 @@ pub struct Rows {
 pub struct AiSession<'s> {
     server: &'s mut Server,
     limits: Limits,
+    scope: AiScope,
+}
+
+impl AiSession<'_> {
+    /// The same session, reading only what `scope` allows.
+    #[must_use]
+    pub fn within(self, scope: AiScope) -> Self {
+        Self { scope, ..self }
+    }
 }
 
 impl Server {
@@ -155,6 +168,7 @@ impl Server {
             AiVerdict::Run => Ok(AiSession {
                 server: self,
                 limits,
+                scope: AiScope::everything(),
             }),
             AiVerdict::NeedsApproval | AiVerdict::SuggestOnly => Err(Refused::AccessTooLow),
         }
@@ -188,7 +202,7 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let prepared = match prepare(&tx, sql, limits, personal).await {
+        let prepared = match prepare(&tx, sql, limits, personal, &self.scope).await {
             Ok(prepared) => prepared,
             Err(error) => {
                 tx.rollback().await?;
@@ -219,7 +233,7 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let prepared = prepare(&tx, sql, self.limits, Personal::Sent).await;
+        let prepared = prepare(&tx, sql, self.limits, Personal::Sent, &self.scope).await;
         tx.rollback().await?;
         Ok(prepared?.plan.into_boxed_slice())
     }
@@ -243,7 +257,7 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let timed = match prepare(&tx, sql, self.limits, personal).await {
+        let timed = match prepare(&tx, sql, self.limits, personal, &self.scope).await {
             Ok(_) => {
                 tx.query_typed(&format!("EXPLAIN (ANALYZE, VERBOSE) {sql}"), &[])
                     .await
@@ -270,6 +284,7 @@ async fn prepare(
     sql: &str,
     limits: Limits,
     personal: Personal,
+    scope: &AiScope,
 ) -> Result<Prepared> {
     let settings = format!(
         "SET LOCAL statement_timeout = {}; SET LOCAL lock_timeout = {}; \
@@ -319,6 +334,23 @@ async fn prepare(
     if let Some(function) = personal::called(&plan, &functions) {
         return Err(Refused::DefinedFunction(function).into());
     }
+    if !scope.is_everything() {
+        // Planning locked every table and view the query reaches, views
+        // expanded: the server's own list, not one read from the SQL.
+        let reached = tx.query_typed(REACHED, &[]).await?;
+        // A row that doesn't read can't be checked: it is refused, not passed.
+        let outside = reached.iter().find_map(|row| {
+            match (row.try_get::<_, &str>(0), row.try_get::<_, &str>(1)) {
+                (Ok(schema), Ok(table)) => {
+                    (!scope.allows(schema, table)).then(|| format!("{schema}.{table}"))
+                }
+                _ => Some("a table it couldn't name".to_owned()),
+            }
+        });
+        if let Some(outside) = outside {
+            return Err(Refused::OutOfScope(outside.into()).into());
+        }
+    }
     let withheld = match (columns, origins) {
         (Some(columns), Some(origins)) => {
             let columns = personal::columns(&columns?);
@@ -364,6 +396,16 @@ fn collect(messages: Vec<SimpleQueryMessage>, limit: u32) -> Rows {
         withheld: Box::default(),
     }
 }
+
+/// The tables, views and foreign tables this transaction holds a lock on:
+/// planning a query locks every one it reaches.
+const REACHED: &str = "\
+SELECT n.nspname, c.relname \
+FROM pg_catalog.pg_locks l \
+JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE l.locktype = 'relation' AND l.pid = pg_catalog.pg_backend_pid() \
+AND c.relkind IN ('r', 'p', 'v', 'm', 'f')";
 
 /// Functions that act on the server, or reach outside it, even inside a
 /// read-only transaction.
@@ -416,6 +458,8 @@ const SERVER_ACTIONS: &[&str] = &[
     "query_to_xmlschema",
     "cursor_to_xml",
     "cursor_to_xmlschema",
+    // These read a table, or run a query, named only when they run.
+    "ts_stat",
 ];
 
 /// Families matched by prefix.
@@ -427,6 +471,7 @@ const SERVER_ACTION_PREFIXES: &[&str] = &[
     "pg_stat_reset",
     "database_to_xml",
     "schema_to_xml",
+    "table_to_xml",
 ];
 
 /// The first call in a plan line to a function that acts on the server.

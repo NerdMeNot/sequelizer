@@ -102,6 +102,8 @@ pub struct Settings {
     raise: Option<access::Raise>,
     /// Where that name is typed.
     confirm: Entity<TextField>,
+    /// What the AI may read on one connection, being changed in place.
+    scoping: Option<access::Scoping>,
     environments: environments::EnvironmentsPage,
     _events: Vec<Subscription>,
 }
@@ -310,6 +312,7 @@ impl Settings {
             show_older: false,
             raise: None,
             confirm,
+            scoping: None,
             environments: environments::EnvironmentsPage::new(rename, add),
             _events: events,
         };
@@ -339,6 +342,7 @@ impl Settings {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.raise = None;
+        self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
         self.replacing = false;
@@ -374,7 +378,8 @@ impl Settings {
     }
 
     /// Asks for a step up on a saved connection, as its control would:
-    /// for `SEQUELIZER_DEV_AI_RAISE=<id>:read|draft-writes|rows`.
+    /// for `SEQUELIZER_DEV_AI_RAISE=<id>:read|draft-writes|rows|scope:<text>`,
+    /// or `<id>:limit` to open what the AI may read on it.
     pub fn dev_raise(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, what)) = text.split_once(':') else {
             return;
@@ -385,11 +390,22 @@ impl Settings {
         ) else {
             return;
         };
+        if what == "limit" {
+            self.show(Page::Access, window, cx);
+            self.edit_scope(id, window, cx);
+            return;
+        }
         let change = match what {
             "rows" => access::Change::Privacy(sequelizer_engine::AiPrivacy {
                 sample_rows: sequelizer_engine::SAMPLE_ROWS,
                 ..conn.ai.privacy
             }),
+            scope if scope.starts_with("scope:") => {
+                match sequelizer_engine::AiScope::parse(scope.trim_start_matches("scope:")) {
+                    Ok(scope) => access::Change::Scope(scope),
+                    Err(_) => return,
+                }
+            }
             level => match sequelizer_engine::AiAccess::from_key(level) {
                 Some(level) => access::Change::Access(level),
                 None => return,
@@ -434,7 +450,15 @@ impl Settings {
                     .into_iter()
                     .map(|saved| {
                         let ai = store.connection_ai(saved.id, saved.environment.protection)?;
-                        Ok(access::Conn { saved, ai })
+                        // A connection never read has no schemas to offer.
+                        let schemas = store
+                            .cached_schemas(sequelizer_store::Scope {
+                                connection: &saved.name,
+                                database: &saved.database,
+                            })
+                            .unwrap_or_default()
+                            .into();
+                        Ok(access::Conn { saved, ai, schemas })
                     })
                     .collect::<Result<_, sequelizer_store::Error>>()?,
                 environments: store.environments()?,

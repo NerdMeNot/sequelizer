@@ -10,12 +10,11 @@ use gpui::{
 };
 
 use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, Side,
-    ToggleAssistant, ToggleList,
+    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, ShowKnown,
+    Side, ToggleAssistant, ToggleList,
 };
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
-use crate::launcher::Ask;
 use crate::theme::size::{
     ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
     STATUS, TABS, TITLE_BAR, TOOLBAR,
@@ -67,7 +66,13 @@ impl Shell {
             .rounded(px(RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.hover_side)))
-            .tooltip(tip("Connections", Some("⇧⌘O"), self.appearance))
+            .when(!self.places.open, |d| {
+                d.tooltip(tip(
+                    "Switch database, or disconnect",
+                    Some("⇧⌘O"),
+                    self.appearance,
+                ))
+            })
             .child(icon(Icon::Database, ICON, marked.unwrap_or(palette.accent)))
             .child(match name {
                 Some(name) => div().body().semibold().child(name),
@@ -77,7 +82,11 @@ impl Shell {
                     .child("No connection"),
             })
             .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-            .on_click(cx.listener(|_, _, _, cx| Self::show_launcher(Ask::List, cx)));
+            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_places(cx)));
+        let switcher = div()
+            .relative()
+            .child(switcher)
+            .when(self.places.open, |d| d.child(self.places_menu(palette, cx)));
         div()
             .id("title-bar")
             .window_control_area(WindowControlArea::Drag)
@@ -226,6 +235,25 @@ impl Shell {
     /// What you do, never objects: SQL, Saved, and Admin where the engine
     /// has one. The switches for the appearance and the list sit at the
     /// foot. The assistant isn't a section: it opens from the title bar.
+    /// The rail's Database: the database and its schemas, one press away.
+    fn rail_database(&self, work: bool, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        section(
+            "rail-database",
+            Icon::Database,
+            "Database",
+            work && self.database_shown(),
+            palette,
+        )
+        .tooltip(tip(
+            "The database and its schemas: what's known, its environments",
+            None,
+            self.appearance,
+        ))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(Box::new(ShowKnown), cx);
+        }))
+    }
+
     pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let (look, look_label, look_tip) = match self.appearance {
             Appearance::Light => (Icon::Moon, "Dark", "Switch to Slate dark"),
@@ -261,6 +289,9 @@ impl Shell {
                     shell.show_side(Side::Explorer, window, cx);
                 })),
             )
+            .when(self.saved.is_some(), |rail| {
+                rail.child(self.rail_database(work, palette, cx))
+            })
             .children(
                 [
                     (Side::Saved, "rail-saved", Icon::Bookmark, "Saved"),

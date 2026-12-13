@@ -17,6 +17,7 @@ mod history;
 mod object;
 mod overview;
 mod peek;
+mod places;
 mod plan;
 mod profile;
 mod sample;
@@ -192,6 +193,7 @@ pub struct Shell {
     /// The other environments and replicas of this connection's database,
     /// with it, in pipeline order: the title bar's switcher.
     switcher: grouping::Switcher,
+    places: places::Places,
     /// The server and login of a window opened without being saved, for
     /// Admin to sign in to (its password isn't kept).
     unsaved_target: Option<Target>,
@@ -704,6 +706,7 @@ impl Shell {
             group_suggestion: None,
             asked: None,
             switcher: grouping::Switcher::default(),
+            places: places::Places::default(),
             unsaved_target,
             list_open: true,
             surface: Surface::Work,
@@ -1130,6 +1133,7 @@ impl Shell {
                 self.open_database(page, window, cx);
             }
             ExplorerEvent::Known(schema) => self.open_known(schema.as_deref(), window, cx),
+            ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1541,6 +1545,14 @@ impl Shell {
             return;
         };
         view.update(cx, |view, cx| view.edit_schema(schema, window, cx));
+    }
+
+    /// Whether the database's own tab is the one shown: the rail's
+    /// Database is lit.
+    pub(super) fn database_shown(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.object.as_ref())
+            .is_some_and(ObjectTab::is_database)
     }
 
     /// Whether Admin is shown: the rail's section is lit.

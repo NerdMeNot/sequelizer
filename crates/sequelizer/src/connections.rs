@@ -102,6 +102,9 @@ pub struct ConnectionForm {
     /// What the URL was read as, or why it could not be.
     url_note: Option<Result<Box<str>, Box<str>>>,
     tls: TlsMode,
+    /// Whether the person (or the URL's `sslmode`) chose the TLS mode, or
+    /// it still follows the host: off on this Mac, verified elsewhere.
+    tls_chosen: bool,
     /// The person's environments, in pipeline order, and the one picked.
     environments: Box<[Environment]>,
     environment: Environment,
@@ -304,6 +307,7 @@ impl ConnectionForm {
             appearance,
             engine,
             tls: saved.map_or_else(TlsMode::default, |s| s.tls),
+            tls_chosen: saved.is_some(),
             // A new connection starts in the first shared environment
             // (development, as people start), never a protected one.
             environment: saved
@@ -419,6 +423,32 @@ impl ConnectionForm {
             self.state = State::Idle;
             cx.notify();
         }
+        self.follow_defaults(cx);
+    }
+
+    /// What follows from the fields until the person decides otherwise:
+    /// TLS off for a server on this Mac (a local server rarely has a
+    /// certificate, and nothing crosses a network), verified elsewhere;
+    /// and the name it will be saved under, shown in the empty Name field.
+    fn follow_defaults(&mut self, cx: &mut Context<Self>) {
+        let host: Box<str> = self.host.read(cx).text().trim().into();
+        if !self.tls_chosen {
+            let tls = if on_this_mac(&host) {
+                TlsMode::Off
+            } else {
+                TlsMode::default()
+            };
+            if tls != self.tls {
+                self.tls = tls;
+                cx.notify();
+            }
+        }
+        let database = self.database.read(cx).text().trim().to_owned();
+        let placeholder = default_name(&database, &host);
+        self.name.update(cx, |field, cx| {
+            field.set_placeholder(placeholder);
+            cx.notify();
+        });
     }
 
     /// Reads the URL as it is typed and fills the other fields from it, so
@@ -452,6 +482,7 @@ impl ConnectionForm {
                 }
                 if let Some(tls) = url.tls {
                     self.tls = tls;
+                    self.tls_chosen = true;
                 }
                 read.push(format!("TLS {}", self.tls.display_name().to_lowercase()));
                 if let Some(password) = &url.password {
@@ -491,7 +522,7 @@ impl ConnectionForm {
         };
         let name = text(&self.name);
         let name = if name.is_empty() {
-            format!("{database} on {host}").into()
+            default_name(&database, &host).into()
         } else {
             name
         };
@@ -1181,7 +1212,10 @@ impl ConnectionForm {
         };
         card(palette)
             .child(div().title().child("What is this connection?"))
-            .child(self.database_picker(palette, cx))
+            // With no database saved yet there is nothing to join.
+            .when(!self.groups.is_empty(), |card| {
+                card.child(self.database_picker(palette, cx))
+            })
             .child(labeled(palette, "Name", &self.name))
             .child(
                 div()
@@ -1297,6 +1331,7 @@ impl ConnectionForm {
                 cx,
                 |form, tls, _, cx| {
                     form.tls = tls;
+                    form.tls_chosen = true;
                     form.edited(cx);
                     cx.notify();
                 },
@@ -1476,6 +1511,21 @@ fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> impl IntoElement {
         )
 }
 
+/// Whether `host` is this Mac: loopback, or a socket's directory.
+fn on_this_mac(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") || host.starts_with('/')
+}
+
+/// The name a connection is saved under when none is typed: its
+/// database, and the host when that isn't this Mac.
+fn default_name(database: &str, host: &str) -> String {
+    if database.is_empty() || host.is_empty() || on_this_mac(host) {
+        database.to_owned()
+    } else {
+        format!("{database} on {host}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sequelizer_engine::{ConnectProblem, Engine, Unsupported, Version};
@@ -1505,5 +1555,20 @@ mod tests {
             let (headline, advice) = explain(problem);
             assert!(!headline.is_empty() && !advice.is_empty(), "{problem:?}");
         }
+    }
+
+    #[test]
+    fn a_server_on_this_mac_starts_without_tls_and_is_named_after_its_database() {
+        for host in ["localhost", "127.0.0.1", "::1", "/tmp"] {
+            assert!(super::on_this_mac(host), "{host}");
+            assert_eq!(super::default_name("sqz_demo", host), "sqz_demo");
+        }
+        assert!(!super::on_this_mac("db.example.internal"));
+        assert!(!super::on_this_mac("127.0.0.2.example.com"));
+        assert_eq!(
+            super::default_name("orders", "db.example.internal"),
+            "orders on db.example.internal"
+        );
+        assert_eq!(super::default_name("", "db.example.internal"), "");
     }
 }

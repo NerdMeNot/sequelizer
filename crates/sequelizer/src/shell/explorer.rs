@@ -96,6 +96,8 @@ pub enum ExplorerEvent {
     /// Show what is known about the database (Database › Knowledge), with
     /// this schema's form open when one is named.
     Known(Option<Box<str>>),
+    /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
+    Places,
     /// Show the database's environments (only from
     /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it):
     /// its Knowledge page when true.
@@ -472,6 +474,10 @@ impl Explorer {
             Ok("database") => Some(Menu::Database),
             Ok("schema") => Some(Menu::Schema),
             Ok("kinds") => Some(Menu::Kinds),
+            Ok("places") => {
+                cx.emit(ExplorerEvent::Places);
+                None
+            }
             _ => None,
         };
     }

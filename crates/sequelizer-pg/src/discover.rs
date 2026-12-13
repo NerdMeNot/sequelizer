@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use tokio::net::{TcpStream, UnixStream};
 
-/// The ports local installs use: 5432, then the next few for a second or
-/// third version side by side.
-pub const LOCAL_PORTS: RangeInclusive<u16> = 5432..=5439;
+/// The ports local servers use: 5432 and its neighbours, where installs
+/// side by side and Docker containers are usually mapped (5400 to 5599),
+/// and Supabase's local stack (54320 to 54329). Loopback answers or
+/// refuses at once, so asking all of them costs a few milliseconds.
+pub const LOCAL_PORTS: [RangeInclusive<u16>; 2] = [5400..=5599, 54320..=54329];
 
 /// How long one address may take to answer. A local server answers in
 /// well under a millisecond; nothing listening refuses at once.
@@ -37,7 +39,7 @@ pub struct LocalServer {
 /// are asked at once, so this takes as long as the slowest, at most
 /// [`PATIENCE`].
 pub async fn local_servers() -> Vec<LocalServer> {
-    let asks = LOCAL_PORTS.map(|port| async move {
+    let asks = LOCAL_PORTS.into_iter().flatten().map(|port| async move {
         let socket_path = format!("/tmp/.s.PGSQL.{port}");
         let (tcp, socket) = tokio::join!(
             answers_on_tcp(SocketAddr::from(([127, 0, 0, 1], port))),

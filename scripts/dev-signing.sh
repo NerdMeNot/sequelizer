@@ -1,85 +1,56 @@
 #!/bin/sh
-# Signs development builds with one identity that stays the same across
-# builds, so the Keychain's "Always Allow" lasts.
+# Signs development builds with your Apple Development certificate, so the
+# Keychain stops asking after every build.
 #
-# Without it every build is signed ad hoc: macOS knows the binary only by
-# its hash, a rebuild is a new app to it, and each Keychain item Sequelizer
-# reads (a connection's password, an AI key) asks again after every build.
+# Why: macOS ties a Keychain item to the app that may read it by a
+# "partition". An app signed with an Apple-issued certificate is known by
+# its Team ID, which stays the same across builds. Any other app (ad hoc,
+# or self-signed, which has no Team ID) is known by its build's hash, so
+# every rebuild is a stranger and each item asks for your Mac's password
+# again.
 #
-#   scripts/dev-signing.sh setup          make the identity, once (asks for
-#                                         your Mac's password to add it to
-#                                         the login keychain)
+# The certificate: Xcode › Settings › Accounts, add your Apple ID (a free
+# one works: its "Personal Team"), then Manage Certificates… › + › Apple
+# Development. Once, on this Mac.
+#
 #   scripts/dev-signing.sh sign <binary>  sign a build with it
 #   scripts/dev-signing.sh run <binary> [args…]
 #                                         sign, then run (cargo's runner on
 #                                         macOS: see .cargo/config.toml)
+#   scripts/dev-signing.sh which          the identity it would use
 #
-# The identity is a self-signed certificate in your login keychain that
-# only codesign may use. Nothing is trusted system-wide: no trust setting
-# changes, and Gatekeeper still treats the build as unsigned. Release
-# builds are signed with the Developer ID instead.
+# Without one, builds run as built (ad hoc) and nothing is signed.
 set -eu
 
-NAME="Sequelizer Development"
 IDENTIFIER="dev.sequelizer.app"
-LOGIN="$HOME/Library/Keychains/login.keychain-db"
 
-have_identity() {
-    security find-certificate -c "$NAME" "$LOGIN" >/dev/null 2>&1
-}
-
-setup() {
-    if have_identity; then
-        echo "\"$NAME\" is already in the login keychain."
-        return
-    fi
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    cat >"$work/cert.cnf" <<EOF
-[req]
-distinguished_name = dn
-prompt = no
-x509_extensions = ext
-[dn]
-CN = $NAME
-[ext]
-basicConstraints = critical, CA:false
-keyUsage = critical, digitalSignature
-extendedKeyUsage = critical, codeSigning
-EOF
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-        -config "$work/cert.cnf" -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-    # A throwaway password for the moment the file exists; it is deleted.
-    pass=$(openssl rand -hex 16)
-    openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
-        -name "$NAME" -passout "pass:$pass" -out "$work/identity.p12"
-    # -T: only codesign may use the private key without asking.
-    security import "$work/identity.p12" -k "$LOGIN" -P "$pass" -T /usr/bin/codesign
-    echo "Added \"$NAME\" to the login keychain."
-    probe="$work/probe"
-    cp /usr/bin/true "$probe"
-    if codesign --force -s "$NAME" "$probe" 2>"$work/err"; then
-        echo "It signs. Builds run through cargo are signed with it from now on."
-    else
-        echo "codesign could not use it:" >&2
-        cat "$work/err" >&2
-        exit 1
-    fi
+identity() {
+    # The first valid Apple Development identity's hash, if any.
+    security find-identity -v -p codesigning 2>/dev/null \
+        | awk '/"Apple Development: / { print $2; exit }'
 }
 
 sign() {
     binary=$1
-    if ! have_identity; then
-        echo "dev-signing: no \"$NAME\" identity; left ad hoc (run scripts/dev-signing.sh setup)" >&2
+    id=$(identity)
+    if [ -z "$id" ]; then
         return
     fi
-    codesign --force --identifier "$IDENTIFIER" -s "$NAME" "$binary" 2>/dev/null \
-        || echo "dev-signing: could not sign $binary; left ad hoc" >&2
+    codesign --force --identifier "$IDENTIFIER" -s "$id" "$binary" 2>/dev/null \
+        || echo "dev-signing: could not sign $binary; left as built" >&2
 }
 
 case "${1:-}" in
-    setup) setup ;;
     sign) sign "$2" ;;
+    which)
+        id=$(identity)
+        if [ -n "$id" ]; then
+            security find-identity -v -p codesigning | grep "$id"
+        else
+            echo "No Apple Development certificate: builds run as built, and the Keychain asks after each one." >&2
+            exit 1
+        fi
+        ;;
     run)
         shift
         # Only the app reads the Keychain; tests and examples run as built.
@@ -89,7 +60,7 @@ case "${1:-}" in
         exec "$@"
         ;;
     *)
-        echo "usage: $0 setup | sign <binary> | run <binary> [args…]" >&2
+        echo "usage: $0 sign <binary> | run <binary> [args…] | which" >&2
         exit 2
         ;;
 esac

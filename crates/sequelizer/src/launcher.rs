@@ -48,9 +48,6 @@ const LIST: f32 = 300.;
 const DETAIL_MAX: f32 = 1040.;
 /// Recent statements under "Pick up where you left off".
 const RECENT: u32 = 4;
-/// The setting that says the Welcome screen was seen.
-const WELCOMED: &str = "welcomed";
-
 struct FormScreen {
     view: Entity<ConnectionForm>,
     _events: Subscription,
@@ -70,8 +67,6 @@ pub struct Launcher {
     environments: Vec<Environment>,
     /// The databases, by name, read with `saved`.
     groups: Vec<Group>,
-    /// Whether the Welcome screen was seen; `None` until read.
-    welcomed: Option<bool>,
     filter: Entity<TextField>,
     selected: Option<i64>,
     /// The selected connection's latest statements, for Pick up.
@@ -133,27 +128,12 @@ impl Launcher {
             FieldEvent::Changed => cx.notify(),
             FieldEvent::Submit => {}
         });
-        let welcomed = cx
-            .global::<Local>()
-            .ask(|store| store.setting(WELCOMED).map(|v| v.is_some()));
-        cx.spawn_in(window, async move |launcher, cx| {
-            // A store that can't be read shows the Welcome screen once more.
-            let welcomed = matches!(welcomed.await, Some(Ok(true)));
-            launcher
-                .update(cx, |launcher, cx| {
-                    launcher.welcomed = Some(welcomed);
-                    cx.notify();
-                })
-                .ok();
-        })
-        .detach();
         let launcher = Self {
             appearance,
             focus: cx.focus_handle(),
             saved: None,
             environments: Vec::new(),
             groups: Vec::new(),
-            welcomed: None,
             filter,
             selected: None,
             recent: Vec::new(),
@@ -470,15 +450,6 @@ impl Launcher {
         }
     }
 
-    fn welcome_done(&mut self, cx: &mut Context<Self>) {
-        cx.global::<Local>().send(|store| {
-            // Unsaved, the Welcome screen shows once more next time.
-            store.set_setting(WELCOMED, "1").ok();
-        });
-        self.welcomed = Some(true);
-        cx.notify();
-    }
-
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
         let appearance = self.appearance.toggled();
         self.set_look(appearance, cx);
@@ -516,13 +487,12 @@ impl Render for Launcher {
         } else if let Some(form) = &self.form {
             form.view.clone().into_any_element()
         } else {
-            match (&self.saved, self.welcomed) {
-                (None, _) | (_, None) => div().into_any_element(),
-                (Some(_), Some(false)) => Self::welcome(palette, cx).into_any_element(),
-                (Some(saved), Some(true)) if saved.is_empty() => {
+            match &self.saved {
+                None => div().into_any_element(),
+                Some(saved) if saved.is_empty() => {
                     self.first_database(palette, cx).into_any_element()
                 }
-                (Some(_), Some(true)) => div()
+                Some(_) => div()
                     .size_full()
                     .flex()
                     .child(self.list(palette, cx))
@@ -1220,24 +1190,21 @@ impl Launcher {
     /// Servers that answered on this Mac, each with Use it: the new
     /// connection screen with its address typed in.
     fn found_here(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let heading =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .child(div().semibold().child("Found on this Mac"))
-                .child(
-                    div().flex_1().small().text_color(rgb(palette.muted)).child(
-                        "Ports 5432 to 5439 and the sockets in /tmp; nothing is sent anywhere",
-                    ),
-                )
-                .child(
-                    Button::new("look-again", "Look again")
-                        .kind(Kind::Quiet)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|launcher, _, _, cx| launcher.look_locally(cx))),
-                );
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(div().semibold().child("Found on this Mac"))
+            .child(div().flex_1().small().text_color(rgb(palette.muted)).child(
+                "The usual PostgreSQL ports and sockets on this Mac; nothing is sent anywhere",
+            ))
+            .child(
+                Button::new("look-again", "Look again")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(|launcher, _, _, cx| launcher.look_locally(cx))),
+            );
         let note = |text: &'static str| {
             div()
                 .h(px(ROW))
@@ -1264,85 +1231,6 @@ impl Launcher {
             .gap(px(S1))
             .child(heading)
             .children(rows)
-    }
-
-    /// The first run (`FirstRun`): what Sequelizer is, once.
-    fn welcome(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let point = |title: &'static str, words: &'static str| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .rounded(px(RADIUS_LARGE))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .child(div().semibold().child(title))
-                .child(div().small().text_color(rgb(palette.muted)).child(words))
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(S4))
-            .child(
-                div()
-                    .w(px(840.))
-                    .p(px(36.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.work))
-                    .child(div().headline().child("Sequelizer"))
-                    .child(
-                        div()
-                            .title()
-                            .font_weight(crate::theme::ty::REGULAR)
-                            .text_color(rgb(palette.muted))
-                            .child("A fast, native database app, PostgreSQL first. It reads your database the way a careful DBA would: catalog first, rows only when you ask, and it shows its working."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(S3))
-                            .child(point(
-                                "Native and light",
-                                "Starts fast and stays small: drawn by the GPU, not a browser.",
-                            ))
-                            .child(point(
-                                "Safe on production",
-                                "Red when it matters. The assistant only suggests SQL there.",
-                            ))
-                            .child(point(
-                                "AI if you want it",
-                                "Your own key or a local model. Optional, and off until you choose.",
-                            )),
-                    )
-                    .child(
-                        div().flex().justify_end().child(
-                            Button::new("get-started", "Get started")
-                                .kind(Kind::Primary)
-                                .render(palette)
-                                .on_click(cx.listener(|launcher, _, _, cx| launcher.welcome_done(cx))),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(format!(
-                        "Version {} · macOS · Apple silicon and Intel",
-                        env!("CARGO_PKG_VERSION")
-                    )),
-            )
     }
 }
 

@@ -10,8 +10,8 @@ use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
 use sequelizer_store::{Actor, HistoryEntry, Pin};
 
 use super::{
-    Finder, FinderEvent, Line, Mode, Place, command_lines, distinct, elsewhere_lines, one_line,
-    place_lines, results, saved_lines,
+    Finder, FinderEvent, Line, Mode, OpenTab, Place, command_lines, distinct, elsewhere_lines,
+    one_line, place_lines, results, saved_lines, tab_lines,
 };
 use crate::shell::explorer::Explorer;
 use crate::theme::Appearance;
@@ -89,6 +89,7 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
             Line::Saved(at) => format!("saved {at}"),
             Line::Place(at) => format!("place {at}"),
             Line::Elsewhere(at) => format!("elsewhere {at}"),
+            Line::Tab(at) => format!("tab {at}"),
         })
         .collect()
 }
@@ -551,4 +552,40 @@ fn go_to_anything_lists_connections_by_name_then_by_environment() {
             Line::Elsewhere(1),
         ]
     );
+}
+
+#[test]
+fn go_to_anything_lists_open_tabs_by_title_then_their_sql() {
+    let tab = |number: u32, here: bool, title: &str, line: &str| OpenTab {
+        window: u64::from(here),
+        here,
+        number,
+        title: title.to_owned().into(),
+        line: line.to_owned().into(),
+        text: format!("{line}\nJOIN customers").to_lowercase().into(),
+        place: "staging".into(),
+    };
+    let tabs = [
+        tab(
+            3,
+            false,
+            "invoices by status",
+            "SELECT status, count(*) FROM invoices",
+        ),
+        tab(2, true, "Query 2", "SELECT * FROM invoices"),
+        tab(4, false, "Query 4", "SELECT 1"),
+    ];
+    // By title first, then by SQL; this window's before others' at a tie.
+    assert_eq!(
+        tab_lines(&tabs, "invoices"),
+        [
+            Line::Caption("Open tabs".into()),
+            Line::Tab(0),
+            Line::Tab(1),
+        ]
+    );
+    // Anywhere in its SQL, after those.
+    assert_eq!(tab_lines(&tabs, "Customers").len(), 4);
+    assert_eq!(tab_lines(&tabs, ""), []);
+    assert_eq!(tab_lines(&tabs, "zzz"), []);
 }

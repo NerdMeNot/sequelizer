@@ -297,6 +297,9 @@ impl TlsCopies {
 }
 
 /// Requests a connection's task answers, one at a time.
+/// A statement's columns and its first rows.
+type Rows = (Box<[sequelizer_pg::ResultColumn]>, Page);
+
 enum Request {
     /// The secret the connection signed in with, for one opened like it.
     Secret {
@@ -340,6 +343,11 @@ enum Request {
     },
     Arrival {
         reply: oneshot::Sender<Result<Arrival, Error>>,
+    },
+    ReadOnlyRows {
+        sql: Box<str>,
+        count: u32,
+        reply: oneshot::Sender<Result<Rows, Error>>,
     },
     Activity {
         reply: oneshot::Sender<Result<Activity, Error>>,
@@ -1239,6 +1247,19 @@ impl Connection {
         self.request(|reply| Request::Arrival { reply })
     }
 
+    /// `sql`'s first `count` rows, read only, in a transaction rolled back
+    /// after. Only for a connection opened for it: it begins and ends a
+    /// transaction of its own.
+    pub fn read_only_rows(
+        &self,
+        sql: &str,
+        count: u32,
+    ) -> impl Future<Output = Result<Rows, Error>> + 'static {
+        // The request's own copy: it outlives this borrow.
+        let sql: Box<str> = sql.into();
+        self.request(move |reply| Request::ReadOnlyRows { sql, count, reply })
+    }
+
     /// The sessions on the database and what they wait on: one round
     /// trip, statistics only.
     pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
@@ -1899,6 +1920,9 @@ async fn answer(server: &mut Server, request: Request) {
         }
         Request::Arrival { reply } => {
             reply.send(server.arrival().await).ok();
+        }
+        Request::ReadOnlyRows { sql, count, reply } => {
+            reply.send(server.read_only_rows(&sql, count).await).ok();
         }
         request if request.is_admin() => answer_admin(server, request).await,
         Request::Profile {

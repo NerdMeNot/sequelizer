@@ -1,69 +1,111 @@
-//! The same table on two environments, side by side (the Moving boards'
-//! M4): each side's row estimate, the columns that differ, and the newest
-//! rows by key from each, matched by key with each difference marked
-//! (`sequelizer_engine::compare`).
+//! The same table or query on two environments, side by side (the Moving
+//! boards' M4), set side by side by `sequelizer_engine::compare`.
 //!
-//! Each side is read once, through its own place: its window's connection
-//! when that window is open, otherwise a short session of its own as the
-//! connection's login, closed as soon as it is read. Two reads a side (the
-//! table's details, then its newest rows); nothing is written.
+//! A table: each side's row estimate, the columns that differ, and the
+//! newest rows by key from each, matched by key with each difference
+//! marked. Each side is read once through its own place: its window's
+//! connection when that window is open, otherwise a short session of its
+//! own as the connection's login, closed as soon as it is read.
+//!
+//! A query: its first rows on each side, in the order each returned them.
+//! It always runs in a short session of its own, read-only, with timeouts,
+//! rolled back after (the window's session holds the person's transaction
+//! and the grid's open result, which it must not touch); on a protected
+//! environment other than this window's, only once the database's name is
+//! typed, as for carried SQL. Nothing is written either way.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Task, Window, anchored, deferred, div, prelude::*, px, rgb,
+    SharedString, Styled, Subscription, Task, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::compare::{self, Columns, Differs, Line};
+use sequelizer_engine::compare::{self, Columns, Differs, KeyOrder, Line, Tally};
 use sequelizer_pg::Cell;
 use sequelizer_store::SavedConnection;
 
 use super::table::card;
 use crate::db::{Connection, Credentials};
+use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, dot, menu_panel, menu_row};
+use crate::ui::{Button, Kind, dot, menu_panel, menu_row};
 use crate::{units, windows};
 
-/// How many of the newest rows each side reads.
+/// How many of a table's newest rows each side reads.
 const NEWEST: u32 = 8;
+
+/// How many of a query's first rows each side reads.
+const FIRST: u32 = 50;
 
 /// The width of each shown column in the rows' grids.
 const CELL: f32 = 120.;
 
+/// What is compared.
+#[derive(Debug, Clone)]
+pub(super) enum What {
+    Table {
+        schema: Box<str>,
+        name: Box<str>,
+    },
+    /// A query's text, run read-only on both.
+    Query(Box<str>),
+}
+
 /// What one side read.
 struct Read {
-    /// The catalog's estimate; `None` when never analyzed.
+    /// The catalog's estimate; `None` when never analyzed, or for a query.
     estimate: Option<u64>,
     columns: Vec<compare::Column>,
-    /// The newest rows, newest first; none when there is no key to read
-    /// them by.
+    /// A table's newest rows, newest first (none when there is no key to
+    /// read them by), or a query's first rows.
     rows: Vec<compare::Row>,
     /// The key's columns, "id", when the table has one this login reads.
     key: Option<String>,
+    /// How each of the key's columns orders.
+    order: Vec<KeyOrder>,
     at: SystemTime,
 }
 
 enum State {
-    Reading { _task: Task<()> },
+    Reading {
+        _task: Task<()>,
+    },
     Read(Box<Read>),
     Failed(SharedString),
+    /// A query on a protected environment, waiting for its database's
+    /// name.
+    Held {
+        field: Entity<TextField>,
+        wrong: bool,
+        _events: Subscription,
+    },
 }
 
 struct Side {
     saved: SavedConnection,
     state: State,
+    /// The database's name was typed: a query may run here.
+    named: bool,
 }
 
 impl Side {
+    const fn new(saved: SavedConnection) -> Self {
+        Self {
+            saved,
+            state: State::Failed(SharedString::new_static("")),
+            named: false,
+        }
+    }
+
     fn read(&self) -> Option<&Read> {
         match &self.state {
             State::Read(read) => Some(read),
-            State::Reading { .. } | State::Failed(_) => None,
+            State::Reading { .. } | State::Failed(_) | State::Held { .. } => None,
         }
     }
 }
@@ -77,9 +119,10 @@ struct Compared {
 pub(super) struct CompareView {
     appearance: Appearance,
     focus: FocusHandle,
-    schema: Box<str>,
-    name: Box<str>,
+    what: What,
     sides: [Side; 2],
+    /// This window's saved connection: a query runs here without asking.
+    here: i64,
     /// This database's environments, to compare with another.
     others: Vec<SavedConnection>,
     choosing: bool,
@@ -95,9 +138,10 @@ impl Focusable for CompareView {
 }
 
 impl CompareView {
-    /// Compares `table` on `left` and `right`, reading both at once.
+    /// Compares `what` on `left` (this window's) and `right`, reading
+    /// both at once.
     pub(super) fn new(
-        table: (Box<str>, Box<str>),
+        what: What,
         (left, right): (SavedConnection, SavedConnection),
         others: Vec<SavedConnection>,
         appearance: Appearance,
@@ -115,34 +159,54 @@ impl CompareView {
             }
         })
         .detach();
-        let side = |saved| Side {
-            saved,
-            state: State::Failed(SharedString::default()),
-        };
+        let here = left.id;
         let mut view = Self {
             appearance,
             focus: cx.focus_handle(),
-            schema: table.0,
-            name: table.1,
-            sides: [side(left), side(right)],
+            what,
+            sides: [Side::new(left), Side::new(right)],
+            here,
             others,
             choosing: false,
             compared: None,
             offset: None,
         };
-        view.read_side(0, cx);
-        view.read_side(1, cx);
+        view.reload(cx);
         view
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        for side in &self.sides {
+            if let State::Held { field, .. } = &side.state {
+                field.update(cx, |field, cx| field.set_appearance(appearance, cx));
+            }
+        }
         cx.notify();
     }
 
-    /// "public.orders".
-    pub(super) fn table(&self) -> String {
-        format!("{}.{}", self.schema, self.name)
+    /// What is compared, said once: "public.orders", or the query's first
+    /// line.
+    pub(super) fn title(&self) -> String {
+        match &self.what {
+            What::Table { schema, name } => format!("{schema}.{name}"),
+            What::Query(sql) => {
+                let line = sql.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+                let line = line.trim();
+                match line.char_indices().nth(60) {
+                    Some((cut, _)) => format!("{}…", line.get(..cut).unwrap_or(line)),
+                    None => line.to_owned(),
+                }
+            }
+        }
+    }
+
+    /// The tab's title: the table's name, or "Query".
+    pub(super) fn tab_title(&self) -> String {
+        match &self.what {
+            What::Table { name, .. } => name.to_string(),
+            What::Query(_) => "Query".to_owned(),
+        }
     }
 
     /// "staging ⇄ production".
@@ -156,55 +220,142 @@ impl CompareView {
 
     /// Reads both sides again.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
-        self.read_side(0, cx);
-        self.read_side(1, cx);
+        for at in 0..self.sides.len() {
+            self.read_side(at, cx);
+        }
     }
 
-    /// Reads side `at` through its window's connection, or a short
-    /// session of its own when its window isn't open.
+    /// Reads side `at`: a table through its window's connection, or a
+    /// short session of its own when its window isn't open; a query always
+    /// in a short session, once its name is typed where that is asked.
     fn read_side(&mut self, at: usize, cx: &mut Context<Self>) {
+        let query = matches!(self.what, What::Query(_));
         let Some(side) = self.sides.get(at) else {
             return;
         };
         let saved = &side.saved;
-        // The read's own copies: it outlives this borrow.
-        let (schema, name) = (self.schema.clone(), self.name.clone());
-        let held = windows::connection_of(saved.id, cx);
-        let opening = held.is_none().then(|| {
-            (
-                windows::prepared(windows::target_of(saved), cx),
-                Credentials::of(saved),
-            )
-        });
-        let task = cx.spawn(async move |view, cx| {
-            let connection = match (held, opening) {
-                (Some(held), _) => Ok(held),
-                (None, Some((target, credentials))) => {
-                    let target = target.await;
-                    cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
-                        .await
-                        .map_err(|error| error.to_string())
-                }
-                (None, None) => Err("There was nothing to read it through.".to_owned()),
+        let id = saved.id;
+        let state =
+            if query && !side.named && saved.id != self.here && saved.environment.is_protected() {
+                self.guard(id, &saved.database, cx)
+            } else {
+                let held = windows::connection_of(saved.id, cx);
+                // A query never reads through the window's session; it reads
+                // with the same secrets in one of its own.
+                let (held, like) = if query {
+                    (None, held.map(|c| Credentials::like(&c.spare())))
+                } else {
+                    (held, None)
+                };
+                let opening = held.is_none().then(|| {
+                    (
+                        windows::prepared(windows::target_of(saved), cx),
+                        like.unwrap_or_else(|| Credentials::of(saved)),
+                    )
+                });
+                // The read's own copy of what is compared: it outlives this
+                // borrow.
+                let what = self.what.clone();
+                let task = cx.spawn(async move |view, cx| {
+                    let connection = match (held, opening) {
+                        (Some(held), _) => Ok(held),
+                        (None, Some((target, credentials))) => {
+                            let target = target.await;
+                            cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
+                                .await
+                                .map_err(|error| error.to_string())
+                        }
+                        (None, None) => Err("There was nothing to read it through.".to_owned()),
+                    };
+                    let read = match (connection, &what) {
+                        (Ok(connection), What::Table { schema, name }) => {
+                            read_table(&connection, schema, name).await
+                        }
+                        (Ok(connection), What::Query(sql)) => read_query(&connection, sql).await,
+                        (Err(error), _) => Err(error),
+                    };
+                    // A session opened for this read closes here, with its handle.
+                    view.update(cx, |view, cx| view.arrived(id, read, cx))
+                        // The tab closed meanwhile.
+                        .ok();
+                });
+                State::Reading { _task: task }
             };
-            let read = match connection {
-                Ok(connection) => read(&connection, &schema, &name).await,
-                Err(error) => Err(error),
-            };
-            // A session opened for this read closes here, with its handle.
-            view.update(cx, |view, cx| view.arrived(at, read, cx))
-                // The tab closed meanwhile.
-                .ok();
-        });
         if let Some(side) = self.sides.get_mut(at) {
-            side.state = State::Reading { _task: task };
+            side.state = state;
         }
         self.compared = None;
         cx.notify();
     }
 
-    fn arrived(&mut self, at: usize, read: Result<Read, String>, cx: &mut Context<Self>) {
-        if let Some(side) = self.sides.get_mut(at) {
+    /// A protected side's question before a query runs there: its
+    /// database's name.
+    fn guard(&self, id: i64, database: &str, cx: &mut Context<Self>) -> State {
+        let appearance = self.appearance;
+        // The field's own copy of the name, shown until something is typed.
+        let database = database.to_owned();
+        let field = cx.new(|cx| {
+            TextField::new("", cx)
+                .mono()
+                .with_placeholder(database)
+                .with_appearance(appearance)
+        });
+        let events = cx.subscribe(&field, move |view, _, event, cx| match event {
+            FieldEvent::Submit => view.run_named(id, cx),
+            FieldEvent::Changed => cx.notify(),
+        });
+        Self::dev_named(id, &field, cx);
+        State::Held {
+            field,
+            wrong: false,
+            _events: events,
+        }
+    }
+
+    /// `SEQUELIZER_DEV_CARRIED=<name>` also types that name into a
+    /// comparison's guard and presses Run. For development, never in
+    /// normal use.
+    fn dev_named(id: i64, field: &Entity<TextField>, cx: &Context<Self>) {
+        let Ok(name) = std::env::var("SEQUELIZER_DEV_CARRIED") else {
+            return;
+        };
+        // The task's handle on the field.
+        let field = Entity::clone(field);
+        cx.spawn(async move |view, cx| {
+            view.update(cx, |view, cx| {
+                field.update(cx, |field, cx| field.set_text(&name, cx));
+                view.run_named(id, cx);
+            })
+            // The tab closed meanwhile.
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Run there: the query runs on the side `id` once the name typed is
+    /// its database's.
+    fn run_named(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(at) = self.sides.iter().position(|s| s.saved.id == id) else {
+            return;
+        };
+        let Some(side) = self.sides.get_mut(at) else {
+            return;
+        };
+        let State::Held { field, wrong, .. } = &mut side.state else {
+            return;
+        };
+        if field.read(cx).text().trim() == &*side.saved.database {
+            side.named = true;
+            self.read_side(at, cx);
+        } else {
+            *wrong = true;
+            cx.notify();
+        }
+    }
+
+    /// Side `id`'s read is in (if that side is still shown).
+    fn arrived(&mut self, id: i64, read: Result<Read, String>, cx: &mut Context<Self>) {
+        if let Some(side) = self.sides.iter_mut().find(|s| s.saved.id == id) {
             side.state = match read {
                 Ok(read) => State::Read(Box::new(read)),
                 Err(error) => State::Failed(error.into()),
@@ -217,29 +368,42 @@ impl CompareView {
     /// Sets the two reads side by side, once both are in.
     fn compare(&mut self) {
         let [left, right] = &self.sides;
+        let query = matches!(self.what, What::Query(_));
         self.compared = left.read().zip(right.read()).map(|(left, right)| {
             let columns = compare::columns(&left.columns, &right.columns);
-            let count = usize::try_from(NEWEST).unwrap_or(usize::MAX);
-            let lines = compare::rows(&columns, &left.rows, &right.rows, count);
+            let lines = if query {
+                let count = usize::try_from(FIRST).unwrap_or(usize::MAX);
+                compare::rows_in_order(&columns, &left.rows, &right.rows, count)
+            } else {
+                let count = usize::try_from(NEWEST).unwrap_or(usize::MAX);
+                compare::rows(&columns, &left.rows, &right.rows, count, &left.order)
+            };
             Compared { columns, lines }
         });
     }
 
-    /// What the comparison waits for: "Reading…", or which side couldn't
-    /// be read.
+    /// What the comparison waits for: which side couldn't be read, whose
+    /// name is asked, or "Reading…".
     fn waiting(&self) -> String {
-        self.sides
+        let failed = self
+            .sides
             .iter()
-            .find(|side| matches!(side.state, State::Failed(_)))
-            .map_or_else(
-                || "Reading…".to_owned(),
-                |side| {
-                    format!(
-                        "Not compared: {} couldn't be read.",
-                        side.saved.environment.name
-                    )
-                },
-            )
+            .find(|side| matches!(side.state, State::Failed(_)));
+        let held = self
+            .sides
+            .iter()
+            .find(|side| matches!(side.state, State::Held { .. }));
+        match (failed, held) {
+            (Some(side), _) => format!(
+                "Not compared: {} couldn't be read.",
+                side.saved.environment.name
+            ),
+            (None, Some(side)) => format!(
+                "Not run on {} until its name is typed.",
+                side.saved.environment.name
+            ),
+            (None, None) => "Reading…".to_owned(),
+        }
     }
 
     /// Swap: the right side on the left.
@@ -256,20 +420,33 @@ impl CompareView {
             return;
         };
         // The side's own copy of the connection's settings.
-        self.sides[1] = Side {
-            saved: other.clone(),
-            state: State::Failed(SharedString::default()),
-        };
+        self.sides[1] = Side::new(other.clone());
         self.read_side(1, cx);
     }
 
-    /// Open each: the table in each side's window.
+    /// Open each: the table in each side's window, or the query in the
+    /// other side's window, unrun (as ⌃⌘↓ carries it).
     fn open_each(&self, cx: &mut Context<Self>) {
+        let from = self
+            .sides
+            .iter()
+            .find(|s| s.saved.id == self.here)
+            .map(|s| Box::<str>::from(&*s.saved.environment.name));
         for side in &self.sides {
             // Each window keeps its own copies.
             let saved = side.saved.clone();
-            let table = (self.schema.clone(), self.name.clone());
-            cx.defer(move |cx| windows::open_saved_table(saved, table, cx));
+            match &self.what {
+                What::Table { schema, name } => {
+                    let table = (schema.clone(), name.clone());
+                    cx.defer(move |cx| windows::open_saved_table(saved, table, cx));
+                }
+                // This window already has it.
+                What::Query(_) if saved.id == self.here => {}
+                What::Query(sql) => {
+                    let (sql, from) = (Some(sql.clone()), from.clone());
+                    cx.defer(move |cx| windows::open_saved_from(saved, sql, from, cx));
+                }
+            }
         }
     }
 
@@ -300,7 +477,13 @@ impl CompareView {
             .flex()
             .items_center()
             .gap(px(S2))
-            .child(div().mono_headline().child(self.table()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .mono_headline()
+                    .child(self.title()),
+            )
             .child(pill(left))
             .child(div().text_color(rgb(palette.muted)).child("⇄"))
             .child(pill(right))
@@ -366,8 +549,8 @@ impl CompareView {
         ))
     }
 
-    /// Each side's row estimate, the columns that differ, and how the
-    /// newest rows compare.
+    /// Each side's rows (estimated for a table, read for a query), the
+    /// columns that differ, and how the rows compare.
     fn summary(&self, palette: &Palette) -> Div {
         let box_ = |title: String| {
             card(palette)
@@ -380,13 +563,19 @@ impl CompareView {
                 .py(px(S3))
                 .child(div().caption().text_color(rgb(palette.muted)).child(title))
         };
-        let estimates = self.sides.iter().map(|side| {
+        let query = matches!(self.what, What::Query(_));
+        let counts = self.sides.iter().map(|side| {
             let figure = match &side.state {
+                State::Read(read) if query => {
+                    let n = u64::try_from(read.rows.len()).unwrap_or(u64::MAX);
+                    let more = if n >= u64::from(FIRST) { "+" } else { "" };
+                    format!("{}{more}", units::grouped(n))
+                }
                 State::Read(read) => read
                     .estimate
                     .map_or_else(|| "not counted yet".to_owned(), units::grouped),
                 State::Reading { .. } => "reading…".to_owned(),
-                State::Failed(_) => "—".to_owned(),
+                State::Failed(_) | State::Held { .. } => "—".to_owned(),
             };
             div()
                 .flex()
@@ -400,43 +589,52 @@ impl CompareView {
                         .child(side.saved.environment.name.to_string()),
                 )
         });
+        let rows_title = if query {
+            "Rows read"
+        } else {
+            "Rows (estimate)"
+        };
+        div()
+            .flex()
+            .gap(px(S3))
+            .child(box_(rows_title.to_owned()).children(counts))
+            .child(self.columns_box(palette, box_))
+            .child(self.rows_box(palette, box_))
+    }
+
+    /// How the rows compare, in the summary's card.
+    fn rows_box(&self, palette: &Palette, box_: impl Fn(String) -> Div) -> Div {
         let [left, right] = &self.sides;
-        let columns = self.columns_box(palette, box_);
+        let query = matches!(self.what, What::Query(_));
         let key = left
             .read()
             .and_then(|r| r.key.as_deref())
             .or_else(|| right.read().and_then(|r| r.key.as_deref()));
-        let newest = box_(key.map_or_else(
-            || "The newest rows".to_owned(),
-            |key| format!("The {NEWEST} newest by {key}"),
-        ))
-        .child(match (&self.compared, key) {
-            (Some(compared), Some(_)) => {
-                let (one, differ, same) = compare::tally(&compared.lines);
-                div().body().tabular().child(format!(
-                    "{one} on one side only · {differ} differ · {same} match"
-                ))
-            }
-            (Some(_), None) => div()
-                .small()
-                .child("No key this login can read: rows can't be matched."),
-            (None, _) => div()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(self.waiting()),
-        })
-        .child(
-            div()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child("Read once from each place's own session. Nothing is written."),
-        );
-        div()
-            .flex()
-            .gap(px(S3))
-            .child(box_("Rows (estimate)".to_owned()).children(estimates))
-            .child(columns)
-            .child(newest)
+        let title = match (query, key) {
+            (true, _) => format!("The first {FIRST} rows, in the order each returned them"),
+            (false, Some(key)) => format!("The {NEWEST} newest by {key}"),
+            (false, None) => "The newest rows".to_owned(),
+        };
+        let how = if query {
+            "Run read-only in a session of its own on each, then rolled back. Nothing is written."
+        } else {
+            "Read once from each place's own session. Nothing is written."
+        };
+        box_(title)
+            .child(match (&self.compared, query || key.is_some()) {
+                (Some(compared), true) => div().body().tabular().child(said(
+                    compare::tally(&compared.lines),
+                    (&left.saved.environment.name, &right.saved.environment.name),
+                )),
+                (Some(_), false) => div()
+                    .small()
+                    .child("No key this login can read: rows can't be matched."),
+                (None, _) => div()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(self.waiting()),
+            })
+            .child(div().small().text_color(rgb(palette.muted)).child(how))
     }
 
     /// The columns that differ, in the summary's card.
@@ -491,8 +689,8 @@ impl CompareView {
         }
     }
 
-    /// One side's newest rows, lined up with the other's.
-    fn side_rows(&self, at: usize, palette: &Palette) -> Div {
+    /// One side's rows, lined up with the other's.
+    fn side_rows(&self, at: usize, palette: &Palette, cx: &Context<Self>) -> Div {
         let Some(side) = self.sides.get(at) else {
             return div();
         };
@@ -519,22 +717,13 @@ impl CompareView {
                     .text_color(rgb(palette.muted))
                     .child(format!("{}{when}", side.saved.host)),
             );
+        let note =
+            |text: String, ink: u32| div().p(px(S3)).small().text_color(rgb(ink)).child(text);
         let body = match (&side.state, &self.compared) {
-            (State::Failed(error), _) => div()
-                .p(px(S3))
-                .small()
-                .text_color(rgb(palette.danger))
-                .child(error.clone()),
-            (State::Reading { .. }, _) => div()
-                .p(px(S3))
-                .small()
-                .text_color(rgb(palette.muted))
-                .child("Reading…"),
-            (State::Read(_), None) => div()
-                .p(px(S3))
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(self.waiting()),
+            (State::Failed(error), _) => note(error.to_string(), palette.danger),
+            (State::Reading { .. }, _) => note("Reading…".to_owned(), palette.muted),
+            (State::Held { field, wrong, .. }, _) => Self::held(side, field, *wrong, palette, cx),
+            (State::Read(_), None) => note(self.waiting(), palette.muted),
             (State::Read(read), Some(compared)) => Self::grid((at, env), read, compared, palette),
         };
         card(palette)
@@ -544,6 +733,54 @@ impl CompareView {
             .flex_col()
             .child(head)
             .child(body)
+    }
+
+    /// A protected side's guard: the query runs there once its database's
+    /// name is typed.
+    fn held(
+        side: &Side,
+        field: &Entity<TextField>,
+        wrong: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = side.saved.id;
+        let env = &side.saved.environment.name;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S2))
+            .p(px(S3))
+            .child(div().body().semibold().child(format!("Not run on {env}")))
+            .child(div().small().child(format!(
+                "Type {} to run it there, read-only and rolled back.",
+                side.saved.database
+            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(div().flex_1().child(field.clone()))
+                    .child(
+                        Button::new(
+                            ("compare-run", u64::try_from(id).unwrap_or_default()),
+                            "Run",
+                        )
+                        .small()
+                        .kind(Kind::Primary)
+                        .render(palette)
+                        .on_click(cx.listener(move |view, _, _, cx| view.run_named(id, cx))),
+                    ),
+            )
+            .when(wrong, |d| {
+                d.child(
+                    div()
+                        .small()
+                        .text_color(rgb(palette.danger))
+                        .child(format!("That isn't {}'s name.", side.saved.database)),
+                )
+            })
     }
 
     /// Side `at`'s rows (its environment `env`) under the shown columns.
@@ -648,8 +885,24 @@ impl CompareView {
     }
 }
 
-/// One side's read: the table's details, then its newest rows by key.
-async fn read(connection: &Connection, schema: &str, name: &str) -> Result<Read, String> {
+/// How the lines compare, in words: "1 only on production · 2 differ ·
+/// 5 match".
+fn said(tally: Tally, (left, right): (&str, &str)) -> String {
+    let only = |n: usize, env: &str| (n > 0).then(|| format!("{n} only on {env}"));
+    [
+        only(tally.only_left, left),
+        only(tally.only_right, right),
+        Some(format!("{} differ", tally.differ)),
+        Some(format!("{} match", tally.same)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// One side's read of a table: its details, then its newest rows by key.
+async fn read_table(connection: &Connection, schema: &str, name: &str) -> Result<Read, String> {
     let table = connection
         .table(schema, name)
         .await
@@ -675,11 +928,18 @@ async fn read(connection: &Connection, schema: &str, name: &str) -> Result<Read,
             columns: readable(),
             rows: Vec::new(),
             key: None,
+            order: Vec::new(),
             at: SystemTime::now(),
         });
     };
     let key: Vec<&str> = source.key.columns.iter().map(|c| &*c.name).collect();
     let key = key.join(", ");
+    let order = source
+        .key
+        .columns
+        .iter()
+        .map(|c| KeyOrder::of(&c.type_name))
+        .collect();
     let source = Arc::new(source);
     let newest = connection
         .newest_table_rows(&source, NEWEST)
@@ -704,13 +964,10 @@ async fn read(connection: &Connection, schema: &str, name: &str) -> Result<Read,
     let rows = (0..page.rows())
         .filter_map(|row| {
             let key = sequelizer_pg::keyset::key_of(page, row, &newest.key_at)?;
-            let cells = (0..newest.columns.len())
-                .map(|column| match page.cell(row, column) {
-                    Some(Cell::Text { text, .. }) => Some(Box::from(text)),
-                    Some(Cell::Null) | None => None,
-                })
-                .collect();
-            Some(compare::Row { key, cells })
+            Some(compare::Row {
+                key,
+                cells: cells_of(page, row, newest.columns.len()),
+            })
         })
         .collect();
     Ok(Read {
@@ -718,8 +975,49 @@ async fn read(connection: &Connection, schema: &str, name: &str) -> Result<Read,
         columns,
         rows,
         key: Some(key),
+        order,
         at: SystemTime::now(),
     })
+}
+
+/// One side's read of a query: its first rows, read-only.
+async fn read_query(connection: &Connection, sql: &str) -> Result<Read, String> {
+    let (columns, page) = connection
+        .read_only_rows(sql, FIRST)
+        .await
+        .map_err(|error| error.to_string())?;
+    let rows = (0..page.rows())
+        .map(|row| compare::Row {
+            key: Box::new([]),
+            cells: cells_of(&page, row, columns.len()),
+        })
+        .collect();
+    let columns = columns
+        .iter()
+        .map(|c| compare::Column {
+            // The comparison's own copies.
+            name: c.name.clone(),
+            type_name: c.type_name.clone(),
+        })
+        .collect();
+    Ok(Read {
+        estimate: None,
+        columns,
+        rows,
+        key: None,
+        order: Vec::new(),
+        at: SystemTime::now(),
+    })
+}
+
+/// Row `row`'s cells, `None` for null; a long value as much as was read.
+fn cells_of(page: &sequelizer_pg::Page, row: usize, columns: usize) -> Box<[Option<Box<str>>]> {
+    (0..columns)
+        .map(|column| match page.cell(row, column) {
+            Some(Cell::Text { text, .. }) => Some(Box::from(text)),
+            Some(Cell::Null) | None => None,
+        })
+        .collect()
 }
 
 impl Render for CompareView {
@@ -743,47 +1041,55 @@ impl Render for CompareView {
                 div()
                     .flex()
                     .gap(px(S3))
-                    .child(self.side_rows(0, palette))
-                    .child(self.side_rows(1, palette)),
+                    .child(self.side_rows(0, palette, cx))
+                    .child(self.side_rows(1, palette, cx)),
             )
             .child(Self::legend(palette))
     }
 }
 
 impl super::Shell {
-    /// Compare with…: the active table tab's table, here and on the next
-    /// environment (the one before, for the last).
-    pub(super) fn compare_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .active_tab()
-            .and_then(|tab| tab.object.as_ref())
-            .and_then(super::ObjectTab::table)
-        else {
+    /// Compare with…: the active tab's table, or its statement under the
+    /// cursor, here and on the next environment (the one before, for the
+    /// last).
+    pub(super) fn compare_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
             return;
         };
-        let (schema, name) = view.read(cx).names();
-        // The comparison's own copies of the names.
-        let table = (Box::from(schema), Box::from(name));
-        self.open_compare(table, window, cx);
+        let what = if let Some(object) = tab.object.as_ref() {
+            let Some(view) = object.table() else {
+                return;
+            };
+            let (schema, name) = view.read(cx).names();
+            What::Table {
+                // The comparison's own copies of the names.
+                schema: schema.into(),
+                name: name.into(),
+            }
+        } else {
+            let editor = tab.editor.read(cx);
+            let Some(range) = editor.statement() else {
+                return;
+            };
+            // The comparison's own copy of the statement.
+            What::Query(editor.slice(range).trim().into())
+        };
+        self.open_compare(what, window, cx);
     }
 
-    /// `SEQUELIZER_DEV_COMPARE`'s table, once the window can open tabs.
+    /// `SEQUELIZER_DEV_COMPARE`'s table or query, once the window can open
+    /// tabs.
     pub(super) fn open_pending_compare(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(table) = self.pending_compare.take() {
+        if let Some(what) = self.pending_compare.take() {
             cx.defer_in(window, move |shell, window, cx| {
-                shell.open_compare(table, window, cx);
+                shell.open_compare(what, window, cx);
             });
         }
     }
 
-    /// A Compare tab for `table`: this environment on the left, the next
+    /// A Compare tab for `what`: this environment on the left, the next
     /// one in the pipeline on the right.
-    fn open_compare(
-        &mut self,
-        table: (Box<str>, Box<str>),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_compare(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
         let Some(here) = &self.saved else {
             return;
         };
@@ -799,9 +1105,9 @@ impl super::Shell {
         let sides = (here.clone(), other.clone());
         let others = siblings.clone();
         let appearance = self.appearance;
-        let view = cx.new(|cx| CompareView::new(table, sides, others, appearance, cx));
-        // The table's name, and beside it the two environments.
-        let title = view.read(cx).name.to_string();
+        let view = cx.new(|cx| CompareView::new(what, sides, others, appearance, cx));
+        // The table's name or "Query", and beside it the two environments.
+        let title = view.read(cx).tab_title();
         // The tab's handle and the subscription's.
         let view_for_tab = Entity::clone(&view);
         self.new_tab("", window, cx);

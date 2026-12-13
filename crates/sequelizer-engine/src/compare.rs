@@ -130,29 +130,80 @@ impl Line {
     }
 }
 
-/// Lines up two places' newest rows by key, newest first: the `count`
-/// newest keys either has. Each list must be its place's newest rows
-/// (newest first, at least `count` unless the table has fewer), so a key
-/// one list lacks is one that place lacks: every key kept is at least as
-/// new as the oldest of both lists.
+/// How a key's column orders: numbers by value, anything else by
+/// its text's bytes (read with the "C" collation, so the server's order
+/// is the same).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOrder {
+    Number,
+    Bytes,
+}
+
+impl KeyOrder {
+    /// How a key column of `type_name` (as the engine writes it) orders.
+    #[must_use]
+    pub fn of(type_name: &str) -> Self {
+        match type_name {
+            "smallint" | "integer" | "bigint" | "real" | "double precision" => Self::Number,
+            numeric if numeric.starts_with("numeric") => Self::Number,
+            _ => Self::Bytes,
+        }
+    }
+}
+
+/// For each shown column, whether `l` and `r` differ in it.
+fn differs(columns: &Columns, l: &Row, r: &Row) -> Box<[bool]> {
+    columns
+        .shown
+        .iter()
+        .map(|s| match (s.left, s.right) {
+            (Some(a), Some(b)) => l.cells.get(a) != r.cells.get(b),
+            _ => false,
+        })
+        .collect()
+}
+
+/// Sets two places' rows side by side in the order each returned them (a
+/// query's result, which has no key to match by): the first `count`.
 #[must_use]
-pub fn rows(columns: &Columns, left: &[Row], right: &[Row], count: usize) -> Vec<Line> {
-    let differs = |l: &Row, r: &Row| -> Box<[bool]> {
-        columns
-            .shown
-            .iter()
-            .map(|s| match (s.left, s.right) {
-                (Some(a), Some(b)) => l.cells.get(a) != r.cells.get(b),
-                _ => false,
-            })
-            .collect()
-    };
+pub fn rows_in_order(columns: &Columns, left: &[Row], right: &[Row], count: usize) -> Vec<Line> {
+    let none: Box<[bool]> = vec![false; columns.shown.len()].into();
+    (0..left.len().max(right.len()).min(count))
+        .map(|at| match (left.get(at), right.get(at)) {
+            (Some(l), Some(r)) => Line {
+                left: Some(at),
+                right: Some(at),
+                differs: differs(columns, l, r),
+            },
+            (l, r) => Line {
+                left: l.map(|_| at),
+                right: r.map(|_| at),
+                // Copied: one per line.
+                differs: none.clone(),
+            },
+        })
+        .collect()
+}
+
+/// Lines up two places' newest rows by key, newest first: the `count`
+/// newest keys either has. Each list must be its place's newest rows in
+/// `order` (newest first, at least `count` unless the table has fewer),
+/// so a key one list lacks is one that place lacks: every key kept is at
+/// least as new as the oldest of both lists.
+#[must_use]
+pub fn rows(
+    columns: &Columns,
+    left: &[Row],
+    right: &[Row],
+    count: usize,
+    order: &[KeyOrder],
+) -> Vec<Line> {
     let none: Box<[bool]> = vec![false; columns.shown.len()].into();
     let mut lines = Vec::with_capacity(count);
     let (mut i, mut j) = (0, 0);
     while lines.len() < count {
         let line = match (left.get(i), right.get(j)) {
-            (Some(l), Some(r)) => match key_order(&l.key, &r.key) {
+            (Some(l), Some(r)) => match key_order(&l.key, &r.key, order) {
                 Ordering::Greater => Line {
                     left: Some(i),
                     right: None,
@@ -166,7 +217,7 @@ pub fn rows(columns: &Columns, left: &[Row], right: &[Row], count: usize) -> Vec
                 Ordering::Equal => Line {
                     left: Some(i),
                     right: Some(j),
-                    differs: differs(l, r),
+                    differs: differs(columns, l, r),
                 },
             },
             (Some(_), None) => Line {
@@ -188,27 +239,62 @@ pub fn rows(columns: &Columns, left: &[Row], right: &[Row], count: usize) -> Vec
     lines
 }
 
-/// How many lines are on one side only, differ, and match.
-#[must_use]
-pub fn tally(lines: &[Line]) -> (usize, usize, usize) {
-    let one = lines.iter().filter(|l| l.one_side()).count();
-    let differ = lines.iter().filter(|l| l.differs()).count();
-    (one, differ, lines.len() - one - differ)
+/// How the lines compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tally {
+    pub only_left: usize,
+    pub only_right: usize,
+    pub differ: usize,
+    pub same: usize,
 }
 
-/// Orders two keys as the server does for the usual keys: whole numbers
-/// by value, anything else (UUIDs, ISO times, codes) by its text, one
-/// column after another.
+/// Counts the lines on each side only, that differ, and that match.
 #[must_use]
-pub fn key_order(a: &[Box<str>], b: &[Box<str>]) -> Ordering {
+pub fn tally(lines: &[Line]) -> Tally {
+    lines
+        .iter()
+        .fold(Tally::default(), |tally, line| match line {
+            Line { right: None, .. } => Tally {
+                only_left: tally.only_left + 1,
+                ..tally
+            },
+            Line { left: None, .. } => Tally {
+                only_right: tally.only_right + 1,
+                ..tally
+            },
+            line if line.differs() => Tally {
+                differ: tally.differ + 1,
+                ..tally
+            },
+            _ => Tally {
+                same: tally.same + 1,
+                ..tally
+            },
+        })
+}
+
+/// Orders two keys as the server orders them when read as
+/// [`KeyOrder`] says, one column after another. A column `order` doesn't
+/// cover orders by its bytes.
+#[must_use]
+pub fn key_order(a: &[Box<str>], b: &[Box<str>], order: &[KeyOrder]) -> Ordering {
     a.iter()
         .zip(b)
-        .map(
-            |(a, b)| match (a.parse::<i128>().ok(), b.parse::<i128>().ok()) {
-                (Some(x), Some(y)) => x.cmp(&y),
-                _ => a.cmp(b),
-            },
-        )
+        .enumerate()
+        .map(|(at, (a, b))| {
+            let bytes = || a.as_bytes().cmp(b.as_bytes());
+            if order.get(at) != Some(&KeyOrder::Number) {
+                return bytes();
+            }
+            // Whole numbers exactly; others (numeric's 10.5) as floats.
+            match (a.parse::<i128>(), b.parse::<i128>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                _ => match (a.parse::<f64>(), b.parse::<f64>()) {
+                    (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or_else(bytes),
+                    _ => bytes(),
+                },
+            }
+        })
         .find(|o| o.is_ne())
         .unwrap_or_else(|| a.len().cmp(&b.len()))
 }

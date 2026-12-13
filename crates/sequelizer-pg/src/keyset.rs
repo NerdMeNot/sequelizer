@@ -303,19 +303,34 @@ fn page_sql_as(
     Ok(sql)
 }
 
-/// The last `count` rows in key order, newest first.
+/// The last `count` rows in key order, newest first. Text is ordered by
+/// its bytes (the "C" collation), so two servers whose collations differ
+/// order the same keys the same way.
 fn newest_sql(query: &TableQuery<'_>, count: u32, cells: Cells) -> String {
     let order: Vec<String> = query
         .key
         .columns
         .iter()
-        .map(|c| format!("{} DESC", name(&c.name)))
+        .map(|c| {
+            let collate = if collatable(&c.type_name) {
+                " COLLATE \"C\""
+            } else {
+                ""
+            };
+            format!("{}{collate} DESC", name(&c.name))
+        })
         .collect();
     format!(
         "{} ORDER BY {} LIMIT {count}",
         select_from_as(query, cells),
         order.join(", ")
     )
+}
+
+/// Whether a column of `type_name` (as `format_type` writes it) takes a
+/// collation: the text types.
+fn collatable(type_name: &str) -> bool {
+    matches!(type_name, "text" | "name" | "citext") || type_name.starts_with("character")
 }
 
 /// The key of the page's row `row`: its key columns' text, at `key_at`.
@@ -776,7 +791,7 @@ mod tests {
         let both = key(&[("Region", "text"), ("at", "timestamp with time zone")]);
         assert_eq!(
             newest_sql(&query("s", "t", &both, &[]), 8, Cells::Whole),
-            "SELECT * FROM s.t ORDER BY \"Region\" DESC, at DESC LIMIT 8"
+            "SELECT * FROM s.t ORDER BY \"Region\" COLLATE \"C\" DESC, at DESC LIMIT 8"
         );
     }
 

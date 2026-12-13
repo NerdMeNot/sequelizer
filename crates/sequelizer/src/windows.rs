@@ -326,6 +326,30 @@ pub fn bring(id: u64, cx: &mut App) {
     }
 }
 
+/// Every window's workspace, with its window's id.
+pub fn workspaces(cx: &App) -> Vec<(u64, Entity<Shell>)> {
+    frames(cx)
+        .into_iter()
+        .filter_map(|f| {
+            let shell = f.read(cx).ok()?.workspace_view()?;
+            // A handle on the workspace, for reading its tabs.
+            Some((f.window_id().as_u64(), Entity::clone(shell)))
+        })
+        .collect()
+}
+
+/// Brings the window `id` forward with its tab numbered `number` shown.
+pub fn show_tab(id: u64, number: u32, cx: &mut App) {
+    if let Some(handle) = frames(cx)
+        .into_iter()
+        .find(|f| f.window_id().as_u64() == id)
+    {
+        in_frame(handle, cx, |frame, window, cx| {
+            frame.show_tab(number, window, cx);
+        });
+    }
+}
+
 /// Cycle Through Windows: the next window forward, in the order they
 /// opened.
 pub fn cycle(cx: &mut App) {

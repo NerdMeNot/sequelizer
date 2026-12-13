@@ -517,3 +517,84 @@ fn stop_ends_the_answer_and_asks_the_question_waiting(cx: &mut TestAppContext) {
         assert!(matches!(a.last_state(), Some(State::Failed { .. })));
     });
 }
+
+/// A connection the server ends: the window says so at once, gets it
+/// back by itself, and keeps its tab and the SQL typed in it.
+#[gpui::test]
+fn a_dropped_connection_comes_back_by_itself_with_the_tabs_kept(cx: &mut TestAppContext) {
+    const DROPPED: &str = "sqz_window_reconnect";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {DROPPED} WITH (FORCE)"),
+        format!("CREATE DATABASE {DROPPED}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let local = Local::start(None).unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+    let mut target = target();
+    target.database = DROPPED.into();
+    let opening = Opening::Connect {
+        target,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "dev".into(),
+        saved: None,
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection", |cx| {
+        shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    let typed = "SELECT 42 AS kept";
+    shell.update(cx, |shell, cx| {
+        let editor = shell.tabs.first().map(|tab| Entity::clone(&tab.editor));
+        if let Some(editor) = editor {
+            editor.update(cx, |editor, cx| editor.replace_all(typed, cx));
+        }
+    });
+    let tabs = shell.read_with(cx, |s, _| s.tabs.len());
+
+    // Every session on the database ends, as a restart or a timeout would.
+    wait(admin.run(
+        &format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = '{DROPPED}' AND pid <> pg_backend_pid()"
+        ),
+        1,
+    ))
+    .unwrap();
+    until(cx, "the drop said", |cx| {
+        shell.read_with(cx, |s, _| s.reconnecting().is_some())
+    });
+    until(cx, "the connection back", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.reconnecting().is_none() && s.connection().is_some()
+        })
+    });
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.tabs.len(), tabs);
+        let text = s
+            .tabs
+            .first()
+            .map(|tab| tab.editor.read(cx).text().to_owned());
+        assert_eq!(text.as_deref(), Some(typed));
+        assert!(matches!(s.link, super::Link::Open { .. }));
+    });
+    // The connection back answers.
+    let back = shell.read_with(cx, |s, _| s.connection().cloned()).unwrap();
+    assert!(wait(back.run("SELECT 1", 1)).is_ok());
+
+    cx.update(|window, _| window.remove_window());
+    drop(shell);
+    drop(back);
+    wait(admin.run(
+        &format!("DROP DATABASE IF EXISTS {DROPPED} WITH (FORCE)"),
+        1,
+    ))
+    .unwrap();
+}

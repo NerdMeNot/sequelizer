@@ -295,6 +295,18 @@ impl Frame {
         }
     }
 
+    /// Shows the workspace's tab numbered `number`.
+    pub fn show_tab(&self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shell) = self.shell() {
+            shell.update(cx, |shell, cx| shell.show_tab_number(number, window, cx));
+        }
+    }
+
+    /// The workspace this window holds, if any.
+    pub fn workspace_view(&self) -> Option<&Entity<Shell>> {
+        self.shell()
+    }
+
     /// The connection this window's workspace holds, if it is connected.
     pub fn connection(&self, cx: &App) -> Option<crate::db::Connection> {
         // Another handle on the same connection.

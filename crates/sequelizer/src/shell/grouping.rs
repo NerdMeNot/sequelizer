@@ -84,22 +84,31 @@ impl Shell {
         }
     }
 
-    /// `SEQUELIZER_DEV_COMPARE=<schema.table>`: compares that table with
-    /// the next environment once the environments are read, in the window
-    /// `SEQUELIZER_DEV_SAVED` opened only. For development, never in
+    /// `SEQUELIZER_DEV_COMPARE=<schema.table>|sql:<query>`: compares that
+    /// table or query with the next environment once the environments are
+    /// read, in the window `SEQUELIZER_DEV_SAVED` opened only. For development, never in
     /// normal use.
     fn dev_compare(&mut self, cx: &mut Context<Self>) {
-        let Ok(table) = std::env::var("SEQUELIZER_DEV_COMPARE") else {
+        let Ok(asked) = std::env::var("SEQUELIZER_DEV_COMPARE") else {
             return;
         };
         let first = std::env::var("SEQUELIZER_DEV_SAVED")
             .ok()
             .and_then(|id| id.parse::<i64>().ok());
-        if let (true, Some((schema, name))) = (
-            first.is_some() && first == self.saved.as_ref().map(|s| s.id),
-            table.split_once('.'),
-        ) {
-            self.pending_compare = Some((schema.into(), name.into()));
+        if first.is_none() || first != self.saved.as_ref().map(|s| s.id) {
+            return;
+        }
+        let what = match asked.strip_prefix("sql:") {
+            Some(sql) => Some(super::compare::What::Query(sql.into())),
+            None => asked
+                .split_once('.')
+                .map(|(schema, name)| super::compare::What::Table {
+                    schema: schema.into(),
+                    name: name.into(),
+                }),
+        };
+        if let Some(what) = what {
+            self.pending_compare = Some(what);
             cx.notify();
         }
     }

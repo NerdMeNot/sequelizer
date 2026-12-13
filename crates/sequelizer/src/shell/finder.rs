@@ -75,6 +75,8 @@ const OBJECTS: usize = 5;
 const SAVED: usize = 5;
 /// Saved connections ⌘P lists at most.
 const PLACES: usize = 4;
+/// Open tabs ⌘O lists at most.
+const TABS: usize = 4;
 /// Tables on each other environment ⌘P lists at most.
 const ELSEWHERE: u32 = 3;
 /// Tables on other environments are searched for at least this many
@@ -122,6 +124,11 @@ pub(super) enum FinderEvent {
     Ask(Box<str>),
     /// Open (or bring forward) this saved connection's window.
     GoTo(i64),
+    /// Show tab `number` in the window `window` (by its id).
+    GoToTab {
+        window: u64,
+        number: u32,
+    },
     /// Open this table in that saved connection's window.
     GoToTable {
         id: i64,
@@ -139,6 +146,23 @@ pub(super) struct Place {
     pub(super) window: bool,
     /// It is this window's.
     pub(super) here: bool,
+}
+
+/// A query tab open in some window, that ⌘O can show.
+#[derive(Debug)]
+pub(super) struct OpenTab {
+    /// Its window, by the window's id.
+    pub(super) window: u64,
+    /// It is in this window.
+    pub(super) here: bool,
+    pub(super) number: u32,
+    pub(super) title: SharedString,
+    /// Its SQL's first line that isn't a comment.
+    pub(super) line: SharedString,
+    /// Its SQL, lowercased and cut to its first 4 KB, to look in.
+    pub(super) text: Box<str>,
+    /// Whose window: its environment ("staging"), or its connection.
+    pub(super) place: SharedString,
 }
 
 /// Tables on this database's other environments whose names hold what
@@ -173,6 +197,8 @@ pub(super) enum Line {
     Place(usize),
     /// A table on another environment, by its index in what was found.
     Elsewhere(usize),
+    /// A query tab open in some window, by its index in the open tabs.
+    Tab(usize),
 }
 
 impl Line {
@@ -186,6 +212,7 @@ impl Line {
                 | Self::Saved(_)
                 | Self::Place(_)
                 | Self::Elsewhere(_)
+                | Self::Tab(_)
                 | Self::Ask
         )
     }
@@ -225,6 +252,8 @@ pub(super) struct Finder {
     searching: Option<Task<()>>,
     /// Every saved connection, read as ⌘P opens.
     places: Vec<Place>,
+    /// The query tabs open in every window, read as ⌘O opens.
+    tabs: Vec<OpenTab>,
     elsewhere: Elsewhere,
     /// The pending search of other environments; replacing it drops it.
     looking: Option<Task<()>>,
@@ -276,6 +305,7 @@ impl Finder {
             mentions: Mentions::default(),
             searching: None,
             places: Vec::new(),
+            tabs: Vec::new(),
             elsewhere: Elsewhere::default(),
             looking: None,
             scroll: ScrollHandle::new(),
@@ -333,6 +363,34 @@ impl Finder {
         // What was typed before they were read is looked for now.
         self.search_elsewhere(cx);
         self.refresh(cx);
+    }
+
+    /// The query tabs open in every window, to show; read as ⌘O opens.
+    pub(super) fn set_tabs(&mut self, tabs: Vec<OpenTab>, cx: &mut Context<Self>) {
+        self.tabs = tabs;
+        self.refresh(cx);
+        self.dev_pick_tab(cx);
+    }
+
+    /// `SEQUELIZER_DEV_FIND_TAB=<n>`: picks the nth open tab listed (from
+    /// 1). For development, never in normal use.
+    fn dev_pick_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = std::env::var("SEQUELIZER_DEV_FIND_TAB")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return;
+        };
+        let at = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line, Line::Tab(_)))
+            .nth(n.saturating_sub(1))
+            .map(|(at, _)| at);
+        if let Some(at) = at {
+            self.pick_line(at, cx);
+        }
     }
 
     /// The saved connection `id`, if ⌘P read it.
@@ -472,6 +530,7 @@ impl Finder {
                     .into_iter()
                     .chain(place_lines(&self.places, &query))
                     .chain(elsewhere)
+                    .chain(tab_lines(&self.tabs, &query))
                     .collect();
                 // "Nothing matches" is said only when nothing does.
                 let here = if here.iter().any(Line::pickable) || more.is_empty() {
@@ -636,6 +695,15 @@ impl Finder {
                 }
                 return;
             }
+            Line::Tab(index) => {
+                if let Some(tab) = self.tabs.get(*index) {
+                    cx.emit(FinderEvent::GoToTab {
+                        window: tab.window,
+                        number: tab.number,
+                    });
+                }
+                return;
+            }
             Line::Elsewhere(index) => {
                 let found = self
                     .elsewhere
@@ -751,6 +819,7 @@ impl Finder {
             }
             Line::Place(at) => self.place_line(index, *at, query, palette, cx),
             Line::Elsewhere(at) => self.elsewhere_line(index, *at, query, palette, cx),
+            Line::Tab(at) => self.tab_line(index, *at, query, palette, cx),
             Line::Column { table, column } => {
                 let Some((found, column)) = catalog.and_then(|c| {
                     let table = c.tables().get(*table)?;
@@ -806,6 +875,45 @@ impl Finder {
                     .small()
                     .text_color(rgb(palette.muted))
                     .child(does),
+            )
+            .into_any_element()
+    }
+
+    /// An open query tab: its title, its first line, and where it is.
+    fn tab_line(
+        &self,
+        index: usize,
+        at: usize,
+        query: &str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(tab) = self.tabs.get(at) else {
+            return div().into_any_element();
+        };
+        let found = search::matched(&tab.title, query);
+        let place = if tab.here {
+            "this window".to_owned()
+        } else {
+            format!("in {}'s window", tab.place)
+        };
+        self.plain_row(index, &tab.title, &found, false, palette, cx)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .small()
+                    .mono()
+                    .text_color(rgb(palette.muted))
+                    .child(tab.line.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(place),
             )
             .into_any_element()
     }
@@ -1108,7 +1216,8 @@ fn target<'a>(
         | Line::Ask
         | Line::Saved(_)
         | Line::Place(_)
-        | Line::Elsewhere(_) => None,
+        | Line::Elsewhere(_)
+        | Line::Tab(_) => None,
     }
 }
 
@@ -1245,6 +1354,32 @@ fn place_lines(places: &[Place], query: &str) -> Vec<Line> {
                 .take(PLACES)
                 .map(|(_, at)| Line::Place(at)),
         )
+        .collect()
+}
+
+/// Open query tabs whose title or first line matches what is typed, best
+/// first: tabs in this window, then the others'.
+fn tab_lines(tabs: &[OpenTab], query: &str) -> Vec<Line> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(u32, bool, usize)> = tabs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, tab)| {
+            let lower = query.to_lowercase();
+            let score = search::score(&tab.title, query)
+                .or_else(|| search::score(&tab.line, query).map(|s| s + 4))
+                .or_else(|| tab.text.contains(lower.as_str()).then_some(u32::MAX))?;
+            Some((score, !tab.here, at))
+        })
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    found.sort_unstable();
+    std::iter::once(Line::Caption("Open tabs".into()))
+        .chain(found.into_iter().take(TABS).map(|(.., at)| Line::Tab(at)))
         .collect()
 }
 

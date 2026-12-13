@@ -265,7 +265,7 @@ pub struct Shell {
     /// A table ⌘P picked in another window, opened here once connected.
     pending_table: Option<(Box<str>, Box<str>)>,
     /// `SEQUELIZER_DEV_COMPARE`'s table, compared at the next frame.
-    pending_compare: Option<(Box<str>, Box<str>)>,
+    pending_compare: Option<compare::What>,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -1987,6 +1987,16 @@ impl Shell {
                         }
                     }
                 }
+                FinderEvent::GoToTab { window: at, number } => {
+                    shell.finding = false;
+                    if *at == window.window_handle().window_id().as_u64() {
+                        shell.show_tab_number(*number, window, cx);
+                    } else {
+                        let (at, number) = (*at, *number);
+                        cx.defer(move |cx| windows::show_tab(at, number, cx));
+                    }
+                    cx.notify();
+                }
                 FinderEvent::GoToTable { id, schema, name } => {
                     shell.finding = false;
                     // The other window keeps its own copies.
@@ -2536,8 +2546,67 @@ impl Shell {
         });
         if mode == Mode::Go {
             self.read_places(cx);
+            let here = window.window_handle().window_id().as_u64();
+            let tabs = self
+                .open_tabs(here, true, cx)
+                .into_iter()
+                .chain(
+                    windows::workspaces(cx)
+                        .into_iter()
+                        .filter(|(at, _)| *at != here)
+                        .flat_map(|(at, shell)| shell.read(cx).open_tabs(at, false, cx)),
+                )
+                .collect();
+            self.finder
+                .update(cx, |finder, cx| finder.set_tabs(tabs, cx));
         }
         cx.notify();
+    }
+
+    /// This window's query tabs that hold SQL, for ⌘O (the active one
+    /// left out when `here`).
+    fn open_tabs(&self, window: u64, here: bool, cx: &App) -> Vec<finder::OpenTab> {
+        let place: SharedString = match self.environment() {
+            Some(environment) => environment.name.to_string().into(),
+            None => self.label(),
+        };
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(at, tab)| tab.object.is_none() && !(here && *at == self.active))
+            .filter_map(|(_, tab)| {
+                let sql = tab.editor.read(cx).text();
+                let line = sql
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with("--"))?;
+                let cut = sql
+                    .char_indices()
+                    .nth(4_096)
+                    .map_or(sql, |(at, _)| sql.get(..at).unwrap_or(sql));
+                Some(finder::OpenTab {
+                    window,
+                    here,
+                    number: tab.number,
+                    title: tab
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| format!("Query {}", tab.number).into()),
+                    // The finder's own copy of the line, cut to what shows.
+                    line: line.chars().take(120).collect::<String>().into(),
+                    text: cut.to_lowercase().into(),
+                    // Shared: a cheap reference to the same text.
+                    place: place.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Shows the tab numbered `number`, if it is still open.
+    pub fn show_tab_number(&mut self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tab_index(number) {
+            self.show_tab(index, window, cx);
+        }
     }
 
     /// Every saved connection, for ⌘P to go to: which has a window, and
@@ -3255,7 +3324,7 @@ impl Shell {
                 Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
                 Shown::Compare(view) => chip(
                     "Screen",
-                    &format!("Compare {}", view.read(cx).table()),
+                    &format!("Compare {}", view.read(cx).title()),
                     false,
                 ),
                 Shown::Other(_) => chip(
@@ -3801,7 +3870,7 @@ impl Shell {
                 shell.reconnect_any(cx);
             }))
             .on_action(cx.listener(|shell, _: &CompareTable, window, cx| {
-                shell.compare_table(window, cx);
+                shell.compare_active(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &EditConnection, _, cx| {
                 if let Some(id) = shell.saved.as_ref().map(|s| s.id) {

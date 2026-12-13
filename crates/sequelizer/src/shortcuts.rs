@@ -161,7 +161,7 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::PreviousEnvironment),
         ),
         (
-            "Compare with…: this table on another environment",
+            "Compare with…: this table or query on another environment",
             Box::new(shell::CompareTable),
         ),
         ("Reconnect", Box::new(shell::Reconnect)),

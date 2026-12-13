@@ -21,6 +21,8 @@ use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow, Statement};
 use crate::{Error, Result, Server};
 
 const CURSOR: &str = "sequelizer_rows";
+/// The cursor a read-only comparison reads through.
+const COMPARED: &str = "sequelizer_compared";
 
 /// Whether the session is inside a transaction block: the two times differ
 /// there. Sent with the simple protocol, as one message, so outside a block
@@ -507,6 +509,45 @@ impl Server {
             first,
             len,
         }))
+    }
+
+    /// `sql`'s first `count` rows, read in a read-only transaction with
+    /// timeouts and rolled back after: a query set beside the same on
+    /// another environment. Only a query is read (it is a cursor's one
+    /// statement); a write is refused by the server. For a session of its
+    /// own: it begins and ends a transaction.
+    pub async fn read_only_rows(
+        &self,
+        sql: &str,
+        count: u32,
+    ) -> Result<(Box<[ResultColumn]>, Page)> {
+        let (described, cut) = self.describe_for_cursor(sql).await;
+        let described = match described {
+            Some(statement) => statement,
+            // Prepared again for the server's own words on why not.
+            None => self.client.prepare(sql).await?,
+        };
+        let read = cut.as_deref().unwrap_or(sql);
+        self.client
+            .batch_execute(
+                "BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'; \
+                 SET LOCAL lock_timeout = '2s'",
+            )
+            .await?;
+        let rows: Result<(Box<[ResultColumn]>, Page)> = async {
+            let declare = format!("DECLARE {COMPARED} NO SCROLL CURSOR FOR {read}");
+            self.client.execute_typed(&declare, &[]).await?;
+            let fetch = format!("FETCH FORWARD {count} FROM {COMPARED}");
+            let messages = self.client.simple_query(&fetch).await?;
+            let columns = result_columns(&described);
+            let page = page_of(&messages, 0, columns.len())?;
+            Ok((columns, page))
+        }
+        .await;
+        // Whatever happened, the transaction ends with nothing kept; a
+        // session that can't even roll back is closed by its owner.
+        self.client.batch_execute("ROLLBACK").await.ok();
+        rows
     }
 
     /// `sql` described, and what the cursor reads for it if long values

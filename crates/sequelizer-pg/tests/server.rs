@@ -2302,6 +2302,61 @@ async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
     assert_eq!(shown, 2);
 }
 
+/// A query compared across environments is read read-only: its first rows,
+/// and nothing a write could do, however it is written.
+#[tokio::test]
+async fn a_compared_query_is_read_read_only() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_ro CASCADE; CREATE SCHEMA sqz_ro;
+         CREATE TABLE sqz_ro.t (id int PRIMARY KEY);
+         INSERT INTO sqz_ro.t SELECT generate_series(1, 20);
+         CREATE SEQUENCE sqz_ro.s;",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let (columns, page) = server
+        .read_only_rows("SELECT id FROM sqz_ro.t ORDER BY id", 5)
+        .await
+        .unwrap();
+    let refused = [
+        "UPDATE sqz_ro.t SET id = id + 100",
+        "WITH gone AS (DELETE FROM sqz_ro.t RETURNING id) SELECT * FROM gone",
+        "SELECT nextval('sqz_ro.s')",
+        "SELECT 1; DELETE FROM sqz_ro.t",
+    ]
+    .map(|sql| server.read_only_rows(sql, 5));
+    let mut errors = Vec::new();
+    for read in refused {
+        errors.push(read.await.is_err());
+    }
+    let left = db
+        .query_one("SELECT count(*), max(id) FROM sqz_ro.t", &[])
+        .await
+        .unwrap();
+    let sequence: i64 = db
+        .query_one("SELECT last_value FROM sqz_ro.s", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let after = server
+        .read_only_rows("SELECT 1", 1)
+        .await
+        .map(|(_, p)| p.rows());
+    let outside = !server.inside_transaction().await.unwrap();
+    db.batch_execute("DROP SCHEMA sqz_ro CASCADE;")
+        .await
+        .unwrap();
+    assert_eq!(columns.len(), 1);
+    assert_eq!(page.rows(), 5);
+    assert_eq!(errors, [true, true, true, true]);
+    assert_eq!((left.get::<_, i64>(0), left.get::<_, i32>(1)), (20, 20));
+    assert_eq!(sequence, 1);
+    assert_eq!(after.unwrap(), 1);
+    assert!(outside);
+}
+
 /// The newest rows by key come newest first, with the key's columns found.
 #[tokio::test]
 async fn the_newest_rows_come_newest_first() {
@@ -2343,6 +2398,50 @@ async fn the_newest_rows_come_newest_first() {
         })
         .collect();
     assert_eq!(ids, ["20", "19", "18"]);
+}
+
+/// A text key's newest rows are read in byte order ("C"), whatever the
+/// column's collation, so two servers agree on which rows are newest.
+#[tokio::test]
+async fn a_text_keys_newest_rows_come_in_byte_order() {
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_bytes CASCADE; CREATE SCHEMA sqz_bytes;
+         CREATE TABLE sqz_bytes.t (code text COLLATE \"default\" PRIMARY KEY);
+         INSERT INTO sqz_bytes.t VALUES ('a'), ('B'), ('é'), ('z');",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let key = server
+        .table("sqz_bytes", "t")
+        .await
+        .unwrap()
+        .unwrap()
+        .key
+        .unwrap();
+    let query = TableQuery {
+        schema: "sqz_bytes",
+        table: "t",
+        key: &key,
+        filters: &[],
+        columns: None,
+    };
+    let newest = server.newest_table_rows(&query, 4).await;
+    db.batch_execute("DROP SCHEMA sqz_bytes CASCADE;")
+        .await
+        .unwrap();
+    let newest = newest.unwrap();
+    let codes: Vec<&str> = (0..newest.first.rows())
+        .map(|row| match newest.first.cell(row, 0) {
+            Some(Cell::Text { text, .. }) => text,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // The database's own (en_US) order would be z, é, B, a.
+    assert_eq!(codes, ["é", "z", "a", "B"]);
 }
 
 /// Data reads a table by its key: every row once, in key order, whatever

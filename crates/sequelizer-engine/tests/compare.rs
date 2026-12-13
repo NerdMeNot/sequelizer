@@ -1,7 +1,8 @@
 use std::cmp::Ordering;
 
 use sequelizer_engine::compare::{
-    Column, Differs, Line, Row, Shown, columns, key_order, rows, tally,
+    Column, Differs, KeyOrder, Line, Row, Shown, Tally, columns, key_order, rows, rows_in_order,
+    tally,
 };
 
 fn column(name: &str, type_name: &str) -> Column {
@@ -101,7 +102,7 @@ fn the_newest_rows_are_matched_by_key_and_each_difference_marked() {
         row("10", &[Some("10"), Some("paid"), Some("0")]),
         row("9", &[Some("9"), None, None]),
     ];
-    let lines = rows(&compared, &staging, &production, 4);
+    let lines = rows(&compared, &staging, &production, 4, &[KeyOrder::Number]);
     assert_eq!(
         lines,
         [
@@ -129,24 +130,92 @@ fn the_newest_rows_are_matched_by_key_and_each_difference_marked() {
             },
         ]
     );
-    assert_eq!(tally(&lines), (1, 1, 2));
+    assert_eq!(
+        tally(&lines),
+        Tally {
+            only_left: 0,
+            only_right: 1,
+            differ: 1,
+            same: 2
+        }
+    );
     // Fewer rows than asked for: every one is lined up.
-    assert_eq!(rows(&compared, &staging[..1], &[], 8).len(), 1);
-    assert_eq!(rows(&compared, &[], &[], 8), []);
+    assert_eq!(
+        rows(&compared, &staging[..1], &[], 8, &[KeyOrder::Number]).len(),
+        1
+    );
+    assert_eq!(rows(&compared, &[], &[], 8, &[KeyOrder::Number]), []);
 }
 
 #[test]
-fn keys_order_numbers_by_value_and_the_rest_by_text() {
+fn keys_order_as_the_server_reads_them() {
+    use KeyOrder::{Bytes, Number};
     let key = |parts: &[&str]| -> Box<[Box<str>]> { parts.iter().map(|p| Box::from(*p)).collect() };
-    assert_eq!(key_order(&key(&["90"]), &key(&["100"])), Ordering::Less);
-    assert_eq!(key_order(&key(&["-5"]), &key(&["3"])), Ordering::Less);
-    assert_eq!(key_order(&key(&["b"]), &key(&["a"])), Ordering::Greater);
     assert_eq!(
-        key_order(&key(&["eu", "2"]), &key(&["eu", "10"])),
+        key_order(&key(&["90"]), &key(&["100"]), &[Number]),
         Ordering::Less
     );
     assert_eq!(
-        key_order(&key(&["eu", "2"]), &key(&["eu", "2"])),
-        Ordering::Equal
+        key_order(&key(&["-5"]), &key(&["3"]), &[Number]),
+        Ordering::Less
     );
+    // A text key of digits orders by its bytes, as "C" does: "9" after "10".
+    assert_eq!(
+        key_order(&key(&["9"]), &key(&["10"]), &[Bytes]),
+        Ordering::Greater
+    );
+    // Bytes, not a language's order: "Z" before "a", "é" after "z".
+    assert_eq!(
+        key_order(&key(&["Z"]), &key(&["a"]), &[Bytes]),
+        Ordering::Less
+    );
+    assert_eq!(
+        key_order(&key(&["é"]), &key(&["z"]), &[Bytes]),
+        Ordering::Greater
+    );
+    assert_eq!(
+        key_order(&key(&["eu", "2"]), &key(&["eu", "10"]), &[Bytes, Number]),
+        Ordering::Less
+    );
+    assert_eq!(
+        key_order(&key(&["9.5"]), &key(&["10.25"]), &[Number]),
+        Ordering::Less
+    );
+    assert_eq!(KeyOrder::of("numeric(12,2)"), Number);
+    assert_eq!(KeyOrder::of("bigint"), Number);
+    assert_eq!(KeyOrder::of("character varying(20)"), Bytes);
+    assert_eq!(KeyOrder::of("uuid"), Bytes);
+}
+
+#[test]
+fn a_query_s_rows_are_set_side_by_side_in_order() {
+    let compared = columns(&[column("n", "integer")], &[column("n", "integer")]);
+    let left = [row("", &[Some("1")]), row("", &[Some("2")])];
+    let right = [
+        row("", &[Some("1")]),
+        row("", &[Some("3")]),
+        row("", &[Some("4")]),
+    ];
+    let lines = rows_in_order(&compared, &left, &right, 8);
+    assert_eq!(
+        lines,
+        [
+            Line {
+                left: Some(0),
+                right: Some(0),
+                differs: Box::new([false])
+            },
+            Line {
+                left: Some(1),
+                right: Some(1),
+                differs: Box::new([true])
+            },
+            Line {
+                left: None,
+                right: Some(2),
+                differs: Box::new([false])
+            },
+        ]
+    );
+    assert_eq!(rows_in_order(&compared, &left, &right, 1).len(), 1);
 }

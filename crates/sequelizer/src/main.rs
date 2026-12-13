@@ -90,6 +90,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     editor::bind_keys(cx);
     field::bind_keys(cx);
     frame::bind_keys(cx);
+    connections::bind_keys(cx);
     textarea::bind_keys(cx);
     // After the field's: Up and Down in the explorer's filter move its
     // selection.
@@ -192,11 +193,11 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the Connections window shows first. For development and
-/// screenshots: `SEQUELIZER_DEV_OPEN=<url>` opens the connection screen
-/// with that URL typed in (`SEQUELIZER_DEV_PRESS=test|save|connect` then
-/// presses that button); `SEQUELIZER_DEV_SAVED=<id>` opens that saved
-/// connection. Neither is for normal use.
+/// What Home shows first. For development and screenshots:
+/// `SEQUELIZER_DEV_OPEN=<url>` opens the More options sheet with that URL
+/// read into it (`SEQUELIZER_DEV_PRESS=connect` then presses Connect);
+/// `SEQUELIZER_DEV_SAVED=<id>` opens that saved connection. Neither is for
+/// normal use.
 fn dev_ask() -> Ask {
     if let Ok(url) = std::env::var("SEQUELIZER_DEV_OPEN") {
         return Ask::New(Some(url.into()));

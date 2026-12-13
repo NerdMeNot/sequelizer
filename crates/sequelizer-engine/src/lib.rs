@@ -474,11 +474,12 @@ pub enum ConnectProblem {
     NoSuchDatabase,
     /// The server is older than Sequelizer supports.
     TooOld(Unsupported),
-    /// The bastion's host key is in neither `~/.ssh/known_hosts` nor
-    /// Sequelizer's own list: the person must check its fingerprint.
+    /// The bastion's host key isn't one trusted in Sequelizer yet: the
+    /// person must check its fingerprint.
     SshHostUnknown,
-    /// The bastion's host key differs from the one recorded: someone may
-    /// be in the middle. Never offered to trust.
+    /// The bastion's host key differs from the one trusted for it: rebuilt,
+    /// or someone may be in the middle. Trusted again only by the person,
+    /// warned.
     SshHostChanged,
     /// The bastion refused every key offered.
     SshRefused,

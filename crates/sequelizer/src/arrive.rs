@@ -207,19 +207,12 @@ impl Arrive {
         let Some(Ok(read)) = &self.read else {
             return None;
         };
-        let guess = Protection::guess(&read.host, read.database().unwrap_or_default())
-            .filter(|kind| !(self.not_protected && *kind == Protection::Protected));
-        let first = |kind: Protection| self.environments.iter().find(|e| e.protection == kind);
-        let named = |kind: Protection| {
-            self.environments
-                .iter()
-                .filter(|e| e.protection == kind)
-                .find(|e| names(&read.host, read.database().unwrap_or_default(), &e.name))
-        };
-        guess
-            .and_then(|kind| named(kind).or_else(|| first(kind)))
-            .or_else(|| first(Protection::Shared))
-            .or_else(|| self.environments.iter().find(|e| !e.is_protected()))
+        guess_environment(
+            &self.environments,
+            &read.host,
+            read.database().unwrap_or_default(),
+            self.not_protected,
+        )
     }
 
     /// Why Connect can't be pressed yet, if it can't.
@@ -272,6 +265,7 @@ impl Arrive {
                 tls: read.tls.into(),
                 route: None,
                 trusted_hosts: Box::default(),
+                tls_files: db::TlsCopies::default(),
             },
             protection: environment.protection,
             settings: Saving {
@@ -435,6 +429,31 @@ impl Saving {
             password: &self.password,
         }
     }
+}
+
+/// The environment a connection to `database` on `host` is put in: guessed
+/// from its names, the person's first of that kind (the one its names
+/// name, if any); else the first shared one. `not_protected`: the person
+/// said it isn't production.
+pub fn guess_environment<'a>(
+    environments: &'a [Environment],
+    host: &str,
+    database: &str,
+    not_protected: bool,
+) -> Option<&'a Environment> {
+    let guess = Protection::guess(host, database)
+        .filter(|kind| !(not_protected && *kind == Protection::Protected));
+    let first = |kind: Protection| environments.iter().find(|e| e.protection == kind);
+    let named = |kind: Protection| {
+        environments
+            .iter()
+            .filter(|e| e.protection == kind)
+            .find(|e| names(host, database, &e.name))
+    };
+    guess
+        .and_then(|kind| named(kind).or_else(|| first(kind)))
+        .or_else(|| first(Protection::Shared))
+        .or_else(|| environments.iter().find(|e| !e.is_protected()))
 }
 
 /// Whether the host or database names an environment, as teams shorten

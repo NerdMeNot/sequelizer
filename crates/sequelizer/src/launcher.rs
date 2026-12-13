@@ -15,7 +15,6 @@ use sequelizer_store::{Environment, Group, HistoryEntry, SavedConnection, Scope}
 
 use crate::arrive::{Arrive, ArriveEvent};
 use crate::assets::Icon;
-use crate::checks::{TestEvent, TestScreen};
 use crate::connections::{ConnectionForm, FormEvent, card, note_text};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
@@ -49,11 +48,6 @@ struct FormScreen {
     _events: Subscription,
 }
 
-struct TestHolder {
-    view: Entity<TestScreen>,
-    _events: Subscription,
-}
-
 pub struct Launcher {
     appearance: Appearance,
     focus: FocusHandle,
@@ -67,8 +61,8 @@ pub struct Launcher {
     selected: Option<i64>,
     /// The selected connection's latest statements, for Pick up.
     recent: Vec<HistoryEntry>,
+    /// The More options sheet, over Home.
     form: Option<FormScreen>,
-    test: Option<TestHolder>,
     /// Asked for before the list arrived.
     pending: Option<Ask>,
     /// The saved connections that have a window open.
@@ -141,7 +135,6 @@ impl Launcher {
             selected: None,
             recent: Vec::new(),
             form: None,
-            test: None,
             pending: None,
             open: Vec::new(),
             arrive,
@@ -244,7 +237,6 @@ impl Launcher {
 
     fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
-        self.test = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -276,7 +268,6 @@ impl Launcher {
                 launcher.form_event(event, window, cx);
             },
         );
-        self.test = None;
         self.form = Some(FormScreen {
             // A handle: the launcher and the subscription both refer to it.
             view: view.clone(),
@@ -290,15 +281,11 @@ impl Launcher {
     fn form_event(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FormEvent::Cancelled => self.close_screens(window, cx),
-            FormEvent::Saved(saved) => {
-                self.close_screens(window, cx);
-                Self::reload(Some(saved.id), window, cx);
-            }
             FormEvent::Opened { saved, connection } => {
                 // Its own window gets the open connection: a handle on the
                 // connection's task and the form's copy of the settings.
                 let opening = Opening::Open {
-                    saved: saved.clone(),
+                    saved: SavedConnection::clone(saved),
                     connection: connection.clone(),
                 };
                 cx.defer(move |cx| {
@@ -312,63 +299,7 @@ impl Launcher {
                 self.close_screens(window, cx);
                 Self::reload(None, window, cx);
             }
-            FormEvent::Test => {
-                // The request is the form's to give once; the test owns it.
-                let Some(request) = self
-                    .form
-                    .as_ref()
-                    .and_then(|form| form.view.update(cx, ConnectionForm::take_test))
-                else {
-                    return;
-                };
-                let appearance = self.appearance;
-                let view = cx.new(|cx| TestScreen::start(request, appearance, cx));
-                let events = cx.subscribe_in(
-                    &view,
-                    window,
-                    |launcher, _, event: &TestEvent, window, cx| {
-                        launcher.test_event(event, window, cx);
-                    },
-                );
-                self.test = Some(TestHolder {
-                    view,
-                    _events: events,
-                });
-                cx.notify();
-            }
         }
-    }
-
-    fn test_event(&mut self, event: &TestEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.form.as_ref().map(|f| f.view.clone()) else {
-            return;
-        };
-        match event {
-            TestEvent::Back => {
-                self.test = None;
-                form.update(cx, |form, cx| form.focus(window, cx));
-            }
-            TestEvent::SaveAndOpen => {
-                self.test = None;
-                form.update(cx, ConnectionForm::save_and_connect);
-            }
-            TestEvent::Trust {
-                host,
-                port,
-                fingerprint,
-            } => {
-                // Copied into the job on the store's thread.
-                let (host, port, fingerprint) = (host.clone(), *port, fingerprint.clone());
-                cx.global::<Local>().send(move |store| {
-                    // A key that couldn't be stored is asked about again.
-                    store.trust_host_key(&host, port, &fingerprint).ok();
-                });
-                // The store's jobs run in order: the test reads the key.
-                form.update(cx, ConnectionForm::test);
-            }
-            TestEvent::Retry => form.update(cx, ConnectionForm::test),
-        }
-        cx.notify();
     }
 
     fn load_recent(&self, cx: &Context<Self>) {
@@ -459,7 +390,7 @@ impl Launcher {
 
     /// Whether a form or a check is open, which closing would lose.
     pub const fn busy(&self) -> bool {
-        self.form.is_some() || self.test.is_some()
+        self.form.is_some()
     }
 
     /// Light or dark, as drawn now.
@@ -482,10 +413,6 @@ impl Launcher {
             form.view
                 .update(cx, |form, cx| form.set_appearance(appearance, cx));
         }
-        if let Some(test) = &self.test {
-            test.view
-                .update(cx, |test, cx| test.set_appearance(appearance, cx));
-        }
         self.arrive
             .update(cx, |arrive, cx| arrive.set_look(appearance, cx));
         cx.notify();
@@ -495,22 +422,29 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let body: AnyElement = if let Some(test) = &self.test {
-            test.view.clone().into_any_element()
-        } else if let Some(form) = &self.form {
-            form.view.clone().into_any_element()
-        } else {
-            match &self.saved {
-                None => div().into_any_element(),
-                Some(saved) if saved.is_empty() => self.first_database(palette).into_any_element(),
-                Some(_) => div()
-                    .size_full()
-                    .flex()
-                    .child(self.list(palette, cx))
-                    .child(self.detail(palette, cx))
-                    .into_any_element(),
-            }
+        let body: AnyElement = match &self.saved {
+            None => div().into_any_element(),
+            Some(saved) if saved.is_empty() => self.first_database(palette).into_any_element(),
+            Some(_) => div()
+                .size_full()
+                .flex()
+                .child(self.list(palette, cx))
+                .child(self.detail(palette, cx))
+                .into_any_element(),
         };
+        // The sheet over Home, Home dimmed behind it.
+        let sheet = self.form.as_ref().map(|form| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(28.))
+                .pb(px(S3))
+                .px(px(S3))
+                .bg(gpui::rgba(SCRIM))
+                .child(form.view.clone())
+        });
         div()
             .ui()
             .track_focus(&self.focus)
@@ -521,9 +455,19 @@ impl Render for Launcher {
             .text_color(rgb(palette.work_text))
             .body()
             .child(self.title_bar(palette, cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(sheet),
+            )
     }
 }
+
+/// Over Home while the sheet is open: Home dimmed, still seen.
+const SCRIM: u32 = 0x141e_2d47;
 
 impl Launcher {
     /// The window's bar: where you are, the way back, and light or dark.
@@ -532,43 +476,12 @@ impl Launcher {
             Appearance::Light => (Icon::Moon, "Dark"),
             Appearance::Dark => (Icon::Sun, "Light"),
         };
-        let left: AnyElement = match (&self.form, &self.test) {
-            (Some(form), Some(_)) => {
-                let title = form.view.read(cx).title();
-                Button::new("bar-back", title)
-                    .kind(Kind::Quiet)
-                    .icon(Icon::ChevronLeft)
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(|launcher, _, window, cx| {
-                        launcher.test = None;
-                        if let Some(form) = &launcher.form {
-                            form.view.update(cx, |form, cx| form.focus(window, cx));
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
-            (Some(_), None) => Button::new("bar-back", "Home")
-                .kind(Kind::Quiet)
-                .icon(Icon::ChevronLeft)
-                .small()
-                .render(palette)
-                .on_click(cx.listener(|launcher, _, window, cx| launcher.close_screens(window, cx)))
-                .into_any_element(),
-            _ => div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(div().semibold().child("Sequelizer"))
-                .child(div().text_color(rgb(palette.muted)).child("· Home"))
-                .into_any_element(),
-        };
-        let middle = match (&self.form, &self.test) {
-            (Some(_), Some(_)) => Some("Test"),
-            (Some(form), None) => Some(form.view.read(cx).title()),
-            _ => None,
-        };
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().semibold().child("Sequelizer"))
+            .child(div().text_color(rgb(palette.muted)).child("· Home"));
         div()
             .id("launcher-bar")
             .window_control_area(WindowControlArea::Drag)
@@ -589,7 +502,6 @@ impl Launcher {
             .border_color(rgb(palette.border))
             .text_color(rgb(palette.title_text))
             .child(div().flex_1().flex().child(left))
-            .children(middle.map(|title| div().semibold().child(title)))
             .child(
                 div()
                     .flex_1()

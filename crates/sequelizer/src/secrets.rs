@@ -51,9 +51,6 @@ macro_rules! store_name {
 }
 pub(crate) use store_name;
 
-/// The password form's choice for it.
-pub const CHOICE: &str = platform::CHOICE;
-
 /// The credential store refused, with its own reason.
 #[derive(Debug)]
 pub struct KeychainError(Box<str>);
@@ -105,7 +102,6 @@ mod platform {
     use super::KeychainError;
 
     pub const NAME: &str = "the Keychain";
-    pub const CHOICE: &str = "The Keychain";
 
     /// What the Keychain says when there is no such item.
     const NOT_FOUND: i32 = -25300;
@@ -144,7 +140,6 @@ mod platform {
     use super::KeychainError;
 
     pub const NAME: &str = "Credential Manager";
-    pub const CHOICE: &str = "Credential Manager";
 
     fn refused(error: &Error) -> KeychainError {
         KeychainError(error.to_string().into())
@@ -185,7 +180,6 @@ mod platform {
     use super::KeychainError;
 
     pub const NAME: &str = "this system";
-    pub const CHOICE: &str = "Asked each time";
 
     fn none() -> KeychainError {
         KeychainError("Sequelizer has no credential store here yet".into())
@@ -217,7 +211,6 @@ mod platform {
     use super::KeychainError;
 
     pub const NAME: &str = store_name!();
-    pub const CHOICE: &str = "Saved";
 
     /// The file: beside the store, `<store name>.secrets`.
     fn path() -> Result<PathBuf, KeychainError> {

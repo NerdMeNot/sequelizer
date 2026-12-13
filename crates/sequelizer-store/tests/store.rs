@@ -1635,3 +1635,56 @@ fn a_password_once_read_from_outside_is_asked_for_instead() {
         assert_eq!(PasswordFrom::from_key(old), Some(PasswordFrom::Ask));
     }
 }
+
+#[test]
+fn a_connections_tls_files_are_kept_and_go_with_it() {
+    use sequelizer_store::{KeptFile, TlsFiles};
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    assert_eq!(store.tls_files(id).unwrap(), TlsFiles::default());
+    let files = TlsFiles {
+        ca: Some(KeptFile {
+            name: "ca-prod.pem".into(),
+            pem: b"-----BEGIN CERTIFICATE-----".as_slice().into(),
+        }),
+        client_cert: None,
+    };
+    store.set_tls_files(id, &files).unwrap();
+    assert_eq!(store.tls_files(id).unwrap(), files);
+    store.set_tls_files(id, &TlsFiles::default()).unwrap();
+    assert_eq!(store.tls_files(id).unwrap(), TlsFiles::default());
+    store.set_tls_files(id, &files).unwrap();
+    store.forget_connection(id).unwrap();
+    assert_eq!(store.tls_files(id).unwrap(), TlsFiles::default());
+}
+
+#[test]
+fn a_key_copied_in_is_told_from_a_key_file() {
+    let mut store = Store::open_in_memory().unwrap();
+    let keys = [
+        ("kept", SshKey::Kept("id_ed25519".into())),
+        ("file", SshKey::File("/Users/me/.ssh/id".into())),
+    ];
+    for (name, key) in keys {
+        let route = Route::new("bastion", "sam").with_key(key);
+        store
+            .save_connection(
+                None,
+                &ConnectionSettings {
+                    route: Some(&route),
+                    ..settings(name)
+                },
+            )
+            .unwrap();
+    }
+    let keys: Vec<SshKey> = store
+        .connections()
+        .unwrap()
+        .into_iter()
+        .filter_map(|saved| saved.route.map(|route| route.key))
+        .collect();
+    assert!(keys.contains(&SshKey::Kept("id_ed25519".into())));
+    assert!(keys.contains(&SshKey::File("/Users/me/.ssh/id".into())));
+}

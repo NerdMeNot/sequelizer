@@ -229,6 +229,26 @@ impl PasswordFrom {
     }
 }
 
+/// How the store marks an SSH key copied into Sequelizer, in the column
+/// that otherwise holds a key file's path.
+const KEPT_KEY: &str = "kept:";
+
+/// A file the person chose, copied in: its name, as it was called, and its
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptFile {
+    pub name: Box<str>,
+    pub pem: Box<[u8]>,
+}
+
+/// The TLS files kept for a connection. The client certificate's key is a
+/// secret and is kept with the passwords, not here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsFiles {
+    pub ca: Option<KeptFile>,
+    pub client_cert: Option<KeptFile>,
+}
+
 /// A saved connection read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedConnection {
@@ -462,7 +482,8 @@ impl Store {
         };
         let key = route.and_then(|route| match &route.key {
             SshKey::Agent => None,
-            SshKey::File(path) => Some(&**path),
+            SshKey::File(path) => Some(path.to_string()),
+            SshKey::Kept(name) => Some(format!("{KEPT_KEY}{name}")),
         });
         let values = params![
             name,
@@ -650,6 +671,57 @@ impl Store {
             params![host, port, fingerprint],
         )?;
         Ok(())
+    }
+
+    /// Keeps the TLS files chosen for saved connection `id`, replacing
+    /// any kept before; `None` for both forgets them.
+    pub fn set_tls_files(&self, id: i64, files: &TlsFiles) -> Result<()> {
+        if files.ca.is_none() && files.client_cert.is_none() {
+            self.db
+                .execute("DELETE FROM connection_tls WHERE connection_id = ?1", [id])?;
+            return Ok(());
+        }
+        let (ca_name, ca) = files.ca.as_ref().map(|f| (&*f.name, &*f.pem)).unzip();
+        let (client_name, client) = files
+            .client_cert
+            .as_ref()
+            .map(|f| (&*f.name, &*f.pem))
+            .unzip();
+        self.db.execute(
+            "INSERT INTO connection_tls (connection_id, ca, ca_name, client_cert, client_name)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (connection_id) DO UPDATE SET ca = excluded.ca,
+                ca_name = excluded.ca_name, client_cert = excluded.client_cert,
+                client_name = excluded.client_name",
+            params![id, ca, ca_name, client, client_name],
+        )?;
+        Ok(())
+    }
+
+    /// The TLS files kept for saved connection `id`; none when nothing
+    /// was chosen.
+    pub fn tls_files(&self, id: i64) -> Result<TlsFiles> {
+        let read = self
+            .db
+            .query_row(
+                "SELECT ca, ca_name, client_cert, client_name FROM connection_tls
+                 WHERE connection_id = ?1",
+                [id],
+                |row| {
+                    let file = |pem: Option<Vec<u8>>, name: Option<String>| {
+                        pem.map(|pem| KeptFile {
+                            name: name.unwrap_or_default().into(),
+                            pem: pem.into(),
+                        })
+                    };
+                    Ok(TlsFiles {
+                        ca: file(row.get(0)?, row.get(1)?),
+                        client_cert: file(row.get(2)?, row.get(3)?),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(read.unwrap_or_default())
     }
 
     /// The host keys trusted for the SSH server at `host:port`.
@@ -1059,7 +1131,10 @@ fn route(
         (None, None, None) => Ok(None),
         (Some(host), Some(port), Some(user)) => {
             Ok(Some(Route::new(&host, &user).with_port(port).with_key(
-                key.map_or(SshKey::Agent, |path| SshKey::File(path.into())),
+                key.map_or(SshKey::Agent, |key| match key.strip_prefix(KEPT_KEY) {
+                    Some(name) => SshKey::Kept(name.into()),
+                    None => SshKey::File(key.into()),
+                }),
             )))
         }
         _ => Err(Error::Unreadable(

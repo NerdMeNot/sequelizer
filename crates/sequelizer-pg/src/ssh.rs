@@ -1,9 +1,10 @@
 //! Through an SSH bastion: open a session, check the bastion is the one it
 //! was before, sign in with a key, then open tunnels to the database.
 //!
-//! The bastion's host key must be in `~/.ssh/known_hosts` (as for `ssh`) or
-//! in the fingerprints the person trusted in Sequelizer. A key that changed
-//! from the one recorded is refused outright and never offered to trust.
+//! The bastion's host key must be one the person trusted in Sequelizer;
+//! nothing outside the app (no `~/.ssh/known_hosts`) is read. A key unlike
+//! the one trusted for that bastion is refused as changed, and only
+//! trusted again by the person, warned that it changed.
 //!
 //! Keys come from ssh-agent (where macOS keeps passphrase-protected keys) or
 //! from a key file, unlocked with its passphrase when it has one. The
@@ -48,8 +49,6 @@ impl SshFailure {
 /// How the bastion's host key compared with what is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HostKey {
-    /// In `~/.ssh/known_hosts`.
-    Known,
     /// Trusted in Sequelizer.
     Trusted,
     Unknown(Box<str>),
@@ -60,8 +59,6 @@ enum HostKey {
 
 /// russh's side of the session: checks the host key, reports the verdict.
 struct Bastion {
-    host: Box<str>,
-    port: u16,
     trusted: Box<[Box<str>]>,
     verdict: Option<oneshot::Sender<HostKey>>,
 }
@@ -69,35 +66,30 @@ struct Bastion {
 impl client::Handler for Bastion {
     type Error = russh::Error;
 
-    async fn check_server_key(
+    /// Decided at once from the keys trusted here: nothing is read.
+    fn check_server_key(
         &mut self,
         key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         let verdict = match key {
             PublicKeyOrCertificate::Certificate(_) => HostKey::Certificate,
             PublicKeyOrCertificate::PublicKey { key, .. } => {
                 let fingerprint: Box<str> = key.fingerprint(HashAlg::Sha256).to_string().into();
-                // known_hosts is a file: read it off the async threads. The
-                // blocking task outlives this borrow, so it gets its own copies.
-                let (host, port, key) = (self.host.to_string(), self.port, key.clone());
-                let recorded = tokio::task::spawn_blocking(move || {
-                    russh::keys::check_known_hosts(&host, port, &key)
-                })
-                .await;
-                match recorded {
-                    Ok(Ok(true)) => HostKey::Known,
-                    Ok(Err(russh::keys::Error::KeyChanged { .. })) => HostKey::Changed(fingerprint),
-                    _ if self.trusted.iter().any(|t| **t == *fingerprint) => HostKey::Trusted,
-                    _ => HostKey::Unknown(fingerprint),
+                if self.trusted.iter().any(|t| **t == *fingerprint) {
+                    HostKey::Trusted
+                } else if self.trusted.is_empty() {
+                    HostKey::Unknown(fingerprint)
+                } else {
+                    HostKey::Changed(fingerprint)
                 }
             }
         };
-        let accept = matches!(verdict, HostKey::Known | HostKey::Trusted);
+        let accept = verdict == HostKey::Trusted;
         if let Some(verdict_to) = self.verdict.take() {
             // The connect may have given up waiting; then nobody needs it.
             verdict_to.send(verdict).ok();
         }
-        Ok(accept)
+        std::future::ready(Ok(accept))
     }
 }
 
@@ -138,6 +130,7 @@ impl Tunnel {
 /// for the test: "bastion-eu-1 as srini, key `id_ed25519` (from ssh-agent)".
 pub async fn open(
     route: &Route,
+    key: Option<&str>,
     passphrase: Option<&str>,
     trusted: &[Box<str>],
     stream: TcpStream,
@@ -151,8 +144,6 @@ pub async fn open(
     });
     let (verdict_to, verdict) = oneshot::channel();
     let bastion = Bastion {
-        host: route.host.clone(),
-        port: route.port,
         // The handler outlives this call, so it keeps its own list.
         trusted: trusted.into(),
         verdict: Some(verdict_to),
@@ -161,7 +152,7 @@ pub async fn open(
         Ok(handle) => handle,
         Err(error) => return Err(refused(&error, verdict.await.ok())),
     };
-    let signed_in = sign_in(&mut handle, route, passphrase).await?;
+    let signed_in = sign_in(&mut handle, route, key, passphrase).await?;
     let (requests, queue) = mpsc::channel(4);
     // Detached on purpose: the task ends when the last `Tunnel` is dropped,
     // and closing the queue is what ends the session.
@@ -183,7 +174,7 @@ fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
         Some(HostKey::Changed(fingerprint)) => SshFailure {
             problem: ConnectProblem::SshHostChanged,
             message: format!(
-                "the bastion's host key is now {fingerprint}, not the one in ~/.ssh/known_hosts"
+                "the bastion's host key is now {fingerprint}, not the one trusted for it"
             )
             .into(),
             fingerprint: Some(fingerprint),
@@ -209,6 +200,7 @@ fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
 async fn sign_in(
     handle: &mut Handle<Bastion>,
     route: &Route,
+    kept: Option<&str>,
     passphrase: Option<&str>,
 ) -> Result<String, SshFailure> {
     // RSA keys sign with the strongest hash the bastion accepts.
@@ -274,24 +266,52 @@ async fn sign_in(
             .await
             .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
             .map_err(|failure| failure.explain(path))?;
-            let hash = if key.algorithm().is_rsa() {
-                rsa_hash
-            } else {
-                None
-            };
-            let result = handle
-                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(|error| SshFailure::new(ConnectProblem::SshRefused, error.to_string()))?;
-            if result.success() {
-                Ok(format!("key {path}"))
-            } else {
-                Err(SshFailure::new(
-                    ConnectProblem::SshRefused,
-                    format!("the bastion refused {path} for {user}"),
-                ))
-            }
+            sign_with(handle, user, key, rsa_hash, path).await
         }
+        SshKey::Kept(name) => {
+            let text = kept.ok_or_else(|| {
+                SshFailure::new(
+                    ConnectProblem::SshNoKeys,
+                    format!("the key {name} copied into Sequelizer is missing: choose it again"),
+                )
+            })?;
+            // Unlocking may derive a key from the passphrase: off the async
+            // threads, with copies dropped once it is unlocked.
+            let (text, passphrase): (Box<str>, Option<Box<str>>) =
+                (text.into(), passphrase.map(Into::into));
+            let key = tokio::task::spawn_blocking(move || unlock(&text, passphrase.as_deref()))
+                .await
+                .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
+                .map_err(|failure| failure.explain(name))?;
+            sign_with(handle, user, key, rsa_hash, name).await
+        }
+    }
+}
+
+/// Signs in as `user` with an unlocked `key`, named `name` for the test.
+async fn sign_with(
+    handle: &mut Handle<Bastion>,
+    user: &str,
+    key: russh::keys::PrivateKey,
+    rsa_hash: Option<HashAlg>,
+    name: &str,
+) -> Result<String, SshFailure> {
+    let hash = if key.algorithm().is_rsa() {
+        rsa_hash
+    } else {
+        None
+    };
+    let result = handle
+        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+        .await
+        .map_err(|error| SshFailure::new(ConnectProblem::SshRefused, error.to_string()))?;
+    if result.success() {
+        Ok(format!("key {name}"))
+    } else {
+        Err(SshFailure::new(
+            ConnectProblem::SshRefused,
+            format!("the bastion refused {name} for {user}"),
+        ))
     }
 }
 

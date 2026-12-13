@@ -1385,6 +1385,24 @@ async fn tls_works_inside_the_tunnel() {
 }
 
 #[tokio::test]
+async fn a_key_copied_into_sequelizer_signs_in_without_its_file() {
+    let key = std::fs::read_to_string(bastion::dir().join("id_ed25519")).unwrap();
+    let route = bastion::route().with_key(sequelizer_engine::SshKey::Kept("id_ed25519".into()));
+    let trusted = bastion::trusted();
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+    let server = Server::connect(&options.with_ssh_key(&key)).await.unwrap();
+    assert!(server.is_open());
+    // Without its text there is nothing to sign with: said, not a guess.
+    let refused = Server::connect(&options).await;
+    assert!(refused.is_err_and(|error| error.to_string().contains("choose it again")));
+}
+
+#[tokio::test]
 async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
     let route = bastion::route();
     let options =
@@ -1407,6 +1425,26 @@ async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
     );
     // What was tried, beside why it failed.
     assert_eq!(&*steps.last().unwrap().detail, "127.0.0.1:2222 as tunnel");
+}
+
+#[tokio::test]
+async fn a_bastion_unlike_the_one_trusted_is_refused_as_changed() {
+    let route = bastion::route();
+    // Another key was trusted for this bastion: this one is not it.
+    let trusted: Vec<Box<str>> = vec!["SHA256:not-this-bastions-key".into()];
+    let options =
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(&route)
+            .with_trusted_hosts(&trusted);
+    let error = Server::connect(&options).await.unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::SshHostChanged);
+    // Its fingerprint, for the person to check and trust again.
+    assert_eq!(
+        error.unknown_host_key(),
+        bastion::trusted().first().map(|f| &**f)
+    );
 }
 
 #[tokio::test]
@@ -1714,6 +1752,40 @@ async fn signing_in_over_tls_binds_the_channel() {
     let refused =
         Server::connect(&options().with_tls(Tls::Off).with_channel_binding_required()).await;
     assert!(refused.is_err());
+}
+
+/// The test servers' CA (`scripts/test-servers.sh` writes it).
+#[cfg(test)]
+fn test_ca() -> sequelizer_pg::TlsFiles {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-tls/ca.crt");
+    let pem = std::fs::read(path).unwrap_or_else(|error| {
+        panic!("run scripts/test-servers.sh: it writes the test CA ({error})")
+    });
+    sequelizer_pg::TlsFiles {
+        ca: Some(pem.into()),
+        client: None,
+    }
+}
+
+#[tokio::test]
+async fn a_chosen_ca_file_verifies_the_server() {
+    let files = test_ca();
+    let server = Server::connect(&options().with_tls(Tls::VerifyFull).with_tls_files(&files))
+        .await
+        .unwrap();
+    assert!(server.version().major >= 14);
+    // Cancelling goes the same way, trusting the same file.
+    server.canceller().cancel().await.unwrap();
+    // Without it the system's roots don't know the test CA: refused.
+    let refused = Server::connect(&options().with_tls(Tls::VerifyFull)).await;
+    assert!(refused.is_err());
+    // A file that isn't a certificate says so before anything is sent.
+    let junk = sequelizer_pg::TlsFiles {
+        ca: Some(b"not a certificate".as_slice().into()),
+        client: None,
+    };
+    let refused = Server::connect(&options().with_tls(Tls::VerifyFull).with_tls_files(&junk)).await;
+    assert!(refused.is_err_and(|error| error.to_string().contains("CA file")));
 }
 
 #[tokio::test]

@@ -596,6 +596,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         tls,
         route: None,
         trusted_hosts: Box::default(),
+        tls_files: crate::db::TlsCopies::default(),
     };
     // SEQUELIZER_DEV_PASSWORD: empty for none; with SEQUELIZER_DEV_REMEMBER
     // set, stored in the Keychain once the server accepts it.
@@ -2440,7 +2441,7 @@ impl Shell {
         };
         let credentials = Credentials {
             password,
-            passphrase: Credentials::of(saved).passphrase,
+            ..Credentials::of(saved)
         };
         // The new attempt's own copies: the failed link is replaced.
         let (target, label, id) = (target.clone(), label.clone(), saved.id);
@@ -2492,7 +2493,7 @@ impl Shell {
             database: database.into(),
             ..target
         };
-        let ready = windows::with_trusted_hosts(target, cx);
+        let ready = windows::prepared(target, cx);
         cx.spawn(async move |shell, cx| {
             let target = ready.await;
             shell

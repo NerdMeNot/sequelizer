@@ -537,6 +537,19 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX verified_by_database ON verified_query (connection, database);
     ",
+    // TLS files the person chose for a connection, copied in: the server's
+    // CA certificate and a client certificate (its key is a secret, kept
+    // with the passwords). Read only when connecting.
+    "
+    CREATE TABLE connection_tls (
+        connection_id INTEGER PRIMARY KEY
+            REFERENCES saved_connection (id) ON DELETE CASCADE,
+        ca            BLOB,
+        ca_name       TEXT,
+        client_cert   BLOB,
+        client_name   TEXT
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -2,7 +2,7 @@
 # Starts the PostgreSQL servers the sequelizer-pg server tests expect:
 # every supported major, 14 to 18, on 127.0.0.1:55<major> (5514 … 5518), user and
 # password as in crates/sequelizer-pg/tests/server.rs, TLS on with a
-# throwaway self-signed certificate. Also an SSH bastion on 127.0.0.1:2222
+# certificate from a throwaway CA (its certificate in target/test-tls/ca.crt). Also an SSH bastion on 127.0.0.1:2222
 # (user `tunnel`) that reaches the servers by container name, for the
 # tunnel tests; its client key and host key fingerprint are written to
 # target/test-ssh/.
@@ -24,10 +24,20 @@ fi
 
 certs=$(mktemp -d)
 trap 'rm -rf "$certs"' EXIT
-# A v3 certificate: rustls refuses v1, which plain `req -x509` can make.
-openssl req -new -x509 -days 30 -nodes -subj /CN=localhost \
-    -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
-    -out "$certs/server.crt" -keyout "$certs/server.key" >/dev/null 2>&1
+# A throwaway CA, and the servers' certificate signed by it, so a test can
+# trust a chosen CA file (verify-full against localhost). The CA's
+# certificate is kept in target/test-tls/ca.crt for the tests; its key is not.
+tls_dir="$(cd "$(dirname "$0")/.." && pwd)/target/test-tls"
+mkdir -p "$tls_dir"
+openssl req -new -x509 -days 30 -nodes -subj "/CN=Sequelizer test CA" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -out "$certs/ca.crt" -keyout "$certs/ca.key" >/dev/null 2>&1
+openssl req -new -nodes -subj /CN=localhost \
+    -out "$certs/server.csr" -keyout "$certs/server.key" >/dev/null 2>&1
+printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' >"$certs/ext"
+openssl x509 -req -days 30 -in "$certs/server.csr" -CA "$certs/ca.crt" -CAkey "$certs/ca.key" \
+    -CAcreateserial -extfile "$certs/ext" -out "$certs/server.crt" >/dev/null 2>&1
+cp "$certs/ca.crt" "$tls_dir/ca.crt"
 
 for v in $versions; do
     name="sequelizer-pg$v"

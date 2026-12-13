@@ -365,7 +365,7 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
     let credentials = Credentials::of(&saved);
     let target = target_of(&saved);
     let label = saved.name.clone();
-    let ready = with_trusted_hosts(target, cx);
+    let ready = prepared(target, cx);
     cx.spawn(async move |cx| {
         let target = ready.await;
         let opening = Opening::Connect {
@@ -387,7 +387,7 @@ pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App)
 }
 
 /// Where a saved connection is, owned for the IO thread. The trusted keys
-/// come separately: see [`with_trusted_hosts`].
+/// come separately: see [`prepared`].
 pub fn target_of(saved: &SavedConnection) -> Target {
     // Copied: the target travels to the IO thread on its own.
     Target {
@@ -398,30 +398,55 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         tls: saved.tls.into(),
         route: saved.route.clone(),
         trusted_hosts: Box::default(),
+        tls_files: crate::db::TlsCopies {
+            saved: Some(saved.id),
+            ..crate::db::TlsCopies::default()
+        },
     }
 }
 
-/// `target` with the host keys the person trusted for its bastion, read
-/// from the store just before connecting, so a key trusted a moment ago
-/// counts. Without a bastion there is nothing to read.
-pub fn with_trusted_hosts(target: Target, cx: &App) -> impl Future<Output = Target> + use<> {
-    let asking = target.route.as_ref().map(|route| {
-        // The bastion's address, copied for the store's thread.
-        let (host, port) = (route.host.clone(), route.port);
-        cx.global::<Local>()
-            .ask(move |store| store.trusted_host_keys(&host, port))
+/// `target` ready to connect: with the host keys the person trusted for
+/// its bastion and, for a saved connection, the TLS files kept for it,
+/// both read from the store just before connecting (so a key trusted a
+/// moment ago counts, and listing connections never loads certificates).
+pub fn prepared(target: Target, cx: &App) -> impl Future<Output = Target> + use<> {
+    // The bastion's address and the connection's id, copied for the
+    // store's thread.
+    let route = target
+        .route
+        .as_ref()
+        .map(|route| (route.host.clone(), route.port));
+    let saved = target.tls_files.saved;
+    let asking = (route.is_some() || saved.is_some()).then(|| {
+        cx.global::<Local>().ask(move |store| {
+            let trusted = match &route {
+                Some((host, port)) => store.trusted_host_keys(host, *port)?,
+                None => Vec::new(),
+            };
+            let files = match saved {
+                Some(id) => Some(store.tls_files(id)?),
+                None => None,
+            };
+            Ok::<_, sequelizer_store::Error>((trusted, files))
+        })
     });
     async move {
-        let trusted = match asking {
+        let read = match asking {
             Some(asking) => asking.await,
             None => None,
         };
-        match trusted {
-            // A store that can't be read trusts nothing beyond known_hosts.
-            Some(Ok(keys)) => Target {
-                trusted_hosts: keys.into_boxed_slice(),
+        match read {
+            Some(Ok((trusted, files))) => Target {
+                trusted_hosts: trusted.into_boxed_slice(),
+                tls_files: match (files, saved) {
+                    (Some(files), Some(id)) => crate::db::TlsCopies::of(id, &files),
+                    _ => target.tls_files,
+                },
                 ..target
             },
+            // A store that can't be read trusts no bastion,
+            // and has no CA file to offer: verify-full then checks against
+            // the system's roots, and fails rather than trusting less.
             _ => target,
         }
     }

@@ -63,7 +63,13 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
                 .map_err(|error| Error::Network(Box::new(error)))?;
             tokio::time::timeout(
                 timeout,
-                ssh::open(route, options.ssh_passphrase, options.trusted_hosts, stream),
+                ssh::open(
+                    route,
+                    options.ssh_key,
+                    options.ssh_passphrase,
+                    options.trusted_hosts,
+                    stream,
+                ),
             )
             .await
             .map_err(|_| Error::Network(Box::new(timed_out())))?
@@ -151,9 +157,10 @@ async fn sign_in(
                 Ok((client, tokio::spawn(connection)))
             }
             Tls::Require | Tls::VerifyFull => {
-                let connect = tls::Connector::new(options.tls == Tls::VerifyFull)?
-                    .connect_to(options.host, Some(handshake_to))
-                    .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+                let connect =
+                    tls::Connector::new(options.tls == Tls::VerifyFull, options.tls_files)?
+                        .connect_to(options.host, Some(handshake_to))
+                        .map_err(|error| Error::Unexpected(error.to_string().into()))?;
                 let (client, connection) = config.connect_raw(stream, connect).await?;
                 Ok((client, tokio::spawn(connection)))
             }

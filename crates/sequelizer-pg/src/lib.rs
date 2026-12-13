@@ -57,6 +57,7 @@ pub use connect::{Report, Tested, test};
 pub use drafted::{Write, Wrote};
 pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
+pub use tls::{ClientCert, TlsFiles};
 pub use url::{ParsedUrl, parse_url, read_address};
 
 /// What can go wrong talking to PostgreSQL.
@@ -144,12 +145,17 @@ impl Error {
 
 impl Error {
     /// The SSH bastion's host key fingerprint, when connecting stopped
-    /// because it is not known yet: what the person checks before trusting.
+    /// because it isn't trusted here (not known yet, or changed): what the
+    /// person checks before trusting.
     #[must_use]
     pub fn unknown_host_key(&self) -> Option<&str> {
         match self {
             Self::Ssh(failure)
-                if failure.problem == sequelizer_engine::ConnectProblem::SshHostUnknown =>
+                if matches!(
+                    failure.problem,
+                    sequelizer_engine::ConnectProblem::SshHostUnknown
+                        | sequelizer_engine::ConnectProblem::SshHostChanged
+                ) =>
             {
                 failure.fingerprint.as_deref()
             }
@@ -226,14 +232,19 @@ pub struct ConnectOptions<'a> {
     /// Through an SSH bastion, if set.
     pub route: Option<&'a Route>,
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
-    /// fingerprints, beside `~/.ssh/known_hosts`.
+    /// fingerprints: the only ones accepted.
     pub trusted_hosts: &'a [Box<str>],
     /// Unlocks the route's key file when it has a passphrase. Borrowed,
     /// like the password, and never kept.
     pub ssh_passphrase: Option<&'a str>,
+    /// The text of a key copied into Sequelizer (`SshKey::Kept`). Borrowed,
+    /// like the password, and never kept.
+    pub ssh_key: Option<&'a str>,
     /// Refuse to sign in without SCRAM channel binding. Otherwise it is
     /// used whenever TLS is on and the server offers it.
     pub channel_binding_required: bool,
+    /// The CA file and client certificate chosen for TLS, if any.
+    pub tls_files: Option<&'a TlsFiles>,
 }
 
 impl<'a> ConnectOptions<'a> {
@@ -251,7 +262,18 @@ impl<'a> ConnectOptions<'a> {
             route: None,
             trusted_hosts: &[],
             ssh_passphrase: None,
+            ssh_key: None,
             channel_binding_required: false,
+            tls_files: None,
+        }
+    }
+
+    /// With the CA file and client certificate chosen for TLS.
+    #[must_use]
+    pub const fn with_tls_files(self, files: &'a TlsFiles) -> Self {
+        Self {
+            tls_files: Some(files),
+            ..self
         }
     }
 
@@ -268,6 +290,15 @@ impl<'a> ConnectOptions<'a> {
     pub const fn with_route(self, route: &'a Route) -> Self {
         Self {
             route: Some(route),
+            ..self
+        }
+    }
+
+    /// The text of the route's key, copied into Sequelizer.
+    #[must_use]
+    pub const fn with_ssh_key(self, key: &'a str) -> Self {
+        Self {
+            ssh_key: Some(key),
             ..self
         }
     }
@@ -319,6 +350,7 @@ pub struct Server {
     /// How the connection was secured and reached, so a cancel request
     /// goes the same way.
     tls: Tls,
+    tls_files: Option<TlsFiles>,
     host: Box<str>,
     dialer: dial::Dialer,
     /// The result being browsed, if any: see [`results`].
@@ -352,6 +384,7 @@ impl Server {
         Ok(Self {
             client: opened.client,
             tls: options.tls,
+            tls_files: options.tls_files.cloned(),
             host: options.host.into(),
             dialer: opened.dialer,
             open: None,
@@ -379,6 +412,7 @@ impl Server {
         Canceller {
             token: self.client.cancel_token(),
             tls: self.tls,
+            tls_files: self.tls_files.clone(),
             host: Arc::from(&*self.host),
             dialer: self.dialer.clone(),
         }
@@ -410,6 +444,7 @@ impl Server {
 pub struct Canceller {
     token: tokio_postgres::CancelToken,
     tls: Tls,
+    tls_files: Option<TlsFiles>,
     host: Arc<str>,
     dialer: dial::Dialer,
 }
@@ -432,7 +467,7 @@ impl Canceller {
         let connect = match self.tls {
             Tls::Off => None,
             Tls::Require | Tls::VerifyFull => Some(
-                tls::Connector::new(self.tls == Tls::VerifyFull)
+                tls::Connector::new(self.tls == Tls::VerifyFull, self.tls_files.as_ref())
                     .map_err(Error::from)
                     .and_then(|connector| {
                         connector

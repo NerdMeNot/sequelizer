@@ -56,6 +56,7 @@ const ICONS: &[(&str, &str)] = &[
     icon!("chat-circle-text.svg"),
     icon!("pencil-simple.svg"),
     icon!("arrow-clockwise.svg"),
+    icon!("file.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
@@ -102,6 +103,8 @@ pub enum Icon {
     Chat,
     Edit,
     Retry,
+    /// A file chosen and copied into Sequelizer.
+    File,
 }
 
 impl Icon {
@@ -139,6 +142,7 @@ impl Icon {
             Self::Chat => "icons/chat-circle-text.svg",
             Self::Edit => "icons/pencil-simple.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
+            Self::File => "icons/file.svg",
         }
     }
 }
@@ -222,6 +226,7 @@ mod tests {
             Icon::Chat,
             Icon::Edit,
             Icon::Retry,
+            Icon::File,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

@@ -131,7 +131,7 @@ impl TestScreen {
         );
         // Copied: the target goes to the IO thread.
         let bastion = target.route.as_ref().map(|r| (r.host.clone(), r.port));
-        let ready = windows::with_trusted_hosts(target, cx);
+        let ready = windows::prepared(target, cx);
         let task = cx.spawn(async move |screen, cx| {
             let target = ready.await;
             let (mut steps, testing) =
@@ -184,8 +184,9 @@ impl TestScreen {
     }
 
     /// In place: the headline and how far it got, each step, and what to
-    /// try, with no buttons (the box has Retry and More options).
-    fn in_place(&self, palette: &Palette) -> Div {
+    /// try. Its one button is Trust, for a bastion not known yet (the box
+    /// and the sheet have Retry and the rest).
+    fn in_place(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let failed = matches!(self.outcome, Some(Outcome::Failed { .. }));
         let advice = match &self.outcome {
             Some(Outcome::Failed { problem, .. }) => Some(explain(*problem).1),
@@ -234,6 +235,51 @@ impl TestScreen {
             )
             .children(rows)
             .children(advice.map(|advice| div().px(px(18.)).py(px(S3)).child(advice)))
+            .children(self.trust(palette, cx))
+    }
+
+    /// The bastion's key, unknown here, and Trust this key and retry.
+    fn trust(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let Some(Outcome::Failed {
+            problem: problem @ (ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged),
+            fingerprint: Some(fingerprint),
+            ..
+        }) = &self.outcome
+        else {
+            return None;
+        };
+        let label = if *problem == ConnectProblem::SshHostChanged {
+            "Trust the new key and retry"
+        } else {
+            "Trust this key and retry"
+        };
+        let (host, port) = self.bastion.as_ref()?;
+        // Copied into the event: the screen keeps its own to show.
+        let (event_fingerprint, host, port) = (fingerprint.clone(), host.clone(), *port);
+        Some(
+            div()
+                .px(px(18.))
+                .pb(px(S3))
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .child(code_block(fingerprint, palette))
+                .child(
+                    div().flex().child(
+                        Button::new("trust", label)
+                            .kind(Kind::Primary)
+                            .small()
+                            .render(palette)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TestEvent::Trust {
+                                    host: host.clone(),
+                                    port,
+                                    fingerprint: event_fingerprint.clone(),
+                                });
+                            })),
+                    ),
+                ),
+        )
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -322,7 +368,7 @@ impl Render for TestScreen {
             "New connection · Test"
         };
         if self.compact {
-            return self.in_place(palette).into_any_element();
+            return self.in_place(palette, cx).into_any_element();
         }
         let failed = matches!(self.outcome, Some(Outcome::Failed { .. }));
         div()
@@ -545,7 +591,11 @@ impl TestScreen {
                     failure = failure.child(code_block(message, palette));
                 }
                 let first = match (problem, fingerprint, &self.bastion) {
-                    (ConnectProblem::SshHostUnknown, Some(fingerprint), Some((host, port))) => {
+                    (
+                        ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged,
+                        Some(fingerprint),
+                        Some((host, port)),
+                    ) => {
                         failure = failure.child(code_block(fingerprint, palette));
                         // Copied into the event: the screen keeps its own
                         // to show.

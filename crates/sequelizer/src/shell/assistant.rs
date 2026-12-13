@@ -2022,14 +2022,11 @@ async fn open_reader(
                         // Like the window's own session: no Keychain read.
                         None => Login::Person(Credentials::like(&place.connection.spare())),
                     };
-                    Ok((
-                        windows::with_trusted_hosts(windows::target_of(saved), cx),
-                        login,
-                    ))
+                    Ok((windows::prepared(windows::target_of(saved), cx), login))
                 }
                 None => match super::dev_target() {
                     Some((target, password)) => Ok((
-                        windows::with_trusted_hosts(target, cx),
+                        windows::prepared(target, cx),
                         Login::Person(Credentials::password(password)),
                     )),
                     None => Err("No connection to read through.".to_owned()),

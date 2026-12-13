@@ -143,6 +143,10 @@ pub enum Password {
 pub enum Secret {
     Password,
     Passphrase,
+    /// The SSH key copied into Sequelizer.
+    KeyFile,
+    /// The key of the TLS client certificate.
+    TlsKey,
 }
 
 /// A way to open more connections like an open one, as the same login with
@@ -179,6 +183,11 @@ impl Spare {
 pub struct Credentials {
     pub password: Password,
     pub passphrase: Password,
+    /// The SSH key copied into Sequelizer, read only when the route signs
+    /// in with one.
+    pub key_file: Password,
+    /// The TLS client certificate's key, read only when there is one.
+    pub tls_key: Password,
 }
 
 impl Credentials {
@@ -193,10 +202,7 @@ impl Credentials {
             (_, given @ Password::Given(_)) | (PasswordFrom::System, given) => given,
             (PasswordFrom::Ask, _) => Password::Ask,
         };
-        Self {
-            password,
-            passphrase: stored.passphrase,
-        }
+        Self { password, ..stored }
     }
 
     /// A saved connection's, from the Keychain. For development,
@@ -210,6 +216,8 @@ impl Credentials {
         Self {
             password,
             passphrase: Password::Keychain(passphrase_account_for(id)),
+            key_file: Password::Keychain(key_file_account_for(id)),
+            tls_key: Password::Keychain(tls_key_account_for(id)),
         }
     }
 
@@ -219,6 +227,8 @@ impl Credentials {
             // Two handles on the same queue, one per secret.
             password: Password::Like(spare.clone(), Secret::Password),
             passphrase: Password::Like(spare.clone(), Secret::Passphrase),
+            key_file: Password::Like(spare.clone(), Secret::KeyFile),
+            tls_key: Password::Like(spare.clone(), Secret::TlsKey),
         }
     }
 
@@ -227,6 +237,8 @@ impl Credentials {
         Self {
             password,
             passphrase: Password::None,
+            key_file: Password::None,
+            tls_key: Password::None,
         }
     }
 
@@ -239,6 +251,8 @@ impl Credentials {
         Self {
             password: tried(self.password),
             passphrase: tried(self.passphrase),
+            key_file: tried(self.key_file),
+            tls_key: tried(self.tls_key),
         }
     }
 }
@@ -256,6 +270,32 @@ pub struct Target {
     pub route: Option<Route>,
     /// The bastion's host keys the person trusted in Sequelizer.
     pub trusted_hosts: Box<[Box<str>]>,
+    /// The TLS files the person chose, copied in.
+    pub tls_files: TlsCopies,
+}
+
+/// The TLS files the person chose, as kept: the server's CA certificate
+/// and a client certificate (its key travels with the secrets). Cheap to
+/// clone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsCopies {
+    /// The saved connection they are read for, just before connecting
+    /// (`windows::prepared`); none for one not saved.
+    pub saved: Option<i64>,
+    pub ca: Option<Arc<[u8]>>,
+    pub client_cert: Option<Arc<[u8]>>,
+}
+
+impl TlsCopies {
+    /// As the store keeps them.
+    pub fn of(saved: i64, files: &sequelizer_store::TlsFiles) -> Self {
+        let bytes = |file: &sequelizer_store::KeptFile| Arc::from(&*file.pem);
+        Self {
+            saved: Some(saved),
+            ca: files.ca.as_ref().map(bytes),
+            client_cert: files.client_cert.as_ref().map(bytes),
+        }
+    }
 }
 
 /// Requests a connection's task answers, one at a time.
@@ -726,9 +766,8 @@ pub fn test(
     let task = io.spawn(async move {
         // A test never stores: Remember is only tried.
         let credentials = credentials.tried_only();
-        let (password, _) = read_password(credentials.password).await?;
-        let (passphrase, _) = read_passphrase(&target, credentials.passphrase).await?;
-        let options = options(&target, password.as_deref(), passphrase.as_deref());
+        let read = Read::of(&target, credentials).await?;
+        let options = read.options(&target);
         // A view that went away stops listening; the test still finishes.
         sequelizer_pg::test(&options, &mut |step| {
             steps.send(step).ok();
@@ -736,17 +775,6 @@ pub fn test(
         .await
     });
     (checked, async move { task.await.map_err(|_| gone())? })
-}
-
-/// Reads a connection URL in `engine`'s format.
-pub fn parse_url(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl, Error> {
-    match engine {
-        Engine::Postgres => sequelizer_pg::parse_url(text),
-        // A newer engine without a URL reader yet.
-        other => Err(Error::Unexpected(
-            format!("a connection URL for {other}").into(),
-        )),
-    }
 }
 
 /// Reads what is typed in Home's one box: a URL, key=value, or an address.
@@ -849,8 +877,28 @@ pub fn keep_password(
     id: i64,
     password: Box<str>,
 ) -> impl Future<Output = Result<(), Error>> + use<> {
-    let task = io.spawn(remember(account_for(id), password));
+    keep_secret(io, account_for(id), password)
+}
+
+/// Keeps `secret` under `account` (`account_for`, `key_file_account_for`
+/// and the rest), once the server has accepted it.
+pub fn keep_secret(
+    io: &Io,
+    account: Box<str>,
+    secret: Box<str>,
+) -> impl Future<Output = Result<(), Error>> + use<> {
+    let task = io.spawn(remember(account, secret));
     async move { task.await.map_err(|_| gone())? }
+}
+
+/// The account a saved connection's copied-in SSH key lives under.
+pub fn key_file_account_for(id: i64) -> Box<str> {
+    format!("connection-{id}-ssh-key-file").into()
+}
+
+/// The account a saved connection's TLS client key lives under.
+pub fn tls_key_account_for(id: i64) -> Box<str> {
+    format!("connection-{id}-tls-key").into()
 }
 
 /// Forgets a saved connection's password and key passphrase, off the UI
@@ -859,7 +907,9 @@ pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Erro
     let task = io.spawn(async move {
         tokio::task::spawn_blocking(move || {
             Secrets::CONNECTIONS.delete(&account_for(id))?;
-            Secrets::CONNECTIONS.delete(&passphrase_account_for(id))
+            Secrets::CONNECTIONS.delete(&passphrase_account_for(id))?;
+            Secrets::CONNECTIONS.delete(&key_file_account_for(id))?;
+            Secrets::CONNECTIONS.delete(&tls_key_account_for(id))
         })
         .await
         .map_err(|_| gone())?
@@ -895,8 +945,8 @@ pub(crate) async fn read_password(
     })
 }
 
-/// The key file's passphrase, when the route signs in with a key file;
-/// otherwise the Keychain is not asked.
+/// The key's passphrase, when the route signs in with a key file or a key
+/// copied in; otherwise the secrets aren't asked.
 pub(crate) async fn read_passphrase(
     target: &Target,
     passphrase: Password,
@@ -904,11 +954,89 @@ pub(crate) async fn read_passphrase(
     let key_file = target
         .route
         .as_ref()
-        .is_some_and(|route| matches!(route.key, SshKey::File(_)));
+        .is_some_and(|route| matches!(route.key, SshKey::File(_) | SshKey::Kept(_)));
     if key_file {
         read_password(passphrase).await
     } else {
         Ok((None, None))
+    }
+}
+
+/// Every secret a connection signs in with, read from where each comes,
+/// and the account each is kept under once accepted.
+struct Read {
+    password: Option<Box<str>>,
+    passphrase: Option<Box<str>>,
+    key_file: Option<Box<str>>,
+    tls: Option<sequelizer_pg::TlsFiles>,
+    tls_key: Option<Box<str>>,
+    remember: Vec<(Box<str>, Box<str>)>,
+}
+
+impl Read {
+    async fn of(target: &Target, credentials: Credentials) -> Result<Self, Error> {
+        let (password, remember_password) = read_password(credentials.password).await?;
+        let (passphrase, remember_passphrase) =
+            read_passphrase(target, credentials.passphrase).await?;
+        let kept_key = target
+            .route
+            .as_ref()
+            .is_some_and(|route| matches!(route.key, SshKey::Kept(_)));
+        let (key_file, remember_key) = if kept_key {
+            read_password(credentials.key_file).await?
+        } else {
+            (None, None)
+        };
+        let (tls_key, remember_tls_key) = if target.tls_files.client_cert.is_some() {
+            read_password(credentials.tls_key).await?
+        } else {
+            (None, None)
+        };
+        let copies = &target.tls_files;
+        let tls =
+            (copies.ca.is_some() || copies.client_cert.is_some()).then(|| {
+                sequelizer_pg::TlsFiles {
+                    // Cheap pointer copies.
+                    ca: copies.ca.as_ref().map(Arc::clone),
+                    client: copies.client_cert.as_ref().zip(tls_key.as_deref()).map(
+                        |(cert, key)| sequelizer_pg::ClientCert {
+                            cert: Arc::clone(cert),
+                            key: Arc::from(key.as_bytes()),
+                        },
+                    ),
+                }
+            });
+        // Each with the account it is kept under, once accepted; the task
+        // keeps its own copy of each.
+        let remember = [
+            (remember_password, &password),
+            (remember_passphrase, &passphrase),
+            (remember_key, &key_file),
+            (remember_tls_key, &tls_key),
+        ]
+        .into_iter()
+        .filter_map(|(account, secret)| account.zip(secret.clone()))
+        .collect();
+        Ok(Self {
+            password,
+            passphrase,
+            key_file,
+            tls,
+            tls_key,
+            remember,
+        })
+    }
+
+    fn options<'a>(&'a self, target: &'a Target) -> ConnectOptions<'a> {
+        let options = options(target, self.password.as_deref(), self.passphrase.as_deref());
+        let options = match self.key_file.as_deref() {
+            Some(key) => options.with_ssh_key(key),
+            None => options,
+        };
+        match &self.tls {
+            Some(files) => options.with_tls_files(files),
+            None => options,
+        }
     }
 }
 
@@ -954,6 +1082,8 @@ pub(crate) async fn connect(target: &Target, credentials: Credentials) -> Result
 struct Kept {
     password: Option<Box<str>>,
     passphrase: Option<Box<str>>,
+    key_file: Option<Box<str>>,
+    tls_key: Option<Box<str>>,
 }
 
 /// Opens a `Server` as `connect` does, and gives back the secrets it
@@ -962,24 +1092,20 @@ async fn connect_keeping(
     target: &Target,
     credentials: Credentials,
 ) -> Result<(Server, Kept), Error> {
-    let (password, remember_password) = read_password(credentials.password).await?;
-    let (passphrase, remember_passphrase) = read_passphrase(target, credentials.passphrase).await?;
-    let server =
-        Server::connect(&options(target, password.as_deref(), passphrase.as_deref())).await?;
+    let read = Read::of(target, credentials).await?;
+    let server = Server::connect(&read.options(target)).await?;
     // Stored only after they were accepted: a typo never lands in the
-    // Keychain.
-    if let (Some(account), Some(password)) = (remember_password, &password) {
-        // The Keychain keeps its own copy; the task keeps this one.
-        remember(account, password.clone()).await?;
-    }
-    if let (Some(account), Some(passphrase)) = (remember_passphrase, &passphrase) {
-        remember(account, passphrase.clone()).await?;
+    // secrets.
+    for (account, secret) in read.remember {
+        remember(account, secret).await?;
     }
     Ok((
         server,
         Kept {
-            password,
-            passphrase,
+            password: read.password,
+            passphrase: read.passphrase,
+            key_file: read.key_file,
+            tls_key: read.tls_key,
         },
     ))
 }
@@ -1645,6 +1771,8 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
                 let secret = match which {
                     Secret::Password => &kept.password,
                     Secret::Passphrase => &kept.passphrase,
+                    Secret::KeyFile => &kept.key_file,
+                    Secret::TlsKey => &kept.tls_key,
                 };
                 // The new connection's task keeps its own copy.
                 reply.send(secret.clone()).ok();
@@ -1991,6 +2119,7 @@ pub(crate) mod server_tests {
             tls: Tls::Require,
             route: None,
             trusted_hosts: Box::default(),
+            tls_files: super::TlsCopies::default(),
         }
     }
 
@@ -2216,6 +2345,7 @@ mod tests {
             tls: Tls::VerifyFull,
             route,
             trusted_hosts: Box::default(),
+            tls_files: super::TlsCopies::default(),
         }
     }
 
@@ -2242,6 +2372,60 @@ mod tests {
         assert_eq!(
             read(&target(Some(file)), given()).as_deref(),
             Some("sqz passphrase")
+        );
+        let kept = Route::new("bastion", "me").with_key(SshKey::Kept("id_ed25519".into()));
+        assert_eq!(
+            read(&target(Some(kept)), given()).as_deref(),
+            Some("sqz passphrase")
+        );
+    }
+
+    /// A key copied in, and a client certificate's key, are read only when
+    /// the connection uses them; each is kept only when it was typed or
+    /// chosen to be.
+    #[test]
+    fn a_copied_key_and_a_client_key_are_read_only_when_used() {
+        use super::{Credentials, Read, TlsCopies};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let credentials = || Credentials {
+            password: Password::None,
+            passphrase: Password::None,
+            key_file: Password::Given("ssh key".into()),
+            tls_key: Password::Remember {
+                account: "connection-7-tls-key".into(),
+                password: "client key".into(),
+            },
+        };
+        let plain = runtime
+            .block_on(Read::of(&target(None), credentials()))
+            .unwrap();
+        assert_eq!(plain.key_file, None);
+        assert_eq!(plain.tls_key, None);
+        assert!(plain.tls.is_none());
+        assert_eq!(plain.remember, []);
+
+        let kept = Route::new("bastion", "me").with_key(SshKey::Kept("id_ed25519".into()));
+        let with_both = Target {
+            tls_files: TlsCopies {
+                saved: None,
+                ca: None,
+                client_cert: Some(std::sync::Arc::from(b"cert".as_slice())),
+            },
+            ..target(Some(kept))
+        };
+        let read = runtime
+            .block_on(Read::of(&with_both, credentials()))
+            .unwrap();
+        assert_eq!(read.key_file.as_deref(), Some("ssh key"));
+        assert_eq!(read.tls_key.as_deref(), Some("client key"));
+        let client = read.tls.and_then(|files| files.client).unwrap();
+        assert_eq!(&*client.key, b"client key");
+        // Only the one marked to remember is kept once accepted.
+        assert_eq!(
+            read.remember,
+            [("connection-7-tls-key".into(), "client key".into())]
         );
     }
 }

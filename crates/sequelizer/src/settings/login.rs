@@ -171,7 +171,7 @@ impl Settings {
             .login
             .as_ref()
             .map_or_else(Vec::new, |login| login.schemas.to_vec());
-        let target = windows::with_trusted_hosts(windows::target_of(&conn.saved), cx);
+        let target = windows::prepared(windows::target_of(&conn.saved), cx);
         let task = cx.spawn(async move |settings, cx| {
             let target = target.await;
             let opened = cx
@@ -315,7 +315,7 @@ impl Settings {
             conn.saved.user.clone(),
             conn.saved.environment.protection,
         );
-        let target = windows::with_trusted_hosts(windows::target_of(&conn.saved), cx);
+        let target = windows::prepared(windows::target_of(&conn.saved), cx);
         let task = cx.spawn(async move |settings, cx| {
             let outcome = match keeping.await {
                 Err(error) => Err(format!(
@@ -872,10 +872,7 @@ impl Settings {
         let page = self.login.as_ref()?;
         let conn = self.conn(page.id)?;
         let role = conn.ai.login.as_ref()?.role.clone();
-        Some((
-            windows::with_trusted_hosts(windows::target_of(&conn.saved), cx),
-            role,
-        ))
+        Some((windows::prepared(windows::target_of(&conn.saved), cx), role))
     }
 }
 

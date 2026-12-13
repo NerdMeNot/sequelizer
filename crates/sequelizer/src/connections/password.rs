@@ -7,7 +7,6 @@ use gpui::{Context, Div, Entity, ParentElement as _, Styled as _, div, px};
 use sequelizer_store::{PasswordFrom, SavedConnection};
 
 use super::{ConnectionForm, label, note_text};
-use crate::db::Password;
 use crate::field::TextField;
 use crate::theme::Palette;
 use crate::theme::size::S2;
@@ -48,22 +47,13 @@ impl PasswordSource {
             Source::Ask => PasswordFrom::Ask,
         }
     }
-
-    /// Where Test finds the password when none is typed: as the window
-    /// will.
-    pub(super) fn untyped(&self, stored: Option<Box<str>>) -> Password {
-        match self.source {
-            Source::System => stored.map_or(Password::None, Password::Keychain),
-            Source::Ask => Password::None,
-        }
-    }
 }
 
 impl ConnectionForm {
     pub(super) fn password_picker(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let store = crate::secrets::STORE_NAME;
         let choices = [
-            (Source::System, crate::secrets::CHOICE.to_owned(), None),
+            (Source::System, "By Sequelizer".to_owned(), None),
             (Source::Ask, "Ask each time".to_owned(), None),
         ];
         let picker = segmented(
@@ -93,7 +83,7 @@ impl ConnectionForm {
             .flex()
             .flex_col()
             .gap(px(S2))
-            .child(label(palette, "Password from"))
+            .child(label(palette, "Kept"))
             .child(div().flex().child(picker))
             .child(note_text(palette, note))
     }

@@ -96,6 +96,10 @@ pub enum SshKey {
     Agent,
     /// A private key file, with or without a passphrase.
     File(Box<str>),
+    /// A private key the person chose, copied into Sequelizer (its text is
+    /// kept with the secrets and given when connecting); named here as
+    /// the file was, `id_ed25519`. The original isn't read again.
+    Kept(Box<str>),
 }
 
 impl Route {

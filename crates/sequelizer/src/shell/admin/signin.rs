@@ -237,10 +237,7 @@ impl AdminView {
             None => way.secret.credentials()?,
         };
         // Copied: the target travels to the IO thread with the request.
-        Some((
-            windows::with_trusted_hosts(way.target.clone(), cx),
-            credentials,
-        ))
+        Some((windows::prepared(way.target.clone(), cx), credentials))
     }
 
     /// Opens Admin's connection as `target`'s login. The connection it
@@ -274,7 +271,7 @@ impl AdminView {
             secret,
         });
         let login = Box::clone(&target.user);
-        let target = windows::with_trusted_hosts(target, cx);
+        let target = windows::prepared(target, cx);
         let task = cx.spawn(async move |view, cx| {
             let target = target.await;
             let opening = cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));

@@ -2302,6 +2302,49 @@ async fn a_table_read_while_its_parts_are_dropped_shows_what_is_left() {
     assert_eq!(shown, 2);
 }
 
+/// The newest rows by key come newest first, with the key's columns found.
+#[tokio::test]
+async fn the_newest_rows_come_newest_first() {
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_newest CASCADE; CREATE SCHEMA sqz_newest;
+         CREATE TABLE sqz_newest.t (note text, id bigint PRIMARY KEY);
+         INSERT INTO sqz_newest.t SELECT 'n' || g, g FROM generate_series(1, 20) g;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let key = server
+        .table("sqz_newest", "t")
+        .await
+        .unwrap()
+        .unwrap()
+        .key
+        .unwrap();
+    let query = TableQuery {
+        schema: "sqz_newest",
+        table: "t",
+        key: &key,
+        filters: &[],
+        columns: None,
+    };
+    let newest = server.newest_table_rows(&query, 3).await;
+    db.batch_execute("DROP SCHEMA sqz_newest CASCADE;")
+        .await
+        .unwrap();
+    let newest = newest.unwrap();
+    assert_eq!(&*newest.key_at, [1]);
+    let ids: Vec<&str> = (0..newest.first.rows())
+        .map(|row| match newest.first.cell(row, 1) {
+            Some(Cell::Text { text, .. }) => text,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, ["20", "19", "18"]);
+}
+
 /// Data reads a table by its key: every row once, in key order, whatever
 /// its key holds; a jump far ahead lands on the same rows as reading up to
 /// it; the count is the table's.

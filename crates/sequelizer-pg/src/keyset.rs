@@ -303,6 +303,21 @@ fn page_sql_as(
     Ok(sql)
 }
 
+/// The last `count` rows in key order, newest first.
+fn newest_sql(query: &TableQuery<'_>, count: u32, cells: Cells) -> String {
+    let order: Vec<String> = query
+        .key
+        .columns
+        .iter()
+        .map(|c| format!("{} DESC", name(&c.name)))
+        .collect();
+    format!(
+        "{} ORDER BY {} LIMIT {count}",
+        select_from_as(query, cells),
+        order.join(", ")
+    )
+}
+
 /// The key of the page's row `row`: its key columns' text, at `key_at`.
 /// `None` if a value is missing, null, or was cut to fit the page (a key
 /// that long can't be sent back whole).
@@ -437,12 +452,36 @@ impl Server {
         query: &TableQuery<'_>,
         count: u32,
     ) -> Result<TableRows> {
-        let key = query.key;
         // The columns' own types come from the statement as written; the
         // rows, cut to what the grid keeps.
         let whole = page_sql(query, None, 0, count)?;
         let cut = page_sql_as(query, None, 0, count, Cells::Cut)?;
-        let (described, first) = tokio::join!(self.client.prepare(&whole), self.read(&cut));
+        self.rows_described(query, &whole, &cut).await
+    }
+
+    /// The last `count` rows of `schema.table` in key order, newest
+    /// first, with its columns described: one round trip. For setting
+    /// the same rows side by side from two places.
+    pub async fn newest_table_rows(
+        &mut self,
+        query: &TableQuery<'_>,
+        count: u32,
+    ) -> Result<TableRows> {
+        let whole = newest_sql(query, count, Cells::Whole);
+        let cut = newest_sql(query, count, Cells::Cut);
+        self.rows_described(query, &whole, &cut).await
+    }
+
+    /// `cut`'s rows, with `whole`'s columns described and where the key's
+    /// columns are among them.
+    async fn rows_described(
+        &self,
+        query: &TableQuery<'_>,
+        whole: &str,
+        cut: &str,
+    ) -> Result<TableRows> {
+        let key = query.key;
+        let (described, first) = tokio::join!(self.client.prepare(whole), self.read(cut));
         let described = described?;
         let columns: Box<[ResultColumn]> = described
             .columns()
@@ -681,8 +720,8 @@ mod tests {
     use sequelizer_engine::json::Step;
 
     use super::{
-        KeyColumn, RowKey, TableQuery, condition, json_path, key_of, last_key, literal, page_sql,
-        plan_of, where_clause,
+        Cells, KeyColumn, RowKey, TableQuery, condition, json_path, key_of, last_key, literal,
+        newest_sql, page_sql, plan_of, where_clause,
     };
     use crate::results::Page;
 
@@ -725,6 +764,20 @@ mod tests {
         );
         // A key with the wrong number of values is refused, not guessed at.
         assert!(page_sql(&query("s", "t", &both, &[]), Some(&["x".into()]), 0, 1).is_err());
+    }
+
+    #[test]
+    fn the_newest_rows_are_the_last_in_key_order() {
+        let id = key(&[("id", "bigint")]);
+        assert_eq!(
+            newest_sql(&query("shop", "orders", &id, &[]), 8, Cells::Whole),
+            "SELECT * FROM shop.orders ORDER BY id DESC LIMIT 8"
+        );
+        let both = key(&[("Region", "text"), ("at", "timestamp with time zone")]);
+        assert_eq!(
+            newest_sql(&query("s", "t", &both, &[]), 8, Cells::Whole),
+            "SELECT * FROM s.t ORDER BY \"Region\" DESC, at DESC LIMIT 8"
+        );
     }
 
     fn query<'a>(
@@ -793,7 +846,7 @@ mod tests {
         );
         // For the grid, each value but the key's is cut on the server.
         assert_eq!(
-            super::page_sql_as(&some, None, 0, 10, super::Cells::Cut).unwrap(),
+            super::page_sql_as(&some, None, 0, 10, Cells::Cut).unwrap(),
             "SELECT id, CASE WHEN \"Brand\" IS NULL THEN NULL \
              ELSE left(format('%s', \"Brand\"), 4097) END AS \"Brand\" \
              FROM billing.cards ORDER BY id LIMIT 10"

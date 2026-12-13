@@ -500,13 +500,7 @@ impl Shell {
                             .unwrap_or_else(|| SharedString::from(format!("Query {}", tab.number))),
                     ),
                 )
-                .children(tab.arrived.as_ref().map(|arrived| {
-                    div()
-                        .flex_none()
-                        .caption()
-                        .text_color(rgb(palette.muted))
-                        .child(format!("from {}", arrived.from))
-                }))
+                .children(tab_beside(tab, palette, cx))
                 .child(
                     div()
                         .id(("close-tab", tab.number))
@@ -1182,6 +1176,22 @@ fn last_words(last: LastRun) -> String {
         (None, true) => format!("First page in {took}"),
         (None, false) => format!("Done in {took}"),
     }
+}
+
+/// What a tab says beside its title: where carried SQL came from ("from
+/// staging"), or a comparison's two environments.
+fn tab_beside(tab: &QueryTab, palette: &Palette, cx: &gpui::App) -> Option<Div> {
+    tab.arrived
+        .as_ref()
+        .map(|arrived| format!("from {}", arrived.from))
+        .or_else(|| tab.object.as_ref().and_then(|o| o.between(cx)))
+        .map(|beside| {
+            div()
+                .flex_none()
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(beside)
+        })
 }
 
 #[cfg(test)]

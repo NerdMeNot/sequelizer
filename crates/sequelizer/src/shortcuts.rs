@@ -160,6 +160,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             "Same SQL in the previous environment's window",
             Box::new(shell::PreviousEnvironment),
         ),
+        (
+            "Compare with…: this table on another environment",
+            Box::new(shell::CompareTable),
+        ),
         ("Reconnect", Box::new(shell::Reconnect)),
         ("Edit connection", Box::new(shell::EditConnection)),
         ("Close window", Box::new(crate::CloseWindow)),

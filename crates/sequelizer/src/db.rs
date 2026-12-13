@@ -442,9 +442,12 @@ enum Request {
         text: Box<str>,
         reply: oneshot::Sender<Result<Vec<Mention>, Error>>,
     },
+    /// The first rows in key order, or with `newest` the last, newest
+    /// first.
     OpenTableRows {
         table: Arc<TableSource>,
         count: u32,
+        newest: bool,
         reply: oneshot::Sender<Result<TableRows, Error>>,
     },
     TablePage {
@@ -1497,6 +1500,23 @@ impl Connection {
         self.request(move |reply| Request::OpenTableRows {
             table,
             count,
+            newest: false,
+            reply,
+        })
+    }
+
+    /// A table's last `count` rows in key order, newest first, with its
+    /// columns.
+    pub fn newest_table_rows(
+        &self,
+        table: &Arc<TableSource>,
+        count: u32,
+    ) -> impl Future<Output = Result<TableRows, Error>> + 'static {
+        let table = Arc::clone(table);
+        self.request(move |reply| Request::OpenTableRows {
+            table,
+            count,
+            newest: true,
             reply,
         })
     }
@@ -1919,6 +1939,16 @@ async fn answer(server: &mut Server, request: Request) {
         Request::ViewsMentioning { text, reply } => {
             reply.send(server.views_mentioning(&text).await).ok();
         }
+        Request::OpenTableRows {
+            table,
+            count,
+            newest,
+            reply,
+        } => {
+            reply
+                .send(table_rows(server, &table, count, newest).await)
+                .ok();
+        }
         table => answer_table(server, table).await,
     }
 }
@@ -1951,16 +1981,23 @@ impl Request {
 }
 
 /// Answers a request about a table's rows, read by key.
+/// A table's first rows in key order, or with `newest` its last, newest
+/// first.
+async fn table_rows(
+    server: &mut Server,
+    table: &TableSource,
+    count: u32,
+    newest: bool,
+) -> Result<TableRows, Error> {
+    if newest {
+        server.newest_table_rows(&table.query(), count).await
+    } else {
+        server.open_table_rows(&table.query(), count).await
+    }
+}
+
 async fn answer_table(server: &mut Server, request: Request) {
     match request {
-        Request::OpenTableRows {
-            table,
-            count,
-            reply,
-        } => {
-            let rows = server.open_table_rows(&table.query(), count).await;
-            reply.send(rows).ok();
-        }
         Request::Import {
             plan,
             file,

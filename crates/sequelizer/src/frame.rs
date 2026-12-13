@@ -295,6 +295,12 @@ impl Frame {
         }
     }
 
+    /// The connection this window's workspace holds, if it is connected.
+    pub fn connection(&self, cx: &App) -> Option<crate::db::Connection> {
+        // Another handle on the same connection.
+        self.shell()?.read(cx).connection().cloned()
+    }
+
     /// The workspace this window holds, by its view's id.
     pub fn workspace(&self) -> Option<gpui::EntityId> {
         self.shell().map(Entity::entity_id)

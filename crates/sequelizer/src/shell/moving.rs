@@ -608,7 +608,7 @@ fn for_how_long(secs: u64) -> String {
 
 /// A time of day on this Mac's clock, `offset` seconds ahead of UTC:
 /// "14:02".
-fn clock(at: SystemTime, offset: i64) -> Option<String> {
+pub(super) fn clock(at: SystemTime, offset: i64) -> Option<String> {
     let utc = i64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs()).ok()?;
     let day = (utc + offset).rem_euclid(86_400);
     Some(format!("{:02}:{:02}", day / 3_600, (day % 3_600) / 60))

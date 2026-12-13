@@ -265,6 +265,13 @@ pub fn open_ids(cx: &App) -> Vec<i64> {
         .collect()
 }
 
+/// The connection `saved`'s window holds, when that window is open and
+/// connected: another place's reads go through it.
+pub fn connection_of(saved: i64, cx: &App) -> Option<Connection> {
+    let handle = find(cx, |frame, _| frame.saved() == Some(saved))?;
+    handle.read(cx).ok()?.connection(cx)
+}
+
 /// Opens (or brings forward) `saved`'s window, with `table` opened in it
 /// once it is connected: a table ⌘P found on another environment.
 pub fn open_saved_table(saved: SavedConnection, table: (Box<str>, Box<str>), cx: &mut App) {

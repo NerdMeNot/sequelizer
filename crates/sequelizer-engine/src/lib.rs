@@ -20,6 +20,7 @@ use std::fmt;
 pub mod admin;
 pub mod arrival;
 mod check;
+pub mod compare;
 pub use session::Transaction;
 mod session;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};

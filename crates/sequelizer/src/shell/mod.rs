@@ -9,6 +9,7 @@ mod assistant;
 mod batch;
 mod carried;
 mod chrome;
+mod compare;
 mod conversations;
 mod database;
 mod explorer;
@@ -106,7 +107,8 @@ actions!(
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
-        EditConnection
+        EditConnection,
+        CompareTable
     ]
 );
 
@@ -262,6 +264,8 @@ pub struct Shell {
     moving: moving::Moving,
     /// A table ⌘P picked in another window, opened here once connected.
     pending_table: Option<(Box<str>, Box<str>)>,
+    /// `SEQUELIZER_DEV_COMPARE`'s table, compared at the next frame.
+    pending_compare: Option<(Box<str>, Box<str>)>,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -441,6 +445,8 @@ enum Shown {
     Arrived(Entity<ArrivedView>),
     Database(Entity<DatabaseView>),
     Thread(Entity<ThreadView>),
+    /// The same table on two environments.
+    Compare(Entity<compare::CompareView>),
 }
 
 impl ObjectTab {
@@ -452,6 +458,7 @@ impl ObjectTab {
             Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Thread(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Compare(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
 
@@ -471,6 +478,7 @@ impl ObjectTab {
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             // The assistant follows the connection itself.
             Shown::Thread(_) => {}
+            Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
         }
     }
 
@@ -482,7 +490,8 @@ impl ObjectTab {
             | Shown::Overview(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
-            | Shown::Thread(_) => None,
+            | Shown::Thread(_)
+            | Shown::Compare(_) => None,
         }
     }
 
@@ -494,6 +503,7 @@ impl ObjectTab {
             Shown::Arrived(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Database(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Thread(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Compare(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
 
@@ -507,6 +517,7 @@ impl ObjectTab {
             Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
             Shown::Thread(view) => view.clone().into(),
+            Shown::Compare(view) => view.clone().into(),
         }
     }
 
@@ -525,11 +536,19 @@ impl ObjectTab {
     fn mark(&self, palette: &Palette, cx: &App) -> (Icon, u32) {
         let kinds = &palette.kinds;
         match &self.view {
-            Shown::Table(_) => (Icon::Table, kinds.table),
+            Shown::Table(_) | Shown::Compare(_) => (Icon::Table, kinds.table),
             Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
             Shown::Overview(_) => (Icon::Overview, kinds.database),
             Shown::Arrived(_) | Shown::Database(_) => (Icon::Database, kinds.database),
             Shown::Thread(_) => (Icon::Chat, palette.accent),
+        }
+    }
+
+    /// A comparison's two environments, "staging ⇄ production".
+    fn between(&self, cx: &App) -> Option<String> {
+        match &self.view {
+            Shown::Compare(view) => Some(view.read(cx).between()),
+            _ => None,
         }
     }
 
@@ -546,7 +565,8 @@ impl ObjectTab {
             | Shown::Other(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
-            | Shown::Thread(_) => None,
+            | Shown::Thread(_)
+            | Shown::Compare(_) => None,
         }
     }
 }
@@ -691,6 +711,7 @@ impl Shell {
         let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
         let mut shell = Self {
             pending_table: None,
+            pending_compare: None,
             moving: moving::Moving {
                 since: matches!(link, Link::Open { .. }).then(SystemTime::now),
                 ..moving::Moving::default()
@@ -2562,6 +2583,7 @@ impl Shell {
         if self.link.connection().is_none() {
             return;
         }
+        self.open_pending_compare(window, cx);
         if let Some((schema, name)) = self.pending_table.take() {
             cx.defer_in(window, move |shell, window, cx| {
                 shell.open_object(&schema, &name, ObjectKind::Table, false, false, window, cx);
@@ -3054,6 +3076,11 @@ impl Shell {
     }
 
     /// What the window calls this workspace: its connection's name.
+    /// The connection this window holds, while it is open.
+    pub fn connection(&self) -> Option<&Connection> {
+        self.link.connection().filter(|c| !c.has_ended())
+    }
+
     pub fn label(&self) -> SharedString {
         match &self.link {
             Link::Connecting { label, .. }
@@ -3226,6 +3253,11 @@ impl Shell {
                 Shown::Arrived(_) => chip("Screen", "The database at first sight", false),
                 Shown::Database(_) => chip("Screen", "The database's environments", false),
                 Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
+                Shown::Compare(view) => chip(
+                    "Screen",
+                    &format!("Compare {}", view.read(cx).table()),
+                    false,
+                ),
                 Shown::Other(_) => chip(
                     "Object",
                     tab.title.as_ref().map_or("", |title| title.as_ref()),
@@ -3767,6 +3799,9 @@ impl Shell {
             }))
             .on_action(cx.listener(|shell, _: &Reconnect, _, cx| {
                 shell.reconnect_any(cx);
+            }))
+            .on_action(cx.listener(|shell, _: &CompareTable, window, cx| {
+                shell.compare_table(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &EditConnection, _, cx| {
                 if let Some(id) = shell.saved.as_ref().map(|s| s.id) {

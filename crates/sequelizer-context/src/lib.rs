@@ -15,6 +15,7 @@
 //! comments, then one hop along foreign keys, then real usage as a tiebreak.
 
 pub mod ask;
+pub mod atlas;
 mod blocks;
 mod brief;
 pub use blocks::{Block, blocks, choices};

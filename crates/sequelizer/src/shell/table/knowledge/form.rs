@@ -250,6 +250,11 @@ impl KnowledgeView {
         let Some(table) = self.table.clone() else {
             return;
         };
+        if self.ready().is_none() {
+            // Opened once the facts are read: never on nothing.
+            self.wants_form = true;
+            return;
+        }
         let facts = self.facts().cloned().unwrap_or_default();
         let fields = FormFields::new(&facts, &table, self.appearance, cx);
         window.focus(&fields.row.focus_handle(cx), cx);

@@ -201,6 +201,7 @@ async fn propose(
     )
     .await;
     let mut kept: Vec<(usize, ask::Meaning)> = Vec::new();
+    let mut guessed: Vec<(String, sequelizer_context::Name)> = Vec::new();
     for proposal in &proposals {
         let checked = match &proposal.value {
             Some(value) if session.reads() => {
@@ -225,8 +226,16 @@ async fn propose(
             .parts
             .get(proposal.part)
             .map_or("", |part| &*part.words);
-        kept.push((proposal.part, proposal.meaning(words, checked)));
+        let meaning = proposal.meaning(words, checked);
+        if !kept.iter().any(|(p, _)| *p == proposal.part) {
+            guessed.push((
+                format!("“{words}” read as {}", meaning.chip),
+                proposal.table.clone(),
+            ));
+        }
+        kept.push((proposal.part, meaning));
     }
+    note_guesses(this, guessed, cx);
     for (at, part) in reading.parts.iter_mut().enumerate() {
         let mut mine = kept
             .iter()
@@ -240,6 +249,41 @@ async fn propose(
         }
     }
     reading
+}
+
+/// What was assumed goes to the Atlas's "The AI keeps guessing", kept with
+/// the database's facts: the words and the meaning taken, never a value
+/// read.
+fn note_guesses(
+    this: &WeakEntity<Assistant>,
+    guessed: Vec<(String, sequelizer_context::Name)>,
+    cx: &AsyncApp,
+) {
+    if guessed.is_empty() {
+        return;
+    }
+    let Some(key) = this
+        .read_with(cx, |assistant, _| {
+            assistant.place.as_ref().map(|p| p.knowledge.clone())
+        })
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    cx.update(|cx| {
+        // A failure only costs the Map one line: nothing waits on it.
+        cx.global::<Local>().send(move |store| {
+            let scope = Scope {
+                connection: &key.0,
+                database: &key.1,
+            };
+            let at = std::time::SystemTime::now();
+            for (subject, table) in &guessed {
+                store.note_guess(scope, subject, Some(table), at).ok();
+            }
+        });
+    });
 }
 
 /// Whether a proposed value is in the data: one row or none, through the

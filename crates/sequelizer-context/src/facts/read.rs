@@ -85,6 +85,12 @@ pub fn read_database(text: &str) -> Result<DatabaseFacts, ReadError> {
             "currency" => currency = Some(currency_of(at, value)?),
             "test_data" => facts.test_data = items(at, value, test_data)?,
             "terms" => facts.terms = items(at, value, term)?,
+            "rules" => {
+                facts.rules = lines(at, value, LINE_CHARS)?;
+                if facts.rules.len() > super::RULES {
+                    return fail(at, format!("has more than {} rules", super::RULES));
+                }
+            }
             "year_starts" => {
                 let Some(month) = super::month_number(text_of(at, value)?) else {
                     return fail(at, "isn't a month, such as april");
@@ -459,15 +465,30 @@ fn test_data(at: &str, entries: &[(Box<str>, Node)]) -> Result<TestData, ReadErr
 }
 
 fn term(at: &str, entries: &[(Box<str>, Node)]) -> Result<Term, ReadError> {
-    let fields = Fields::new(at, entries, &["name", "sql", "means"])?;
+    let fields = Fields::new(at, entries, &["name", "also", "sql", "means"])?;
     let (n, name) = fields.need("name")?;
     let (s, text) = fields.need("sql")?;
     let (m, means) = fields.need("means")?;
+    let also = match fields.get("also") {
+        Some((a, value)) => lines(&a, value, TERM_NAME_CHARS)?,
+        None => Vec::new(),
+    };
     Ok(Term {
         name: line(&n, name, TERM_NAME_CHARS)?,
+        also,
         sql: sql(&s, text)?,
         means: line(&m, means, LINE_CHARS)?,
     })
+}
+
+/// A list of lines (or one line, or none), each at most `limit`.
+fn lines(at: &str, value: &Node, limit: usize) -> Result<Vec<Line>, ReadError> {
+    match value {
+        Node::Scalar(one) if one.is_empty() => Ok(Vec::new()),
+        Node::Scalar(one) => Ok(vec![line_text(at, one, limit)?]),
+        Node::List(items) => items.iter().map(|item| line(at, item, limit)).collect(),
+        Node::Map(_) => fail(at, "expected a list of lines"),
+    }
 }
 
 #[cfg(test)]
@@ -564,14 +585,25 @@ mod tests {
                     why: Line::new("internal test accounts").unwrap(),
                 },
             }],
-            terms: vec![Term {
-                name: Line::new("Revenue").unwrap(),
-                sql: "SUM(o.total_cents) FILTER (WHERE o.status = 'delivered')".into(),
-                means: Line::new("Delivered orders' totals.").unwrap(),
-            }],
+            terms: vec![
+                Term {
+                    name: Line::new("Revenue").unwrap(),
+                    also: vec![Line::new("sales").unwrap(), Line::new("turnover").unwrap()],
+                    sql: "SUM(o.total_cents) FILTER (WHERE o.status = 'delivered')".into(),
+                    means: Line::new("Delivered orders' totals.").unwrap(),
+                },
+                Term {
+                    name: Line::new("Refund rate").unwrap(),
+                    also: Vec::new(),
+                    sql: "avg((o.status = 4)::int)".into(),
+                    means: Line::new("Share refunded.").unwrap(),
+                },
+            ],
             year_starts: Some(2),
+            rules: vec![Line::new("Void invoices (status 4) never count as revenue").unwrap()],
         };
         assert!(facts.to_yaml().contains("year_starts: february"));
+        assert!(facts.to_yaml().contains("    also:\n      - \"sales\"\n"));
         assert_eq!(read_database(&facts.to_yaml()).unwrap(), facts);
         assert!(read_database("year_starts: smarch").is_err());
     }

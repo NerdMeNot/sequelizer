@@ -127,6 +127,36 @@ impl Store {
         rows.map(|row| row.map_err(Into::into)).collect()
     }
 
+    /// The newest versions kept across the database, newest first, with
+    /// the table each is about (`None`: the database's own; a schema's
+    /// has an empty table name).
+    pub fn knowledge_history(
+        &self,
+        scope: Scope<'_>,
+        limit: u32,
+    ) -> Result<Vec<(Option<Name>, Knowledge)>> {
+        let mut statement = self.db.prepare(
+            "SELECT schema, tbl, id, text, shape, by_ai, what, at FROM knowledge
+             WHERE connection = ?1 AND database = ?2
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database, limit], |r| {
+            let table = name(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?);
+            Ok((
+                table,
+                Knowledge {
+                    id: r.get(2)?,
+                    text: r.get::<_, String>(3)?.into(),
+                    shape: r.get::<_, Option<String>>(4)?.map(Into::into),
+                    by_ai: r.get(5)?,
+                    what: r.get::<_, String>(6)?.into(),
+                    at: time(r.get(7)?),
+                },
+            ))
+        })?;
+        rows.map(|row| row.map_err(Into::into)).collect()
+    }
+
     /// How many versions of the text about `table` are kept.
     pub fn knowledge_version_count(&self, scope: Scope<'_>, table: Option<&Name>) -> Result<u32> {
         let (schema, tbl) = keys(table);
@@ -232,6 +262,28 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Every change waiting for a person on a table's text (not the
+    /// database's or a schema's), in name order.
+    pub fn all_proposals(&self, scope: Scope<'_>) -> Result<Vec<(Name, Proposal)>> {
+        let mut statement = self.db.prepare(
+            "SELECT schema, tbl, base, text, why, at FROM knowledge_proposal
+             WHERE connection = ?1 AND database = ?2 AND tbl <> ''
+             ORDER BY schema, tbl",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database], |r| {
+            Ok((
+                Name::new(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?),
+                Proposal {
+                    base: r.get(2)?,
+                    text: r.get::<_, String>(3)?.into(),
+                    why: r.get::<_, String>(4)?.into(),
+                    at: time(r.get(5)?),
+                },
+            ))
+        })?;
+        rows.map(|row| row.map_err(Into::into)).collect()
     }
 
     /// Lets go of the change waiting on `table`'s text, undone in full.

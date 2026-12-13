@@ -93,14 +93,14 @@ pub enum ExplorerEvent {
     Database(Box<str>),
     /// Show this database's Overview.
     Overview,
-    /// Show what is known about the database (Database › Knowledge), with
-    /// this schema's form open when one is named.
+    /// Show the Atlas, on Areas & schemas with this schema's form open
+    /// when one is named.
     Known(Option<Box<str>>),
     /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
     Places,
     /// Show the database's environments (only from
     /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it):
-    /// its Knowledge page when true.
+    /// the Atlas instead when true.
     Environments(bool),
     /// Show Admin (only from `SEQUELIZER_DEV_ADMIN`: the list offers no
     /// Admin action).
@@ -357,6 +357,11 @@ impl Explorer {
         self.catalog.as_deref()
     }
 
+    /// The same, shared: the Atlas holds it too.
+    pub(super) fn shared_catalog(&self) -> Option<Arc<Catalog>> {
+        self.catalog.as_ref().map(Arc::clone)
+    }
+
     /// This database's pins.
     pub(super) fn pins(&self) -> &[Pin] {
         &self.pins
@@ -443,12 +448,16 @@ impl Explorer {
             cx.emit(ExplorerEvent::Overview);
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
-        // (`knowledge`: its Knowledge; `schema:<name>`: that schema's form).
+        // (`knowledge`: the Atlas; `schema:<name>`: that schema's form there).
         if let Ok(page) = std::env::var("SEQUELIZER_DEV_DATABASE") {
             match page.strip_prefix("schema:") {
                 Some(schema) => cx.emit(ExplorerEvent::Known(Some(schema.into()))),
                 None => cx.emit(ExplorerEvent::Environments(page == "knowledge")),
             }
+        }
+        // SEQUELIZER_DEV_ATLAS=<page>: the Atlas on that page.
+        if std::env::var_os("SEQUELIZER_DEV_ATLAS").is_some() {
+            cx.emit(ExplorerEvent::Known(None));
         }
         // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
         if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {

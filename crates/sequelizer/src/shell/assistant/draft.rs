@@ -66,6 +66,87 @@ impl Assistant {
     }
 }
 
+/// A check's rows, or why there are none.
+pub type Probed = Result<Vec<Box<[Option<Box<str>>]>>, Trouble>;
+
+/// Rows a check reads at most: its statements group and count.
+const PROBE_ROWS: u32 = 100;
+
+impl Assistant {
+    /// Runs one of the Atlas's checks (`sequelizer_pg::atlas::probe_sql`)
+    /// through the AI's read-only session, audited, and hands its rows
+    /// to `done`. Nothing of it goes to a model.
+    pub fn probe(
+        &self,
+        sql: String,
+        done: impl FnOnce(Probed, &mut gpui::App) + 'static,
+        cx: &Context<Self>,
+    ) {
+        // The task's own copy: it outlives this borrow of the panel.
+        let place = self.place.clone();
+        let rules = place.as_ref().map(|place| read_rules(place, cx));
+        // Detached on purpose: it holds the assistant weakly and ends by
+        // itself; a closed window drops its answer.
+        cx.spawn(async move |this, cx| {
+            let probed = match (place, rules) {
+                (Some(place), Some(rules)) => probe(&this, &place, &sql, rules.await, cx).await,
+                _ => Err(refused(
+                    "Not connected yet",
+                    "Try again once the connection is open.",
+                )),
+            };
+            cx.update(|cx| done(probed, cx));
+        })
+        .detach();
+    }
+}
+
+async fn probe(
+    this: &WeakEntity<Assistant>,
+    place: &Place,
+    sql: &str,
+    rules: Option<Rules>,
+    cx: &mut AsyncApp,
+) -> Probed {
+    let rules = rules.ok_or_else(|| {
+        refused(
+            "Sequelizer's own file couldn't be read",
+            "Try again. If it keeps failing, quit and reopen Sequelizer.",
+        )
+    })?;
+    if rules.access == AiAccess::SuggestOnly {
+        return Err(refused(
+            "The AI may not read rows on this connection",
+            "Let it read in Settings › AI access to check facts against the data.",
+        ));
+    }
+    super::open_reader(this, cx)
+        .await
+        .map_err(|why| refused("Couldn't check", &why))?;
+    let reading = this
+        .update(cx, |assistant, _| {
+            assistant.reader.as_ref().map(|reader| {
+                reader.read(
+                    sql,
+                    (rules.access, &rules.scope),
+                    Limits::default().with_rows(PROBE_ROWS),
+                    rules.privacy.personal,
+                )
+            })
+        })
+        .ok()
+        .flatten()
+        .ok_or_else(|| refused("Couldn't check", "The window closed."))?;
+    let read = reading.await;
+    let outcome: Box<str> = match &read {
+        Ok(read) => format!("ok, {} rows, an Atlas check", read.rows.len()).into(),
+        Err(error) => format!("refused or failed: {error}").into(),
+    };
+    audit(place, sql, outcome, cx).await;
+    read.map(|read| read.rows)
+        .map_err(|error| refused("Couldn't check", &error.to_string()))
+}
+
 fn refused(said: &str, fix: &str) -> Trouble {
     Trouble::new(said, fix)
 }

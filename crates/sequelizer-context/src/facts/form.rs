@@ -503,6 +503,8 @@ pub struct TestForm {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TermForm {
     pub name: String,
+    /// Other words for it, split by commas: "sales, turnover".
+    pub also: String,
     pub sql: String,
     pub means: String,
 }
@@ -518,6 +520,8 @@ pub struct DatabaseForm {
     pub terms: Vec<TermForm>,
     /// The month the year starts in, 1 to 12; `None` when not said.
     pub year_starts: Option<u8>,
+    /// A rule each.
+    pub rules: Vec<String>,
 }
 
 /// A field of the database's form.
@@ -530,8 +534,10 @@ pub enum DatabaseSlot {
     TestKeep(usize),
     TestWhy(usize),
     TermName(usize),
+    TermAlso(usize),
     TermSql(usize),
     TermMeans(usize),
+    Rule(usize),
 }
 
 impl DatabaseForm {
@@ -566,11 +572,18 @@ impl DatabaseForm {
                 .iter()
                 .map(|t| TermForm {
                     name: t.name.to_string(),
+                    also: t
+                        .also
+                        .iter()
+                        .map(Line::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     sql: t.sql.to_string(),
                     means: t.means.to_string(),
                 })
                 .collect(),
             year_starts: facts.year_starts,
+            rules: facts.rules.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -617,6 +630,7 @@ impl DatabaseForm {
         }
         let test_data = self.test_data(&mut fail);
         let terms = self.terms(&mut fail);
+        let rules = self.rules(&mut fail);
         if wrong.is_empty() {
             Ok(DatabaseFacts {
                 time: stored.map(|stored| Time { stored, reported }),
@@ -624,6 +638,7 @@ impl DatabaseForm {
                 test_data,
                 terms,
                 year_starts: self.year_starts.filter(|m| (1..=12).contains(m)),
+                rules,
             })
         } else {
             Err(wrong)
@@ -699,11 +714,44 @@ impl DatabaseForm {
             if let Err(e) = &means {
                 fail(DatabaseSlot::TermMeans(at), e);
             }
-            if let (Ok(name), Ok(sql), Ok(means)) = (name, text, means) {
-                terms.push(Term { name, sql, means });
+            let also: Result<Vec<Line>, String> = t
+                .also
+                .split(',')
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .map(|w| line_of(w, TERM_NAME_CHARS))
+                .collect();
+            if let Err(e) = &also {
+                fail(DatabaseSlot::TermAlso(at), e);
+            }
+            if let (Ok(name), Ok(also), Ok(sql), Ok(means)) = (name, also, text, means) {
+                terms.push(Term {
+                    name,
+                    also,
+                    sql,
+                    means,
+                });
             }
         }
         terms
+    }
+
+    fn rules(&self, fail: &mut impl FnMut(DatabaseSlot, &str)) -> Vec<Line> {
+        let mut rules = Vec::new();
+        for (at, rule) in self.rules.iter().enumerate() {
+            if rule.trim().is_empty() {
+                continue;
+            }
+            match line_of(rule.trim(), LINE_CHARS) {
+                Ok(line) if rules.len() < super::RULES => rules.push(line),
+                Ok(_) => fail(
+                    DatabaseSlot::Rule(at),
+                    &format!("at most {} rules", super::RULES),
+                ),
+                Err(e) => fail(DatabaseSlot::Rule(at), &e),
+            }
+        }
+        rules
     }
 }
 
@@ -861,10 +909,12 @@ mod tests {
             }],
             terms: vec![TermForm {
                 name: "Revenue".into(),
+                also: "sales, turnover".into(),
                 sql: "SUM(total_cents)".into(),
                 means: "What came in.".into(),
             }],
             year_starts: Some(4),
+            rules: vec!["Void invoices never count as revenue".into()],
         };
         let facts = form.build().unwrap();
         assert_eq!(DatabaseForm::of(&facts), form);
@@ -872,6 +922,7 @@ mod tests {
             currency: "EURO".into(),
             terms: vec![TermForm {
                 name: "Revenue".into(),
+                also: String::new(),
                 sql: "SUM(x); DROP TABLE y".into(),
                 means: String::new(),
             }],

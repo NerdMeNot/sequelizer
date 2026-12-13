@@ -4,40 +4,27 @@
 //! an earlier environment is on its way; one only the last has was made
 //! there alone.
 //!
-//! Knowledge (`known`) is what is written about the database and its
-//! tables, one text for every environment, against each one's columns.
+//! What is known about the database and its tables is the Atlas's.
 //!
 //! Everything is read from Sequelizer's own file: the catalogs last read
 //! on each environment. Nothing here connects to another environment's
 //! server; opening one opens its window.
 
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
+    Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Name;
 use sequelizer_context::drift::{Cell, Drift, Standing, drift};
 use sequelizer_store::{Error, SavedConnection, Scope, Store};
 
 use super::table::card;
-use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, dot, segmented};
+use crate::ui::{Button, Kind, dot};
 use crate::windows;
-
-mod about;
-mod known;
-mod schemas;
-
-/// The tab's two pages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Page {
-    Environments,
-    Knowledge,
-}
 
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +47,6 @@ struct Ready {
     compared: Vec<usize>,
     /// The tables that differ, a cell per compared member.
     drift: Vec<Drift>,
-    known: known::Knowledge,
-    /// The catalog last read on this window's own connection: what Try a
-    /// question picks from.
-    catalog: Option<sequelizer_context::Catalog>,
 }
 
 enum Read {
@@ -81,19 +64,7 @@ pub(super) struct DatabaseView {
     /// The database, and the saved connection this window is on.
     group: (i64, SharedString),
     here: i64,
-    page: Page,
     read: Read,
-    /// The database's own facts, while their form is open.
-    about: Option<about::AboutForm>,
-    /// Why the last save of them failed.
-    about_failed: Option<SharedString>,
-    /// A schema's facts, while their form is open.
-    schema_form: Option<schemas::SchemaForm>,
-    /// A schema whose form was asked for before the page was read.
-    wanted_schema: Option<Box<str>>,
-    /// Try a question's question.
-    trying: Entity<TextField>,
-    _trying_events: Subscription,
 }
 
 impl EventEmitter<DatabaseEvent> for DatabaseView {}
@@ -106,7 +77,7 @@ impl Focusable for DatabaseView {
 }
 
 /// Reads the database's members and compares their cached catalogs.
-fn read(store: &Store, group: i64, here: i64) -> Result<Ready, Error> {
+fn read(store: &Store, group: i64) -> Result<Ready, Error> {
     let order = store.environments()?;
     let at = |id: i64| order.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
     let mut members: Vec<SavedConnection> = store
@@ -134,20 +105,10 @@ fn read(store: &Store, group: i64, here: i64) -> Result<Ready, Error> {
         .map(|&i| catalogs.get(i).and_then(Option::as_ref))
         .collect();
     let drift = drift(&compared_catalogs);
-    let key = sequelizer_store::database_key(group);
-    let known = known::knowledge(
-        store.all_knowledge(Scope {
-            connection: &key,
-            database: "",
-        })?,
-        &compared_catalogs,
-    );
-    let mine = members.iter().position(|m| m.id == here);
     let tables: Vec<Option<usize>> = catalogs
         .iter()
         .map(|c| c.as_ref().map(sequelizer_context::Catalog::len))
         .collect();
-    let catalog = mine.and_then(|at| catalogs.into_iter().nth(at)).flatten();
     let members = members
         .into_iter()
         .zip(tables)
@@ -157,8 +118,6 @@ fn read(store: &Store, group: i64, here: i64) -> Result<Ready, Error> {
         members,
         compared,
         drift,
-        known,
-        catalog,
     })
 }
 
@@ -166,35 +125,15 @@ impl DatabaseView {
     pub(super) fn new(
         group: (i64, SharedString),
         here: i64,
-        page: Page,
         appearance: Appearance,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Self {
-        // SEQUELIZER_DEV_TRY=<question> types it into Try a question.
-        let asked = std::env::var("SEQUELIZER_DEV_TRY").unwrap_or_default();
-        let trying = cx.new(|cx| {
-            TextField::new(&asked, cx)
-                .with_placeholder("What was revenue last week by channel, after refunds?")
-                .with_appearance(appearance)
-        });
-        let events = cx.subscribe(&trying, |_, _, event: &FieldEvent, cx| {
-            if *event == FieldEvent::Changed {
-                cx.notify();
-            }
-        });
         let mut view = Self {
             appearance,
             focus: cx.focus_handle(),
             group,
             here,
-            page,
             read: Read::Failed("Not read yet.".into()),
-            about: None,
-            about_failed: None,
-            schema_form: None,
-            wanted_schema: None,
-            trying,
-            _trying_events: events,
         };
         view.load(cx);
         view
@@ -202,14 +141,6 @@ impl DatabaseView {
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        self.trying
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        cx.notify();
-    }
-
-    /// Shows `page`, read as it was.
-    pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
         cx.notify();
     }
 
@@ -219,8 +150,8 @@ impl DatabaseView {
             self.read = Read::Failed("Sequelizer's own file isn't open.".into());
             return;
         };
-        let (group, here) = (self.group.0, self.here);
-        let asking = local.ask(move |store| read(store, group, here));
+        let group = self.group.0;
+        let asking = local.ask(move |store| read(store, group));
         let task = cx.spawn(async move |view, cx| {
             let read = asking.await;
             view.update(cx, |view, cx| {
@@ -272,10 +203,7 @@ impl DatabaseView {
                         div()
                             .body()
                             .text_color(rgb(palette.muted))
-                            .child(match self.page {
-                                Page::Environments => "Database · Environments",
-                                Page::Knowledge => "Database · Knowledge",
-                            }),
+                            .child("Database · Environments"),
                     )
                     .child(div().mono_headline().truncate().child(self.group.1.clone()))
                     .child(
@@ -286,17 +214,6 @@ impl DatabaseView {
                             .child(subtitle),
                     ),
             )
-            .child(segmented(
-                palette,
-                "database-page",
-                [
-                    (Page::Environments, "Environments", None),
-                    (Page::Knowledge, "Knowledge", None),
-                ],
-                self.page,
-                cx,
-                |view: &mut Self, page, _, cx| view.show(page, cx),
-            ))
             .child(
                 Button::new("refresh-database", "Refresh")
                     .kind(Kind::Quiet)
@@ -550,12 +467,7 @@ fn head(title: &'static str, note: &'static str, palette: &Palette) -> Div {
 }
 
 impl Render for DatabaseView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(self.read, Read::Ready(_))
-            && let Some(schema) = self.wanted_schema.take()
-        {
-            self.edit_schema(&schema, window, cx);
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
         let base = div()
             .track_focus(&self.focus)
@@ -579,16 +491,8 @@ impl Render for DatabaseView {
                 .flex()
                 .flex_col()
                 .gap(px(S4))
-                .map(|body| match self.page {
-                    Page::Environments => body
-                        .child(self.members_card(ready, palette, cx))
-                        .child(Self::drift_card(ready, palette, cx)),
-                    Page::Knowledge => body
-                        .child(self.about_card(ready, palette, cx))
-                        .child(self.schemas_card(ready, palette, cx))
-                        .child(self.try_card(ready, palette, cx))
-                        .child(Self::tables_card(ready, palette, cx)),
-                })
+                .child(self.members_card(ready, palette, cx))
+                .child(Self::drift_card(ready, palette, cx))
                 .child(
                     div()
                         .small()

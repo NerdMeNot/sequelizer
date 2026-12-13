@@ -25,7 +25,7 @@ pub mod yaml;
 use std::fmt;
 
 pub use check::{Finding, Problem, check, check_database, holds_number, holds_time};
-pub use diff::{Field, FieldChange, apply, changes};
+pub use diff::{Field, FieldChange, apply, changes, fields};
 pub use read::{ReadError, read_database, read_schema, read_table};
 pub use render::{Touch, render, render_database, render_schema, terms_in, touched};
 
@@ -503,9 +503,15 @@ pub struct TestData {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Term {
     pub name: Line,
+    /// Other words the team uses for it: "sales" for revenue. Each at
+    /// most [`TERM_NAME_CHARS`].
+    pub also: Vec<Line>,
     pub sql: Box<str>,
     pub means: Line,
 }
+
+/// At most this many rules for a database.
+pub const RULES: usize = 10;
 
 const MONTHS: [&str; 12] = [
     "january",
@@ -554,6 +560,9 @@ pub struct DatabaseFacts {
     /// The month (1 to 12) the business's year starts in, when it was
     /// said: "this quarter" and "this year" follow it.
     pub year_starts: Option<u8>,
+    /// What every answer must respect that no other fact says, a line
+    /// each, at most [`RULES`]: "Void invoices never count as revenue".
+    pub rules: Vec<Line>,
 }
 
 impl DatabaseFacts {
@@ -564,6 +573,7 @@ impl DatabaseFacts {
             && self.test_data.is_empty()
             && self.terms.is_empty()
             && self.year_starts.is_none()
+            && self.rules.is_empty()
     }
 
     #[must_use]

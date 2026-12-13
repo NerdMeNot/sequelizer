@@ -566,6 +566,53 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE connection_ai ADD COLUMN scope TEXT;
     ",
+    // The Atlas: where each fact came from and where it was checked, what
+    // answers keep guessing, and how well the database was understood
+    // each day. Keyed as knowledge is (the database, its facts' table and
+    // field); the database's own facts at schema '' and table ''.
+    "
+    CREATE TABLE atlas_mark (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        field      TEXT    NOT NULL,
+        source     TEXT    NOT NULL,
+        by_who     TEXT,
+        at         INTEGER NOT NULL,
+        evidence   TEXT    NOT NULL DEFAULT '',
+        PRIMARY KEY (connection, database, schema, tbl, field)
+    ) WITHOUT ROWID;
+    CREATE TABLE atlas_check (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        field       TEXT    NOT NULL,
+        environment TEXT    NOT NULL,
+        at          INTEGER NOT NULL,
+        ok          INTEGER NOT NULL,
+        note        TEXT    NOT NULL,
+        PRIMARY KEY (connection, database, schema, tbl, field, environment)
+    ) WITHOUT ROWID;
+    CREATE TABLE atlas_guess (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        subject    TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        times      INTEGER NOT NULL,
+        last_at    INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, subject)
+    ) WITHOUT ROWID;
+    CREATE TABLE atlas_reading (
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        day        INTEGER NOT NULL,
+        percent    INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, day)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -773,8 +820,12 @@ mod tests {
     #[test]
     fn one_login_per_connection_keeps_each_connections_privacy() {
         let mut db = Connection::open_in_memory().unwrap();
-        // Just before one login per connection, two steps from the newest.
-        let before = MIGRATIONS.len() - 2;
+        // Just before one login per connection: the step that drops the
+        // Admin login, found by what it does so later steps don't move it.
+        let before = MIGRATIONS
+            .iter()
+            .position(|step| step.contains("DROP TABLE connection_admin"))
+            .unwrap();
         for step in &MIGRATIONS[..before] {
             db.execute_batch(step).unwrap();
         }

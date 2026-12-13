@@ -1,4 +1,4 @@
-//! Database › Knowledge's schemas: for each schema, what it holds, whether
+//! The Atlas's schemas: for each schema, what it holds, whether
 //! its tables are left out of answers, and a few notes, one set for every
 //! environment, sent with questions about its tables. Edited in place on a
 //! small form; kept as the knowledge of the schema's name with no table.
@@ -13,8 +13,9 @@ use sequelizer_context::Name;
 use sequelizer_context::facts::{LINE_CHARS, Line, SCHEMA_NOTES, SchemaFacts};
 use sequelizer_store::{Scope, Write};
 
+use super::data::Ready;
 use super::known::Schema;
-use super::{DatabaseView, Read, Ready};
+use super::{AtlasView, Read};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::table::card;
@@ -39,7 +40,7 @@ fn field(
     hint: &'static str,
     appearance: Appearance,
     subs: &mut Vec<Subscription>,
-    cx: &mut Context<DatabaseView>,
+    cx: &mut Context<AtlasView>,
 ) -> Entity<TextField> {
     let made = cx.new(|cx| {
         TextField::new(text, cx)
@@ -59,7 +60,7 @@ impl SchemaForm {
         schema: &str,
         facts: &SchemaFacts,
         appearance: Appearance,
-        cx: &mut Context<DatabaseView>,
+        cx: &mut Context<AtlasView>,
     ) -> Self {
         let mut subs = Vec::new();
         let holds = field(
@@ -124,7 +125,7 @@ impl SchemaForm {
     }
 }
 
-impl DatabaseView {
+impl AtlasView {
     /// Opens `schema`'s form, with what is known about it; asked for
     /// before the page is read, it opens once it is.
     pub(in crate::shell) fn edit_schema(
@@ -150,6 +151,17 @@ impl DatabaseView {
         cx.notify();
     }
 
+    /// Areas & schemas, with `schema`'s form open.
+    pub(in crate::shell) fn edit_schema_page(
+        &mut self,
+        schema: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(super::Page::Areas, cx);
+        self.edit_schema(schema, window, cx);
+    }
+
     fn save_schema(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &mut self.schema_form else {
             return;
@@ -165,15 +177,16 @@ impl DatabaseView {
         let Some(local) = cx.try_global::<Local>() else {
             return;
         };
-        let key = sequelizer_store::database_key(self.group.0);
+        // The store's job keeps its own copy of where.
+        let key = self.place.key.clone();
         let name = Name::new(&form.schema, "");
         let what = format!("You edited schema {}'s facts", form.schema);
         let text = facts.to_yaml();
         let writing = local.ask(move |store| {
             store.write_knowledge(
                 Scope {
-                    connection: &key,
-                    database: "",
+                    connection: &key.0,
+                    database: &key.1,
                 },
                 Some(&name),
                 Write {
@@ -191,7 +204,7 @@ impl DatabaseView {
                 match wrote {
                     Some(Ok(_)) => {
                         view.schema_form = None;
-                        view.load(cx);
+                        view.changed(cx);
                     }
                     Some(Err(error)) => {
                         if let Some(form) = &mut view.schema_form {

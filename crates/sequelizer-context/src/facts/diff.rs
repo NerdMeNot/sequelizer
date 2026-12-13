@@ -48,6 +48,28 @@ impl Field {
         }
     }
 
+    /// A stable key for it, to keep what is said about the field (where
+    /// it came from, where it was checked) beside the facts: `means:status`,
+    /// `code:status:4`, `join:order_id:public.orders:id`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::Row => "row".into(),
+            Self::Per => "per".into(),
+            Self::Deprecated => "deprecated".into(),
+            Self::LeaveOut(keep) => format!("leave-out:{keep}"),
+            Self::Means(c) => format!("means:{c}"),
+            Self::Unit(c) => format!("unit:{c}"),
+            Self::Currency(c) => format!("currency:{c}"),
+            Self::Time(c) => format!("time:{c}"),
+            Self::Code(c, v) => format!("code:{c}:{v}"),
+            Self::Personal(c) => format!("personal:{c}"),
+            Self::Avoid(c) => format!("avoid:{c}"),
+            Self::Watch(w) => format!("watch:{}", w.line),
+            Self::Join(c, to, to_c) => format!("join:{c}:{to}:{to_c}"),
+        }
+    }
+
     /// What it is, as a person reads it: "status's meaning".
     #[must_use]
     pub fn label(&self) -> String {
@@ -250,6 +272,19 @@ fn paired(before: &Facts, after: &Facts) -> Vec<(Field, Option<Value>, Option<Va
         }
     }
     pairs
+}
+
+/// Every field the facts say, with its value as a person reads it, in
+/// the order they are shown.
+#[must_use]
+pub fn fields(facts: &Facts) -> Vec<(Field, String)> {
+    atoms(facts)
+        .into_iter()
+        .map(|(field, value)| {
+            let words = value.words();
+            (field, words)
+        })
+        .collect()
 }
 
 /// The fields that differ from `before` to `after`.

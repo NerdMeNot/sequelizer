@@ -296,7 +296,25 @@ fn render_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Re
     if !facts.terms.is_empty() {
         out.push_str("Terms (what the team means by a word; use this SQL for it):\n");
         for term in &facts.terms {
-            writeln!(out, "- {}: {} — {}", term.name, term.means, term.sql)?;
+            if term.also.is_empty() {
+                writeln!(out, "- {}: {} — {}", term.name, term.means, term.sql)?;
+            } else {
+                let also: Vec<&str> = term.also.iter().map(super::Line::as_str).collect();
+                writeln!(
+                    out,
+                    "- {} (also: {}): {} — {}",
+                    term.name,
+                    also.join(", "),
+                    term.means,
+                    term.sql
+                )?;
+            }
+        }
+    }
+    if !facts.rules.is_empty() {
+        out.push_str("Rules every answer follows:\n");
+        for rule in &facts.rules {
+            writeln!(out, "- {rule}")?;
         }
     }
     Ok(())
@@ -310,14 +328,16 @@ pub fn terms_in<'f>(facts: &'f DatabaseFacts, question: &str) -> Vec<&'f super::
         .terms
         .iter()
         .filter(|term| {
-            let name = words(term.name.as_str());
-            // "customers" uses the term "customer".
-            !name.is_empty()
-                && said.windows(name.len()).any(|w| {
-                    w.iter()
-                        .zip(&name)
-                        .all(|(s, n)| s == n || s.strip_suffix('s') == Some(n))
-                })
+            std::iter::once(&term.name).chain(&term.also).any(|word| {
+                let name = words(word.as_str());
+                // "customers" uses the term "customer".
+                !name.is_empty()
+                    && said.windows(name.len()).any(|w| {
+                        w.iter()
+                            .zip(&name)
+                            .all(|(s, n)| s == n || s.strip_suffix('s') == Some(n))
+                    })
+            })
         })
         .collect()
 }
@@ -429,6 +449,7 @@ mod tests {
             money: Some((Unit::Cents, Currency::new("EUR"))),
             terms: vec![Term {
                 name: line("Active customer"),
+                also: Vec::new(),
                 sql: "last_order_at > now() - interval '90 days'".into(),
                 means: line("Ordered in the last 90 days."),
             }],

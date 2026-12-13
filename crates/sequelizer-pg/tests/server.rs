@@ -5999,3 +5999,79 @@ async fn a_columns_values_are_listed_from_statistics_and_read_bounded() {
         .await
         .unwrap();
 }
+
+/// The Atlas's probes run as the AI's read-only session and read back
+/// what each fact is checked against: a range with decimals, the codes a
+/// column holds, and values with no row to join.
+#[tokio::test]
+async fn the_atlas_probes_read_ranges_codes_and_unmatched_joins() {
+    use sequelizer_context::atlas::{Probe, Seen};
+    use sequelizer_pg::atlas::{probe_sql, seen};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_atlas CASCADE;
+         CREATE SCHEMA sqz_atlas;
+         CREATE TABLE sqz_atlas.invoices (id int PRIMARY KEY);
+         INSERT INTO sqz_atlas.invoices SELECT g FROM generate_series(1, 97) g;
+         CREATE TABLE sqz_atlas.payouts (id int, invoice_id int, fee numeric, reason smallint);
+         INSERT INTO sqz_atlas.payouts
+           SELECT g, g, CASE WHEN g % 10 = 0 THEN g + 0.5 ELSE g END, g % 3 + 1
+           FROM generate_series(1, 100) g;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+    let payouts = Name::new("sqz_atlas", "payouts");
+    let read = async |ai: &mut AiSession<'_>, probe: &Probe| {
+        let rows = ai.read(&probe_sql(&payouts, probe)).await.unwrap();
+        seen(probe, &rows.rows).unwrap()
+    };
+    assert_eq!(
+        read(
+            &mut ai,
+            &Probe::Range {
+                column: "fee".into()
+            }
+        )
+        .await,
+        Seen::Range {
+            rows: 100,
+            fractional: 10,
+            min: Some(1.0),
+            max: Some(100.5)
+        }
+    );
+    assert_eq!(
+        read(
+            &mut ai,
+            &Probe::Values {
+                column: "reason".into()
+            }
+        )
+        .await,
+        Seen::Values {
+            rows: 100,
+            values: vec![("2".into(), 34), ("1".into(), 33), ("3".into(), 33)]
+        }
+    );
+    let matches = Probe::Matches {
+        column: "invoice_id".into(),
+        to: Name::new("sqz_atlas", "invoices"),
+        to_column: "id".into(),
+    };
+    assert_eq!(
+        read(&mut ai, &matches).await,
+        Seen::Matches {
+            checked: 100,
+            missing: 3
+        }
+    );
+    drop(ai);
+    db.batch_execute("DROP SCHEMA sqz_atlas CASCADE")
+        .await
+        .unwrap();
+}

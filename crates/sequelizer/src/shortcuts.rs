@@ -134,8 +134,8 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Show saved SQL", Box::new(shell::ShowSaved)),
         ("Database overview", Box::new(shell::ShowOverview)),
         (
-            "What's known about this database",
-            Box::new(shell::ShowKnown),
+            "Atlas: what is known about this database",
+            Box::new(shell::ShowAtlas),
         ),
         ("Admin: sessions and locks", Box::new(shell::ShowAdmin)),
         ("New query tab", Box::new(shell::NewTab)),

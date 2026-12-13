@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, ShowKnown,
+    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, ShowAtlas,
     Side, ToggleAssistant, ToggleList,
 };
 use crate::assets::Icon;
@@ -219,22 +219,22 @@ impl Shell {
     /// What you do, never objects: SQL, Saved, and Admin where the engine
     /// has one. The switches for the appearance and the list sit at the
     /// foot. The assistant isn't a section: it opens from the title bar.
-    /// The rail's Database: the database and its schemas, one press away.
-    fn rail_database(&self, work: bool, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    /// The rail's Atlas: what is understood about the database.
+    fn rail_atlas(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         section(
-            "rail-database",
+            "rail-atlas",
             Icon::Database,
-            "Database",
-            work && self.database_shown(),
+            "Atlas",
+            self.atlas_shown(),
             palette,
         )
         .tooltip(tip(
-            "The database and its schemas: what's known, its environments",
-            None,
+            "Atlas: what is understood about this database, for every environment",
+            Some("⇧⌘U"),
             self.appearance,
         ))
         .on_click(cx.listener(|_, _, window, cx| {
-            window.dispatch_action(Box::new(ShowKnown), cx);
+            window.dispatch_action(Box::new(ShowAtlas), cx);
         }))
     }
 
@@ -243,7 +243,7 @@ impl Shell {
             Appearance::Light => (Icon::Moon, "Dark", "Switch to Slate dark"),
             Appearance::Dark => (Icon::Sun, "Light", "Switch to Slate light"),
         };
-        let work = !self.admin_shown();
+        let work = !self.off_work();
         let list_tip = if self.list_open {
             "Hide the list"
         } else {
@@ -273,9 +273,7 @@ impl Shell {
                     shell.show_side(Side::Explorer, window, cx);
                 })),
             )
-            .when(self.saved.is_some(), |rail| {
-                rail.child(self.rail_database(work, palette, cx))
-            })
+            .child(self.rail_atlas(palette, cx))
             .children(
                 [
                     (Side::Saved, "rail-saved", Icon::Bookmark, "Saved"),
@@ -919,7 +917,7 @@ impl Shell {
                 )
         });
         // Work's facts (the last run, edits, the cursor) aren't Admin's.
-        let tab = self.active_tab().filter(|_| !self.admin_shown());
+        let tab = self.active_tab().filter(|_| !self.off_work());
         let last = tab.and_then(|tab| match (&tab.running, tab.last) {
             (Some(_), _) => Some(("Running…".to_owned(), palette.accent)),
             (None, Some(last)) if last.failed => Some((

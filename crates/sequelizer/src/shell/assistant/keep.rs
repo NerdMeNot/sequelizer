@@ -133,19 +133,24 @@ impl Assistant {
                 return Ok(None);
             };
             let shape = knowledge::shape(&table);
-            store
-                .write_knowledge(
-                    scope,
-                    Some(name),
-                    Write {
-                        text: &text,
-                        shape: Some(&shape),
-                        by_ai: false,
-                        what: "You kept a correction from a conversation",
-                        at: SystemTime::now(),
-                    },
-                )
-                .map(Some)
+            let at = SystemTime::now();
+            let id = store.write_knowledge(
+                scope,
+                Some(name),
+                Write {
+                    text: &text,
+                    shape: Some(&shape),
+                    by_ai: false,
+                    what: "You kept a correction from a conversation",
+                    at,
+                },
+            )?;
+            // Where the new warning came from, for the Atlas.
+            if let Ok(after) = facts::read_table(&text) {
+                let before = facts::read_table(&before).unwrap_or_default();
+                crate::shell::atlas::note_written(store, scope, name, &before, &after, false, at)?;
+            }
+            Ok::<_, sequelizer_store::Error>(Some(id))
         });
         self.settle(turn, Offer::Keeping, cx);
         cx.spawn(async move |this, cx| {

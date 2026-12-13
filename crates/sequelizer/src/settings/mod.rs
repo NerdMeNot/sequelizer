@@ -217,7 +217,7 @@ fn ago(at: SystemTime) -> String {
 /// A model reference's catalog row, if the catalog lists it.
 /// A model on this Mac is never the catalog's (rig lists Ollama's cloud
 /// models under the same names, with cloud prices).
-fn catalog_model(reference: &str) -> Option<ModelInfo<'static>> {
+pub(crate) fn catalog_model(reference: &str) -> Option<ModelInfo<'static>> {
     let (vendor, id) = reference.split_once('/')?;
     if sequelizer_ai::group(vendor) == Group::OnThisMac {
         return None;

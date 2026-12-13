@@ -537,17 +537,30 @@ fn write_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Res
         writeln!(out, "terms:")?;
         for Term {
             name: term,
+            also,
             sql,
             means,
         } in &facts.terms
         {
+            writeln!(out, "  - name: {}", quoted(term.as_str()))?;
+            if !also.is_empty() {
+                writeln!(out, "    also:")?;
+                for word in also {
+                    writeln!(out, "      - {}", quoted(word.as_str()))?;
+                }
+            }
             writeln!(
                 out,
-                "  - name: {}\n    sql: {}\n    means: {}",
-                quoted(term.as_str()),
+                "    sql: {}\n    means: {}",
                 quoted(sql),
                 quoted(means.as_str())
             )?;
+        }
+    }
+    if !facts.rules.is_empty() {
+        writeln!(out, "rules:")?;
+        for rule in &facts.rules {
+            writeln!(out, "  - {}", quoted(rule.as_str()))?;
         }
     }
     Ok(())

@@ -411,6 +411,10 @@ pub enum Surface {
     /// Sessions and locks, roles and grants, maintenance, settings,
     /// replication: operations on the server itself.
     Admin,
+    /// What is understood about the database, shared by its environments:
+    /// its map, facts, glossary and rules. Reads the data only to check a
+    /// fact, as the AI's read-only session, and never changes it.
+    Atlas,
 }
 
 /// How a connection is secured on the wire.

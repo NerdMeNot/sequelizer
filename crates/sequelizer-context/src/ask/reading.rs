@@ -652,6 +652,7 @@ mod tests {
         DatabaseFacts {
             terms: vec![Term {
                 name: Line::new("Item sales").unwrap(),
+                also: Vec::new(),
                 sql: "SUM(oi.price_cents * oi.quantity)".into(),
                 means: Line::new("What items sold for.").unwrap(),
             }],

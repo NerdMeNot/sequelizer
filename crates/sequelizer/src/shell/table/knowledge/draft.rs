@@ -370,7 +370,7 @@ fn fact(label: &'static str, text: String, palette: &Palette) -> Div {
 
 /// About how many tokens a draft sends: the preamble, and the rows at a
 /// guessed eight tokens a value.
-fn estimate(table: &Table, current: &str, rows: Option<u16>) -> u64 {
+pub(in crate::shell) fn estimate(table: &Table, current: &str, rows: Option<u16>) -> u64 {
     let preamble = knowledge::draft_preamble(&DraftFrom {
         table,
         current: Some(current),

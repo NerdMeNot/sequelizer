@@ -6,6 +6,7 @@
 mod admin;
 mod arrived;
 mod assistant;
+mod atlas;
 mod batch;
 mod carried;
 mod chrome;
@@ -59,9 +60,10 @@ use arrived::{ArrivedEvent, ArrivedView};
 use assistant::edit::{EditEvent, InlineEdit};
 use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
+use atlas::{AtlasEvent, AtlasView};
 use batch::{Batch, Queued};
 use conversations::{ConversationEvent, ConversationList};
-use database::{DatabaseEvent, DatabaseView, Page as DatabasePage};
+use database::{DatabaseEvent, DatabaseView};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
@@ -98,7 +100,7 @@ actions!(
         SaveSqlAs,
         ShowSaved,
         ShowOverview,
-        ShowKnown,
+        ShowAtlas,
         ToggleAssistant,
         EditWithAi,
         ShowAdmin,
@@ -137,6 +139,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleAssistant, None),
         KeyBinding::new("cmd-shift-i", EditWithAi, None),
         KeyBinding::new("cmd-shift-a", ShowAdmin, None),
+        KeyBinding::new("cmd-shift-u", ShowAtlas, None),
         KeyBinding::new("ctrl-cmd-down", NextEnvironment, None),
         KeyBinding::new("ctrl-cmd-up", PreviousEnvironment, None),
         KeyBinding::new("cmd-o", GoToObject, None),
@@ -149,6 +152,7 @@ pub fn bind_keys(cx: &mut App) {
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
     table::knowledge::bind_keys(cx);
+    atlas::bind_keys(cx);
     let chords = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ];
@@ -221,6 +225,8 @@ pub struct Shell {
     /// Admin, once opened: it keeps its connection and page while Work is
     /// shown, and reads only while it is drawn.
     admin: Option<AdminHold>,
+    /// The Atlas, once opened: it keeps its page while Work is shown.
+    atlas: Option<AtlasHold>,
     saved_sql: Entity<SavedList>,
     _saved_events: Subscription,
     /// The box naming SQL being saved, while open.
@@ -428,6 +434,11 @@ fn watch_grid(
 /// Admin's view and the shell's ear on it.
 struct AdminHold {
     view: Entity<AdminView>,
+    _events: Subscription,
+}
+
+struct AtlasHold {
+    view: Entity<AtlasView>,
     _events: Subscription,
 }
 
@@ -677,14 +688,19 @@ fn dev_environment() -> Option<Environment> {
 impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
-    pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // SEQUELIZER_DEV_DARK: start dark, for screenshots without changing
-        // the system's setting. For development, never in normal use.
-        let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+    /// Light, unless `SEQUELIZER_DEV_DARK` starts it dark, for screenshots
+    /// without changing the system's setting. For development, never in
+    /// normal use.
+    fn starting_appearance() -> Appearance {
+        if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
             Appearance::Dark
         } else {
             Appearance::default()
-        };
+        }
+    }
+
+    pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let appearance = Self::starting_appearance();
         let explorer = cx.new(|cx| Explorer::new(appearance, window, cx));
         let explorer_events = cx.subscribe_in(
             &explorer,
@@ -773,6 +789,7 @@ impl Shell {
             list_open: true,
             surface: Surface::Work,
             admin: None,
+            atlas: None,
             dragging: false,
             txn: Txn::default(),
         };
@@ -1162,6 +1179,11 @@ impl Shell {
                     shell.assistant.update(cx, |assistant, cx| {
                         assistant.set_catalog(Arc::clone(&catalog), cx);
                     });
+                    if let Some(atlas) = &shell.atlas {
+                        atlas
+                            .view
+                            .update(cx, |view, cx| view.set_catalog(Arc::clone(&catalog), cx));
+                    }
                     shell.dev_ask(cx);
                     // ⌘P, if open, can find columns now.
                     shell.finder.update(cx, Finder::refresh);
@@ -1222,14 +1244,8 @@ impl Shell {
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
-            ExplorerEvent::Environments(knowledge) => {
-                let page = if *knowledge {
-                    DatabasePage::Knowledge
-                } else {
-                    DatabasePage::Environments
-                };
-                self.open_database(page, window, cx);
-            }
+            ExplorerEvent::Environments(true) => self.open_atlas(window, cx),
+            ExplorerEvent::Environments(false) => self.open_database(window, cx),
             ExplorerEvent::Known(schema) => self.open_known(schema.as_deref(), window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
@@ -1380,21 +1396,16 @@ impl Shell {
                 TableEvent::Audit { what, outcome } => {
                     shell.audit(what, outcome, Surface::Work, cx);
                 }
-                TableEvent::DraftKnowledge(knowledge) => {
-                    let Some(ask) = knowledge.read(cx).draft_ask() else {
-                        return;
-                    };
-                    let tab = knowledge.downgrade();
-                    shell.assistant.update(cx, |assistant, cx| {
-                        assistant.draft_knowledge(
-                            ask,
-                            move |drafted, cx| {
-                                // A tab closed meanwhile drops the draft.
-                                tab.update(cx, |tab, cx| tab.drafted(drafted, cx)).ok();
-                            },
-                            cx,
-                        );
-                    });
+                TableEvent::DraftKnowledge(knowledge) => shell.draft_knowledge(knowledge, cx),
+                TableEvent::OpenInAtlas => {
+                    let (schema, name) = view.read(cx).names();
+                    let name = sequelizer_context::Name::new(schema, name);
+                    shell.open_atlas(window, cx);
+                    if let Some(atlas) = &shell.atlas {
+                        atlas
+                            .view
+                            .update(cx, |atlas, cx| atlas.open_table(&name, cx));
+                    }
                 }
                 TableEvent::Import => {
                     if let Some(connection) = shell.link.connection() {
@@ -1657,20 +1668,12 @@ impl Shell {
 
     /// Shows the database's own screen (its environments): its tab if
     /// one is open, otherwise a new one.
-    fn open_database(&mut self, page: DatabasePage, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .tabs
             .iter()
             .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_database))
         {
-            if let Some(Shown::Database(view)) = self
-                .tabs
-                .get(index)
-                .and_then(|tab| tab.object.as_ref())
-                .map(|o| &o.view)
-            {
-                view.update(cx, |view, cx| view.show(page, cx));
-            }
             self.show_tab(index, window, cx);
             return;
         }
@@ -1682,7 +1685,7 @@ impl Shell {
             saved.id,
         );
         let appearance = self.appearance;
-        let view = cx.new(|cx| DatabaseView::new(group, here, page, appearance, cx));
+        let view = cx.new(|cx| DatabaseView::new(group, here, appearance, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -1708,27 +1711,109 @@ impl Shell {
         cx.notify();
     }
 
-    /// What is known about the database, on Database › Knowledge; with a
-    /// schema, that schema's form open.
+    /// The Atlas, in place of the list and the tabs; with a schema, on
+    /// Areas & schemas with that schema's form open.
     fn open_known(&mut self, schema: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_database(DatabasePage::Knowledge, window, cx);
-        let (Some(schema), Some(Shown::Database(view))) = (
-            schema,
-            self.active_tab()
-                .and_then(|tab| tab.object.as_ref())
-                .map(|o| &o.view),
-        ) else {
-            return;
-        };
-        view.update(cx, |view, cx| view.edit_schema(schema, window, cx));
+        self.open_atlas(window, cx);
+        if let (Some(schema), Some(atlas)) = (schema, &self.atlas) {
+            atlas
+                .view
+                .update(cx, |view, cx| view.edit_schema_page(schema, window, cx));
+        }
     }
 
-    /// Whether the database's own tab is the one shown: the rail's
-    /// Database is lit.
-    pub(super) fn database_shown(&self) -> bool {
-        self.active_tab()
-            .and_then(|tab| tab.object.as_ref())
-            .is_some_and(ObjectTab::is_database)
+    /// Shows the Atlas in place of the list and the tabs, opening it the
+    /// first time.
+    fn open_atlas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.atlas.is_none() {
+            let Some(hold) = self.new_atlas(window, cx) else {
+                return;
+            };
+            self.atlas = Some(hold);
+        }
+        let Some(atlas) = &self.atlas else {
+            return;
+        };
+        atlas.view.read(cx).focus_handle(cx).focus(window, cx);
+        self.surface = Surface::Atlas;
+        self.refresh_tray(cx);
+        cx.notify();
+    }
+
+    /// The Atlas for this window's database.
+    fn new_atlas(&self, window: &Window, cx: &mut Context<Self>) -> Option<AtlasHold> {
+        let Link::Open { label, connection } = &self.link else {
+            return None;
+        };
+        let database = connection.database();
+        let scope = self.knowledge_scope(label, database);
+        let place = atlas::data::Place {
+            // Copies the view keeps: where its facts are and who it is.
+            key: scope.key.clone(),
+            group: scope.group,
+            label: Box::clone(label),
+            database: database.into(),
+            environment: scope.environment.clone(),
+            login: connection.user().into(),
+            dialect: connection.capabilities().dialect,
+        };
+        let catalog = self.explorer.read(cx).shared_catalog();
+        let assistant = self.assistant.downgrade();
+        let appearance = self.appearance;
+        let view = cx.new(|cx| AtlasView::new(place, scope, catalog, assistant, appearance, cx));
+        let events =
+            cx.subscribe_in(
+                &view,
+                window,
+                |shell, _, event: &AtlasEvent, window, cx| match event {
+                    AtlasEvent::OpenTable { schema, name } => {
+                        shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                    }
+                    AtlasEvent::Changed => {
+                        shell
+                            .assistant
+                            .update(cx, |assistant, cx| assistant.refresh(cx));
+                    }
+                    AtlasEvent::Draft(knowledge) => shell.draft_knowledge(knowledge, cx),
+                },
+            );
+        Some(AtlasHold {
+            view,
+            _events: events,
+        })
+    }
+
+    /// Whether the Atlas is shown: the rail's section is lit.
+    pub(super) fn atlas_shown(&self) -> bool {
+        self.surface == Surface::Atlas && self.atlas.is_some()
+    }
+
+    /// Whether Work (the list and the tabs) is out of view.
+    pub(super) fn off_work(&self) -> bool {
+        self.admin_shown() || self.atlas_shown()
+    }
+
+    /// Drafts `knowledge`'s table with the assistant: a table's Fill in
+    /// with AI, in Work or the Atlas.
+    fn draft_knowledge(
+        &self,
+        knowledge: &Entity<table::knowledge::KnowledgeView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ask) = knowledge.read(cx).draft_ask() else {
+            return;
+        };
+        let tab = knowledge.downgrade();
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.draft_knowledge(
+                ask,
+                move |drafted, cx| {
+                    // A tab closed meanwhile drops the draft.
+                    tab.update(cx, |tab, cx| tab.drafted(drafted, cx)).ok();
+                },
+                cx,
+            );
+        });
     }
 
     /// Whether Admin is shown: the rail's section is lit.
@@ -3304,6 +3389,13 @@ impl Shell {
                 sql: false,
             }];
         }
+        if let Some(atlas) = self.atlas.as_ref().filter(|_| self.atlas_shown()) {
+            return vec![Chip {
+                label: "Screen",
+                text: atlas.view.read(cx).where_text().into(),
+                sql: false,
+            }];
+        }
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
@@ -3359,7 +3451,7 @@ impl Shell {
             // An answer's SQL applies to the query tab in front, not in Admin.
             let target = self
                 .active_tab()
-                .filter(|tab| tab.object.is_none() && !self.admin_shown())
+                .filter(|tab| tab.object.is_none() && !self.off_work())
                 .map(|tab| tab.number);
             self.assistant.update(cx, |assistant, cx| {
                 assistant.set_tray(tray, cx);
@@ -3381,12 +3473,14 @@ impl Shell {
         if self.dock == Dock::Assistant {
             self.dock = Dock::Hidden;
             // Back to what was in front: Admin stays Admin.
-            match self.admin.as_ref().filter(|_| self.admin_shown()) {
-                Some(admin) => {
-                    admin.view.read(cx).focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                }
-                None => self.show_tab(self.active, window, cx),
+            if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
+                admin.view.read(cx).focus_handle(cx).focus(window, cx);
+                cx.notify();
+            } else if let Some(atlas) = self.atlas.as_ref().filter(|_| self.atlas_shown()) {
+                atlas.view.read(cx).focus_handle(cx).focus(window, cx);
+                cx.notify();
+            } else {
+                self.show_tab(self.active, window, cx);
             }
         } else {
             self.open_assistant(window, cx);
@@ -3524,6 +3618,24 @@ impl Shell {
     }
 
     /// The assistant's keys: ⌘I shows it, ⇧⌘I edits with it.
+    /// Saved SQL, the Overview and the Atlas: places the window shows.
+    fn place_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        root.on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
+            shell.show_side(Side::Saved, window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
+            shell.open_overview(window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &ShowAtlas, window, cx| {
+            // ⇧⌘U switches between Work and the Atlas.
+            if shell.atlas_shown() {
+                shell.show_tab(shell.active, window, cx);
+            } else {
+                shell.open_atlas(window, cx);
+            }
+        }))
+    }
+
     fn assistant_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
             shell.toggle_assistant(window, cx);
@@ -3629,6 +3741,11 @@ impl Shell {
                 .view
                 .update(cx, |v, cx| v.set_appearance(appearance, cx));
         }
+        if let Some(atlas) = &self.atlas {
+            atlas
+                .view
+                .update(cx, |v, cx| v.set_appearance(appearance, cx));
+        }
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
         self.conversations
@@ -3697,6 +3814,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .child(self.rail(palette, cx));
+        let atlas = self.atlas.as_ref().filter(|_| self.atlas_shown());
         let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
             // Admin takes the list's and the tabs' place, edged in the
             // warning colour.
@@ -3711,6 +3829,11 @@ impl Shell {
                     // Entity handles are cheap references.
                     .child(div().flex_1().min_h_0().child(admin.view.clone())),
             ),
+            // The Atlas takes their place too.
+            None if atlas.is_some() => row.children(atlas.map(|atlas| {
+                // Entity handles are cheap references.
+                div().flex_1().min_w_0().h_full().child(atlas.view.clone())
+            })),
             None => row
                 .when(self.list_open, |row| row.child(self.list(palette)))
                 .child(
@@ -3744,7 +3867,7 @@ impl Shell {
     /// Shows a rail section's list; the one already shown hides or shows
     /// the list, as ⌘B does.
     fn show_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if self.surface == Surface::Admin {
+        if self.surface != Surface::Work {
             // Back to Work, on this section's list, as it was left.
             self.side = side;
             self.list_open = true;
@@ -3895,7 +4018,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
                 // ⌘W in Admin goes back to Work; it never closes a tab
                 // that isn't in view.
-                if shell.admin_shown() {
+                if shell.off_work() {
                     shell.show_tab(shell.active, window, cx);
                 } else {
                     shell.close_tab(shell.active, window, cx);
@@ -3947,15 +4070,6 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &SaveSqlAs, window, cx| {
                 shell.save_sql(true, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
-                shell.show_side(Side::Saved, window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
-                shell.open_overview(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ShowKnown, window, cx| {
-                shell.open_known(None, window, cx);
-            }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
                 {
@@ -3975,6 +4089,7 @@ impl Render for Shell {
                 }),
             )
             .map(|root| Self::assistant_actions(root, cx))
+            .map(|root| Self::place_actions(root, cx))
             .size_full()
             .flex()
             .flex_col()

@@ -36,7 +36,7 @@ use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, dot};
 use crate::units;
 
-mod draft;
+pub(in crate::shell) mod draft;
 mod form;
 mod sheet;
 
@@ -180,6 +180,9 @@ pub struct KnowledgeView {
     failed: Option<SharedString>,
     drafting: Option<Drafting>,
     reading: Option<Task<()>>,
+    /// The form was asked for before the facts were read: it opens on
+    /// them once they are, never on nothing.
+    wants_form: bool,
     _note_events: Subscription,
 }
 
@@ -247,6 +250,7 @@ impl KnowledgeView {
             failed: None,
             drafting: None,
             reading: None,
+            wants_form: false,
             _note_events: events,
         };
         view.load(cx);
@@ -272,6 +276,42 @@ impl KnowledgeView {
             self.dev_start(cx);
         }
         cx.notify();
+    }
+
+    /// Columns described, of the table's columns, once both are read.
+    pub fn known_columns(&self) -> Option<(usize, usize)> {
+        let table = self.table.as_ref()?;
+        self.ready()?;
+        // As the Atlas counts them: a column is known once described, or
+        // when answers need nothing of it (a key says what it is).
+        let total = table.columns.len();
+        let facts = self.facts();
+        let undescribed: Vec<&str> = facts.map_or_else(
+            || table.columns.iter().map(|c| &*c.name).collect(),
+            |f| f.undescribed(table),
+        );
+        let needed = sequelizer_context::atlas::needs(table, facts);
+        let unknown = undescribed
+            .iter()
+            .filter(|c| needed.iter().any(|n| n.needed.column() == Some(**c)))
+            .count();
+        Some((total.saturating_sub(unknown), total))
+    }
+
+    /// The table's columns, from a catalog: the Atlas's table page.
+    pub fn set_catalog_table(&mut self, table: &Table, cx: &mut Context<Self>) {
+        let first = self.table.is_none();
+        // The view keeps its own copy of the table's columns.
+        self.table = Some(table.clone());
+        if first {
+            self.dev_start(cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the form on today's facts: the Atlas's Edit.
+    pub fn open_facts_form(&mut self, cx: &mut Context<Self>) {
+        self.open_form(cx);
     }
 
     /// For development, never in normal use, once the columns are read.
@@ -368,6 +408,9 @@ impl KnowledgeView {
                     Some(Err(error)) => Read::Failed(error.to_string().into()),
                     None => Read::Failed("Sequelizer's own file isn't open.".into()),
                 };
+                if std::mem::take(&mut view.wants_form) {
+                    view.open_form(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -433,14 +476,24 @@ impl KnowledgeView {
     fn write(&self, text: String, what: String, by_ai: bool, cx: &Context<Self>) {
         let shape = self.table.as_ref().map(knowledge::shape);
         let writing = self.ask(cx, move |store, scope, name| {
+            let at = SystemTime::now();
+            let before = store
+                .knowledge(scope, Some(name))?
+                .and_then(|k| facts::read_table(&k.text).ok())
+                .unwrap_or_default();
             let write = Write {
                 text: &text,
                 shape: shape.as_deref(),
                 by_ai,
                 what: &what,
-                at: SystemTime::now(),
+                at,
             };
-            store.write_knowledge(scope, Some(name), write)
+            let id = store.write_knowledge(scope, Some(name), write)?;
+            // Where each changed fact came from, for the Atlas.
+            if let Ok(after) = facts::read_table(&text) {
+                crate::shell::atlas::note_written(store, scope, name, &before, &after, by_ai, at)?;
+            }
+            Ok::<_, sequelizer_store::Error>(id)
         });
         cx.spawn(async move |view, cx| {
             let wrote = writing.await;
@@ -465,6 +518,10 @@ impl KnowledgeView {
         let Some(table) = self.table.clone() else {
             return;
         };
+        if self.ready().is_none() {
+            self.wants_form = true;
+            return;
+        }
         let facts = self.facts().cloned().unwrap_or_default();
         self.form = Some(FormFields::new(&facts, &table, self.appearance, cx));
         self.history = None;
@@ -1388,4 +1445,79 @@ fn helps(palette: &Palette) -> Div {
                 .small()
                 .child(markdown::prose(&format!("**{lead}** {rest}"), palette))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+    use sequelizer_context::{Column, Name, Table};
+    use sequelizer_engine::AiAccess;
+
+    use super::{KnowledgeScope, KnowledgeView};
+    use crate::local::Local;
+    use crate::theme::Appearance;
+
+    /// The Atlas's Edit pressed as a table opens, before its facts are
+    /// read: the form waits for them instead of opening on nothing (a
+    /// form kept then would have written over the facts it never saw).
+    #[gpui::test]
+    fn the_form_asked_for_before_the_facts_are_read_opens_once_they_are(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
+        let name = Name::new("shop", "orders");
+        let scope = KnowledgeScope {
+            key: ("db".into(), "shop".into()),
+            group: None,
+            environment: None,
+            access: AiAccess::SuggestOnly,
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = KnowledgeView::new(scope, name.clone(), Appearance::default(), cx);
+            let table = Table::new(name, vec![Column::new("status", "text")]);
+            view.set_catalog_table(&table, cx);
+            view.open_facts_form(cx);
+            view
+        });
+        assert!(view.read_with(cx, |v, _| v.ready().is_none() && v.form.is_none()));
+        let started = Instant::now();
+        while view.read_with(cx, |v, _| v.ready().is_none()) {
+            assert!(started.elapsed() < Duration::from_secs(10), "never read");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(view.read_with(cx, |v, _| v.form.is_some()));
+    }
+
+    /// Work's "Known: x of y columns" counts as the Atlas does: a key
+    /// needs nothing said of it, so it is known with nothing written.
+    #[gpui::test]
+    fn a_key_counts_as_known_as_the_atlas_counts_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
+        let name = Name::new("shop", "orders");
+        let scope = KnowledgeScope {
+            key: ("db".into(), "shop".into()),
+            group: None,
+            environment: None,
+            access: AiAccess::SuggestOnly,
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = KnowledgeView::new(scope, name.clone(), Appearance::default(), cx);
+            let table = Table::new(
+                name,
+                vec![Column::new("id", "bigint"), Column::new("status", "text")],
+            );
+            view.set_catalog_table(&table, cx);
+            view
+        });
+        let started = Instant::now();
+        while view.read_with(cx, |v, _| v.ready().is_none()) {
+            assert!(started.elapsed() < Duration::from_secs(10), "never read");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.known_columns()), Some((1, 2)));
+    }
 }

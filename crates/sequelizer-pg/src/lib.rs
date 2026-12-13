@@ -16,6 +16,7 @@
 
 pub mod admin;
 pub mod ai;
+pub mod atlas;
 mod catalog;
 mod connect;
 pub mod ddl;

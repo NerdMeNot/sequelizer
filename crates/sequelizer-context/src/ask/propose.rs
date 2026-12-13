@@ -170,6 +170,7 @@ pub fn as_term(part: &Part, meaning: &Meaning) -> Option<Term> {
     let name: String = chars.next()?.to_uppercase().chain(chars).collect();
     Some(Term {
         name: Line::new(&name).ok()?,
+        also: Vec::new(),
         sql: format!("SUM({table}.{column})").into(),
         means: Line::new(&format!("{table}.{column} added up; picked in a question.")).ok()?,
     })

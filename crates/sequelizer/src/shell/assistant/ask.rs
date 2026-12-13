@@ -433,26 +433,32 @@ impl Assistant {
             return;
         };
         let (key, database) = place.knowledge.clone();
-        let text = about.to_yaml();
+        // The job's own copy of the facts: its terms are marked too.
+        let about = about.clone();
         // Kept on its own: the answer goes on whether or not it is written.
         local
             .ask(move |store| {
-                store
+                let scope = Scope {
+                    connection: &key,
+                    database: &database,
+                };
+                let at = SystemTime::now();
+                let wrote = store
                     .write_knowledge(
-                        Scope {
-                            connection: &key,
-                            database: &database,
-                        },
+                        scope,
                         None,
                         Write {
-                            text: &text,
+                            text: &about.to_yaml(),
                             shape: None,
                             by_ai: false,
                             what,
-                            at: SystemTime::now(),
+                            at,
                         },
                     )
-                    .ok()
+                    .ok();
+                // Where a term came from is the Atlas's; the answer needs none of it.
+                crate::shell::atlas::note_terms(store, scope, &about, at).ok();
+                wrote
             })
             .detach_into(cx);
     }

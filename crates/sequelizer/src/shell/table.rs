@@ -134,6 +134,8 @@ pub(super) enum TableEvent {
     Import,
     /// Draft the table's knowledge with the AI: the tab says what to.
     DraftKnowledge(Entity<knowledge::KnowledgeView>),
+    /// Show the table in the Atlas.
+    OpenInAtlas,
     /// Something the audit log keeps: what was done, and how it went.
     Audit { what: String, outcome: String },
 }
@@ -758,6 +760,7 @@ impl TableView {
                                     ),
                             ),
                     )
+                    .children(self.known_line(palette, cx))
                     .child(
                         Button::new("refresh-table", "Refresh")
                             .kind(Kind::Quiet)
@@ -768,6 +771,25 @@ impl TableView {
                     ),
             )
             .child(self.sub_tabs(palette, cx))
+    }
+
+    /// "Known: 3 of 7 columns · Open in Atlas", once the columns and the
+    /// facts are read.
+    fn known_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let (known, of) = self.knowledge.read(cx).known_columns()?;
+        Some(
+            div()
+                .id("open-in-atlas")
+                .debug_selector(|| "open-in-atlas".to_owned())
+                .pt(px(S1))
+                .small()
+                .tabular()
+                .cursor_pointer()
+                .text_color(rgb(palette.muted))
+                .hover(|s| s.text_color(rgb(palette.accent)))
+                .child(format!("Known: {known} of {of} columns · Open in Atlas"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::OpenInAtlas))),
+        )
     }
 
     fn sub_tabs(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {

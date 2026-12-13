@@ -1,9 +1,10 @@
-//! Database › Knowledge's own facts (K6): where times and money are kept,
-//! the test data every answer leaves out, and the team's terms, each as
-//! SQL. Shown as fields and edited on a form, never as free text. And
-//! Try a question (K9): which tables a question would pick and why, and
-//! which of their facts would go, worked out on this Mac with nothing
-//! sent.
+//! The database's own facts (the Atlas's Glossary and Rules, U9): where
+//! times and money are kept, the test data every answer leaves out, the
+//! team's terms, each as SQL with the other words people use for it, and
+//! the rules every answer follows. Shown as fields and edited on a form,
+//! never as free text. And Try a question's card (U8): which tables a
+//! question would pick and why, and which of their facts would go,
+//! worked out on this Mac with nothing sent.
 
 use std::time::SystemTime;
 
@@ -16,7 +17,8 @@ use sequelizer_context::facts::{self, DatabaseFacts, Unit};
 use sequelizer_context::{Budget, Name};
 use sequelizer_store::{Scope, Write};
 
-use super::{DatabaseView, Ready, head};
+use super::data::Ready;
+use super::{AtlasView, head};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::table::card;
@@ -34,7 +36,9 @@ pub(super) struct AboutForm {
     year_starts: Option<u8>,
     currency: Entity<TextField>,
     tests: Vec<[Entity<TextField>; 3]>,
-    terms: Vec<[Entity<TextField>; 3]>,
+    /// Name, other words, SQL, meaning.
+    terms: Vec<[Entity<TextField>; 4]>,
+    rules: Vec<Entity<TextField>>,
     wrong: Vec<(DatabaseSlot, String)>,
     changes: Vec<Subscription>,
 }
@@ -45,7 +49,7 @@ fn field(
     mono: bool,
     appearance: Appearance,
     subs: &mut Vec<Subscription>,
-    cx: &mut Context<DatabaseView>,
+    cx: &mut Context<AtlasView>,
 ) -> Entity<TextField> {
     let made = cx.new(|cx| {
         let field = TextField::new(text, cx)
@@ -66,14 +70,15 @@ const TEST_HINTS: [(&str, bool); 3] = [
     ("id > 50", true),
     ("internal test accounts", false),
 ];
-const TERM_HINTS: [(&str, bool); 3] = [
+const TERM_HINTS: [(&str, bool); 4] = [
     ("Revenue", false),
+    ("sales, turnover", false),
     ("SUM(total_cents) FILTER (WHERE status = 'delivered')", true),
     ("Delivered orders' totals, before refunds", false),
 ];
 
 impl AboutForm {
-    fn new(facts: &DatabaseFacts, appearance: Appearance, cx: &mut Context<DatabaseView>) -> Self {
+    fn new(facts: &DatabaseFacts, appearance: Appearance, cx: &mut Context<AtlasView>) -> Self {
         let form = DatabaseForm::of(facts);
         let mut subs = Vec::new();
         let time = field(&form.time, "UTC", true, appearance, &mut subs, cx);
@@ -104,13 +109,18 @@ impl AboutForm {
             .iter()
             .map(|t| {
                 row(
-                    [&t.name, &t.sql, &t.means],
+                    [&t.name, &t.also, &t.sql, &t.means],
                     TERM_HINTS,
                     appearance,
                     &mut subs,
                     cx,
                 )
             })
+            .collect();
+        let rules = form
+            .rules
+            .iter()
+            .map(|r| field(r, RULE_HINT, false, appearance, &mut subs, cx))
             .collect();
         Self {
             time,
@@ -120,6 +130,7 @@ impl AboutForm {
             currency,
             tests,
             terms,
+            rules,
             wrong: Vec::new(),
             changes: subs,
         }
@@ -150,12 +161,14 @@ impl AboutForm {
             terms: self
                 .terms
                 .iter()
-                .map(|[name, sql, means]| TermForm {
+                .map(|[name, also, sql, means]| TermForm {
                     name: text(name),
+                    also: text(also),
                     sql: text(sql),
                     means: text(means),
                 })
                 .collect(),
+            rules: self.rules.iter().map(text).collect(),
         }
     }
 
@@ -167,20 +180,21 @@ impl AboutForm {
     }
 }
 
-fn row(
-    texts: [&str; 3],
-    hints: [(&'static str, bool); 3],
+const RULE_HINT: &str = "Void invoices (status 4) never count as revenue";
+
+fn row<const N: usize>(
+    texts: [&str; N],
+    hints: [(&'static str, bool); N],
     appearance: Appearance,
     subs: &mut Vec<Subscription>,
-    cx: &mut Context<DatabaseView>,
-) -> [Entity<TextField>; 3] {
-    let [a, b, c] = texts;
-    let [(ha, ma), (hb, mb), (hc, mc)] = hints;
-    [
-        field(a, ha, ma, appearance, subs, cx),
-        field(b, hb, mb, appearance, subs, cx),
-        field(c, hc, mc, appearance, subs, cx),
-    ]
+    cx: &mut Context<AtlasView>,
+) -> [Entity<TextField>; N] {
+    let mut at = 0;
+    texts.map(|text| {
+        let (hint, mono) = hints.get(at).copied().unwrap_or(("", false));
+        at += 1;
+        field(text, hint, mono, appearance, subs, cx)
+    })
 }
 
 /// A field with what is wrong with it under it.
@@ -205,24 +219,7 @@ fn input(field: &Entity<TextField>, wrong: Option<&str>, palette: &Palette) -> D
         }))
 }
 
-fn pair(label: &'static str, value: Div, palette: &Palette) -> Div {
-    div()
-        .flex()
-        .items_start()
-        .gap(px(S3))
-        .px(px(S4))
-        .py(px(S1))
-        .child(
-            div()
-                .w(px(110.))
-                .flex_none()
-                .text_color(rgb(palette.muted))
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(value))
-}
-
-impl DatabaseView {
+impl AtlasView {
     fn about_facts(ready: &Ready) -> DatabaseFacts {
         ready.known.about_facts.clone().unwrap_or_default()
     }
@@ -258,22 +255,29 @@ impl DatabaseView {
         let Some(local) = cx.try_global::<Local>() else {
             return;
         };
-        let key = sequelizer_store::database_key(self.group.0);
+        // The store's job keeps its own copy of where.
+        let key = self.place.key.clone();
         let writing = local.ask(move |store| {
-            store.write_knowledge(
-                Scope {
-                    connection: &key,
-                    database: "",
-                },
+            let scope = Scope {
+                connection: &key.0,
+                database: &key.1,
+            };
+            let at = SystemTime::now();
+            let id = store.write_knowledge(
+                scope,
                 None,
                 Write {
                     text: &text,
                     shape: None,
                     by_ai: false,
                     what: "You edited the database's facts",
-                    at: SystemTime::now(),
+                    at,
                 },
-            )
+            )?;
+            if let Ok(facts) = facts::read_database(&text) {
+                super::data::note_terms(store, scope, &facts, at)?;
+            }
+            Ok::<_, sequelizer_store::Error>(id)
         });
         cx.spawn(async move |view, cx| {
             let wrote = writing.await;
@@ -284,7 +288,7 @@ impl DatabaseView {
                     None => Some("Sequelizer's own file isn't open.".into()),
                 };
                 view.about = None;
-                view.load(cx);
+                view.changed(cx);
             })
             .ok();
         })
@@ -311,131 +315,26 @@ impl DatabaseView {
         };
         let mut subs = Vec::new();
         form.terms
-            .push(row(["", "", ""], TERM_HINTS, appearance, &mut subs, cx));
+            .push(row(["", "", "", ""], TERM_HINTS, appearance, &mut subs, cx));
         form.changes.extend(subs);
         self.about = Some(form);
         cx.notify();
     }
 
-    pub(super) fn about_card(&self, ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {
-        if let Some(form) = &self.about {
-            return Self::about_form(form, palette, cx);
-        }
-        let edit = Button::new(
-            "about-edit",
-            if ready.known.about.is_some() {
-                "Edit"
-            } else {
-                "Fill in"
-            },
-        )
-        .small()
-        .render(palette)
-        .on_click(cx.listener(|view, _, window, cx| view.edit_about(window, cx)));
-        let body = match (&ready.known.about_facts, &ready.known.about) {
-            (Some(facts), _) => Self::about_facts_view(facts, palette),
-            (None, Some(text)) => div()
-                .flex()
-                .flex_col()
-                .child(div().px(px(S4)).py(px(S2)).small().text_color(rgb(palette.warning)).child(
-                    "Written before knowledge became facts: questions still get it whole. Edit to fill in the fields; the text stays in History.",
-                ))
-                .child(div().px(px(S4)).pb(px(S3)).child(crate::markdown::view(text, 0, palette))),
-            (None, None) => div()
-                .px(px(S4))
-                .py(px(S3))
-                .text_color(rgb(palette.muted))
-                .child("Nothing said about the database as a whole yet: where times and money are kept, the test data to leave out, and what your team's words mean. It goes with every question."),
+    fn add_rule(&mut self, cx: &mut Context<Self>) {
+        let appearance = self.appearance;
+        let Some(mut form) = self.about.take() else {
+            return;
         };
-        card(palette)
-            .child(
-                head(
-                    "The database",
-                    "Goes with every question, on every environment",
-                    palette,
-                )
-                .child(edit),
-            )
-            .children(self.about_failed.as_ref().map(|why| {
-                div()
-                    .px(px(S4))
-                    .text_color(rgb(palette.danger))
-                    .child(format!("That wasn't kept: {why}"))
-            }))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(palette.line))
-                    .py(px(S2))
-                    .child(body),
-            )
+        let mut subs = Vec::new();
+        form.rules
+            .push(field("", RULE_HINT, false, appearance, &mut subs, cx));
+        form.changes.extend(subs);
+        self.about = Some(form);
+        cx.notify();
     }
 
-    fn about_facts_view(facts: &DatabaseFacts, palette: &Palette) -> Div {
-        let time = facts.time.as_ref().map(|t| match &t.reported {
-            Some(reported) => format!("Stored in {}; reported in {reported}.", t.stored),
-            None => format!("Stored in {}.", t.stored),
-        });
-        let money = facts.money.map(|(unit, currency)| match currency {
-            Some(currency) => format!(
-                "{} · {currency}, unless a column says otherwise.",
-                unit.key()
-            ),
-            None => format!("{}, unless a column says otherwise.", unit.key()),
-        });
-        div()
-            .flex()
-            .flex_col()
-            .children(time.map(|t| pair("Times", div().child(t), palette)))
-            .children(money.map(|m| pair("Money", div().child(m), palette)))
-            .children(facts.year_starts.and_then(month_word).map(|month| {
-                pair(
-                    "Year",
-                    div().child(format!("Starts in {month}: quarters and years follow it.")),
-                    palette,
-                )
-            }))
-            .children(facts.test_data.iter().map(|t| {
-                pair(
-                    "Test data",
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(S2))
-                        .child(
-                            div()
-                                .mono()
-                                .small()
-                                .child(format!("{}: keep {}", t.table, t.filter.keep)),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(palette.muted))
-                                .child(t.filter.why.to_string()),
-                        ),
-                    palette,
-                )
-            }))
-            .children(facts.terms.iter().map(|t| {
-                pair(
-                    "Term",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().semibold().child(t.name.to_string()))
-                        .child(div().mono().small().child(t.sql.to_string()))
-                        .child(
-                            div()
-                                .small()
-                                .text_color(rgb(palette.muted))
-                                .child(t.means.to_string()),
-                        ),
-                    palette,
-                )
-            }))
-    }
-
-    fn about_form(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn about_form(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
         let money = form.money;
         let units = [
             (None, "Not said", None),
@@ -587,10 +486,18 @@ impl DatabaseView {
     }
 
     fn about_lists(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
-        let remove = |id, at, tests| remove_button(id, at, tests, palette, cx);
         div()
             .flex()
             .flex_col()
+            .child(Self::about_tests(form, palette, cx))
+            .child(Self::about_terms(form, palette, cx))
+            .child(Self::about_rules(form, palette, cx))
+    }
+
+    /// Test data to leave out, each a table, what to keep and why.
+    fn about_tests(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+        let remove = |id, at, tests| remove_button(id, at, tests, palette, cx);
+        div()
             .child(section("Test data to leave out", palette))
             .children(
                 form.tests
@@ -618,7 +525,7 @@ impl DatabaseView {
                                 form.wrong(DatabaseSlot::TestWhy(at)),
                                 palette,
                             )))
-                            .child(remove(("about-drop-test", at), at, true))
+                            .child(remove(("about-drop-test", at), at, List::Tests))
                     }),
             )
             .child(
@@ -630,12 +537,18 @@ impl DatabaseView {
                         .on_click(cx.listener(|view, _, _, cx| view.add_test(cx))),
                 ),
             )
+    }
+
+    /// The team's terms: a name, other words for it, its SQL and meaning.
+    fn about_terms(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+        let remove = |id, at, tests| remove_button(id, at, tests, palette, cx);
+        div()
             .child(section("Terms", palette))
             .children(
                 form.terms
                     .iter()
                     .enumerate()
-                    .map(|(at, [name, sql, means])| {
+                    .map(|(at, [name, also, sql, means])| {
                         div()
                             .px(px(S4))
                             .py(px(S1))
@@ -657,9 +570,24 @@ impl DatabaseView {
                                         form.wrong(DatabaseSlot::TermMeans(at)),
                                         palette,
                                     )))
-                                    .child(remove(("about-drop-term", at), at, false)),
+                                    .child(remove(("about-drop-term", at), at, List::Terms)),
                             )
-                            .child(input(sql, form.wrong(DatabaseSlot::TermSql(at)), palette))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(S2))
+                                    .child(div().w(px(170.)).child(input(
+                                        also,
+                                        form.wrong(DatabaseSlot::TermAlso(at)),
+                                        palette,
+                                    )))
+                                    .child(div().flex_1().min_w_0().child(input(
+                                        sql,
+                                        form.wrong(DatabaseSlot::TermSql(at)),
+                                        palette,
+                                    ))),
+                            )
                     }),
             )
             .child(
@@ -669,6 +597,36 @@ impl DatabaseView {
                         .small()
                         .render(palette)
                         .on_click(cx.listener(|view, _, _, cx| view.add_term(cx))),
+                ),
+            )
+    }
+
+    /// Rules every answer follows.
+    fn about_rules(form: &AboutForm, palette: &Palette, cx: &Context<Self>) -> Div {
+        let remove = |id, at, tests| remove_button(id, at, tests, palette, cx);
+        div()
+            .child(section("Rules every answer follows", palette))
+            .children(form.rules.iter().enumerate().map(|(at, rule)| {
+                div()
+                    .px(px(S4))
+                    .py(px(S1))
+                    .flex()
+                    .items_start()
+                    .gap(px(S2))
+                    .child(div().flex_1().min_w_0().child(input(
+                        rule,
+                        form.wrong(DatabaseSlot::Rule(at)),
+                        palette,
+                    )))
+                    .child(remove(("about-drop-rule", at), at, List::Rules))
+            }))
+            .child(
+                div().px(px(S4)).py(px(S1)).pb(px(S3)).child(
+                    Button::new("about-add-rule", "Add a rule")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.add_rule(cx))),
                 ),
             )
     }
@@ -828,27 +786,39 @@ fn section(title: &'static str, palette: &Palette) -> Div {
         .child(title)
 }
 
-/// Remove, on a row of test data (`tests`) or a term.
+/// The form's lists.
+#[derive(Clone, Copy)]
+enum List {
+    Tests,
+    Terms,
+    Rules,
+}
+
+/// Remove, on a row of one of the lists.
 fn remove_button(
     id: (&'static str, usize),
     at: usize,
-    tests: bool,
+    list: List,
     palette: &Palette,
-    cx: &Context<DatabaseView>,
+    cx: &Context<AtlasView>,
 ) -> gpui::Stateful<Div> {
     Button::new(id, "Remove")
         .kind(Kind::Quiet)
         .small()
         .render(palette)
-        .on_click(cx.listener(move |view: &mut DatabaseView, _, _, cx| {
+        .on_click(cx.listener(move |view: &mut AtlasView, _, _, cx| {
             if let Some(form) = &mut view.about {
-                let list = if tests {
-                    &mut form.tests
-                } else {
-                    &mut form.terms
-                };
-                if at < list.len() {
-                    list.remove(at);
+                match list {
+                    List::Tests if at < form.tests.len() => {
+                        form.tests.remove(at);
+                    }
+                    List::Terms if at < form.terms.len() => {
+                        form.terms.remove(at);
+                    }
+                    List::Rules if at < form.rules.len() => {
+                        form.rules.remove(at);
+                    }
+                    List::Tests | List::Terms | List::Rules => {}
                 }
             }
             cx.notify();

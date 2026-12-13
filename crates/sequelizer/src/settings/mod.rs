@@ -18,7 +18,7 @@ use gpui::{
     Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_ai::{Checked, Group, Job, LocalModel, ModelInfo, ProviderInfo, Trouble};
-use sequelizer_store::{AiProvider, AiSpend, Check, KeyFrom};
+use sequelizer_store::{AiProvider, AiSpend, KeyFrom};
 
 use crate::ai::{self, Key};
 use crate::field::{FieldEvent, TextField};
@@ -518,22 +518,9 @@ impl Settings {
             .find(|p| &*p.vendor == vendor)
     }
 
-    /// The model a check asks: the catalog's cheapest for a hosted vendor,
-    /// the first one pulled for Ollama.
+    /// The model a check asks of `vendor`.
     fn check_model(&self, vendor: &'static str) -> Option<String> {
-        if vendor == LLAMACPP {
-            return Some(format!("{vendor}/{LLAMACPP_MODEL}"));
-        }
-        if sequelizer_ai::group(vendor) == Group::OnThisMac {
-            // A model that calls tools if there is one: it then suits every job.
-            let models = self.pulled(vendor);
-            return models
-                .iter()
-                .find(|m| m.calls_tools != Some(false))
-                .or_else(|| models.first())
-                .map(|m| format!("{vendor}/{}", m.id));
-        }
-        sequelizer_ai::check_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
+        ai::check_model_for(vendor, self.pulled(vendor))
     }
 
     /// Checks `vendor` with the key typed (or where its key is kept) and,
@@ -573,32 +560,21 @@ impl Settings {
         } else {
             Key::None
         };
-        let typed_key = match &key {
-            // A second copy, kept only until it is in the Keychain.
-            Key::Typed(key) => Some(Box::clone(key)),
-            _ => None,
-        };
         let kept = key.kept();
         let address = Some(self.address.read(cx).text().trim())
             .filter(|a| !a.is_empty())
             .map(Box::from);
         let keep_address = address.clone();
         let io = cx.global::<Io>();
-        let checking = ai::check(io, vendor, &model, key, address);
-        let keeping = typed_key.map(|key| ai::keep_key(io, vendor, key));
+        // The key is kept only once the check passes.
+        let checking = ai::check_keeping(io, vendor, &model, key, address, ai::keep_in_secrets);
         self.key.update(cx, |field, cx| field.set_text("", cx));
         let task = cx.spawn(async move |settings, cx| {
             let checked = checking.await;
-            let kept_key = match (&checked, keeping) {
-                (Ok(_), Some(keeping)) => keeping.await,
-                _ => Ok(()),
-            };
             settings
-                .update(cx, |settings, cx| match (checked, kept_key) {
-                    (Ok(checked), Ok(())) => {
-                        settings.keep(vendor, kept, keep_address, &model, &checked, cx);
-                    }
-                    (Err(trouble), _) | (Ok(_), Err(trouble)) => {
+                .update(cx, |settings, cx| match checked {
+                    Ok(checked) => Self::keep(vendor, kept, keep_address, &model, &checked, cx),
+                    Err(trouble) => {
                         settings.checking = Checking::Failed(trouble);
                         cx.notify();
                     }
@@ -612,7 +588,6 @@ impl Settings {
     /// Keeps a provider whose check passed, gives every job without a model
     /// the one suggested for it, and shows the provider.
     fn keep(
-        &self,
         vendor: &'static str,
         kept: KeyFrom,
         address: Option<Box<str>>,
@@ -620,65 +595,19 @@ impl Settings {
         checked: &Checked,
         cx: &Context<Self>,
     ) {
-        let check = Check {
-            at: SystemTime::now(),
-            // Kept by the store; the check's own copy goes with the task.
-            model: model.into(),
-            reply: Box::clone(&checked.reply),
-            elapsed: checked.elapsed,
-            cost_usd: checked.spend.cost_usd,
-        };
-        let used_tokens = (checked.spend.input_tokens, checked.spend.output_tokens);
-        let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
-        let unset: Vec<(Job, String)> = self.saved.as_ref().map_or_else(Vec::new, |saved| {
-            Job::ALL
-                .into_iter()
-                .zip(&saved.jobs)
-                .filter(|(_, chosen)| chosen.is_none())
-                .filter_map(|(job, _)| {
-                    if local {
-                        // On this Mac, the model that just answered.
-                        Some((job, model.to_owned()))
-                    } else {
-                        job.suggested_model(vendor)
-                            .map(|m| (job, format!("{vendor}/{}", m.id())))
-                    }
-                })
-                .collect()
-        });
-        let (cost, at) = (checked.spend.cost_usd, check.at);
-        let keeping = cx.global::<Local>().ask(move |store| {
-            store.keep_ai_provider(vendor, kept, address.as_deref(), &check)?;
-            for (job, model) in &unset {
-                store.set_ai_job_model(job.key(), model)?;
-            }
-            // The check is a request like any other: it counts.
-            store.ai_used(&sequelizer_store::AiUse {
-                at,
-                job: "check",
-                model: &check.model,
-                tokens_in: used_tokens.0,
-                tokens_out: used_tokens.1,
-                cost_usd: cost,
-            })
-        });
+        let keeping =
+            ai::keep_provider(cx.global::<Local>(), vendor, kept, address, model, checked);
         cx.spawn(async move |settings, cx| {
             let kept = keeping.await;
             settings
                 .update(cx, |settings, cx| {
                     match kept {
-                        Some(Ok(())) => {
+                        Ok(()) => {
                             settings.checking = Checking::Idle;
                             settings.replacing = false;
                             settings.page = Page::Provider(vendor);
                         }
-                        Some(Err(error)) => {
-                            settings.checking = Checking::Failed(Trouble::new(
-                                error.to_string(),
-                                "The check passed but Sequelizer's own file refused to keep it.",
-                            ));
-                        }
-                        None => {}
+                        Err(trouble) => settings.checking = Checking::Failed(trouble),
                     }
                     Self::reload(cx);
                     cx.notify();
@@ -992,8 +921,7 @@ fn pick_row(
 
 /// llama.cpp's server: it serves the one model it was started with, under
 /// any name, so the app names it this.
-const LLAMACPP: &str = "llamacpp";
-const LLAMACPP_MODEL: &str = "default";
+use crate::ai::{LLAMACPP, LLAMACPP_MODEL};
 
 /// What works without AI, and what waits for it.
 fn stays_off(palette: &Palette) -> Div {

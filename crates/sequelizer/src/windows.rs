@@ -35,10 +35,13 @@ pub enum Opening {
         label: Box<str>,
         saved: Option<SavedConnection>,
     },
-    /// Already connected: the connection screen's Save and open.
+    /// Already connected, then saved: Home's box or its sheet. The
+    /// window opens on the database at first sight; `new` unless an edit
+    /// was saved, when it says what it was saved as.
     Open {
         saved: SavedConnection,
         connection: Box<Connection>,
+        new: bool,
     },
 }
 
@@ -245,6 +248,17 @@ pub fn tell_homes(cx: &mut App) {
         handle
             .update(cx, |frame, _, cx| frame.set_open(open, cx))
             // Closing meanwhile: nothing to mark.
+            .ok();
+    }
+}
+
+/// A saved connection changed in a workspace (its database renamed, its
+/// environment changed): every Home reads the list again.
+pub fn saved_changed(cx: &mut App) {
+    for handle in frames(cx) {
+        handle
+            .update(cx, |frame, window, cx| frame.reread(window, cx))
+            // Closing meanwhile: nothing to read for.
             .ok();
     }
 }

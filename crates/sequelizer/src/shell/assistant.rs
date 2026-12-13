@@ -18,6 +18,7 @@ mod ask;
 pub mod draft;
 pub mod edit;
 mod keep;
+mod setup;
 mod thread;
 pub mod thread_view;
 mod view;
@@ -454,6 +455,8 @@ pub struct Assistant {
     asking_task: Option<Task<()>>,
     /// The field for what a word that matched nothing means.
     meaning: Option<ask::Meaning>,
+    /// "Choose a model to start", while no model answers questions.
+    setup: Option<(Entity<setup::Setup>, Subscription)>,
     _events: Subscription,
 }
 
@@ -519,6 +522,7 @@ impl Assistant {
             grounds: None,
             glimpses: Vec::new(),
             session: None,
+            setup: None,
             asking_task: None,
             meaning: None,
             _events: events,
@@ -529,7 +533,35 @@ impl Assistant {
         self.appearance = appearance;
         self.composer
             .update(cx, |field, cx| field.set_appearance(appearance, cx));
+        if let Some((setup, _)) = &self.setup {
+            setup.update(cx, |setup, cx| setup.set_appearance(appearance, cx));
+        }
         cx.notify();
+    }
+
+    /// Shows "Choose a model to start" while no model answers questions,
+    /// and puts it away once one does.
+    fn follow_setup(&mut self, cx: &mut Context<Self>) {
+        let unset = self
+            .rules
+            .as_ref()
+            .is_some_and(|rules| rules.model.is_none());
+        match (unset, self.setup.is_some()) {
+            (true, false) => {
+                let appearance = self.appearance;
+                let setup = cx.new(|cx| {
+                    let mut setup = setup::Setup::new(appearance, cx);
+                    setup.dev_press(cx);
+                    setup
+                });
+                let ready = cx.subscribe(&setup, |assistant, _, _: &setup::Ready, cx| {
+                    assistant.refresh(cx);
+                });
+                self.setup = Some((setup, ready));
+            }
+            (false, true) => self.setup = None,
+            _ => {}
+        }
     }
 
     /// The window's connection, when it opens or changes database: what
@@ -757,6 +789,7 @@ impl Assistant {
             this.update(cx, |assistant, cx| {
                 assistant.rules = rules;
                 assistant.loading = None;
+                assistant.follow_setup(cx);
                 assistant.regrounded(cx);
                 cx.notify();
             })

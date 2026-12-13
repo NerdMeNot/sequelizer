@@ -4584,6 +4584,7 @@ async fn the_overview_and_a_profile_read_statistics_only() {
         assert_eq!(overview.busy, Busy::NotInstalled);
     }
 
+    first_sight(&server, &db).await;
     reads_inside_a_transaction(&mut server).await;
     sees_who_blocks(&server).await;
     profiles_read_statistics(&server).await;
@@ -4597,6 +4598,53 @@ async fn the_overview_and_a_profile_read_statistics_only() {
     ] {
         admin.batch_execute(sql).await.unwrap();
     }
+}
+
+/// A database at first sight: one statement, a partitioned table as one,
+/// the busiest by scans, schemas with their comments.
+#[cfg(test)]
+async fn first_sight(server: &Server, db: &tokio_postgres::Client) {
+    // Two scans of orders since the statistics began; the partitions none.
+    db.batch_execute(
+        "SELECT count(*) FROM shop.orders; SELECT count(*) FROM shop.orders;
+         COMMENT ON SCHEMA shop IS ' What the shop sells. '",
+    )
+    .await
+    .unwrap();
+    let arrival = server.arrival().await.unwrap();
+    assert!(arrival.bytes > 0);
+    assert_eq!((arrival.tables, arrival.schemas), (2, 1));
+    let names: Vec<&str> = arrival.largest.iter().map(|t| &*t.name).collect();
+    assert_eq!(names.len(), 2, "a partitioned table counts once: {names:?}");
+    assert!(names.contains(&"orders") && names.contains(&"events"));
+    assert!(arrival.largest.iter().all(|t| t.value > 0));
+    // The statistics arrive a moment after the scans.
+    let orders = arrival.busiest.iter().find(|t| &*t.name == "orders");
+    assert!(orders.is_none_or(|t| t.value >= 1), "{:?}", arrival.busiest);
+    assert_eq!(arrival.by_schema.len(), 1);
+    assert_eq!(&*arrival.by_schema[0].name, "shop");
+    assert_eq!(arrival.by_schema[0].tables, 2);
+    assert_eq!(
+        arrival.by_schema[0].comment.as_deref(),
+        Some("What the shop sells.")
+    );
+    assert_eq!(arrival.by_schema[0].largest.len(), 2);
+    // The public schema's stock comment says nothing: its tables are named.
+    db.batch_execute("CREATE TABLE public.first_sight (id int)")
+        .await
+        .unwrap();
+    let arrival = server.arrival().await.unwrap();
+    let public = arrival
+        .by_schema
+        .iter()
+        .find(|s| &*s.name == "public")
+        .unwrap();
+    assert_eq!(public.comment, None);
+    assert_eq!(&*public.largest, [Box::from("first_sight")]);
+    db.batch_execute("DROP TABLE public.first_sight")
+        .await
+        .unwrap();
+    assert!(arrival.stats_since.is_some() || arrival.busiest.is_empty());
 }
 
 /// Inside the person's transaction, the transaction survives it.

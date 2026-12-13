@@ -56,10 +56,12 @@ pub fn bind_keys(cx: &mut App) {
 pub enum FormEvent {
     /// Closed without saving.
     Cancelled,
-    /// Connected, then saved: the connection is open.
+    /// Connected, then saved: the connection is open. `new` unless an
+    /// edit was saved.
     Opened {
         saved: Box<SavedConnection>,
         connection: Box<Connection>,
+        new: bool,
     },
     /// The saved connection was forgotten, password and all.
     Forgotten,
@@ -1014,6 +1016,7 @@ impl Attempt {
             keep_password,
         } = self;
         let id = editing.as_ref().map(|saved| saved.id);
+        let new = id.is_none();
         let saving = cx.update(|cx| {
             cx.global::<Local>().ask(move |store| {
                 let id = store.save_connection(id, &typed.settings(engine))?;
@@ -1065,6 +1068,7 @@ impl Attempt {
             cx.emit(FormEvent::Opened {
                 saved: Box::new(saved),
                 connection: Box::new(connection),
+                new,
             });
         })
         .ok();

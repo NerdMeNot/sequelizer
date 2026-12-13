@@ -13,9 +13,12 @@ use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
     Turn,
 };
-use sequelizer_store::KeyFrom;
+use sequelizer_ai::{Group, Job, LocalModel};
+use sequelizer_store::{Check, KeyFrom};
+use std::time::SystemTime;
 
 use crate::io::Io;
+use crate::local::Local;
 use crate::secrets::Secrets;
 
 /// The longest a check may take before it counts as failed: long enough
@@ -227,7 +230,7 @@ pub fn step(
 pub fn local_models(
     io: &Io,
     address: Option<Box<str>>,
-) -> impl Future<Output = Result<Vec<sequelizer_ai::LocalModel>, Trouble>> + use<> {
+) -> impl Future<Output = Result<Vec<LocalModel>, Trouble>> + use<> {
     let task = io.spawn(async move {
         // A server that is running answers at once; one that isn't refuses
         // at once. Two seconds covers a busy one.
@@ -247,28 +250,139 @@ pub fn local_models(
     }
 }
 
-/// Saves a key that passed its check, on the IO thread's blocking pool.
-pub fn keep_key(
+/// Checks `vendor` as `check` does and, only once it passes, hands a
+/// typed key to `keep`, run on the IO thread's blocking pool. A key whose
+/// check fails is never kept. `keep` is the secrets file in the app.
+pub fn check_keeping<K>(
     io: &Io,
     vendor: &'static str,
-    key: Box<str>,
-) -> impl Future<Output = Result<(), Trouble>> + use<> {
-    let task = io.blocking(move || Secrets::AI.set(vendor, &key));
+    model: &str,
+    key: Key,
+    address: Option<Box<str>>,
+    keep: K,
+) -> impl Future<Output = Result<Checked, Trouble>> + use<K>
+where
+    K: FnOnce(&'static str, &str) -> Result<(), Trouble> + Send + 'static,
+{
+    let typed = match &key {
+        // A second copy, kept only until it is kept or the check fails.
+        Key::Typed(key) => Some(Box::clone(key)),
+        _ => None,
+    };
+    let checking = check(io, vendor, model, key, address);
+    let task = io.spawn(async move {
+        let checked = checking.await?;
+        if let Some(key) = typed {
+            match tokio::task::spawn_blocking(move || keep(vendor, &key)).await {
+                Ok(kept) => kept?,
+                Err(_) => return Err(trouble("Saving was stopped", "Nothing was saved.")),
+            }
+        }
+        Ok(checked)
+    });
     async move {
-        match task.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(trouble(
+        task.await
+            .unwrap_or_else(|_| Err(trouble("The check was stopped", "")))
+    }
+}
+
+/// Keeps `key` for `vendor` in Sequelizer's secrets file: `check_keeping`'s
+/// `keep` in the app.
+pub fn keep_in_secrets(vendor: &'static str, key: &str) -> Result<(), Trouble> {
+    Secrets::AI.set(vendor, key).map_err(|error| {
+        trouble(
+            error.to_string(),
+            concat!(
+                "The key passed its check but ",
+                crate::secrets::store_name!(),
+                " refused to keep it. Nothing was saved."
+            ),
+        )
+    })
+}
+
+/// Keeps a provider whose check passed: the provider, a model for every
+/// job without one (on this Mac, the one that answered; else the one
+/// suggested for the job), and the check's cost, which counts.
+pub fn keep_provider(
+    local: &Local,
+    vendor: &'static str,
+    kept: KeyFrom,
+    address: Option<Box<str>>,
+    model: &str,
+    checked: &Checked,
+) -> impl Future<Output = Result<(), Trouble>> + use<> {
+    let check = Check {
+        at: SystemTime::now(),
+        // Kept by the store; the check's own copy goes with the job.
+        model: model.into(),
+        reply: Box::clone(&checked.reply),
+        elapsed: checked.elapsed,
+        cost_usd: checked.spend.cost_usd,
+    };
+    let spend = (
+        checked.spend.input_tokens,
+        checked.spend.output_tokens,
+        checked.spend.cost_usd,
+    );
+    let local_model = sequelizer_ai::group(vendor) == Group::OnThisMac;
+    let keeping = local.ask(move |store| {
+        store.keep_ai_provider(vendor, kept, address.as_deref(), &check)?;
+        for job in Job::ALL {
+            if store.ai_job_model(job.key())?.is_some() {
+                continue;
+            }
+            let chosen = if local_model {
+                Some(check.model.to_string())
+            } else {
+                job.suggested_model(vendor)
+                    .map(|m| format!("{vendor}/{}", m.id()))
+            };
+            if let Some(chosen) = chosen {
+                store.set_ai_job_model(job.key(), &chosen)?;
+            }
+        }
+        store.ai_used(&sequelizer_store::AiUse {
+            at: check.at,
+            job: "check",
+            model: &check.model,
+            tokens_in: spend.0,
+            tokens_out: spend.1,
+            cost_usd: spend.2,
+        })
+    });
+    async move {
+        match keeping.await {
+            Some(Ok(())) => Ok(()),
+            Some(Err(error)) => Err(trouble(
                 error.to_string(),
-                concat!(
-                    "The key passed its check but ",
-                    crate::secrets::store_name!(),
-                    " refused to keep it. Nothing was saved."
-                ),
+                "The check passed but Sequelizer's own file refused to keep it.",
             )),
-            _ => Err(trouble("Saving was stopped", "Nothing was saved.")),
+            None => Err(trouble("Saving was stopped", "")),
         }
     }
 }
+
+/// The model a check asks of `vendor`: the catalog's cheapest for a
+/// hosted one; on this Mac, one the server has (one that calls tools if
+/// there is one, so it suits every job), from `pulled`.
+pub fn check_model_for(vendor: &'static str, pulled: &[LocalModel]) -> Option<String> {
+    if vendor == LLAMACPP {
+        return Some(format!("{vendor}/{LLAMACPP_MODEL}"));
+    }
+    if sequelizer_ai::group(vendor) == Group::OnThisMac {
+        return pulled
+            .iter()
+            .find(|m| m.calls_tools != Some(false))
+            .or_else(|| pulled.first())
+            .map(|m| format!("{vendor}/{}", m.id));
+    }
+    sequelizer_ai::check_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
+}
+
+/// llama.cpp's server, and the name it answers to whatever it loaded.
+pub const LLAMACPP: &str = "llamacpp";
+pub const LLAMACPP_MODEL: &str = "default";
 
 /// Removes a provider's key from the Keychain. A key that was never there
 /// is not an error.
@@ -298,4 +412,48 @@ pub fn key_in_environment(vendor: &str) -> Option<&'static str> {
         .key_envs()
         .into_iter()
         .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::{Cause, Key, check_keeping, check_model_for};
+    use crate::io::Io;
+
+    /// A typed key is kept only once its check passes: a check that
+    /// fails (here, nothing listens at the address) never reaches `keep`.
+    #[test]
+    fn a_key_whose_check_fails_is_not_kept() {
+        let io = Io::start().unwrap();
+        let (kept, heard) = mpsc::channel();
+        let model = check_model_for("openai", &[]).unwrap();
+        let checking = check_keeping(
+            &io,
+            "openai",
+            &model,
+            Key::Typed("sk-test-not-a-key".into()),
+            Some("http://127.0.0.1:1".into()),
+            move |vendor, key| {
+                kept.send((vendor, key.to_owned())).ok();
+                Ok(())
+            },
+        );
+        let checked = block_on(checking);
+        // Refused at the address: the check got as far as sending.
+        let trouble = checked.unwrap_err();
+        assert_eq!(trouble.cause, Cause::Unreachable, "{trouble:?}");
+        assert!(heard.try_recv().is_err(), "the key was kept");
+    }
+
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }

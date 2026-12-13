@@ -4,6 +4,7 @@
 //! with their screens.
 
 mod admin;
+mod arrived;
 mod assistant;
 mod batch;
 mod chrome;
@@ -51,6 +52,7 @@ use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette, size};
 use crate::windows::{self, Opening};
 use admin::{AdminEvent, AdminView};
+use arrived::{ArrivedEvent, ArrivedView};
 use assistant::edit::{EditEvent, InlineEdit};
 use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
@@ -417,6 +419,8 @@ enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
     Overview(Entity<OverviewView>),
+    /// The database at first sight, once connected from Home.
+    Arrived(Entity<ArrivedView>),
     Database(Entity<DatabaseView>),
     Thread(Entity<ThreadView>),
 }
@@ -427,6 +431,7 @@ impl ObjectTab {
             Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Thread(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
@@ -444,6 +449,7 @@ impl ObjectTab {
                 view.load(connection, cx);
             }),
             Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
+            Shown::Arrived(view) => view.update(cx, |view, cx| view.load(connection, cx)),
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             // The assistant follows the connection itself.
             Shown::Thread(_) => {}
@@ -454,7 +460,11 @@ impl ObjectTab {
     const fn table(&self) -> Option<&Entity<TableView>> {
         match &self.view {
             Shown::Table(view) => Some(view),
-            Shown::Other(_) | Shown::Overview(_) | Shown::Database(_) | Shown::Thread(_) => None,
+            Shown::Other(_)
+            | Shown::Overview(_)
+            | Shown::Arrived(_)
+            | Shown::Database(_)
+            | Shown::Thread(_) => None,
         }
     }
 
@@ -463,6 +473,7 @@ impl ObjectTab {
             Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
+            Shown::Arrived(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Database(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Thread(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
@@ -475,6 +486,7 @@ impl ObjectTab {
             Shown::Table(view) => view.clone().into(),
             Shown::Other(view) => view.clone().into(),
             Shown::Overview(view) => view.clone().into(),
+            Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
             Shown::Thread(view) => view.clone().into(),
         }
@@ -498,7 +510,7 @@ impl ObjectTab {
             Shown::Table(_) => (Icon::Table, kinds.table),
             Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
             Shown::Overview(_) => (Icon::Overview, kinds.database),
-            Shown::Database(_) => (Icon::Database, kinds.database),
+            Shown::Arrived(_) | Shown::Database(_) => (Icon::Database, kinds.database),
             Shown::Thread(_) => (Icon::Chat, palette.accent),
         }
     }
@@ -512,7 +524,11 @@ impl ObjectTab {
     const fn overview(&self) -> Option<&Entity<OverviewView>> {
         match &self.view {
             Shown::Overview(view) => Some(view),
-            Shown::Table(_) | Shown::Other(_) | Shown::Database(_) | Shown::Thread(_) => None,
+            Shown::Table(_)
+            | Shown::Other(_)
+            | Shown::Arrived(_)
+            | Shown::Database(_)
+            | Shown::Thread(_) => None,
         }
     }
 }
@@ -650,7 +666,8 @@ impl Shell {
         };
         let (history, history_events, preview, preview_events) =
             Self::history_views(appearance, window, cx);
-        let (link, saved) = Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
+        let (link, saved, first_sight) =
+            Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
         let (peek, peek_events) = Self::peek_view(appearance, window, cx);
         let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
         let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
@@ -715,7 +732,12 @@ impl Shell {
             dragging: false,
             txn: Txn::default(),
         };
-        shell.new_tab(sample::SAMPLE_SQL, window, cx);
+        // Connected from Home: the database at first sight, the editor a
+        // ⌘T away. Otherwise the editor, as it was left.
+        match first_sight {
+            Some(new) => shell.open_arrived(new, window, cx),
+            None => shell.new_tab(sample::SAMPLE_SQL, window, cx),
+        }
         shell.place_assistant(cx);
         shell.load_siblings(cx);
         shell.asked = shell.ask_field(cx);
@@ -728,7 +750,7 @@ impl Shell {
         opening: Opening,
         lists: Lists<'_>,
         cx: &mut Context<Self>,
-    ) -> (Link, Option<SavedConnection>) {
+    ) -> (Link, Option<SavedConnection>, Option<bool>) {
         match opening {
             Opening::Connect {
                 target,
@@ -744,8 +766,13 @@ impl Shell {
                     cx,
                 ),
                 saved,
+                None,
             ),
-            Opening::Open { saved, connection } => {
+            Opening::Open {
+                saved,
+                connection,
+                new,
+            } => {
                 Self::opened(&connection, &saved.name, Some(saved.id), lists, cx);
                 (
                     Link::Open {
@@ -754,6 +781,7 @@ impl Shell {
                         connection,
                     },
                     Some(saved),
+                    Some(new),
                 )
             }
         }
@@ -1494,6 +1522,84 @@ impl Shell {
         }
         self.refresh_tray(cx);
         cx.notify();
+    }
+
+    /// The database at first sight (R6), as the window's first tab; `new`
+    /// says what it was saved as.
+    fn open_arrived(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Link::Open { connection, .. } = &self.link else {
+            return;
+        };
+        let opened = arrived::Opened {
+            database: connection.database().into(),
+            server: format!(
+                "{} {}",
+                connection.capabilities().dialect.display_name(),
+                connection.version()
+            ),
+            host: self
+                .saved
+                .as_ref()
+                .map_or_else(Box::default, |s| Box::clone(&s.host)),
+            // The page's own copies, for its marks and its toast.
+            environment: self.environment.clone(),
+            saved: self.saved.clone().map(|saved| (saved, new)),
+            appearance: self.appearance,
+        };
+        let view = cx.new(|cx| {
+            let mut view = ArrivedView::new(opened, cx);
+            view.load(connection, cx);
+            view
+        });
+        let events = cx.subscribe_in(&view, window, |shell, _, event, window, cx| {
+            shell.arrived(event, window, cx);
+        });
+        let title = self.label();
+        self.new_tab("", window, cx);
+        let Some(tab) = self.tabs.last_mut() else {
+            return;
+        };
+        tab.object = Some(ObjectTab {
+            view: Shown::Arrived(view),
+            _events: events,
+        });
+        tab.title = Some(title);
+        if let Some(object) = &tab.object {
+            object.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn arrived(&mut self, event: &ArrivedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ArrivedEvent::Ask => {
+                if self.dock != Dock::Assistant {
+                    self.toggle_assistant(window, cx);
+                }
+            }
+            ArrivedEvent::OpenTable { schema, name } => {
+                self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+            }
+            ArrivedEvent::Browse { schema, name } => {
+                self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                if let Some(view) = self
+                    .active_tab()
+                    .and_then(|tab| tab.object.as_ref())
+                    .and_then(ObjectTab::table)
+                {
+                    view.update(cx, TableView::browse);
+                }
+            }
+            ArrivedEvent::Changed(saved) => {
+                // The window's own copy of the settings.
+                let saved = SavedConnection::clone(saved);
+                self.environment = Some(saved.environment.clone());
+                self.saved = Some(saved);
+                self.place_assistant(cx);
+                self.load_siblings(cx);
+                cx.notify();
+            }
+        }
     }
 
     /// Shows the database's own screen (its environments): its tab if
@@ -3004,6 +3110,7 @@ impl Shell {
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
                 Shown::Overview(_) => chip("Screen", "Database overview", false),
+                Shown::Arrived(_) => chip("Screen", "The database at first sight", false),
                 Shown::Database(_) => chip("Screen", "The database's environments", false),
                 Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
                 Shown::Other(_) => chip(

@@ -14,6 +14,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use sequelizer_engine::Distinct;
+use sequelizer_engine::arrival::{Arrival, Ranked, SchemaTables};
 use sequelizer_engine::overview::{
     Blocker, Busy, Cache, DeadRows, Overview, Replica, SchemaSize, Sessions, Standby, TableSize,
     TopStatement, UnusedIndex, UnusedIndexes, XidAge,
@@ -134,6 +135,52 @@ const SPACE: &str = concat!(
       WHERE r.relkind IN ('r', 'p')
       GROUP BY rn.nspname, r.relname
       ORDER BY 5 DESC, 2, 3 LIMIT 50)"
+);
+
+/// A database at first sight, in one statement: its size and counts
+/// (`h`), its largest tables (`l`) and busiest (`b`), a partitioned table
+/// as its partitions together, and its schemas with the most tables
+/// (`s`), with their comment and their three largest tables. A locked table's size is the catalog's, as in `SPACE`.
+const ARRIVAL: &str = concat!(
+    "WITH ",
+    locked!(),
+    ", leaf AS MATERIALIZED (
+        SELECT coalesce(pg_catalog.pg_partition_root(c.oid), c.oid) AS root,
+               CASE WHEN EXISTS (SELECT 1 FROM locked l WHERE l.relation = c.oid
+                                   OR l.relation IN (SELECT i.indexrelid FROM pg_catalog.pg_index i
+                                                     WHERE i.indrelid = c.oid))
+                 THEN c.relpages::int8 * pg_catalog.current_setting('block_size')::int8
+                 ELSE pg_catalog.pg_total_relation_size(c.oid) END AS bytes,
+               coalesce(st.seq_scan, 0) + coalesce(st.idx_scan, 0) AS reads
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_catalog.pg_stat_all_tables st ON st.relid = c.oid
+        WHERE c.relkind = 'r' AND ",
+    users!("n"),
+    "), roots AS MATERIALIZED (
+        SELECT rn.oid AS ns, rn.nspname::text AS s, r.relname::text AS t,
+               pg_catalog.sum(l.bytes)::int8 AS bytes, pg_catalog.sum(l.reads)::int8 AS reads
+        FROM leaf l
+        JOIN pg_catalog.pg_class r ON r.oid = l.root
+        JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
+        WHERE r.relkind IN ('r', 'p')
+        GROUP BY rn.oid, rn.nspname, r.relname)
+     SELECT 'h', NULL::text, NULL::text,
+            pg_catalog.pg_database_size(pg_catalog.current_database())::int8,
+            (SELECT pg_catalog.count(*) FROM roots)::int8,
+            (SELECT pg_catalog.count(DISTINCT ns) FROM roots)::int8,
+            (SELECT d.stats_reset FROM pg_catalog.pg_stat_database d
+             WHERE d.datname = pg_catalog.current_database()),
+            NULL::text[]
+     UNION ALL
+     (SELECT 'l', s, t, bytes, NULL, NULL, NULL, NULL FROM roots ORDER BY bytes DESC, s, t LIMIT 5)
+     UNION ALL
+     (SELECT 'b', s, t, reads, NULL, NULL, NULL, NULL FROM roots WHERE reads > 0
+      ORDER BY reads DESC, s, t LIMIT 5)
+     UNION ALL
+     (SELECT 's', s, pg_catalog.obj_description(ns, 'pg_namespace'), pg_catalog.count(*)::int8,
+             NULL, NULL, NULL, (pg_catalog.array_agg(t ORDER BY bytes DESC, t))[1:3]
+      FROM roots GROUP BY ns, s ORDER BY 4 DESC, 2 LIMIT 5)"
 );
 
 /// Client sessions on the server, those idle in a transaction (seen
@@ -366,6 +413,16 @@ impl Server {
         })
     }
 
+    /// The database at first sight: one round trip, catalog and activity
+    /// statistics only.
+    pub async fn arrival(&self) -> Result<Arrival> {
+        let no: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 0] = [];
+        let rows = self
+            .guarded(async { Ok(self.client.query_typed(ARRIVAL, &no).await?) })
+            .await?;
+        read_arrival(&rows)
+    }
+
     /// The statement statistics in schema `schema` (already quoted). An
     /// error here is the extension's state, not the overview's failure.
     async fn statements(&self, schema: &str) -> Busy {
@@ -415,6 +472,53 @@ impl Server {
 /// Seconds as a duration; nothing for none, a negative or not a number.
 pub(crate) fn seconds(value: Option<f64>) -> Option<Duration> {
     value.and_then(|s| Duration::try_from_secs_f64(s).ok())
+}
+
+/// The comment PostgreSQL gives every database's public schema.
+const STOCK_PUBLIC: &str = "standard public schema";
+
+fn read_arrival(rows: &[Row]) -> Result<Arrival> {
+    rows.iter()
+        .try_fold(Arrival::default(), |mut arrival, row| {
+            let schema = || -> Result<Box<str>> { Ok(row.try_get::<_, String>(1)?.into()) };
+            let value = unsigned(row.try_get(3)?).unwrap_or(0);
+            let ranked = || -> Result<Ranked> {
+                Ok(Ranked {
+                    schema: schema()?,
+                    name: row.try_get::<_, String>(2)?.into(),
+                    value,
+                })
+            };
+            match row.try_get::<_, &str>(0)? {
+                "h" => {
+                    arrival.bytes = value;
+                    arrival.tables = unsigned(row.try_get(4)?).unwrap_or(0);
+                    arrival.schemas = unsigned(row.try_get(5)?).unwrap_or(0);
+                    arrival.stats_since = row.try_get(6)?;
+                }
+                "l" => arrival.largest.push(ranked()?),
+                "b" => arrival.busiest.push(ranked()?),
+                _ => arrival.by_schema.push(SchemaTables {
+                    name: schema()?,
+                    tables: value,
+                    comment: row
+                        .try_get::<_, Option<&str>>(2)?
+                        .map(str::trim)
+                        // What every database's public schema says says nothing.
+                        .filter(|comment| {
+                            !comment.is_empty() && !comment.eq_ignore_ascii_case(STOCK_PUBLIC)
+                        })
+                        .map(Box::from),
+                    largest: row
+                        .try_get::<_, Option<Vec<String>>>(7)?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(String::into_boxed_str)
+                        .collect(),
+                }),
+            }
+            Ok(arrival)
+        })
 }
 
 fn read_space(rows: &[Row]) -> Result<(Vec<SchemaSize>, Vec<TableSize>)> {

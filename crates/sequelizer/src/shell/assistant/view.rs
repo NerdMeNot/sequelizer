@@ -78,15 +78,17 @@ impl Assistant {
     fn turns_view(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let area = div().flex_1().min_h_0().relative();
         if self.turns.is_empty() {
-            return area.child(
-                div()
-                    .id("assistant-starters")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .p(px(S3))
-                    .child(self.starters(palette, cx)),
-            );
+            let shown = div()
+                .id("assistant-starters")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .p(px(S3));
+            return area.child(match &self.setup {
+                // Entity handles are cheap references.
+                Some((setup, _)) => shown.child(setup.clone()),
+                None => shown.child(self.starters(palette, cx)),
+            });
         }
         let count = self.turns.len();
         area.child(

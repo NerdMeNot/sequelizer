@@ -912,6 +912,49 @@ fn a_connection_without_ai_settings_has_its_environments_defaults() {
 }
 
 #[test]
+fn a_connection_moved_into_production_drops_what_the_ai_may_do() {
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: LOCAL,
+                ai_access: AiAccess::Read,
+                ..settings("orders-local")
+            },
+        )
+        .unwrap();
+    store
+        .set_ai_privacy(
+            id,
+            AiPrivacy {
+                sample_rows: SAMPLE_ROWS,
+                personal: Personal::Redacted,
+                ..AiPrivacy::default_for(Protection::Personal)
+            },
+            &change("-- AI privacy: rows up to 50", "srini_rw"),
+        )
+        .unwrap();
+    assert_eq!(
+        store.move_connection(id, PRODUCTION).unwrap(),
+        AiAccess::SuggestOnly
+    );
+    let saved = &store.connections().unwrap()[0];
+    assert_eq!(saved.environment.id, PRODUCTION);
+    let strict = AiPrivacy::default_for(Protection::Protected);
+    let ai = store.connection_ai(id, Protection::Protected).unwrap();
+    assert_eq!(ai.privacy.personal, Personal::Never);
+    assert!(ai.privacy.sample_rows <= strict.sample_rows);
+    // Out of production it keeps suggest only until a person raises it.
+    assert_eq!(
+        store.move_connection(id, LOCAL).unwrap(),
+        AiAccess::SuggestOnly
+    );
+    assert!(store.move_connection(id, 999).is_err());
+    assert!(store.move_connection(999, LOCAL).is_err());
+}
+
+#[test]
 fn access_and_privacy_changes_land_with_their_audit_entries() {
     let mut store = Store::open_in_memory().unwrap();
     let prod = store

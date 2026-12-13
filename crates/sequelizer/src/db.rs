@@ -14,6 +14,7 @@ use sequelizer_context::{Catalog, Column};
 use sequelizer_engine::admin::{
     Access, Activity, Applies, Progress as WorkProgress, Setting, Signal, Upkeep, Work,
 };
+use sequelizer_engine::arrival::Arrival;
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
@@ -339,6 +340,9 @@ enum Request {
     },
     Overview {
         reply: oneshot::Sender<Result<Overview, Error>>,
+    },
+    Arrival {
+        reply: oneshot::Sender<Result<Arrival, Error>>,
     },
     Activity {
         reply: oneshot::Sender<Result<Activity, Error>>,
@@ -1235,6 +1239,12 @@ impl Connection {
         self.request(|reply| Request::Overview { reply })
     }
 
+    /// The database at first sight: one round trip, catalog and
+    /// statistics only.
+    pub fn arrival(&self) -> impl Future<Output = Result<Arrival, Error>> + 'static {
+        self.request(|reply| Request::Arrival { reply })
+    }
+
     /// The sessions on the database and what they wait on: one round
     /// trip, statistics only.
     pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
@@ -1906,6 +1916,9 @@ async fn answer(server: &mut Server, request: Request) {
         }
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
+        }
+        Request::Arrival { reply } => {
+            reply.send(server.arrival().await).ok();
         }
         request if request.is_admin() => answer_admin(server, request).await,
         Request::Profile {

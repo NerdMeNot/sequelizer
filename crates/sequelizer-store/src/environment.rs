@@ -164,6 +164,51 @@ impl Store {
         Ok(Ok(()))
     }
 
+    /// Puts saved connection `connection` in environment `environment`,
+    /// and returns what the assistant may now do there. Into a protected
+    /// one it drops to that kind's access and privacy at once; out of one
+    /// it keeps what it had until a person raises it.
+    pub fn move_connection(&mut self, connection: i64, environment: i64) -> Result<AiAccess> {
+        let tx = self.db.transaction()?;
+        let protection: String = tx.query_row(
+            "SELECT protection FROM environment WHERE id = ?1",
+            [environment],
+            |row| row.get(0),
+        )?;
+        let moved = tx.execute(
+            "UPDATE saved_connection SET environment_id = ?2 WHERE id = ?1",
+            params![connection, environment],
+        )?;
+        if moved == 0 {
+            return Err(Error::Unreadable(
+                format!("no saved connection {connection}").into(),
+            ));
+        }
+        if Protection::from_key(&protection) == Some(Protection::Protected) {
+            let strict = AiPrivacy::default_for(Protection::Protected);
+            tx.execute(
+                "UPDATE saved_connection SET ai_access = ?2 WHERE id = ?1",
+                params![
+                    connection,
+                    AiAccess::default_for(Protection::Protected).key()
+                ],
+            )?;
+            tx.execute(
+                "UPDATE connection_ai SET sample_rows = min(sample_rows, ?2), personal = ?3
+                 WHERE connection = ?1",
+                params![connection, strict.sample_rows, Personal::Never.key()],
+            )?;
+        }
+        let access: String = tx.query_row(
+            "SELECT ai_access FROM saved_connection WHERE id = ?1",
+            [connection],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        AiAccess::from_key(&access)
+            .ok_or_else(|| Error::Unreadable(format!("AI access {access:?}").into()))
+    }
+
     /// Moves environment `id` to `to` in the pipeline (from 0; past the
     /// end means last).
     pub fn move_environment(&mut self, id: i64, to: usize) -> Result<()> {

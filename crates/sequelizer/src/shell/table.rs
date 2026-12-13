@@ -619,6 +619,12 @@ impl TableView {
         }
     }
 
+    /// Browse: shows Data, read once the details come.
+    pub(super) fn browse(&mut self, cx: &mut Context<Self>) {
+        self.show_data(cx);
+        cx.notify();
+    }
+
     /// Shows Data, reading its first rows if they haven't been.
     fn show_data(&mut self, cx: &mut Context<Self>) {
         self.shown = Sub::Data;

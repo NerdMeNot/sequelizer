@@ -124,6 +124,7 @@ impl Launcher {
                     let opening = Opening::Open {
                         saved: SavedConnection::clone(saved),
                         connection: connection.clone(),
+                        new: true,
                     };
                     cx.defer(move |cx| {
                         windows::open_work(opening, cx);
@@ -311,12 +312,17 @@ impl Launcher {
     fn form_event(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FormEvent::Cancelled => self.close_screens(window, cx),
-            FormEvent::Opened { saved, connection } => {
+            FormEvent::Opened {
+                saved,
+                connection,
+                new,
+            } => {
                 // Its own window gets the open connection: a handle on the
                 // connection's task and the form's copy of the settings.
                 let opening = Opening::Open {
                     saved: SavedConnection::clone(saved),
                     connection: connection.clone(),
+                    new: *new,
                 };
                 cx.defer(move |cx| {
                     windows::open_work(opening, cx);
@@ -429,6 +435,11 @@ impl Launcher {
     }
 
     /// The saved connections that have a window, marked in the list.
+    /// Reads the saved list again, keeping the selection.
+    pub fn reread(window: &Window, cx: &Context<Self>) {
+        Self::reload(None, window, cx);
+    }
+
     pub fn set_open(&mut self, open: Vec<i64>, cx: &mut Context<Self>) {
         self.open = open;
         cx.notify();

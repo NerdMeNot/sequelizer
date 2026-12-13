@@ -302,6 +302,11 @@ impl Frame {
         self.home.update(cx, |home, cx| home.set_open(open, cx));
     }
 
+    /// Home reads the saved list again: a workspace changed one.
+    pub fn reread(&self, window: &Window, cx: &mut Context<Self>) {
+        self.home.update(cx, |_, cx| Launcher::reread(window, cx));
+    }
+
     /// Light or dark, for every page of this window.
     pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;

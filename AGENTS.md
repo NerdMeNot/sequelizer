@@ -144,7 +144,7 @@ Tests that use only the public API go in that crate's `tests/`.
 ### Design system
 - Type comes from `theme::ty` only: the `Type` trait (`.body()`, `.caption()`, `.mono()`, `.semibold()`, `.tabular()`) and its constants. No raw `text_size`, `.text_sm()`, `FontWeight::` or `font_family("…")` outside `theme/`; the `no_raw_type` test enforces it.
 - Sizes come from `theme::size`, colours from `Palette`, icons from `assets::Icon`. Icons are Phosphor's (MIT, notice in `assets/icons/`): the regular weight, at every size (they sit quietly beside the text; the person asked for gentler icons, 2026-12-12); filled only for Run and Stop. Never draw one by hand or mix in another family.
-- Fonts: IBM Plex Sans for the interface, IBM Plex Mono for code and data (the releases' static files, whole: GPUI loads a variable font at its default weight only). Set on each window's root with `.ui()`. Text is drawn without Core Graphics font smoothing (`vendor/PATCHES.md`). Numbers that change in place use tabular figures.
+- Fonts: Inter for the interface, JetBrains Mono NL (the cut without ligatures, so code shows exactly what was typed) for code and data, both under the SIL Open Font License with no reserved name (the person picked them, 2026-12-14; the releases' static files, whole: GPUI loads a variable font at its default weight only). Set on each window's root with `.ui()`. Text is drawn without Core Graphics font smoothing (`vendor/PATCHES.md`). Numbers that change in place use tabular figures.
 - No layout shift: a state change never moves what is around it. Motion is rare: nothing animates continuously (idle CPU is budgeted).
 
 ### Resource efficiency

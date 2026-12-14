@@ -147,16 +147,17 @@ impl Icon {
     }
 }
 
-/// `IBM Plex Sans` 1.3.6 and `IBM Plex Mono` (OFL-1.1, `assets/fonts/IBMPlex-OFL.txt`),
-/// the release's static files: the weights and the italic the type table
+/// `Inter` 4.1 (OFL-1.1, `assets/fonts/Inter-OFL.txt`) and `JetBrains Mono NL`
+/// 2.304, the cut without ligatures (OFL-1.1, `assets/fonts/JetBrainsMono-OFL.txt`),
+/// the releases' static files: the weights and the italic the type table
 /// uses, whole, so data in any script the faces cover draws in them.
 const FONTS: [&[u8]; 6] = [
-    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMonoNL-SemiBold.ttf"),
 ];
 
 /// Registers the interface's and the code's faces with the text system.

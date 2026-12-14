@@ -87,7 +87,8 @@ mod tests {
     #[test]
     fn the_fonts_icons_and_gpui_are_named() {
         for needle in [
-            "IBM Plex Sans and IBM Plex Mono (fonts): SIL Open Font License 1.1",
+            "Inter (font): SIL Open Font License 1.1",
+            "JetBrains Mono (font): SIL Open Font License 1.1",
             "Phosphor Icons (icons): MIT",
             "gpui-pre 0.3.16: Apache-2.0",
             "Copyright (c) 2023 Phosphor Icons",

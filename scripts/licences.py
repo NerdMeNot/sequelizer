@@ -31,7 +31,7 @@ OUTPUTS = [
     (ROOT / "crates/sequelizer/assets/licences.txt", "aarch64-apple-darwin"),
     (ROOT / "crates/sequelizer/assets/licences-windows.txt", "x86_64-pc-windows-msvc"),
 ]
-# Characters a line may take before it wraps: the window's width in Plex Mono.
+# Characters a line may take before it wraps: the window's width in JetBrains Mono.
 WIDTH = 96
 NOTICE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 # A copyright line, which each crate keeps while the text around it is shared.
@@ -46,9 +46,14 @@ APACHE = {}
 
 BUNDLED = [
     (
-        "IBM Plex Sans and IBM Plex Mono (fonts)",
+        "Inter (font)",
         "SIL Open Font License 1.1",
-        "crates/sequelizer/assets/fonts/IBMPlex-OFL.txt",
+        "crates/sequelizer/assets/fonts/Inter-OFL.txt",
+    ),
+    (
+        "JetBrains Mono (font)",
+        "SIL Open Font License 1.1",
+        "crates/sequelizer/assets/fonts/JetBrainsMono-OFL.txt",
     ),
     (
         "Phosphor Icons (icons)",

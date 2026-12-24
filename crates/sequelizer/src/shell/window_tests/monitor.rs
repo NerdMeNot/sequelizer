@@ -143,3 +143,45 @@ fn it_reads_only_while_somebody_looks(cx: &mut TestAppContext) {
     click("monitor-pause", cx);
     assert!(view.read_with(cx, |view, _| view.is_live()));
 }
+
+/// A wait on a table an answer has just read is said under it, with the
+/// way to Monitor and to the SQL that ends it; from both, back to the
+/// conversation.
+#[gpui::test]
+fn a_wait_on_a_table_just_read_is_noticed(cx: &mut TestAppContext) {
+    let name = "sqz_window_noticed";
+    let (shell, _sent, cx) = shop_converse(name, cx);
+    let (_holder, pid) = stuck(name, cx);
+    let waiter = waits(name, cx);
+    let look = cx.update(|_, cx| open(cx.global::<Io>(), name));
+    until(cx, "the wait", |_| {
+        wait(look.now()).unwrap().activity.waiting() == 1
+    });
+
+    super::asks(&shell, "SELECT count(*) FROM sales.refunds", cx);
+    until(cx, "what was noticed", |cx| {
+        cx.debug_bounds("noticed-end").is_some()
+    });
+    click("noticed-see", cx);
+    assert_eq!(shown(&shell, cx), Surface::Monitor);
+    until(cx, "the way back", |cx| {
+        cx.debug_bounds("came-back").is_some()
+    });
+    click("came-back", cx);
+    assert_eq!(shown(&shell, cx), Surface::Converse);
+
+    click("noticed-end", cx);
+    let sql = shell.read_with(cx, |shell, cx| {
+        let tab = shell.active_tab().unwrap();
+        assert!(tab.came.is_some() && tab.ends.is_some());
+        tab.editor.read(cx).text().to_owned()
+    });
+    assert!(
+        sql.ends_with(&format!("SELECT pg_terminate_backend({pid});")),
+        "{sql}"
+    );
+    // Only opened: they still wait, until it is let go.
+    assert_eq!(wait(look.now()).unwrap().activity.waiting(), 1);
+    wait(look.run(&format!("SELECT pg_terminate_backend({pid})"), 1)).unwrap();
+    assert!(waiter.join().unwrap());
+}

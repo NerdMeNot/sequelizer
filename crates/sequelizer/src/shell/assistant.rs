@@ -22,10 +22,12 @@ pub mod describe;
 pub mod draft;
 pub mod edit;
 mod keep;
+mod noticed;
 mod own;
 pub(super) use own::{Slow, changed_said};
 mod setup;
 mod steps;
+mod table_card;
 mod thread;
 mod view;
 pub(in crate::shell) mod writes;
@@ -43,6 +45,7 @@ use gpui::{
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
 use sequelizer_context::fits::{self, Choice, Difference};
 use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
+use sequelizer_engine::monitor::Held;
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
 use sequelizer_pg::Limits;
 use sequelizer_sql::blanks;
@@ -111,6 +114,12 @@ pub enum AssistantEvent {
     Expand,
     /// Go where an answer's link leads: the person pressed its button.
     Go(Going),
+    /// Show this wait in Monitor.
+    Waits(Rc<Held>),
+    /// Open the SQL that ends the session at its head.
+    EndWait(Rc<Held>),
+    /// Go on asking about this table, a column of it.
+    AskTable(Box<str>),
     /// The conversation shown changed: one was reopened or started, or
     /// a turn was kept in it.
     Kept,
@@ -388,6 +397,8 @@ pub(super) struct Turn {
     /// A line it would have used that doesn't fit this environment, said
     /// once, under the first answer it touches.
     differs: Option<Box<(Name, Difference)>>,
+    /// Who waits on a table it read, found once it was shown.
+    noticed: Option<noticed::Noticed>,
     /// The query, question or tile it is about, when it was asked with
     /// one.
     about: Option<Rc<About>>,
@@ -464,6 +475,7 @@ impl Turn {
             took: None,
             steps_open: false,
             differs: None,
+            noticed: None,
             about: None,
             described: None,
             told: None,

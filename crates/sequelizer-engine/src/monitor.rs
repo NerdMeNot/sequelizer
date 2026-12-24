@@ -8,6 +8,56 @@ use std::time::Duration;
 use crate::sessions::{Activity, Chain, Session, State};
 use crate::trouble::Trouble;
 
+/// A table others are waiting for, and the session at the head of the wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub schema: Box<str>,
+    pub table: Box<str>,
+    /// The session that waits on nobody and whom the others wait on.
+    pub by: i32,
+    /// It has a transaction open, which ending it undoes.
+    pub open: bool,
+    /// How many wait behind it, and how long the longest of those waiting
+    /// for the table has.
+    pub waiting: usize,
+    pub longest: Duration,
+}
+
+impl Held {
+    /// "Session 4121 holds a lock on sales.refunds. 3 others wait, the
+    /// longest for 6 minutes."
+    #[must_use]
+    pub fn said(&self) -> String {
+        let Self {
+            schema, table, by, ..
+        } = self;
+        let count = |n: u64, one: &str| {
+            let s = if n == 1 { "" } else { "s" };
+            format!("{n} {one}{s}")
+        };
+        let long = match self.longest.as_secs() {
+            seconds @ 0..60 => count(seconds, "second"),
+            seconds @ 60..3_600 => count(seconds / 60, "minute"),
+            seconds => count(seconds / 3_600, "hour"),
+        };
+        let wait = match self.waiting {
+            0 | 1 => format!("1 other has waited for {long}."),
+            n => format!("{n} others wait, the longest for {long}."),
+        };
+        format!("Session {by} holds a lock on {schema}.{table}. {wait}")
+    }
+}
+
+impl Activity {
+    /// Who holds up `waiter`: the head of the wait it is in.
+    #[must_use]
+    pub fn held_up_by(&self, waiter: i32) -> Option<Chain> {
+        self.chains()
+            .into_iter()
+            .find(|chain| chain.waiters.iter().any(|(pid, _)| *pid == waiter))
+    }
+}
+
 /// The server this one replays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Upstream {
@@ -300,5 +350,25 @@ mod tests {
         assert_eq!(rate(0, 10_240, ten), Some(1_024.));
         assert_eq!(rate(5, 4, ten), None);
         assert_eq!(rate(0, 5, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_held_table_is_said_with_who_holds_it_and_who_waits() {
+        let held = |waiting, longest| Held {
+            schema: "sales".into(),
+            table: "refunds".into(),
+            by: 4121,
+            open: true,
+            waiting,
+            longest: Duration::from_secs(longest),
+        };
+        assert_eq!(
+            held(3, 372).said(),
+            "Session 4121 holds a lock on sales.refunds. 3 others wait, the longest for 6 minutes."
+        );
+        assert_eq!(
+            held(1, 60).said(),
+            "Session 4121 holds a lock on sales.refunds. 1 other has waited for 1 minute."
+        );
     }
 }

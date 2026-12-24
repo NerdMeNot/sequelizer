@@ -3,8 +3,11 @@
 //! memory, and the copies that follow it. Statistics only: no table row
 //! is read, and nothing is changed.
 
-use sequelizer_engine::monitor::{Copied, Now, Upstream};
+use std::time::Duration;
+
+use sequelizer_engine::monitor::{Copied, Held, Now, Upstream};
 use tokio_postgres::Row;
+use tokio_postgres::types::Type;
 
 use crate::overview::seconds;
 use crate::table::unsigned;
@@ -36,6 +39,23 @@ const COPIES: &str = "SELECT r.application_name::text, r.state IS NULL,
      LEFT JOIN pg_catalog.pg_replication_slots s ON s.active_pid = r.pid
      ORDER BY 1, r.pid";
 
+/// Sessions that have waited longer than `$3` seconds for one of the
+/// tables named in `$1` and `$2`, the longest first. One waiting for a row
+/// waits on the transaction that changed it, and holds the row's place in
+/// the queue meanwhile: that names the table.
+const WAITING_FOR: &str = "SELECT w.pid, n.nspname::text, c.relname::text,
+        pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() - w.waitstart)::float8
+     FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) asked(schema, name)
+     JOIN pg_catalog.pg_namespace n ON n.nspname = asked.schema
+     JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = asked.name
+     JOIN pg_catalog.pg_locks l ON l.relation = c.oid
+          AND l.database = (SELECT d.oid FROM pg_catalog.pg_database d
+                            WHERE d.datname = pg_catalog.current_database())
+          AND (NOT l.granted OR l.locktype = 'tuple')
+     JOIN pg_catalog.pg_locks w ON w.pid = l.pid AND NOT w.granted
+     WHERE w.waitstart < pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => $3)
+     ORDER BY 4 DESC";
+
 /// What lets a login see everything Monitor shows.
 #[must_use]
 pub fn monitor_grant(login: &str) -> String {
@@ -66,6 +86,42 @@ impl Server {
             upstream: upstream.first().map(read_upstream).transpose()?.flatten(),
             copies: copies.iter().map(copied).collect::<Result<_>>()?,
         })
+    }
+}
+
+impl Server {
+    /// Whether sessions have waited `longer` than that for one of
+    /// `tables`, each a schema and a name, and whom they wait on. One
+    /// round trip, and a second only when some do.
+    pub async fn held(&self, tables: &[(&str, &str)], longer: Duration) -> Result<Option<Held>> {
+        let (schemas, names): (Vec<&str>, Vec<&str>) = tables.iter().copied().unzip();
+        let longer = longer.as_secs_f64();
+        let by: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
+            (&schemas, Type::TEXT_ARRAY),
+            (&names, Type::TEXT_ARRAY),
+            (&longer, Type::FLOAT8),
+        ];
+        let waiting = self
+            .guarded(async { Ok(self.client.query_typed(WAITING_FOR, &by).await?) })
+            .await?;
+        let Some(first) = waiting.first() else {
+            return Ok(None);
+        };
+        let activity = self.guarded(self.sessions(false)).await?;
+        // Let go meanwhile: nothing to say.
+        let Some(chain) = activity.held_up_by(first.try_get(0)?) else {
+            return Ok(None);
+        };
+        Ok(Some(Held {
+            schema: first.try_get(1)?,
+            table: first.try_get(2)?,
+            by: chain.head,
+            open: activity
+                .session(chain.head)
+                .is_none_or(|head| head.transaction_for.is_some()),
+            waiting: chain.waiters.len(),
+            longest: seconds(first.try_get(3)?).unwrap_or_default(),
+        }))
     }
 }
 

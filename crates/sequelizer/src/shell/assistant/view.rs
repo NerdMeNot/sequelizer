@@ -769,11 +769,9 @@ pub(super) fn turn_view(
                     Part::Sql(sql) => {
                         sql_block(this, (index, part), sql, (assistant.target(), assistant.dialect()), palette)
                     }
-                    // A link that leads nowhere here shows nothing.
-                    Part::Go(place) => match assistant.going(place) {
-                        Some(going) => go_button(this, (index, part), going, &place, palette),
-                        None => div(),
-                    },
+                    Part::Go(place) => {
+                        link_view(assistant, this, (index, part), &place, &turn.answer, palette)
+                    }
                 }),
         )
         .when(!turn.streaming.is_empty(), |d| {
@@ -786,6 +784,11 @@ pub(super) fn turn_view(
             assistant
                 .keep_offer(index, turn)
                 .map(|table| super::keep::keep_card(assistant, this, turn, table, palette)),
+        )
+        .children(
+            turn.noticed
+                .as_ref()
+                .map(|noticed| super::noticed::noticed_view(this, turn.id, noticed, palette)),
         )
         .children(
             turn.differs
@@ -1169,7 +1172,28 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
     }
 }
 
-/// SQL the model wrote for the person: never run by the assistant.
+/// Where an answer's link leads: a table as a card, a screen as a button,
+/// and nothing for one that leads nowhere here.
+fn link_view(
+    assistant: &Assistant,
+    this: &WeakEntity<Assistant>,
+    (index, part): (usize, usize),
+    place: &sequelizer_context::Place<'_>,
+    words: &str,
+    palette: &Palette,
+) -> Div {
+    let Some(going) = assistant.going(*place) else {
+        return div();
+    };
+    match assistant.table_of(&going) {
+        Some(table) => {
+            let id = index * 1_000 + part;
+            super::table_card::table_card(this, assistant, id, (table, going, words), palette)
+        }
+        None => go_button(this, (index, part), going, place, palette),
+    }
+}
+
 /// An answer's link: a button the person may press to go there. Its
 /// words are the app's, never the model's.
 fn go_button(
@@ -1194,6 +1218,7 @@ fn go_button(
     )
 }
 
+/// SQL the model wrote for the person: never run by the assistant.
 fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),

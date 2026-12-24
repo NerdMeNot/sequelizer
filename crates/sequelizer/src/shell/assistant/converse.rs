@@ -522,7 +522,7 @@ impl ConverseView {
 
     /// What this conversation made, each a press away.
     fn made(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let made = made(&self.assistant.read(cx).turns);
+        let made = made(self.assistant.read(cx));
         let none = made.is_empty();
         let hover = palette.hover;
         let on = self.made_at.or_else(|| made.last().map(|one| one.turn));
@@ -594,7 +594,8 @@ impl ConverseView {
 
 /// What the turns made, in order: an answer's rows or query, and any SQL
 /// an answer in words holds.
-fn made(turns: &[Turn]) -> Vec<Made> {
+fn made(assistant: &Assistant) -> Vec<Made> {
+    let turns = &assistant.turns;
     turns
         .iter()
         .enumerate()
@@ -609,7 +610,7 @@ fn made(turns: &[Turn]) -> Vec<Made> {
                     |name| format!("Kept for {name}"),
                 ),
             });
-            told.into_iter().chain(answer_made(turns, at, turn))
+            told.into_iter().chain(answer_made(assistant, at, turn))
         })
         .collect()
 }
@@ -647,7 +648,8 @@ fn version_said(turns: &[Turn], at: usize) -> Option<&'static str> {
 }
 
 /// What the answer of `turn`, the one at `at`, made.
-fn answer_made(turns: &[Turn], at: usize, turn: &Turn) -> Option<Made> {
+fn answer_made(assistant: &Assistant, at: usize, turn: &Turn) -> Option<Made> {
+    let turns = &assistant.turns;
     if let Some(described) = &turn.described {
         let said = match described.ended.as_ref()? {
             Ended::Database(done) => units::count(
@@ -683,15 +685,23 @@ fn answer_made(turns: &[Turn], at: usize, turn: &Turn) -> Option<Made> {
             said,
         });
     }
-    sequelizer_context::parts(&turn.answer)
+    let sql = sequelizer_context::parts(&turn.answer)
         .iter()
-        .any(|part| matches!(part, Part::Sql(_)))
-        .then(|| Made {
+        .any(|part| matches!(part, Part::Sql(_)));
+    if sql {
+        return Some(Made {
             turn: at,
             mark: Icon::Code,
             name: title_of(None, asked(turns, at)),
             said: "SQL".to_owned(),
-        })
+        });
+    }
+    assistant.points_at(turn).map(|table| Made {
+        turn: at,
+        mark: Icon::Table,
+        name: table.name.to_string(),
+        said: "A table".to_owned(),
+    })
 }
 
 /// A column no wider than `most`, with its margins.

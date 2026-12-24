@@ -2197,6 +2197,35 @@ fn a_conversation_describes_the_database_and_asks_in_place(cx: &mut TestAppConte
     });
 }
 
+/// A table an answer points at is a card with its columns, kept among what
+/// the conversation made: it opens in Explorer, or goes with the next
+/// question.
+#[gpui::test]
+fn a_table_an_answer_points_at_is_a_card(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_table_card", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assistant.update(cx, |assistant, cx| {
+        assistant.show_answer(
+            "In refunds, by its status.\n\n[Open it](sequelizer:table/sales.refunds.status)",
+            sequelizer_engine::AiAccess::Read,
+            cx,
+        );
+    });
+    until(cx, "the card", |cx| cx.debug_bounds("table-card").is_some());
+    assert!(cx.debug_bounds("converse-made-0").is_some());
+    click("table-ask", cx);
+    shell.read_with(cx, |shell, cx| {
+        let tray = shell.converse.view.read(cx).tray();
+        let texts: Vec<&str> = tray.iter().map(|chip| &*chip.text).collect();
+        assert_eq!(texts, ["sales.refunds"]);
+    });
+    click("table-open", cx);
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.converse_shown());
+        assert!(shell.active_tab().unwrap().object.is_some());
+    });
+}
+
 /// Leaving the conversation lets a description go on; Stop ends it, and
 /// writes nothing more.
 #[gpui::test]

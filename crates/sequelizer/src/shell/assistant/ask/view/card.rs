@@ -40,7 +40,7 @@ fn many(n: usize) -> u64 {
 }
 
 /// A card's frame.
-pub(super) fn card(palette: &Palette) -> Div {
+pub(in crate::shell::assistant) fn card(palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -51,7 +51,7 @@ pub(super) fn card(palette: &Palette) -> Div {
         .overflow_hidden()
 }
 
-fn head(mark: Icon, name: String, palette: &Palette) -> Div {
+pub(in crate::shell::assistant) fn head(mark: Icon, name: String, palette: &Palette) -> Div {
     div()
         .h(px(HEAD))
         .pl(px(S4))
@@ -63,7 +63,7 @@ fn head(mark: Icon, name: String, palette: &Palette) -> Div {
         .child(div().flex_1().min_w_0().truncate().semibold().child(name))
 }
 
-fn foot(palette: &Palette) -> Div {
+pub(in crate::shell::assistant) fn foot(palette: &Palette) -> Div {
     div()
         .min_h(px(FOOT))
         .px(px(S3))
@@ -75,7 +75,7 @@ fn foot(palette: &Palette) -> Div {
 }
 
 /// What the foot says at its right.
-fn beside(said: String, ink: u32) -> Div {
+pub(in crate::shell::assistant) fn beside(said: String, ink: u32) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -141,7 +141,7 @@ pub(super) fn waiting(
 }
 
 /// Seconds since 1970; a clock set before it counts as then.
-fn unix(at: SystemTime) -> u64 {
+pub(in crate::shell::assistant) fn unix(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }

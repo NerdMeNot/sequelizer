@@ -130,6 +130,7 @@ impl Turn {
             own,
             shown: 0,
             differs: None,
+            noticed: None,
             about: kept
                 .about
                 .map(|about| std::rc::Rc::new(About::from_kept(about))),
@@ -399,6 +400,7 @@ mod tests {
             took: None,
             steps_open: false,
             differs: None,
+            noticed: None,
             about: None,
             own: None,
             described: None,

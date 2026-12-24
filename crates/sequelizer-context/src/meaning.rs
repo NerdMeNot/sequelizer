@@ -343,6 +343,76 @@ pub fn every_column(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<Column
         .collect()
 }
 
+/// A column in a few words, for a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown<'a> {
+    pub column: &'a str,
+    pub type_name: &'a str,
+    pub means: Option<String>,
+}
+
+/// The at most `most` columns of `table` to show beside an answer in
+/// `words`, in the table's order: the one its link names, those it names,
+/// then those something is known of, then the first.
+#[must_use]
+pub fn worth_showing<'a>(
+    table: &'a Table,
+    facts: Option<&Facts>,
+    linked: Option<&str>,
+    words: &str,
+    most: usize,
+) -> Vec<Shown<'a>> {
+    let named = |name: &str| {
+        words
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word.eq_ignore_ascii_case(name))
+    };
+    let means = |column: &crate::Column| {
+        let said = facts
+            .and_then(|facts| facts.column(&column.name))
+            .and_then(|said| said.means.as_ref())
+            .map(|means| means.as_str().to_owned())
+            .or_else(|| column.comment.as_deref().map(str::to_owned));
+        let to = table
+            .references
+            .iter()
+            .find(|reference| matches!(&*reference.columns, [one] if *one == column.name))
+            .map(|reference| &reference.target);
+        match (said, to) {
+            (Some(said), Some(to)) => Some(format!("{said}, to {to}")),
+            (Some(said), None) => Some(said),
+            (None, Some(to)) => Some(format!("Points to {to}")),
+            (None, None) => None,
+        }
+    };
+    let mut ranked: Vec<(u8, usize, Shown<'a>)> = table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| {
+            let shown = Shown {
+                column: &column.name,
+                type_name: &column.type_name,
+                means: means(column),
+            };
+            let rank = if linked.is_some_and(|linked| *column.name == *linked) {
+                0
+            } else if named(&column.name) {
+                1
+            } else if shown.means.is_some() {
+                2
+            } else {
+                3
+            };
+            (rank, at, shown)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, at, _)| (*rank, *at));
+    ranked.truncate(most);
+    ranked.sort_by_key(|(_, at, _)| *at);
+    ranked.into_iter().map(|(_, _, shown)| shown).collect()
+}
+
 /// What `facts` says of columns `table` doesn't have here: its name and
 /// what it meant.
 #[must_use]
@@ -901,5 +971,44 @@ mod tests {
             ..edit
         };
         assert!(long.kept(&table, &facts, "by", &catalog).is_err());
+    }
+
+    #[test]
+    fn a_card_shows_the_columns_an_answer_is_about_first() {
+        let table = Table {
+            references: Box::new([Reference::new(
+                &["order_id"],
+                Name::new("sales", "orders"),
+                &["id"],
+            )]),
+            ..Table::new(
+                Name::new("sales", "shipments"),
+                ["id", "order_id", "weight", "carrier", "packed_at"]
+                    .map(|name| Column::new(name, "text"))
+                    .into(),
+            )
+        };
+        let facts = Facts {
+            columns: vec![column("carrier", "Who delivers")],
+            ..Facts::default()
+        };
+        let shown = |linked, words, most| {
+            worth_showing(&table, Some(&facts), linked, words, most)
+                .into_iter()
+                .map(|shown| shown.column)
+                .collect::<Vec<_>>()
+        };
+        // What the link and the words name, in the table's own order.
+        assert_eq!(
+            shown(Some("packed_at"), "By its weight.", 2),
+            ["weight", "packed_at"]
+        );
+        // Then what something is known of, then the first.
+        assert_eq!(shown(None, "Here.", 3), ["id", "order_id", "carrier"]);
+        let all = worth_showing(&table, Some(&facts), None, "", 5);
+        let means = |at: usize| all.get(at).and_then(|shown| shown.means.as_deref());
+        assert_eq!(means(1), Some("Points to sales.orders"));
+        assert_eq!(means(3), Some("Who delivers"));
+        assert_eq!(means(4), None);
     }
 }

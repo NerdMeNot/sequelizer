@@ -2373,6 +2373,22 @@ impl Shell {
                         shell.go(going, window, cx);
                     });
                 }
+                AssistantEvent::Waits(held) => {
+                    let here = format!("These wait on {}.{}.", held.schema, held.table);
+                    shell.monitor.came = shell.came_from(Some(&here), cx);
+                    shell.open_monitor(window, cx);
+                }
+                AssistantEvent::EndWait(held) => {
+                    let ending = monitor::Ending {
+                        pid: held.by,
+                        open: held.open,
+                        waiting: held.waiting,
+                    };
+                    shell.opened_by_answer(None, window, cx, |shell, window, cx| {
+                        shell.open_ending(ending, window, cx);
+                    });
+                }
+                AssistantEvent::AskTable(table) => shell.go_on_about(table, window, cx),
                 AssistantEvent::Known(place) => {
                     shell.opened_by_answer(None, window, cx, |shell, window, cx| {
                         shell.show_known(place, window, cx);
@@ -2391,6 +2407,21 @@ impl Shell {
             },
         );
         (assistant, assistant_events)
+    }
+
+    /// Goes on with the conversation shown, `table` going with what is
+    /// typed next.
+    fn go_on_about(&self, table: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.converse_shown() {
+            self.converse
+                .view
+                .update(cx, |view, cx| view.attach(table, window, cx));
+        } else {
+            self.assistant.update(cx, |assistant, cx| {
+                assistant.compose(&format!("In {table}, "), cx);
+                assistant.focus_handle(cx).focus(window, cx);
+            });
+        }
     }
 
     /// A new conversation, about `table` when one is named.

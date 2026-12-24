@@ -18,7 +18,7 @@ use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::health::Health;
-use sequelizer_engine::monitor::Now;
+use sequelizer_engine::monitor::{Held, Now};
 use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
@@ -296,7 +296,7 @@ impl TlsCopies {
 type Rows = (Box<[sequelizer_pg::ResultColumn]>, Page);
 
 /// How long a wait on a lock lasts before it is worth saying.
-const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 enum Request {
     /// What Optimise works from: see `Server::optimise`.
@@ -379,6 +379,11 @@ enum Request {
     },
     Now {
         reply: oneshot::Sender<Result<Now, Error>>,
+    },
+    Held {
+        tables: Vec<Name>,
+        longer: std::time::Duration,
+        reply: oneshot::Sender<Result<Option<Held>, Error>>,
     },
     Health {
         reply: oneshot::Sender<Result<Health, Error>>,
@@ -1268,6 +1273,20 @@ impl Connection {
         self.request(|reply| Request::Now { reply })
     }
 
+    /// Whether sessions have waited `longer` than that for one of
+    /// `tables`, and whom on: statistics only.
+    pub fn held(
+        &self,
+        tables: Vec<Name>,
+        longer: std::time::Duration,
+    ) -> impl Future<Output = Result<Option<Held>, Error>> + 'static {
+        self.request(move |reply| Request::Held {
+            tables,
+            longer,
+            reply,
+        })
+    }
+
     /// Where the database spends its time, by its own statistics.
     pub fn health(&self) -> impl Future<Output = Result<Health, Error>> + 'static {
         self.request(|reply| Request::Health { reply })
@@ -1727,6 +1746,21 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
 /// What a table's rows look like, from the server.
 async fn answer_statistics(server: &Server, request: Request) {
     match request {
+        Request::Now { reply } => {
+            reply.send(server.now().await).ok();
+        }
+        Request::Held {
+            tables,
+            longer,
+            reply,
+        } => {
+            let tables: Vec<(&str, &str)> =
+                tables.iter().map(|t| (&*t.schema, &*t.table)).collect();
+            reply.send(server.held(&tables, longer).await).ok();
+        }
+        Request::Health { reply } => {
+            reply.send(server.health().await).ok();
+        }
         // Whoever asked may have looked away: nothing is waiting then.
         Request::Optimise {
             statements,
@@ -1828,12 +1862,6 @@ async fn answer(server: &mut Server, request: Request) {
         Request::ReadOnlyRows { sql, count, reply } => {
             reply.send(server.read_only_rows(&sql, count).await).ok();
         }
-        Request::Now { reply } => {
-            reply.send(server.now().await).ok();
-        }
-        Request::Health { reply } => {
-            reply.send(server.health().await).ok();
-        }
         request if request.is_statistics() => answer_statistics(server, request).await,
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();
@@ -1885,7 +1913,10 @@ impl Request {
     const fn is_statistics(&self) -> bool {
         matches!(
             self,
-            Self::ColumnStats { .. }
+            Self::Now { .. }
+                | Self::Held { .. }
+                | Self::Health { .. }
+                | Self::ColumnStats { .. }
                 | Self::Profile { .. }
                 | Self::Optimise { .. }
                 | Self::TryIndex { .. }

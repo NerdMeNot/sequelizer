@@ -107,6 +107,26 @@ impl Shell {
         }
     }
 
+    /// The SQL that ends a session, in a query tab that follows what comes
+    /// of it. Nothing runs until the person runs it.
+    pub(in crate::shell) fn open_ending(
+        &mut self,
+        ending: Ending,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_tab(&sql_of(&ending), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.title = Some(format!("End session {}", ending.pid).into());
+            tab.ends = Some(Box::new(FromMonitor {
+                ending,
+                ran: None,
+                newest: false,
+            }));
+        }
+        cx.notify();
+    }
+
     fn on_monitor(
         &mut self,
         view: &Entity<Monitor>,
@@ -115,18 +135,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            MonitorEvent::End(ending) => {
-                self.new_tab(&sql_of(ending), window, cx);
-                if let Some(tab) = self.tabs.last_mut() {
-                    tab.title = Some(format!("End session {}", ending.pid).into());
-                    tab.ends = Some(Box::new(FromMonitor {
-                        ending: ending.clone(), // the tab's own
-                        ran: None,
-                        newest: false,
-                    }));
-                }
-                cx.notify();
-            }
+            // The tab's own.
+            MonitorEvent::End(ending) => self.open_ending(ending.clone(), window, cx),
             MonitorEvent::Ask(asked) => {
                 self.ask_about(None, window, cx);
                 if self.converse_shown() {

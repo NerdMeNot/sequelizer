@@ -641,6 +641,7 @@ fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut As
             asking.ran = Some(ran);
             asking.read_at = Some(SystemTime::now());
         }
+        assistant.look_for_waits(cx);
         cx.notify();
     })
     .ok();

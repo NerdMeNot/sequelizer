@@ -16,7 +16,9 @@ mod choose;
 mod figures;
 mod overview;
 
-pub(in crate::shell::assistant) use card::{asked, card_name, mark_of, title_of};
+pub(in crate::shell::assistant) use card::{
+    asked, beside, card, card_name, foot, head, mark_of, title_of, unix,
+};
 
 use super::{Asking, Guess, Nothing, Phase, Step, taken_as};
 use crate::assets::Icon;

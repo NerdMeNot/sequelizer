@@ -5648,6 +5648,16 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_until_it_ends() {
         .unwrap();
     assert_eq!(chain.waiters, vec![(waiter_pid, 1)]);
 
+    // Told by the table, and only once the wait is long enough.
+    let long = Duration::from_secs(3_600);
+    let table = [("public", "sqz_admin_lock")];
+    assert_eq!(server.held(&table, long).await.unwrap(), None);
+    let other = [("pg_catalog", "pg_class")];
+    assert_eq!(server.held(&other, Duration::ZERO).await.unwrap(), None);
+    let told = server.held(&table, Duration::ZERO).await.unwrap().unwrap();
+    assert_eq!((told.by, told.open, told.waiting), (holder_pid, true, 1));
+    assert_eq!(&*told.table, "sqz_admin_lock");
+
     a_plain_login_sees_the_holder_hidden(holder_pid).await;
 
     // Ending the holder rolls its UPDATE back and lets checkout through.

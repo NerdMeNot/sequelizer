@@ -100,6 +100,20 @@ fn named(name: &str, change: Option<&Narrowed>) -> (String, String) {
     }
 }
 
+/// An answer that was slow, to be looked into in Optimise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slow {
+    pub name: SharedString,
+    pub sql: Box<str>,
+    pub ms: u64,
+}
+
+impl Slow {
+    pub(in crate::shell) fn ms(&self) -> f64 {
+        std::time::Duration::from_millis(self.ms).as_secs_f64() * 1_000.
+    }
+}
+
 impl Turn {
     /// The question as a model is told it.
     pub(super) fn asks(&self) -> &str {
@@ -195,6 +209,58 @@ impl Assistant {
         );
     }
 
+    /// The answer whose query was `before` uses `after`, which returned the
+    /// same rows, and is read again here: how long it takes is measured
+    /// where the first was. In a conversation still being opened, once it
+    /// is shown.
+    pub(in crate::shell) fn use_faster(
+        &mut self,
+        before: Box<str>,
+        after: Box<str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opening.is_some() {
+            self.faster = Some((before, after));
+            return;
+        }
+        let dialect = self.dialect();
+        let found = self.turns.iter_mut().rev().find_map(|turn| {
+            let asking = turn.ask.as_mut()?;
+            (asking.sql.as_deref() == Some(&*before)).then_some((turn.id, asking))
+        });
+        let Some((id, asking)) = found else {
+            return;
+        };
+        if asking.written.is_some() {
+            asking.written = Some(sequelizer_sql::without_values(dialect, &after).into());
+        }
+        asking.sql = Some(after);
+        // The first figure stays, however often it is made faster.
+        let took = asking.ran.as_ref().map(|ran| ran.ms);
+        asking.was_ms = asking.was_ms.or(took);
+        // Detached on purpose: it holds the assistant weakly and ends with
+        // its one read.
+        cx.spawn(async move |this, cx| {
+            again(&this, id, cx).await;
+            this.update(cx, |assistant, cx| {
+                let at = assistant.turns.iter().position(|turn| turn.id == id);
+                if let Some(at) = at {
+                    assistant.keep_again(at, cx);
+                }
+            })
+            // The window closed meanwhile.
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The first answer, as pressing how long it took sends it.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn first_slow(&self) -> Option<Slow> {
+        slow(&self.turns, 0)
+    }
+
     /// How many answers here were read another day.
     pub(super) fn unread(&self) -> usize {
         self.turns.iter().filter(|turn| turn.is_unread()).count()
@@ -230,6 +296,16 @@ impl Assistant {
         }));
         cx.notify();
     }
+}
+
+/// An answer that took as long as it did, for Optimise.
+pub(super) fn slow(turns: &[Turn], index: usize) -> Option<Slow> {
+    let asking = turns.get(index)?.ask.as_ref()?;
+    Some(Slow {
+        name: card_name(turns, index).into(),
+        sql: asking.sql.clone()?, // Optimise's own
+        ms: asking.ran.as_ref()?.ms,
+    })
 }
 
 /// Reads the rows of the turn with id `id` again.

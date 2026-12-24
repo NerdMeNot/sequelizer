@@ -15,6 +15,7 @@ use super::check::{CheckEvent, CheckView};
 use super::{ForQuery, Optimise, OptimiseEvent};
 use crate::assets::Icon;
 use crate::local::Local;
+use crate::shell::assistant::Slow;
 use crate::shell::assistant::about::{About, Origin};
 use crate::shell::{Panel, QueryTab, Shell, came};
 use crate::theme::Palette;
@@ -26,6 +27,8 @@ use crate::units::clock;
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct OptimiseHold {
     pub view: Entity<Optimise>,
+    /// The conversation whose slow answer is shown.
+    came: Option<came::CameFrom>,
     _events: Subscription,
 }
 
@@ -40,6 +43,7 @@ impl OptimiseHold {
         let events = cx.subscribe_in(&view, window, Shell::on_optimise);
         Self {
             view,
+            came: None,
             _events: events,
         }
     }
@@ -284,6 +288,66 @@ impl Shell {
         self.optimise
             .view
             .update(cx, |view, cx| view.made(Made { at, ..made }, cx));
+    }
+
+    /// Whether a conversation's slow answer could be faster.
+    pub(in crate::shell) fn open_slow(
+        &mut self,
+        slow: &Slow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.optimise.came = self.came_from(None, cx);
+        self.open_optimise(window, cx);
+        // The page's own.
+        let slow = slow.clone();
+        self.optimise
+            .view
+            .update(cx, |view, cx| view.look_at(slow, cx));
+    }
+
+    /// Optimise is the server's again once the answer has gone back.
+    fn leave_slow(&self, cx: &mut Context<Self>) {
+        self.optimise
+            .view
+            .update(cx, |view, cx| view.show(super::Page::ToDo, cx));
+    }
+
+    /// The bar over a conversation's slow answer: the way back, and once
+    /// there is a faster query with the same rows, back with it.
+    pub(in crate::shell) fn slow_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let came = self.optimise.came.as_ref()?;
+        let view = self.optimise.view.read(cx);
+        if !view.has_answer() {
+            return None;
+        }
+        let bar = self.way_back(came, palette, cx, |shell, window, cx| {
+            if let Some(came) = shell.optimise.came.take() {
+                shell.leave_slow(cx);
+                shell.back_to(&came, window, cx);
+            }
+        })?;
+        let take = view.faster().map(|_| {
+            Button::new("use-faster", "Use it in the conversation")
+                .kind(Kind::Primary)
+                .render(palette)
+                .debug_selector(|| "use-faster".to_owned())
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    let faster = shell.optimise.view.read(cx).faster();
+                    // The conversation's own.
+                    let faster = faster.map(|(before, after)| (before.into(), after.into()));
+                    let Some(((before, after), came)) = faster.zip(shell.optimise.came.take())
+                    else {
+                        return;
+                    };
+                    shell.leave_slow(cx);
+                    shell.back_to(&came, window, cx);
+                    shell
+                        .assistant
+                        .update(cx, |assistant, cx| assistant.use_faster(before, after, cx));
+                }))
+        });
+        Some(bar.children(take))
     }
 
     /// The bar over a tab whose SQL came from Optimise.

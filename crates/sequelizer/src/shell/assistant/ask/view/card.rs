@@ -8,12 +8,14 @@ use gpui::{
     px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
+use sequelizer_engine::optimise::time_said;
 
 use super::figures::figures;
 use crate::assets::Icon;
 use crate::charts;
 use crate::shell::assistant::about::Onto;
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
+use crate::shell::assistant::own::slow;
 use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
 use crate::shell::run_bar::save_button;
@@ -394,7 +396,7 @@ pub(super) fn answer(
         .child(body)
         .children(withheld)
         .child(if on_tile && asking.board.is_none() {
-            tile_foot(this, index, (ran, shown), palette)
+            tile_foot(this, index, (asking, ran, shown), palette)
         } else {
             answer_foot(this, index, (asking, ran, shown), palette)
         })
@@ -514,7 +516,7 @@ fn put_button(
 fn tile_foot(
     this: &WeakEntity<Assistant>,
     index: usize,
-    (ran, shown): (&Ran, Face),
+    (asking, ran, shown): (&Asking, &Ran, Face),
     palette: &Palette,
 ) -> Div {
     let onto = |label: &'static str, mark: Icon, onto: Onto| {
@@ -548,7 +550,7 @@ fn tile_foot(
                 .debug_selector(move || format!("ask-beside-{index}")),
         )
         .child(open_button(this, index, palette))
-        .child(took_said(ran, shown, palette))
+        .child(took_said(this, index, (asking, ran, shown), palette))
 }
 
 fn open_button(this: &WeakEntity<Assistant>, index: usize, palette: &Palette) -> impl IntoElement {
@@ -564,13 +566,62 @@ fn open_button(this: &WeakEntity<Assistant>, index: usize, palette: &Palette) ->
         })
 }
 
-/// How long it took and what it holds; that it was slow, before anything.
-fn took_said(ran: &Ran, shown: Face, palette: &Palette) -> Div {
-    if ran.slow() && shown != Face::Rows {
-        beside(format!("Slow: {}", took(ran.ms)), palette.warning)
-    } else {
-        beside(held(ran, shown), palette.muted)
+/// How long it took and what it holds. That it was slow, before anything:
+/// pressed, Optimise looks into it; and what it took before, once its query
+/// was written another way.
+fn took_said(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (asking, ran, shown): (&Asking, &Ran, Face),
+    palette: &Palette,
+) -> Div {
+    let was = asking.was_ms.filter(|was| *was > ran.ms);
+    if let Some(was) = was {
+        let said = format!("{}, was {}", took(ran.ms), took(was));
+        return div()
+            .flex_1()
+            .flex()
+            .justify_end()
+            .child(gauged(said, palette.ok));
     }
+    if !ran.slow() || shown == Face::Rows {
+        return beside(held(ran, shown), palette.muted);
+    }
+    let look = WeakEntity::clone(this);
+    let hover = palette.hover_side;
+    div().flex_1().flex().justify_end().child(
+        gauged(format!("Slow: {}", took(ran.ms)), palette.warning)
+            .id(("ask-slow", index))
+            .debug_selector(move || format!("ask-slow-{index}"))
+            .cursor_pointer()
+            .hover(move |d| d.bg(rgb(hover)))
+            .tooltip(tip("See whether it could be faster", None))
+            .on_click(move |_, _, cx| {
+                look.update(cx, |assistant, cx| {
+                    if let Some(answer) = slow(&assistant.turns, index) {
+                        cx.emit(AssistantEvent::Slow(answer));
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+            }),
+    )
+}
+
+/// How long, beside Optimise's own mark.
+fn gauged(said: String, ink: u32) -> Div {
+    div()
+        .flex_none()
+        .h(px(28.))
+        .px(px(S2))
+        .rounded(px(RADIUS_SMALL))
+        .flex()
+        .items_center()
+        .gap(px(S1 + 2.))
+        .tabular()
+        .text_color(rgb(ink))
+        .child(icon(Icon::Gauge, ICON, ink))
+        .child(said)
 }
 
 /// The ways on from an answer, and in a few words what it holds and how
@@ -610,11 +661,11 @@ fn answer_foot(
             kept,
             palette,
         ))
-        .child(took_said(ran, shown, palette))
+        .child(took_said(this, index, (asking, ran, shown), palette))
 }
 
 fn took(ms: u64) -> String {
-    units::duration(std::time::Duration::from_millis(ms))
+    time_said(std::time::Duration::from_millis(ms).as_secs_f64() * 1_000.)
 }
 
 /// "519 refunds · 84 ms", "You ran it · 96 ms", or how many of the rows

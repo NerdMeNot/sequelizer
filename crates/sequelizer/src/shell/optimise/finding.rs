@@ -47,21 +47,12 @@ impl Optimise {
         };
         let helped = finding.helps();
         let query = helped.and_then(|helped| facts.query(helped.query));
-        let said = match &finding.what {
-            What::Index(_) if finding.saves_ms > 0. => {
-                format!("{} a day, from one index.", time_said(finding.saves_ms))
-            }
-            What::Index(_) => "One index would take it straight to its rows.".to_owned(),
-            What::Hidden { .. } if finding.saves_ms > 0. => {
-                format!(
-                    "{} a day. Found from its plan.",
-                    time_said(finding.saves_ms)
-                )
-            }
-            What::Hidden { .. } => "Found from its plan.".to_owned(),
-            What::Drop { .. } => format!("{} back.", units::bytes(finding.gives_back())),
-            What::Vacuum { .. } => "Smaller, steadier reads.".to_owned(),
-        };
+        let answer = self.answer.as_ref().filter(|answer| answer.is(key));
+        let (title, said) = answer.map_or_else(
+            || (finding.title().into(), gain_said(finding)),
+            // A cheap shared string.
+            |answer| (answer.slow.name.clone(), answer.said()),
+        );
         let ask = query.filter(|_| self.ai_on(cx)).map(|query| {
             // The press's own copies.
             let (title, sql) = (finding.title(), query.sql.to_string());
@@ -122,13 +113,18 @@ impl Optimise {
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(page(
                 "optimise-finding",
-                finding.title(),
+                title,
                 said,
                 ask.into_iter().collect(),
                 body,
                 palette,
             )))
-            .child(self.side(key, finding, palette, cx))
+            // Its steps are the server's findings': an answer goes back.
+            .children(
+                answer
+                    .is_none()
+                    .then(|| self.side(key, finding, palette, cx)),
+            )
             .into_any_element()
     }
 
@@ -172,6 +168,25 @@ impl Optimise {
     fn is_counted(&self, key: &str) -> bool {
         self.found()
             .is_some_and(|found| found.findings.iter().any(|f| f.key() == key))
+    }
+}
+
+/// The line under a finding's name: what it would give back.
+fn gain_said(finding: &Finding) -> String {
+    match &finding.what {
+        What::Index(_) if finding.saves_ms > 0. => {
+            format!("{} a day, from one index.", time_said(finding.saves_ms))
+        }
+        What::Index(_) => "One index would take it straight to its rows.".to_owned(),
+        What::Hidden { .. } if finding.saves_ms > 0. => {
+            format!(
+                "{} a day. Found from its plan.",
+                time_said(finding.saves_ms)
+            )
+        }
+        What::Hidden { .. } => "Found from its plan.".to_owned(),
+        What::Drop { .. } => format!("{} back.", units::bytes(finding.gives_back())),
+        What::Vacuum { .. } => "Smaller, steadier reads.".to_owned(),
     }
 }
 

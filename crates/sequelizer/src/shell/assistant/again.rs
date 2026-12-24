@@ -171,13 +171,18 @@ impl Assistant {
     /// reopened thread shows the version written last; the screen is right
     /// either way.
     pub(super) fn keep_shown(&self, cx: &Context<Self>) {
-        let Some(turn) = self.turns.last() else {
+        self.keep_again(self.turns.len().saturating_sub(1), cx);
+    }
+
+    /// Writes the turn at `index` over itself on disk, as it is now.
+    pub(super) fn keep_again(&self, index: usize, cx: &Context<Self>) {
+        let Some(turn) = self.turns.get(index) else {
             return;
         };
         let Some(id) = turn.again.kept_as else {
             return;
         };
-        let name = super::ask::view::card_name(&self.turns, self.turns.len().saturating_sub(1));
+        let name = super::ask::view::card_name(&self.turns, index);
         let kept = turn.kept(name);
         let writing = cx
             .global::<Local>()

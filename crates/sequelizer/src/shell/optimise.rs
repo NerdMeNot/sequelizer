@@ -31,13 +31,13 @@ use gpui::{
 use sequelizer_context::Catalog;
 use sequelizer_engine::health::Statement;
 use sequelizer_engine::health::{Statements, baseline, keep_now, stale};
-use sequelizer_engine::optimise::{Day, Facts, Finding, Made, by_day, findings};
+use sequelizer_engine::optimise::{Day, Facts, Finding, Made, by_day, findings, time_said};
 use sequelizer_store::{Aside, SavedConnection, Store};
 
 use self::check::CheckView;
 use self::rewrite::Rewrite;
 use self::trial::{Outcome, Trying};
-use super::assistant::Place;
+use super::assistant::{Place, Slow};
 use super::questions::reader::Reader;
 use crate::ai_switch;
 use crate::db::Connection;
@@ -45,7 +45,7 @@ use crate::editor::Source;
 use crate::field::TextField;
 use crate::local::Local;
 use crate::theme;
-use crate::theme::size::LIST;
+use crate::theme::size::{LIST, TOOLBAR};
 use crate::theme::ty::Type as _;
 
 actions!(optimise, [Close]);
@@ -100,6 +100,8 @@ enum Page {
     Done,
     Aside,
     Check,
+    /// A conversation's slow answer.
+    Answer,
     Finding(String),
 }
 
@@ -144,6 +146,9 @@ pub(in crate::shell) struct Optimise {
     server: Option<Box<str>>,
     catalog: Arc<Catalog>,
     list_open: bool,
+    /// Room over the page for the window's bar, which says where it was
+    /// opened from: set as the window is drawn.
+    room: f32,
     page: Page,
     got: Got,
     reading: Option<Task<()>>,
@@ -156,6 +161,9 @@ pub(in crate::shell) struct Optimise {
     /// Findings of queries asked about, with what they came from.
     asked: Vec<(Finding, Facts)>,
     check: Entity<CheckView>,
+    /// The slow answer a conversation led here with, while it is shown.
+    answer: Option<Answer>,
+    answer_check: Entity<CheckView>,
     trying: Option<Trying>,
     outcomes: Vec<(String, Outcome)>,
     rewrites: Vec<(String, Rewrite)>,
@@ -165,7 +173,28 @@ pub(in crate::shell) struct Optimise {
     given: Vec<(String, given::Given)>,
     /// `SEQUELIZER_DEV_OPTIMISE`'s steps still to take, the next last.
     dev: Vec<String>,
-    _check_events: Subscription,
+    _check_events: [Subscription; 2],
+}
+
+/// A conversation's slow answer.
+struct Answer {
+    slow: Slow,
+    /// What would make it faster, once looked into. Its own: the server's
+    /// statistics may list the same for another query.
+    found: Option<Rc<(Finding, Facts)>>,
+}
+
+impl Answer {
+    fn said(&self) -> String {
+        let took = time_said(self.slow.ms());
+        format!("Asked in a conversation. It took {took}.")
+    }
+
+    fn is(&self, key: &str) -> bool {
+        self.found
+            .as_ref()
+            .is_some_and(|found| found.0.key() == key)
+    }
 }
 
 /// A change made, and what its query took since the first reading kept.
@@ -221,6 +250,12 @@ impl Optimise {
             // The page's own copy: the check may be asked again.
             view.show_checked(found.as_ref().clone(), cx);
         });
+        let through = reader.clone(); // a cheap reference
+        let answer_check = cx.new(|cx| CheckView::straight(through, cx));
+        let answered = cx.subscribe_in(&answer_check, window, |view, _, event, _, cx| {
+            let check::CheckEvent::Look(found) = event;
+            view.show_answers(found, cx);
+        });
         Self {
             focus: cx.focus_handle(),
             reader,
@@ -229,6 +264,7 @@ impl Optimise {
             server: None,
             catalog: Arc::default(),
             list_open: true,
+            room: 0.,
             page: Page::default(),
             got: Got::default(),
             reading: None,
@@ -238,6 +274,8 @@ impl Optimise {
             made: Vec::new(),
             asked: Vec::new(),
             check,
+            answer: None,
+            answer_check,
             trying: None,
             outcomes: Vec::new(),
             rewrites: Vec::new(),
@@ -245,7 +283,7 @@ impl Optimise {
             asking: None,
             given: Vec::new(),
             dev: dev::steps(),
-            _check_events: events,
+            _check_events: [events, answered],
         }
     }
 
@@ -278,6 +316,11 @@ impl Optimise {
         self.catalog = Arc::clone(&source.catalog);
         self.check
             .update(cx, |check, cx| check.set_source(source, cx));
+    }
+
+    /// Leaves room over the page for the window's bar, or takes it back.
+    pub(super) const fn leave_room(&mut self, barred: bool) {
+        self.room = if barred { TOOLBAR } else { 0. };
     }
 
     /// ⌘B hides or shows the list beside the rail.
@@ -415,6 +458,10 @@ impl Optimise {
 
     /// The finding `key`, and the facts it came from.
     fn case(&self, key: &str) -> Option<(&Finding, &Facts)> {
+        let answer = self.answer.as_ref().filter(|answer| answer.is(key));
+        if let Some(found) = answer.and_then(|answer| answer.found.as_ref()) {
+            return Some((&found.0, &found.1));
+        }
         let found = self.found();
         let all = found.map_or_default(|found| &found.findings[..]);
         let listed = all.iter().find(|finding| finding.key() == key);
@@ -424,7 +471,57 @@ impl Optimise {
         })
     }
 
+    /// Shows a page the person picked: a conversation's answer is left.
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        let left = self.answer.take().and_then(|answer| answer.found);
+        if let Some(found) = left {
+            self.forget_tried(&found.0.key());
+        }
+        self.turn_to(page, cx);
+    }
+
+    /// What was tried or written for `key`'s query: another query of the
+    /// same kind starts afresh.
+    fn forget_tried(&mut self, key: &str) {
+        self.outcomes.retain(|(of, _)| of != key);
+        self.rewrites.retain(|(of, _)| of != key);
+        self.given.retain(|(of, _)| of != key);
+    }
+
+    /// Looks into a conversation's slow answer.
+    pub(super) fn look_at(&mut self, slow: Slow, cx: &mut Context<Self>) {
+        self.show(Page::Answer, cx);
+        self.answer_check
+            .update(cx, |check, cx| check.ask(&slow.sql, Some(slow.ms()), cx));
+        self.answer = Some(Answer { slow, found: None });
+    }
+
+    /// What would make the answer faster, shown.
+    fn show_answers(&mut self, found: &Rc<(Finding, Facts)>, cx: &mut Context<Self>) {
+        // Left meanwhile.
+        let Some(answer) = &mut self.answer else {
+            return;
+        };
+        answer.found = Some(Rc::clone(found));
+        let key = found.0.key();
+        self.forget_tried(&key);
+        self.turn_to(Page::Finding(key), cx);
+    }
+
+    /// Whether a conversation's answer is shown.
+    pub(super) const fn has_answer(&self) -> bool {
+        self.answer.is_some()
+    }
+
+    /// The answer's query and a faster one, once both gave the same rows.
+    pub(super) fn faster(&self) -> Option<(&str, &str)> {
+        let answer = self.answer.as_ref()?;
+        let key = answer.found.as_ref()?.0.key();
+        let rewrite = self.rewrite(&key).filter(|rewrite| rewrite.is_faster())?;
+        Some((&*answer.slow.sql, &*rewrite.sql))
+    }
+
+    fn turn_to(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.setting_aside = None;
         self.asking = None;
@@ -436,9 +533,7 @@ impl Optimise {
         let key = found.0.key();
         // Tried or written another way for another query of the same kind.
         self.asked.retain(|(finding, _)| finding.key() != key);
-        self.outcomes.retain(|(of, _)| *of != key);
-        self.rewrites.retain(|(of, _)| *of != key);
-        self.given.retain(|(of, _)| *of != key);
+        self.forget_tried(&key);
         if self
             .found()
             .is_some_and(|f| f.findings.iter().any(|f| f.key() == key))
@@ -452,12 +547,12 @@ impl Optimise {
 
     /// Back to where a tab's SQL came from.
     pub(super) fn show_finding(&mut self, key: &str, cx: &mut Context<Self>) {
-        let page = if self.case(key).is_some() {
-            Page::Finding(key.to_owned())
+        if self.case(key).is_some() {
+            // The answer it is of, if it is one, stays.
+            self.turn_to(Page::Finding(key.to_owned()), cx);
         } else {
-            Page::Done
-        };
-        self.show(page, cx);
+            self.show(Page::Done, cx);
+        }
     }
 
     /// A change was made: noted, and its query's time read now, to be
@@ -507,7 +602,7 @@ impl Optimise {
     }
 
     /// Whether nothing is being read, tried or compared.
-    pub(super) fn idle(&self) -> bool {
+    pub(super) fn idle(&self, cx: &App) -> bool {
         let comparing = |rewrite: &Rewrite| {
             matches!(
                 rewrite.stage,
@@ -515,7 +610,11 @@ impl Optimise {
             )
         };
         let reads = self.reading.is_some() || self.found().is_none();
-        !reads && self.trying.is_none() && !self.rewrites.iter().any(|(_, r)| comparing(r))
+        let looking = matches!(self.page, Page::Answer) && self.answer_check.read(cx).is_asking();
+        !reads
+            && !looking
+            && self.trying.is_none()
+            && !self.rewrites.iter().any(|(_, r)| comparing(r))
     }
 
     /// How many were made and set aside, for tests.
@@ -623,6 +722,7 @@ impl Render for Optimise {
             Page::Done => self.done_page(palette, cx),
             Page::Aside => self.aside_page(palette, cx),
             Page::Check => self.check_page(palette),
+            Page::Answer => self.answer_page(palette),
             Page::Finding(key) => self.finding_page(key, palette, cx),
         };
         div()
@@ -646,6 +746,13 @@ impl Render for Optimise {
                         .child(self.sections(palette, cx)),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().child(page))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pt(px(self.room))
+                    .child(page),
+            )
     }
 }

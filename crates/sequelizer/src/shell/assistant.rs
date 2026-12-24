@@ -23,7 +23,7 @@ pub mod draft;
 pub mod edit;
 mod keep;
 mod own;
-pub(super) use own::changed_said;
+pub(super) use own::{Slow, changed_said};
 mod setup;
 mod steps;
 mod thread;
@@ -88,6 +88,8 @@ pub enum AssistantEvent {
     /// Open an answer's query in a tab called `name`, to look into or
     /// change and send back.
     OpenAnswer { name: SharedString, sql: Box<str> },
+    /// See whether an answer's query could be faster.
+    Slow(Slow),
     /// Keep the answer of the turn with this id as a question.
     Keep(u64),
     /// Show dashboard `0`, which an answer kept as question `1` is on.
@@ -511,6 +513,9 @@ pub struct Assistant {
     reader: Option<AiReader>,
     /// The kept thread being read, to be shown: a question waits for it.
     opening: Option<i64>,
+    /// A query and the faster one to use in its place, once the
+    /// conversation being opened is shown.
+    faster: Option<(Box<str>, Box<str>)>,
     /// Kept answers being read again.
     reading_again: Option<Task<()>>,
     /// The window's own read-only session, for what the person runs here.
@@ -615,6 +620,7 @@ impl Assistant {
             conversation: Some(Conversation::new()),
             reader: None,
             opening: None,
+            faster: None,
             reading_again: None,
             own: None,
             kept: Vec::new(),
@@ -1012,6 +1018,7 @@ impl Assistant {
         }
         self.reading_again = None;
         self.opening = None;
+        self.faster = None;
         // A description goes on without the conversation.
         self.end_describing(false, cx);
         if self.busy() {

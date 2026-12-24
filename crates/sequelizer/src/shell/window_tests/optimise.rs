@@ -9,7 +9,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use super::{click, open, shop_converse, until};
 use crate::db::server_tests::wait;
 use crate::io::Io;
+use crate::local::Local;
 use crate::shell::Shell;
+use crate::shell::assistant::AssistantEvent;
 use crate::shell::optimise::Optimise;
 
 const REPORT: &str = "SELECT customer, count(*) FROM sales.visits \
@@ -64,7 +66,7 @@ fn shop_optimise<'a>(
 
 fn idle(view: &Entity<Optimise>, cx: &mut VisualTestContext) {
     until(cx, "Optimise to be done reading", |cx| {
-        view.read_with(cx, |view, _| view.idle())
+        view.read_with(cx, Optimise::idle)
     });
     cx.run_until_parked();
 }
@@ -212,4 +214,58 @@ fn a_query_is_checked_where_it_is_written(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.optimise_shown()));
     assert!(cx.debug_bounds("try-it").is_some());
     assert_eq!(view.read_with(cx, |view, _| view.counts()), (0, 0));
+}
+
+/// A conversation's slow answer is looked into where it is, though the
+/// statistics hold others like it; written another way with the same rows,
+/// it goes back in the answer's place, and stays so on disk.
+#[gpui::test]
+fn a_slow_answer_goes_back_faster(cx: &mut TestAppContext) {
+    let (_alone, shell, view, cx) = shop_optimise("sqz_window_slow", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    click("rail-converse", cx);
+    super::asks(&shell, REPORT, cx);
+    until(cx, "its rows, kept", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && a.thread().is_some())
+    });
+    let thread = assistant.read_with(cx, |a, _| a.thread()).unwrap();
+    let slow = assistant.read_with(cx, |a, _| a.first_slow()).unwrap();
+    let sql = slow.sql.clone();
+    assistant.update(cx, |_, cx| cx.emit(AssistantEvent::Slow(slow)));
+    until(cx, "what would make it faster", |cx| {
+        cx.debug_bounds("rewrite-ai").is_some() && cx.debug_bounds("came-from").is_some()
+    });
+    assert!(
+        cx.debug_bounds("use-faster").is_none(),
+        "nothing to use yet"
+    );
+    click("rewrite-ai", cx);
+    idle(&view, cx);
+    until(cx, "the same rows, sooner", |cx| {
+        cx.debug_bounds("use-faster").is_some()
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.faster().map(|(before, _)| before), Some(&*sql));
+    });
+
+    // Another conversation meanwhile: it goes back to its own.
+    assistant.update(cx, super::super::assistant::Assistant::forget);
+    click("use-faster", cx);
+    let kept = |cx: &mut VisualTestContext| {
+        let asking = cx.read(|cx| {
+            cx.global::<Local>()
+                .ask(move |store| store.thread(thread).unwrap())
+        });
+        wait(asking).unwrap().remove(0).query.unwrap()
+    };
+    until(cx, "the faster query kept in its place", |cx| {
+        kept(cx).sql.contains("at >= '2026-03-01'")
+    });
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+    assert_eq!(assistant.read_with(cx, |a, _| a.thread()), Some(thread));
+
+    // Left, the page is the statistics' own again.
+    click("rail-optimise", cx);
+    click("optimise-to-do", cx);
+    assert!(cx.debug_bounds("came-from").is_none());
 }

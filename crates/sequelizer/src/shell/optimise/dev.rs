@@ -20,7 +20,7 @@ pub(super) fn steps() -> Vec<String> {
 impl Optimise {
     /// Takes the next step, once what came before it is done.
     pub(super) fn dev_step(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.dev.is_empty() || !self.idle() {
+        if self.dev.is_empty() || !self.idle(cx) {
             return;
         }
         if let Some(step) = self.dev.pop() {

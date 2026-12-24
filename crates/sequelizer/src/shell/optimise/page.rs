@@ -8,6 +8,7 @@ use gpui::{
 };
 use sequelizer_engine::optimise::{Finding, What, span_said, time_said};
 
+use super::finding::sql_block;
 use super::{Counts, ForQuery, Found, Got, Optimise, OptimiseEvent, Page};
 use crate::assets::Icon;
 use crate::shell::flat::{card, nothing};
@@ -586,6 +587,27 @@ impl Optimise {
             said,
             Vec::new(),
             vec![body],
+            palette,
+        )
+        .into_any_element()
+    }
+
+    /// A conversation's slow answer, while it is looked into and where
+    /// nothing, or more than one thing, would make it faster.
+    pub(super) fn answer_page(&self, palette: &Palette) -> AnyElement {
+        let Some(answer) = &self.answer else {
+            return self.check_page(palette);
+        };
+        // An entity handle is a cheap reference.
+        let check = self.answer_check.clone().into_any_element();
+        let sql = card(palette).child(sql_block(&answer.slow.sql, palette));
+        page(
+            "optimise-answer",
+            // A cheap shared string.
+            answer.slow.name.clone(),
+            answer.said(),
+            Vec::new(),
+            vec![check, sql.into_any_element()],
             palette,
         )
         .into_any_element()

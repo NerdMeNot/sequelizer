@@ -41,7 +41,7 @@ use crate::charts::{Drawn, Listed};
 use crate::editor::Source;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::LIST;
+use crate::theme::size::{LIST, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self};
 
@@ -175,6 +175,9 @@ pub(super) struct Dashboards {
     unavailable: bool,
     search: Entity<TextField>,
     list_open: bool,
+    /// Room over the page for the window's bar, which says where it was
+    /// opened from: set as the window is drawn.
+    room: f32,
     open: Option<Open>,
     /// Those left behind, the newest last, with their answers.
     seen: Vec<Open>,
@@ -227,6 +230,7 @@ impl Dashboards {
             unavailable: false,
             search,
             list_open: true,
+            room: 0.,
             open: None,
             seen: Vec::new(),
             asks: Vec::new(),
@@ -262,6 +266,11 @@ impl Dashboards {
     pub(super) fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
         self.source = source;
         cx.notify();
+    }
+
+    /// Leaves room over the page for the window's bar, or takes it back.
+    pub(super) const fn leave_room(&mut self, barred: bool) {
+        self.room = if barred { TOOLBAR } else { 0. };
     }
 
     /// ⌘B hides or shows the list beside the rail.
@@ -909,6 +918,7 @@ impl Render for Dashboards {
                     .h_full()
                     .bg(rgb(palette.tree))
                     .text_color(rgb(palette.work_text))
+                    .pt(px(self.room))
                     .child(page),
             )
     }

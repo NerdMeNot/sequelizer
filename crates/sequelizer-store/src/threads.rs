@@ -253,6 +253,12 @@ impl Store {
 
     /// Thread `thread`'s turns, in order.
     pub fn thread(&self, thread: i64) -> Result<Vec<ThreadTurn>> {
+        let rows = self.thread_rows(thread)?;
+        Ok(rows.into_iter().map(|(_, turn)| turn).collect())
+    }
+
+    /// The same, each with the row it is kept in, to be written again.
+    pub fn thread_rows(&self, thread: i64) -> Result<Vec<(i64, ThreadTurn)>> {
         let mut turns = self.db.prepare(
             "SELECT id, question, answer, model, input_tokens, output_tokens, cost_usd,
                     sql, name, whose, read_at
@@ -331,12 +337,13 @@ impl Store {
                     })
                 })
                 .collect::<Result<_>>()?;
-            Ok(ThreadTurn {
+            let turn = ThreadTurn {
                 steps,
                 query,
                 about,
                 ..turn
-            })
+            };
+            Ok((id, turn))
         })
         .collect()
     }

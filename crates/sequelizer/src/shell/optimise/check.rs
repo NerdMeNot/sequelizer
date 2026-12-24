@@ -42,6 +42,8 @@ enum State {
     Read {
         found: Vec<Rc<(Finding, Facts)>>,
         plan: Box<Plan>,
+        /// The tables it reads from end to end.
+        whole: Vec<Box<str>>,
     },
 }
 
@@ -50,6 +52,8 @@ pub(in crate::shell) struct CheckView {
     /// A place to paste one, on its own page only.
     editor: Option<(Entity<SqlEditor>, Subscription)>,
     state: State,
+    /// The one thing found is looked at straight away.
+    straight: bool,
     asking: Option<Task<()>>,
 }
 
@@ -76,7 +80,16 @@ impl CheckView {
             reader,
             editor,
             state: State::Blank,
+            straight: false,
             asking: None,
+        }
+    }
+
+    /// One whose only finding is shown as soon as it is there.
+    pub(super) fn straight(reader: Entity<Reader>, cx: &mut Context<Self>) -> Self {
+        Self {
+            straight: true,
+            ..Self::new(reader, false, cx)
         }
     }
 
@@ -84,6 +97,11 @@ impl CheckView {
         if let Some((editor, _)) = &self.editor {
             editor.update(cx, |editor, cx| editor.set_source(source, cx));
         }
+    }
+
+    /// Whether it is still being looked into.
+    pub(super) const fn is_asking(&self) -> bool {
+        matches!(self.state, State::Asking)
     }
 
     /// Types `sql` in and checks it.
@@ -112,6 +130,11 @@ impl CheckView {
             };
             view.update(cx, |view, cx| {
                 view.state = state;
+                if let State::Read { found, .. } = &view.state
+                    && let ([only], true) = (&**found, view.straight)
+                {
+                    cx.emit(CheckEvent::Look(Rc::clone(only)));
+                }
                 cx.notify();
             })
             // Closed meanwhile.
@@ -180,7 +203,9 @@ impl CheckView {
             )),
             // A cheap shared string.
             State::Failed(why) => Some(quiet(why.clone(), palette.danger)),
-            State::Read { found, plan } if found.is_empty() => Some(as_it_is(plan, palette)),
+            State::Read { found, plan, whole } if found.is_empty() => {
+                Some(as_it_is(plan, whole, palette))
+            }
             State::Read { found, .. } => {
                 let rows = found
                     .iter()
@@ -211,17 +236,39 @@ async fn look_into(
     };
     let facts = super::facts_of(connection, vec![asked], DAY_SECS, ms).await?;
     let found = check(&facts).into_iter();
+    let scans = facts.queries.iter().flat_map(|query| &query.scans);
+    let mut whole: Vec<Box<str>> = scans
+        .filter(|scan| scan.whole)
+        .map(|scan| scan.table.clone()) // kept once the facts are gone
+        .collect();
+    whole.sort_unstable();
+    whole.dedup();
     Ok(State::Read {
         // Each finding is opened with the facts it came from.
         found: found
             .map(|finding| Rc::new((finding, facts.clone())))
             .collect(),
         plan: Box::new(plan),
+        whole,
     })
 }
 
+/// Why nothing is worth changing, for a query that reads all of `whole`.
+fn why_not(whole: &[Box<str>]) -> String {
+    match whole {
+        [] => "It goes to the rows it needs as directly as it can.".to_owned(),
+        [table] => {
+            format!("It reads every row of {table}. An index would take about as long here.")
+        }
+        [first @ .., last] => format!(
+            "It reads every row of {} and {last}. An index would take about as long here.",
+            first.join(", ")
+        ),
+    }
+}
+
 /// Nothing to change: what the server does for it, step by step.
-fn as_it_is(plan: &Plan, palette: &Palette) -> AnyElement {
+fn as_it_is(plan: &Plan, whole_tables: &[Box<str>], palette: &Palette) -> AnyElement {
     let rows = plan.steps.iter().take(STEPS).enumerate().map(|(at, step)| {
         let said = match &step.plain.how {
             Some(how) => format!("{}, {how}", step.plain.does),
@@ -240,7 +287,7 @@ fn as_it_is(plan: &Plan, palette: &Palette) -> AnyElement {
                 .child(
                     div()
                         .text_color(rgb(palette.muted))
-                        .child("It goes to the rows it needs as directly as it can."),
+                        .child(why_not(whole_tables)),
                 ),
         )
         .child(card(palette).children(rows))
@@ -251,6 +298,9 @@ impl Render for CheckView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let answer = self.answer(palette, cx);
+        if self.straight {
+            return div().children(answer).into_any_element();
+        }
         let Some((editor, _)) = &self.editor else {
             // Under a query's editor: scrolled in the room there is.
             return div()
@@ -310,5 +360,19 @@ impl Render for CheckView {
             )
             .children(answer)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_read_whole_is_never_called_direct() {
+        assert!(why_not(&[]).contains("directly"));
+        let one = why_not(&["orders".into()]);
+        assert!(one.contains("every row of orders") && !one.contains("directly"));
+        let two = why_not(&["items".into(), "orders".into()]);
+        assert!(two.contains("items and orders"), "{two}");
     }
 }

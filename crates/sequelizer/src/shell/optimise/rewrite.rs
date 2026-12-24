@@ -59,6 +59,17 @@ impl Rewrite {
     }
 }
 
+impl Rewrite {
+    /// The same rows, sooner.
+    pub(super) fn is_faster(&self) -> bool {
+        let of = |ms: fn(&Comparison) -> f64| {
+            let rows = self.compared().map_or(&[][..], |(_, rows)| rows);
+            median(&rows.iter().map(ms).collect::<Vec<_>>())
+        };
+        self.same() && of(|row| row.now_ms) < of(|row| row.before_ms)
+    }
+}
+
 /// What the AI is asked for.
 fn instruction(hidden: &Hidden) -> String {
     format!(
@@ -380,7 +391,10 @@ impl Optimise {
                     rewrites: Some(of.clone()), // may be pressed again
                 })));
             }));
-        let said = if written.is_some() {
+        let of_answer = self.answer.as_ref().is_some_and(|answer| answer.is(key));
+        let said = if of_answer && rewrite.is_some_and(Rewrite::is_faster) {
+            "Take it back to the conversation, or change it in Query."
+        } else if written.is_some() {
             "Change it where it is sent from: the app, a report or a question."
         } else {
             "Write your version there, then press Compare: Sequelizer checks both give the same rows."
@@ -517,7 +531,9 @@ fn stage_card(rewrite: &Rewrite, palette: &Palette) -> Div {
             let same = rows.iter().filter(|row| row.same == Same::Yes).count();
             let faster = rows.iter().filter(|row| row.now_ms < row.before_ms).count();
             let of = |n: usize| format!("{n} of {}", rows.len());
-            let said = if same == rows.len() {
+            let said = if same == rows.len() && same == 1 {
+                format!("The same rows on {on}")
+            } else if same == rows.len() {
                 format!(
                     "The same rows on {on}, for each of {} sets of values",
                     rows.len()

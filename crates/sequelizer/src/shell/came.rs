@@ -10,7 +10,7 @@ use super::assistant::changed_said;
 use crate::assets::Icon;
 use crate::editor::SqlEditor;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, PAGE, S1, S2, TOOLBAR};
+use crate::theme::size::{ICON, LIST, PAGE, S1, S2, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 
@@ -174,6 +174,23 @@ impl Shell {
         )
     }
 
+    /// Tells each section whether a bar is laid over its page, just before
+    /// they are drawn: the window alone knows where one was opened from.
+    pub(super) fn leave_room_for_bars(&self, palette: &Palette, cx: &mut Context<Self>) {
+        let question = self.question_came_bar(palette, cx).is_some();
+        let dashboard = self.dashboard_came_bar(palette, cx).is_some();
+        let slow = self.slow_bar(palette, cx).is_some();
+        self.questions
+            .view
+            .update(cx, |view, _| view.leave_room(question));
+        self.dashboards
+            .view
+            .update(cx, |view, _| view.leave_room(dashboard));
+        self.optimise
+            .view
+            .update(cx, |view, _| view.leave_room(slow));
+    }
+
     /// Shows conversation `id` in Converse.
     pub(super) fn show_conversation(
         &mut self,
@@ -201,6 +218,19 @@ impl Shell {
         self.ai_on(cx)
             .then(|| bar_back(Icon::Chat, words, palette, cx, back))
     }
+}
+
+/// A section's view with `bar` over its page, beside its list: the view
+/// leaves the room.
+pub(super) fn over_page(bar: Option<Div>, list_open: bool, view: impl IntoElement) -> Div {
+    let list = if list_open { LIST } else { 0. };
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .relative()
+        .child(view)
+        .children(bar.map(|bar| bar.absolute().top_0().left(px(list)).right_0()))
 }
 
 /// A bar under the tabs that says where one came from, and `back` to it.

@@ -298,13 +298,16 @@ impl Assistant {
         self.opening = Some(thread);
         let reading = cx
             .global::<Local>()
-            .ask(move |store| store.thread(thread).ok());
+            .ask(move |store| store.thread_rows(thread).ok());
         self.recent_task = Some(cx.spawn(async move |this, cx| {
             let kept = reading.await.flatten();
             this.update(cx, |assistant, cx| {
                 assistant.opening = None;
                 if let Some(kept) = kept {
                     assistant.show_kept(thread, kept, cx);
+                }
+                if let Some((before, after)) = assistant.faster.take() {
+                    assistant.use_faster(before, after, cx);
                 }
                 // What was sent to it meanwhile waited for it.
                 assistant.ask_queued(cx);
@@ -313,7 +316,7 @@ impl Assistant {
         }));
     }
 
-    fn show_kept(&mut self, thread: i64, kept: Vec<ThreadTurn>, cx: &mut Context<Self>) {
+    fn show_kept(&mut self, thread: i64, kept: Vec<(i64, ThreadTurn)>, cx: &mut Context<Self>) {
         if self.answering.is_some() || self.writing.is_some() {
             return;
         }
@@ -322,11 +325,12 @@ impl Assistant {
         let dialect = self.dialect();
         self.turns = kept
             .into_iter()
-            .map(|turn| {
+            .map(|(row, turn)| {
                 self.asked += 1;
                 // As it was told then: never a value of the person's SQL.
                 let answer = turn.answer.clone();
-                let turn = Turn::from_kept(self.asked, turn, dialect);
+                let mut turn = Turn::from_kept(self.asked, turn, dialect);
+                turn.again.kept_as = Some(row);
                 conversation.answered(turn.asks(), &answer);
                 turn
             })

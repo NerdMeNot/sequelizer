@@ -2458,6 +2458,7 @@ impl Shell {
                 AssistantEvent::OpenAnswer { name, sql } => {
                     shell.open_answer(name, sql, window, cx);
                 }
+                AssistantEvent::Slow(slow) => shell.open_slow(slow, window, cx),
                 AssistantEvent::Dashboard(id, question) => {
                     shell.dashboard_by_answer((*id, *question), window, cx);
                 }
@@ -4323,21 +4324,14 @@ impl Shell {
         if self.dashboards_shown() {
             // Entity handles are cheap references.
             let view = self.dashboards.view.clone();
-            return row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .children(self.dashboard_came_bar(palette, cx))
-                    .child(div().flex_1().min_h_0().child(view)),
-            );
+            let bar = self.dashboard_came_bar(palette, cx);
+            return row.child(came::over_page(bar, self.list_open, view));
         }
         if self.optimise_shown() {
             // An entity handle is a cheap reference.
             let view = self.optimise.view.clone();
-            return row.child(div().flex_1().min_w_0().h_full().child(view));
+            let bar = self.slow_bar(palette, cx);
+            return row.child(came::over_page(bar, self.list_open, view));
         }
         if self.monitor_shown() {
             // An entity handle is a cheap reference.
@@ -4347,16 +4341,8 @@ impl Shell {
         if self.questions_shown() {
             // Entity handles are cheap references.
             let view = self.questions.view.clone();
-            return row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .children(self.question_came_bar(palette, cx))
-                    .child(div().flex_1().min_h_0().child(view)),
-            );
+            let bar = self.question_came_bar(palette, cx);
+            return row.child(came::over_page(bar, self.list_open, view));
         }
         let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
             // Admin takes the list's and the tabs' place, edged in the
@@ -4577,6 +4563,7 @@ impl Render for Shell {
             cx.defer_in(window, Self::open_waiting);
         }
         let palette = theme::palette(cx);
+        self.leave_room_for_bars(palette, cx);
         let work = self.work_area(palette, cx);
         Self::moving_actions(div(), cx)
             .ui()

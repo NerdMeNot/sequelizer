@@ -46,7 +46,7 @@ use crate::charts::{Drawn, Listed};
 use crate::editor::{Source, SqlEditor};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::LIST;
+use crate::theme::size::{LIST, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self};
 
@@ -203,6 +203,9 @@ pub(super) struct Questions {
     shelf: Shelf,
     /// The list beside the rail is shown.
     list_open: bool,
+    /// Room over the page for the window's bar, which says where it was
+    /// opened from: set as the window is drawn.
+    room: f32,
     choosing: Option<Choosing>,
     open: Option<Box<Open>>,
     reader: Entity<Reader>,
@@ -259,6 +262,7 @@ impl Questions {
             search,
             shelf: Shelf::All,
             list_open: true,
+            room: 0.,
             choosing: None,
             open: None,
             reader,
@@ -316,6 +320,11 @@ impl Questions {
     ) {
         self.threads = threads;
         cx.notify();
+    }
+
+    /// Leaves room over the page for the window's bar, or takes it back.
+    pub(super) const fn leave_room(&mut self, barred: bool) {
+        self.room = if barred { TOOLBAR } else { 0. };
     }
 
     /// ⌘B hides or shows the list beside the rail.
@@ -1005,6 +1014,7 @@ impl Render for Questions {
                     .h_full()
                     .bg(rgb(palette.work))
                     .text_color(rgb(palette.work_text))
+                    .pt(px(self.room))
                     .child(page),
             )
             .children(

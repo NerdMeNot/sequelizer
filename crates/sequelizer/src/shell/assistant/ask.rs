@@ -214,6 +214,8 @@ pub(super) struct Asking {
     pub(super) name: Option<Box<str>>,
     /// When its rows were read, in a conversation opened later.
     pub(super) read_at: Option<SystemTime>,
+    /// How long it took before its query was written another way.
+    pub(super) was_ms: Option<u64>,
     /// What the rows answer, in a sentence or two.
     pub(super) summary: String,
     pub(super) trail: Vec<Step>,
@@ -276,6 +278,7 @@ impl Asking {
             ran: None,
             name: None,
             read_at: None,
+            was_ms: None,
             summary: String::new(),
             trail: Vec::new(),
             trail_open: false,
@@ -873,7 +876,8 @@ impl Assistant {
     /// `SEQUELIZER_DEV_ASK_AGREE=1`: presses That's right on the first guess.
     /// `SEQUELIZER_DEV_ASK_OPEN=steps,rows|sql`: opens the newest answer's
     /// steps, and turns its card; `query` opens the query in a tab, and
-    /// `query:<line>` adds that line to it as typed there.
+    /// `query:<line>` adds that line to it as typed there;
+    /// `slow` presses how long it took.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
         if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
@@ -925,7 +929,14 @@ impl Assistant {
             asking.face = [("rows", Face::Rows), ("sql", Face::Sql)]
                 .into_iter()
                 .find_map(|(name, face)| open.contains(name).then_some(face));
-            if open.starts_with("query") && asking.ran.is_some() {
+            let ran = asking.ran.is_some();
+            if open == "slow"
+                && ran
+                && let Some(slow) = super::own::slow(&self.turns, self.turns.len() - 1)
+            {
+                cx.emit(super::AssistantEvent::Slow(slow));
+            }
+            if open.starts_with("query") && ran {
                 self.open_asked(self.turns.len().saturating_sub(1), cx);
             }
         }

@@ -667,6 +667,7 @@ fn answer_made(turns: &[Turn], at: usize, turn: &Turn) -> Option<Made> {
     if let Some(asking) = &turn.ask {
         let said = match (&asking.ran, &asking.sql) {
             _ if asking.kept.is_some() => saved_said(asking),
+            _ if asking.was_ms.is_some() => "Rewritten, same rows".to_owned(),
             (Some(_), _) => {
                 version_said(turns, at).map_or_else(|| saved_said(asking), str::to_owned)
             }

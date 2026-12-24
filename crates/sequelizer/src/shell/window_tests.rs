@@ -1379,6 +1379,10 @@ fn describes_the_shop(asked: &str) -> String {
         } else {
             "data: no\n".to_owned()
         }
+    } else if asked.contains("Write this query another way") {
+        "```sql\nSELECT customer, count(*) FROM sales.visits WHERE at >= '2026-03-01' \
+         AND at < '2026-04-01' GROUP BY customer\n```"
+            .to_owned()
     } else if asked.contains("Answer the question from these rows") {
         "They come to **220**.".to_owned()
     } else if asked.contains("Write one read-only query")

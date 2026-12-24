@@ -33,6 +33,7 @@ use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom};
 use sequelizer_pg::Cell;
+use sequelizer_sql::put_back;
 use sequelizer_store::{KeptAs, NewQuestion, Question, Scope, Version};
 
 use self::reader::{MOST, Reader};
@@ -172,6 +173,8 @@ struct Open {
     was: Option<Asks>,
     /// To be changed as soon as what it asks is read.
     edit_next: bool,
+    /// Its versions are shown as soon as they are read.
+    to_versions: bool,
     /// A person chose how it is drawn; until then its rows do.
     look_chosen: bool,
     mode: Mode,
@@ -186,6 +189,17 @@ struct Open {
     beside: Option<u32>,
     /// Said under the page's head: what couldn't be done.
     trouble: Option<SharedString>,
+}
+
+/// A question that asks what Optimise found slow, and how it would ask it
+/// sooner.
+#[derive(Debug, Clone)]
+pub(super) struct Faster {
+    pub id: i64,
+    pub name: Box<str>,
+    /// What it asks now: changed meanwhile, it is left as it is.
+    was: Box<str>,
+    pub sql: Box<str>,
 }
 
 pub(super) struct Questions {
@@ -599,8 +613,12 @@ impl Questions {
                             open.sheet.asks = newest.asks.clone();
                         }
                         open.versions = versions;
+                        let to_versions = std::mem::take(&mut open.to_versions);
                         if run {
                             view.run(cx);
+                        }
+                        if to_versions {
+                            view.open_versions(cx);
                         }
                     }
                     Err(reason) => open.trouble = Some(reason),
@@ -608,6 +626,79 @@ impl Questions {
             },
             cx,
         );
+    }
+
+    /// The question that asks what the server knows as `sent`, and
+    /// `written`, another way of saying it, as that question would. One
+    /// with a filter that may be left empty isn't offered: what it does
+    /// then depends on how the query is written.
+    pub(super) fn asking(
+        &self,
+        sent: Box<str>,
+        written: Box<str>,
+        then: impl FnOnce(Faster, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        let dialect = self.source.dialect;
+        self.keep(
+            move |store, scope| {
+                for question in store.questions(scope)? {
+                    let Some(asks) = store.question_asks(question.id)? else {
+                        continue;
+                    };
+                    if asks.blanks.iter().any(|blank| blank.may_be_empty) {
+                        continue;
+                    }
+                    if let Some(sql) = put_back(dialect, &asks.sql, &sent, &written) {
+                        return Ok(Some(Faster {
+                            id: question.id,
+                            name: question.name,
+                            was: asks.sql,
+                            sql: sql.into(),
+                        }));
+                    }
+                }
+                Ok(None)
+            },
+            move |_, found, cx| {
+                // Unread, nothing is offered.
+                if let Some(faster) = found.ok().flatten() {
+                    then(faster, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Has a question ask its faster version, and shows its versions.
+    pub(super) fn use_faster(&self, faster: Faster, said: String, cx: &Context<Self>) {
+        let id = faster.id;
+        self.keep(
+            move |store, _| store.rewrite_question(id, &faster.was, &faster.sql, &said),
+            move |view, done, cx| {
+                view.show(id, cx);
+                match done {
+                    Ok(true) => {
+                        if let Some(open) = &mut view.open {
+                            open.to_versions = true;
+                        }
+                    }
+                    Ok(false) => {
+                        view.trouble(
+                            "The question was changed meanwhile, so it was left as it is.".into(),
+                        );
+                    }
+                    Err(reason) => view.trouble(reason),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The SQL of the version in use, on the page of question `id`.
+    pub(super) fn in_use(&self, id: i64) -> Option<&str> {
+        let open = self.open.as_ref().filter(|open| open.is(id))?;
+        Some(&open.versions.first()?.asks.sql)
     }
 
     /// Closes the innermost thing open: a panel, a form, the page.
@@ -873,6 +964,7 @@ impl Open {
             sheet,
             was: None,
             edit_next: false,
+            to_versions: false,
             look_chosen: false,
             mode,
             side: Side::Facts,

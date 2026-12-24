@@ -20,6 +20,7 @@ use crate::assets::Icon;
 use crate::shell::assistant::edit;
 use crate::shell::flat::card;
 use crate::shell::plan::whole;
+use crate::shell::questions::Faster;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -32,6 +33,8 @@ pub(super) struct Rewrite {
     pub sql: Box<str>,
     pub by_ai: bool,
     pub stage: Stage,
+    /// The question that asks it, and would ask it this way.
+    question: Option<Faster>,
     _task: Option<Task<()>>,
 }
 
@@ -62,11 +65,8 @@ impl Rewrite {
 impl Rewrite {
     /// The same rows, sooner.
     pub(super) fn is_faster(&self) -> bool {
-        let of = |ms: fn(&Comparison) -> f64| {
-            let rows = self.compared().map_or(&[][..], |(_, rows)| rows);
-            median(&rows.iter().map(ms).collect::<Vec<_>>())
-        };
-        self.same() && of(|row| row.now_ms) < of(|row| row.before_ms)
+        let (before, now) = times(self.compared().map_or(&[], |(_, rows)| rows));
+        self.same() && now < before
     }
 }
 
@@ -82,7 +82,54 @@ fn instruction(hidden: &Hidden) -> String {
     )
 }
 
+/// The middle of what each run took, as it was and as it is now.
+fn times(rows: &[Comparison]) -> (f64, f64) {
+    let of = |ms: fn(&Comparison) -> f64| median(&rows.iter().map(ms).collect::<Vec<_>>());
+    (of(|row| row.before_ms), of(|row| row.now_ms))
+}
+
 impl Optimise {
+    /// `key`'s query as the server knows it, and its other version.
+    pub(super) fn both_ways(&self, key: &str) -> Option<(Box<str>, Box<str>)> {
+        let (finding, facts) = self.case(key)?;
+        let query = facts.query(finding.helps()?.query)?;
+        // The search's own: it ends on the store's thread.
+        Some((query.sql.clone(), self.rewrite(key)?.sql.clone()))
+    }
+
+    /// `question` asks `key`'s query, and could ask it as `written`.
+    pub(super) fn asked_by(
+        &mut self,
+        key: &str,
+        written: &str,
+        question: Faster,
+        cx: &mut Context<Self>,
+    ) {
+        let mut rewrites = self.rewrites.iter_mut();
+        let found = rewrites.find(|(of, rewrite)| of == key && &*rewrite.sql == written);
+        if let Some((_, rewrite)) = found {
+            rewrite.question = Some(question);
+            cx.notify();
+        }
+    }
+
+    /// Has the question that asks it take the faster version.
+    fn use_in_question(&mut self, key: &str, cx: &mut Context<Self>) {
+        let mut rewrites = self.rewrites.iter_mut();
+        let Some((_, rewrite)) = rewrites.find(|(of, _)| of == key) else {
+            return;
+        };
+        let said = rewrite.compared().map_or_else(String::new, |(_, rows)| {
+            let (before, now) = times(rows);
+            let (before, now) = (time_said(before), time_said(now));
+            format!("Written another way: {before} became {now}")
+        });
+        if let Some(question) = rewrite.question.take() {
+            cx.emit(OptimiseEvent::Use(Box::new(question), key.into(), said));
+        }
+        cx.notify();
+    }
+
     pub(super) fn rewrite(&self, key: &str) -> Option<&Rewrite> {
         let mut rewrites = self.rewrites.iter();
         rewrites
@@ -130,6 +177,7 @@ impl Optimise {
                         sql: Box::default(),
                         by_ai: true,
                         stage: Stage::Failed(why.into()),
+                        question: None,
                         _task: None,
                     },
                     cx,
@@ -142,6 +190,7 @@ impl Optimise {
             sql: Box::default(),
             by_ai: true,
             stage: Stage::Writing,
+            question: None,
             _task: Some(task),
         };
         self.set_rewrite(key, writing, cx);
@@ -168,6 +217,7 @@ impl Optimise {
                 sql,
                 by_ai,
                 stage: Stage::Written,
+                question: None,
                 _task: None,
             };
             self.set_rewrite(key, written, cx);
@@ -200,7 +250,12 @@ impl Optimise {
                     return;
                 };
                 match compared {
-                    Ok(rows) => rewrite.stage = Stage::Compared(ground.name, rows),
+                    Ok(rows) => {
+                        rewrite.stage = Stage::Compared(ground.name, rows);
+                        if rewrite.is_faster() {
+                            cx.emit(OptimiseEvent::Faster(of.into()));
+                        }
+                    }
                     Err((Some(missing), _)) => {
                         rewrite.stage = Stage::Written;
                         let then = Then::Compare {
@@ -220,6 +275,7 @@ impl Optimise {
             sql,
             by_ai,
             stage: Stage::Comparing(on),
+            question: None,
             _task: Some(task),
         };
         self.set_rewrite(key, comparing, cx);
@@ -243,8 +299,8 @@ impl Optimise {
         let written = rewrite.filter(|rewrite| !rewrite.sql.is_empty());
         let compared = written.and_then(Rewrite::compared);
         let (before, now) = compared.map_or((None, None), |(_, rows)| {
-            let of = |ms: fn(&Comparison) -> f64| median(&rows.iter().map(ms).collect::<Vec<_>>());
-            (Some(of(|row| row.before_ms)), Some(of(|row| row.now_ms)))
+            let (before, now) = times(rows);
+            (Some(before), Some(now))
         });
         let ms = before.unwrap_or(helped.now_ms);
         let first = version(
@@ -375,7 +431,11 @@ impl Optimise {
         });
         let (of, title) = (key.to_owned(), SharedString::from(finding.title()));
         let open = Button::new("rewrite-open", "Open in Query")
-            .kind(if ai { Kind::Secondary } else { Kind::Primary })
+            .kind(if ai || rewrite.is_some_and(|r| r.question.is_some()) {
+                Kind::Secondary
+            } else {
+                Kind::Primary
+            })
             .icon(Icon::Code)
             .render(palette)
             .debug_selector(|| "rewrite-open".to_owned())
@@ -392,17 +452,29 @@ impl Optimise {
                 })));
             }));
         let of_answer = self.answer.as_ref().is_some_and(|answer| answer.is(key));
-        let said = if of_answer && rewrite.is_some_and(Rewrite::is_faster) {
-            "Take it back to the conversation, or change it in Query."
+        let question = rewrite.and_then(|rewrite| rewrite.question.as_ref());
+        let take = question.map(|_| {
+            let of = key.to_owned(); // each press's own
+            Button::new("use-in-question", "Use it in the question")
+                .kind(Kind::Primary)
+                .render(palette)
+                .debug_selector(|| "use-in-question".to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| view.use_in_question(&of, cx)))
+        });
+        let said: SharedString = if let Some(question) = question {
+            format!("The question \u{201c}{}\u{201d} asks this.", question.name).into()
+        } else if of_answer && rewrite.is_some_and(Rewrite::is_faster) {
+            "Take it back to the conversation, or change it in Query.".into()
         } else if written.is_some() {
-            "Change it where it is sent from: the app, a report or a question."
+            "Change it where it is sent from: the app, a report or a question.".into()
         } else {
-            "Write your version there, then press Compare: Sequelizer checks both give the same rows."
+            "Write your version there, then press Compare: Sequelizer checks both give the same rows.".into()
         };
         div()
             .flex()
             .items_center()
             .gap(px(S2))
+            .children(take)
             .children(ask)
             .child(open)
             .children(copied)

@@ -17,6 +17,7 @@ use crate::assets::Icon;
 use crate::local::Local;
 use crate::shell::assistant::Slow;
 use crate::shell::assistant::about::{About, Origin};
+use crate::shell::questions::Faster;
 use crate::shell::{Panel, QueryTab, Shell, came};
 use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3, S4};
@@ -171,6 +172,26 @@ impl Shell {
             OptimiseEvent::Ask(title, sql) => {
                 // A cheap shared string.
                 self.ask_about_this(About::new(title.clone(), Origin::Query, sql), window, cx);
+            }
+            OptimiseEvent::Faster(key) => {
+                let view = &self.optimise.view;
+                let Some((sent, written)) = view.read(cx).both_ways(key) else {
+                    return;
+                };
+                // Each its own: the answer comes later.
+                let (view, key, taken) = (view.downgrade(), key.clone(), written.clone());
+                self.questions.view.update(cx, |questions, cx| {
+                    let then = move |question, cx: &mut Context<_>| {
+                        view.update(cx, |view, cx| view.asked_by(&key, &taken, question, cx))
+                            // The window closed meanwhile.
+                            .ok();
+                    };
+                    questions.asking(sent, written, then, cx);
+                });
+            }
+            OptimiseEvent::Use(question, key, said) => {
+                // The event goes once everyone heard it.
+                self.use_in_question(Faster::clone(question), key, said, window, cx);
             }
             OptimiseEvent::Tried { on, sql, outcome } => match on {
                 Some(on) => {
@@ -367,6 +388,19 @@ impl Shell {
             cx,
             Self::back_to_optimise,
         ))
+    }
+
+    /// Shows finding `key` again, from where it led.
+    pub(in crate::shell) fn back_to_finding(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_optimise(window, cx);
+        self.optimise
+            .view
+            .update(cx, |view, cx| view.show_finding(key, cx));
     }
 
     fn back_to_optimise(&mut self, window: &mut Window, cx: &mut Context<Self>) {

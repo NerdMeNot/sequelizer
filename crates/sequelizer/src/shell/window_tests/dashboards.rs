@@ -16,7 +16,7 @@ fn views(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Entity<Questions>, E
 }
 
 /// Keeps a question by what it asks.
-fn keep(view: &Entity<Questions>, sql: &str, name: &str, cx: &mut VisualTestContext) {
+pub(super) fn keep(view: &Entity<Questions>, sql: &str, name: &str, cx: &mut VisualTestContext) {
     let had = view.read_with(cx, |view, _| view.all().len());
     for (what, of) in [("write", sql), ("keep", name)] {
         view.update_in(cx, |view, window, cx| view.dev_take(what, of, window, cx));

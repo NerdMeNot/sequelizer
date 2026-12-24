@@ -185,6 +185,23 @@ impl Store {
         Ok(true)
     }
 
+    /// Has question `id` ask `sql` in place of `was`, its filters as they
+    /// are; `said` is the line its versions show. Returns whether it did:
+    /// one changed meanwhile is left as it is.
+    pub fn rewrite_question(&mut self, id: i64, was: &str, sql: &str, said: &str) -> Result<bool> {
+        let Some(now) = self.question_asks(id)?.filter(|now| &*now.sql == was) else {
+            return Ok(false);
+        };
+        let asks = Asks {
+            sql: sql.into(),
+            // What was picked no longer writes this SQL.
+            built: None,
+            ..now
+        };
+        self.add_version(id, said, &asks)?;
+        Ok(true)
+    }
+
     fn add_version(&mut self, id: i64, said: &str, asks: &Asks) -> Result<()> {
         let tx = self.db.transaction()?;
         let number = tx.query_row(
@@ -415,6 +432,34 @@ mod tests {
             database: "",
         };
         assert_eq!(store.questions(elsewhere).unwrap(), []);
+    }
+
+    #[test]
+    fn a_question_is_written_another_way_unless_it_changed_meanwhile() {
+        let mut store = Store::open_in_memory().unwrap();
+        let new = refunds();
+        let id = store.save_question(SHOP, &new).unwrap();
+        assert!(
+            !store
+                .rewrite_question(id, "SELECT 0", "SELECT 2", "")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .rewrite_question(id + 1, &new.asks.sql, "SELECT 2", "")
+                .unwrap()
+        );
+        let was = &new.asks.sql;
+        assert!(
+            store
+                .rewrite_question(id, was, "SELECT 2", "2 s became 1 s")
+                .unwrap()
+        );
+        let versions = store.question_versions(id).unwrap();
+        assert_eq!((versions.len(), &*versions[0].said), (2, "2 s became 1 s"));
+        assert_eq!(&*versions[0].asks.sql, "SELECT 2");
+        assert_eq!(versions[0].asks.blanks, new.asks.blanks);
+        assert_eq!(versions[0].asks.built, None);
     }
 
     #[test]

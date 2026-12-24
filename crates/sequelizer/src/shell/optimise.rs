@@ -38,6 +38,7 @@ use self::check::CheckView;
 use self::rewrite::Rewrite;
 use self::trial::{Outcome, Trying};
 use super::assistant::{Place, Slow};
+use super::questions::Faster;
 use super::questions::reader::Reader;
 use crate::ai_switch;
 use crate::db::Connection;
@@ -69,6 +70,12 @@ pub(in crate::shell) enum OptimiseEvent {
     Open(Box<ForQuery>),
     /// A new conversation, about this SQL.
     Ask(SharedString, String),
+    /// This finding's query was written another way that gives the same
+    /// rows, sooner.
+    Faster(Box<str>),
+    /// That question asks it the faster way from here on; the line its
+    /// versions show.
+    Use(Box<Faster>, Box<str>, String),
     /// A trial ran on this connection: kept in the audit log.
     Tried {
         on: Option<Box<SavedConnection>>,

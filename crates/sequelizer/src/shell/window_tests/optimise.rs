@@ -196,6 +196,54 @@ fn a_query_written_another_way_is_compared(cx: &mut TestAppContext) {
     assert!(same < of, "{same} of {of}");
 }
 
+/// The question that asks a slow query takes its faster version, its
+/// filter in place, shows its versions, and leads back to the finding.
+#[gpui::test]
+fn a_question_takes_the_faster_version(cx: &mut TestAppContext) {
+    let (_alone, shell, view, cx) = shop_optimise("sqz_window_question", cx);
+    let questions = shell.read_with(cx, |s, _| Entity::clone(&s.questions.view));
+    let asked = REPORT.replace("'2026-03'", ":month");
+    for (sql, name) in [("SELECT 1", "One"), (&*asked, "Visits in a month")] {
+        super::dashboards::keep(&questions, sql, name, cx);
+    }
+    click("rail-optimise", cx);
+    let (at, key) = view.read_with(cx, |view, _| view.hiding()).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("finding", &(at + 1).to_string(), window, cx);
+    });
+    let slow = "SELECT customer, count(*) FROM sales.visits WHERE to_char(at, $1) = $2 \
+                GROUP BY customer LIMIT 1";
+    let range = "SELECT customer, count(*) FROM sales.visits WHERE at >= to_date($2, $1) \
+                 AND at < to_date($2, $1) + interval '1 month' GROUP BY customer";
+    // Other rows: nothing to take.
+    view.update(cx, |view, cx| view.compare_with(&key, slow, false, cx));
+    until(cx, "what $1 stands for to be asked", |cx| {
+        cx.debug_bounds("asking-values").is_some()
+    });
+    view.update(cx, |view, cx| view.say("1=YYYY-MM", cx));
+    idle(&view, cx);
+    assert!(cx.debug_bounds("use-in-question").is_none());
+
+    view.update(cx, |view, cx| view.compare_with(&key, range, false, cx));
+    until(cx, "the question that asks it", |cx| {
+        cx.debug_bounds("use-in-question").is_some()
+    });
+    click("use-in-question", cx);
+    until(cx, "its versions", |cx| {
+        cx.debug_bounds("versions-back").is_some()
+    });
+    questions.read_with(cx, |questions, _| {
+        let id = questions.shown().unwrap();
+        let sql = questions.in_use(id).unwrap();
+        assert!(sql.contains("to_date(:month, 'YYYY-MM')"), "{sql}");
+        assert_eq!(questions.versions_kept(), 2);
+    });
+    click("came-back", cx);
+    assert!(shell.read_with(cx, |s, _| s.optimise_shown()));
+    assert!(cx.debug_bounds("rewrite-open").is_some());
+    assert!(cx.debug_bounds("use-in-question").is_none(), "taken");
+}
+
 /// Any query can be checked from where it is written, without running it.
 #[gpui::test]
 fn a_query_is_checked_where_it_is_written(cx: &mut TestAppContext) {

@@ -13,10 +13,20 @@ use sequelizer_store::{NewQuestion, Question};
 
 use super::reader::{self, Reader};
 use super::save::{Found, QuestionSheet, QuestionSheetEvent};
-use super::{KeptFrom, Questions, QuestionsEvent};
+use super::{Faster, KeptFrom, Questions, QuestionsEvent};
+use crate::assets::Icon;
 use crate::shell::table::TableView;
 use crate::shell::{Link, ObjectTab, Shell, came};
 use crate::theme::Palette;
+
+/// What led to a question.
+enum Way {
+    /// An answer in Converse.
+    Answer(came::CameFrom),
+    /// A finding of Optimise's, by its key, and the SQL the question took
+    /// from it.
+    Finding(Box<str>, Box<str>),
+}
 
 /// The section, and what it holds while other sections are shown.
 pub(in crate::shell) struct QuestionsHold {
@@ -24,8 +34,8 @@ pub(in crate::shell) struct QuestionsHold {
     reader: Entity<Reader>,
     /// "Save as a question", while open.
     sheet: Option<(Entity<QuestionSheet>, Subscription)>,
-    /// The question an answer in Converse opened, and the way back to it.
-    came: Option<(i64, came::CameFrom)>,
+    /// The question another section opened, and the way back.
+    came: Option<(i64, Way)>,
     _events: Subscription,
 }
 
@@ -240,11 +250,32 @@ impl Shell {
         let here = folder
             .filter(|folder| !folder.is_empty())
             .map(|folder| format!("Saved in {folder}."));
-        self.questions.came = self.came_from(here.as_deref(), cx).map(|came| (id, came));
+        self.questions.came = self
+            .came_from(here.as_deref(), cx)
+            .map(|came| (id, Way::Answer(came)));
         self.show_question(id, window, cx);
     }
 
-    /// The bar over a question an answer led to.
+    /// The question that asks what Optimise wrote another way asks it that
+    /// way from here on.
+    pub(in crate::shell) fn use_in_question(
+        &mut self,
+        question: Faster,
+        key: &str,
+        said: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The bar's own: it stands while this SQL is in use.
+        let way = Way::Finding(key.into(), question.sql.clone());
+        self.questions.came = Some((question.id, way));
+        self.open_questions(window, cx);
+        self.questions
+            .view
+            .update(cx, |view, cx| view.use_faster(question, said.into(), cx));
+    }
+
+    /// The bar over a question another section led to.
     pub(in crate::shell) fn question_came_bar(
         &self,
         palette: &Palette,
@@ -254,11 +285,27 @@ impl Shell {
         if self.questions.view.read(cx).shown() != Some(*id) {
             return None;
         }
-        self.way_back(came, palette, cx, |shell, window, cx| {
-            if let Some((_, came)) = shell.questions.came.take() {
-                shell.back_to(&came, window, cx);
+        let back = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| match shell
+            .questions
+            .came
+            .take()
+        {
+            Some((_, Way::Answer(came))) => shell.back_to(&came, window, cx),
+            Some((_, Way::Finding(key, _))) => shell.back_to_finding(&key, window, cx),
+            None => {}
+        };
+        match came {
+            Way::Answer(came) => self.way_back(came, palette, cx, back),
+            Way::Finding(_, sql) => {
+                let in_use = self.questions.view.read(cx).in_use(*id) == Some(sql);
+                let said = if in_use {
+                    "From Optimise. The new version is in use."
+                } else {
+                    "From Optimise."
+                };
+                Some(came::bar_back(Icon::Gauge, said.into(), palette, cx, back))
             }
-        })
+        }
     }
 
     /// "Save as question", for SQL from elsewhere.

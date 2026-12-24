@@ -14,6 +14,7 @@ pub mod keywords;
 mod lay_out;
 mod learn;
 mod lex;
+mod put_back;
 mod scope;
 mod split;
 mod typed;
@@ -26,6 +27,7 @@ pub use lex::{
     Highlight, LineState, StringKind, Token, TokenKind, Tokens, highlights, highlights_in,
     lex_line, line_tokens, tokens, tokens_from,
 };
+pub use put_back::put_back;
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
 pub use typed::{Narrowed, is_sql, narrowing, without_values};
 pub use uses::tables_in;

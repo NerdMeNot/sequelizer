@@ -1785,6 +1785,11 @@ fn failure_view(
                         page => super::settings_words(page),
                     };
                     Button::new("assistant-settings", words)
+                        .kind(if passing {
+                            Kind::Quiet
+                        } else {
+                            Kind::Secondary
+                        })
                         .render(palette)
                         .debug_selector(|| "assistant-settings".to_owned())
                         .on_click(move |_, _, cx| {

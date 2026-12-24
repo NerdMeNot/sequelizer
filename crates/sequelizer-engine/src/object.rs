@@ -17,13 +17,22 @@ pub enum ObjectDetails {
     Type(TypeDetails),
 }
 
+/// A view's column: what it is called and holds, and what the database's
+/// own comment says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewColumn {
+    pub name: Box<str>,
+    pub type_name: Box<str>,
+    pub comment: Option<Box<str>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewDetails {
     pub owner: Box<str>,
     pub comment: Option<Box<str>>,
     /// The query, as the engine prints it back.
     pub definition: Box<str>,
-    pub columns: u32,
+    pub columns: Vec<ViewColumn>,
     /// The tables and views it reads, qualified.
     pub reads: Vec<Box<str>>,
     /// Views, functions and others that use it.
@@ -48,6 +57,7 @@ pub struct MatviewDetails {
     pub owner: Box<str>,
     pub comment: Option<Box<str>>,
     pub definition: Box<str>,
+    pub columns: Vec<ViewColumn>,
     /// The catalog's estimate; `None` when never analyzed.
     pub rows: Option<u64>,
     pub bytes: u64,

@@ -9,7 +9,7 @@
 
 use sequelizer_engine::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo,
-    Similar, TypeDetails, TypeShape, ViewDetails, Volatility,
+    Similar, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
@@ -31,15 +31,13 @@ macro_rules! relation {
     };
 }
 
-/// Owner, comment, definition, columns, whether it runs as its owner, and
+/// Owner, comment, definition, whether it runs as its owner, and
 /// for a materialized view its estimate, size and whether it holds rows.
 const RELATION: &str = concat!(
     relation!(),
     "SELECT pg_catalog.pg_get_userbyid(t.relowner),
             pg_catalog.obj_description(t.oid, 'pg_class'),
             pg_catalog.pg_get_viewdef(t.oid, true),
-            (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a
-             WHERE a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped)::int4,
             NOT coalesce((SELECT pg_catalog.bool_or(pg_catalog.lower(pg_catalog.split_part(o, '=', 2))
                                                     IN ('true', 'on', '1', 'yes'))
                           FROM pg_catalog.unnest(t.reloptions) o
@@ -48,6 +46,16 @@ const RELATION: &str = concat!(
             pg_catalog.pg_total_relation_size(t.oid),
             t.relispopulated
      FROM t"
+);
+
+/// Its columns, in order.
+const VIEW_COLUMNS: &str = concat!(
+    relation!(),
+    "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
+            pg_catalog.col_description(t.oid, a.attnum)
+     FROM t JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
+     WHERE a.attnum > 0 AND NOT a.attisdropped
+     ORDER BY a.attnum"
 );
 
 /// The relations it reads (through its rule), with their sizes.
@@ -285,8 +293,9 @@ impl Server {
             (&name, Type::TEXT),
             (&kind, Type::TEXT),
         ];
-        let (about, reads, exposes, unique, used_by) = tokio::try_join!(
+        let (about, columns, reads, exposes, unique, used_by) = tokio::try_join!(
             self.client.query_typed(RELATION, &params),
+            self.client.query_typed(VIEW_COLUMNS, &params),
             self.client.query_typed(READS, &params),
             self.client.query_typed(EXPOSES, &params),
             self.client.query_typed(UNIQUE_INDEX, &params),
@@ -312,14 +321,25 @@ impl Server {
                 ))
             })
             .collect::<Result<Vec<(Box<str>, u64)>>>()?;
+        let columns = columns
+            .iter()
+            .map(|row| {
+                Ok(ViewColumn {
+                    name: row.try_get::<_, &str>(0)?.into(),
+                    type_name: row.try_get::<_, &str>(1)?.into(),
+                    comment: row.try_get::<_, Option<&str>>(2)?.map(Into::into),
+                })
+            })
+            .collect::<Result<_>>()?;
         if kind == "m" {
             return Ok(Some(ObjectDetails::Materialized(MatviewDetails {
                 owner: owner.into(),
                 comment: comment.map(Into::into),
                 definition: definition.into(),
-                rows: unsigned(about.try_get(5)?),
-                bytes: unsigned(Some(about.try_get(6)?)).unwrap_or(0),
-                populated: about.try_get(7)?,
+                columns,
+                rows: unsigned(about.try_get(4)?),
+                bytes: unsigned(Some(about.try_get(5)?)).unwrap_or(0),
+                populated: about.try_get(6)?,
                 unique_index: unique
                     .first()
                     .map(|row| row.try_get::<_, &str>(0).map(Into::into))
@@ -328,7 +348,7 @@ impl Server {
                 used_by,
             })));
         }
-        let runs_as_owner: bool = about.try_get(4)?;
+        let runs_as_owner: bool = about.try_get(3)?;
         // Before 15 a view always runs as its owner: there is no choice to show.
         let choice = self.version.major >= 15;
         let exposes = if runs_as_owner {
@@ -348,7 +368,7 @@ impl Server {
             owner: owner.into(),
             comment: comment.map(Into::into),
             definition: definition.into(),
-            columns: u32::try_from(about.try_get::<_, i32>(3)?).unwrap_or(0),
+            columns,
             reads: reads.into_iter().map(|(name, _)| name).collect(),
             used_by,
             runs_as_owner: choice.then_some(runs_as_owner),

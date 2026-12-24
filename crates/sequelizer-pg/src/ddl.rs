@@ -131,6 +131,17 @@ pub fn replace_view(schema: &str, view: &str, definition: &str) -> String {
     )
 }
 
+/// The statement that makes the materialized view.
+#[must_use]
+pub fn create_materialized_view(schema: &str, view: &str, definition: &str) -> String {
+    let body = definition.trim().trim_end_matches(';').trim_end();
+    format!(
+        "CREATE MATERIALIZED VIEW {}.{} AS\n{body};\n",
+        name(schema),
+        name(view)
+    )
+}
+
 /// Makes the view run with its reader's rights (PostgreSQL 15+).
 #[must_use]
 pub fn view_runs_as_reader(schema: &str, view: &str) -> String {

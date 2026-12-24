@@ -1,11 +1,14 @@
-//! The screen for a view, materialized view, function, sequence or type,
-//! as the `ObjectKinds` boards draw them: what it is over its definition
-//! (or values) on the left, and on the right the facts that matter about
-//! it, a callout when one of them needs attention, and what to do next.
+//! The page of a view, kept (materialized) view, function, sequence or
+//! type, as the Explorer's boards draw them. A view
+//! has tabs, as a table does: Structure (its columns, then the few facts
+//! that matter), Data and DDL. The others are one page: the source or the
+//! values, then the facts. Something that needs a person is said at the
+//! top, with the statement that puts it right.
 //!
 //! One read of the catalog ([`Connection::object`], one round trip) when
-//! the tab opens and on Refresh. Everything the screen offers to change is
-//! drafted into a new SQL tab for the person to read and run: the screen
+//! the tab opens and on Refresh; a view's rows only once Data is shown,
+//! through the tab's own statement and grid. Everything the page offers
+//! to change opens in Query for the person to read and run: the page
 //! itself never writes.
 
 use gpui::{
@@ -14,17 +17,20 @@ use gpui::{
 };
 use sequelizer_engine::{
     Calls, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo, TypeDetails,
-    TypeShape, ViewDetails, Volatility,
+    TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
-use super::flat::{card, code, fixed, flat_table, grow, right, words};
+use super::explorer::first_rows;
+use super::flat::{code, fixed, flat_table, grow, right, words};
+use super::table::page_tab;
 use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
 use crate::editor::{Source, SqlEditor};
-use crate::theme::size::{CARD_HEAD, PAGE, S2, S3, S4, S6};
+use crate::grid::ResultGrid;
+use crate::theme::size::{PAGE, PAGE_TABS, RADIUS_LARGE, S2, S3, S4, S6};
 use crate::theme::ty::{self, Type as _};
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, icon_button, tip};
+use crate::ui::{Button, icon_button, tip};
 use crate::units;
 
 /// What the view asks of the shell.
@@ -32,6 +38,8 @@ use crate::units;
 pub(super) enum ObjectEvent {
     /// Read the object again.
     Refresh,
+    /// Read its rows into the tab's grid, from the top.
+    Rows,
     /// Open this text in a new query tab.
     OpenSql(String),
     /// Open another object's tab.
@@ -75,6 +83,26 @@ pub(super) fn object_head(title: String, said: String, palette: &Palette) -> Div
         )
 }
 
+/// A view's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    Structure,
+    Data,
+    Ddl,
+}
+
+impl Sub {
+    const ALL: [Self; 3] = [Self::Structure, Self::Data, Self::Ddl];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Structure => "Structure",
+            Self::Data => "Data",
+            Self::Ddl => "DDL",
+        }
+    }
+}
+
 enum Read {
     /// Kept so the read isn't dropped; replaced when it answers.
     Reading {
@@ -91,9 +119,8 @@ pub(super) struct Opened<'a> {
     pub(super) schema: &'a str,
     pub(super) name: &'a str,
     pub(super) kind: ObjectKind,
-    /// "prod-orders · orders · public".
-    /// `SELECT * FROM` it, for kinds that hold rows.
-    pub(super) data_sql: Option<String>,
+    /// The tab's results grid, for kinds that hold rows: their Data.
+    pub(super) grid: Option<Entity<ResultGrid>>,
     /// The server can make a view run with its reader's rights.
     pub(super) security_invoker: bool,
     pub(super) source: Source,
@@ -104,7 +131,10 @@ pub(super) struct ObjectView {
     schema: SharedString,
     name: SharedString,
     kind: ObjectKind,
-    data_sql: Option<String>,
+    grid: Option<Entity<ResultGrid>>,
+    shown: Sub,
+    /// Its rows were asked for: showing Data again reads nothing.
+    rows_read: bool,
     security_invoker: bool,
     read: Read,
     /// The definition or source, read-only: select and copy.
@@ -135,7 +165,7 @@ impl ObjectView {
             schema,
             name,
             kind,
-            data_sql,
+            grid,
             security_invoker,
             source,
         } = opened;
@@ -150,7 +180,18 @@ impl ObjectView {
             schema: SharedString::from(schema.to_owned()),
             name: SharedString::from(name.to_owned()),
             kind,
-            data_sql,
+            grid,
+            // SEQUELIZER_DEV_SUBTAB picks another, as for a table. For
+            // development, never in normal use.
+            shown: std::env::var("SEQUELIZER_DEV_SUBTAB")
+                .ok()
+                .and_then(|word| {
+                    Sub::ALL
+                        .into_iter()
+                        .find(|sub| sub.label().eq_ignore_ascii_case(&word))
+                })
+                .unwrap_or(Sub::Structure),
+            rows_read: false,
             security_invoker,
             read: Read::Missing,
             editor,
@@ -182,15 +223,45 @@ impl ObjectView {
     /// Shows what was read; the editor gets its definition or source.
     fn ready(&mut self, read: Read, cx: &mut Context<Self>) {
         let text = match &read {
-            Read::Ready(object) => source_text(object.details()),
+            Read::Ready(object) => source_text(object),
             _ => None,
         };
         self.editor.update(cx, |editor, cx| {
-            editor.replace_all(text.unwrap_or_default(), cx);
+            editor.replace_all(text.as_deref().unwrap_or_default(), cx);
             editor.go_to_line(0, cx);
         });
         self.read = read;
+        self.read_rows(cx);
         cx.notify();
+    }
+
+    /// Whether it has tabs: it holds rows to show.
+    const fn tabbed(&self) -> bool {
+        self.grid.is_some()
+    }
+
+    fn show(&mut self, sub: Sub, cx: &mut Context<Self>) {
+        self.shown = sub;
+        self.read_rows(cx);
+        cx.notify();
+    }
+
+    /// Asks for the rows the first time Data is seen, once the view is
+    /// known to be there.
+    fn read_rows(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.tabbed() && self.shown == Sub::Data && !self.rows_read;
+        if wanted && matches!(self.read, Read::Ready(_)) {
+            self.rows_read = true;
+            cx.emit(ObjectEvent::Rows);
+        }
+    }
+
+    /// Reads what is shown again: on Data its rows too.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.read, Read::Reading { .. }) {
+            self.rows_read = false;
+            cx.emit(ObjectEvent::Refresh);
+        }
     }
 
     fn screen(&self) -> Option<Screen> {
@@ -200,7 +271,7 @@ impl ObjectView {
         let asked = Asked {
             schema: &self.schema,
             name: &self.name,
-            data_sql: self.data_sql.as_deref(),
+            has_rows: self.tabbed(),
             security_invoker: self.security_invoker,
         };
         Some(screen(object, &asked))
@@ -218,30 +289,78 @@ impl ObjectView {
 
     // ---- Drawing ----
 
+    /// Its name and what is said of it, what can be done with it, and a
+    /// view's tabs.
     fn header(&self, screen: Option<&Screen>, palette: &Palette, cx: &Context<Self>) -> Div {
-        let reading = matches!(self.read, Read::Reading { .. });
         let title = screen.map_or_else(|| self.name.to_string(), |s| s.title.clone());
-        let subtitle = screen.map_or_else(
-            || if reading { "Reading…" } else { "" }.to_owned(),
-            |s| s.subtitle.clone(),
-        );
-        let said = match (kind_word(self.kind), subtitle) {
-            (kind, said) if said.is_empty() => kind.to_owned(),
-            (kind, said) => format!("{kind} · {said}"),
+        let title = if self.kind == ObjectKind::Sequence {
+            format!("{title} in {}", self.schema)
+        } else {
+            format!("{}.{title}", self.schema)
         };
-        object_head(format!("{}.{title}", self.schema), said, palette)
-            .pb(px(S3))
+        let said = match screen {
+            Some(screen) => format!("{}. {}", kind_word(self.kind), screen.said()),
+            None if self.reading() => "Reading…".to_owned(),
+            None => String::new(),
+        };
+        let head = object_head(title, said, palette)
+            .children(screen.map(|s| Self::buttons(s, At::Head, palette, cx)))
+            .when(!self.tabbed(), |d| d.child(self.again(palette, cx)));
+        if !self.tabbed() {
+            return head;
+        }
+        div()
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(head)
             .child(
-                icon_button("refresh-object", Icon::Retry, palette.muted, palette)
-                    .when(reading, |d| d.opacity(0.5))
-                    .debug_selector(|| "refresh-object".to_owned())
-                    .tooltip(tip("Read it again", None))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if !matches!(view.read, Read::Reading { .. }) {
-                            cx.emit(ObjectEvent::Refresh);
-                        }
-                    })),
+                div()
+                    .h(px(PAGE_TABS))
+                    .px(px(PAGE))
+                    .flex()
+                    .items_center()
+                    .gap(px(PAGE))
+                    .body()
+                    .children(Sub::ALL.into_iter().map(|sub| {
+                        page_tab(sub.label(), sub == self.shown, palette)
+                            .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
+                    }))
+                    .child(div().flex_1())
+                    .child(self.again(palette, cx)),
             )
+    }
+
+    const fn reading(&self) -> bool {
+        matches!(self.read, Read::Reading { .. })
+    }
+
+    fn again(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        icon_button("refresh-object", Icon::Retry, palette.muted, palette)
+            .when(self.reading(), |d| d.opacity(0.5))
+            .debug_selector(|| "refresh-object".to_owned())
+            .tooltip(tip("Read it again", None))
+            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+    }
+
+    /// The buttons that go `at` one place.
+    fn buttons(screen: &Screen, at: At, palette: &Palette, cx: &Context<Self>) -> Div {
+        let here = screen
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, action)| action.at == at);
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(S2))
+            .children(here.map(|(i, action)| {
+                Button::new(("object-action", i), action.label.clone())
+                    .icon(action.icon)
+                    .render(palette)
+                    .debug_selector(|| format!("action-{i}"))
+                    .on_click(cx.listener(move |view, _, _, cx| view.act(i, cx)))
+            }))
     }
 
     /// Reading, missing or failed: said in a card where the screen goes.
@@ -265,83 +384,69 @@ impl ObjectView {
                 true,
             ),
         };
-        div().px(px(S6)).child(
-            card(palette)
-                .p(px(S6))
-                .flex()
-                .flex_col()
-                .gap(px(S2))
-                .when(!title.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .title()
-                            .text_color(rgb(palette.work_text))
-                            .child(title),
-                    )
-                })
-                .child(div().body().text_color(rgb(palette.muted)).child(words))
-                .when(retry, |d| {
-                    d.child(
-                        div().pt(px(S2)).child(
-                            Button::new("retry-object", "Try again")
-                                .render(palette)
-                                .debug_selector(|| "retry-object".to_owned())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ObjectEvent::Refresh))),
-                        ),
-                    )
-                }),
-        )
+        div()
+            .px(px(PAGE))
+            .py(px(S4))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(S2))
+            .when(!title.is_empty(), |d| {
+                d.child(
+                    div()
+                        .title()
+                        .text_color(rgb(palette.work_text))
+                        .child(title),
+                )
+            })
+            .child(div().body().text_color(rgb(palette.muted)).child(words))
+            .when(retry, |d| {
+                d.child(
+                    div().pt(px(S2)).child(
+                        Button::new("retry-object", "Try again")
+                            .render(palette)
+                            .debug_selector(|| "retry-object".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                    ),
+                )
+            })
     }
 
-    /// The definition, source or values, on the left.
-    fn left(&self, left: Left, palette: &Palette) -> AnyElement {
-        match left {
-            Left::Code { title, note, lines } => {
-                // Tall enough for the text, never taller than the room.
-                let height =
-                    ty::LH_CODE * (f32::from(u16::try_from(lines).unwrap_or(u16::MAX)) + 1.) + 16.;
-                card(palette)
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .child(card_head(title, note, palette))
-                    .child(
-                        div()
-                            .h(px(height))
-                            .max_h_full()
-                            .min_h_0()
-                            .py(px(S2))
-                            .child(self.editor.clone()),
-                    )
+    /// The source, the values, or a view's columns.
+    fn main(&self, main: Main, palette: &Palette) -> AnyElement {
+        match main {
+            Main::Code { lines } => {
+                // As tall as its text: the page scrolls, not the source.
+                let lines = f32::from(u16::try_from(lines).unwrap_or(u16::MAX));
+                div()
+                    .h(px(ty::LH_CODE * (lines + 1.)))
+                    .pl(px(S2))
+                    // Entity handles are cheap references.
+                    .child(self.editor.clone())
                     .into_any_element()
             }
-            Left::Words { title, note, text } => card(palette)
-                .child(card_head(title, note, palette))
-                .child(
-                    div()
-                        .px(px(S4))
-                        .py(px(S3))
-                        .body()
-                        .text_color(rgb(palette.muted))
-                        .child(text),
-                )
+            Main::Words(text) => div()
+                .px(px(PAGE))
+                .body()
+                .text_color(rgb(palette.muted))
+                .child(text)
                 .into_any_element(),
-            Left::Rows { title, note, rows } => rows_card(title, note, rows, palette),
+            Main::Rows(rows) => rows_list(rows, palette),
         }
     }
 
-    fn facts(screen: &Screen, palette: &Palette) -> impl IntoElement {
-        card(palette)
-            .px(px(S4))
-            .py(px(S3))
+    /// The few facts that matter, a line each.
+    fn facts(facts: Vec<Fact>, palette: &Palette) -> impl IntoElement {
+        div()
+            .px(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S2))
-            .children(screen.facts.iter().map(|fact| {
+            .body()
+            .children(facts.into_iter().map(|fact| {
                 div()
                     .flex()
                     .gap(px(S4))
-                    .body()
                     .child(
                         div()
                             .w(px(150.))
@@ -353,44 +458,35 @@ impl ObjectView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .max_w(px(720.))
                             .text_color(rgb(tone(fact.tone, palette)))
-                            .when(fact.tone != Tone::Plain, ty::Type::semibold)
-                            .child(fact.value.clone()),
+                            .child(fact.value),
                     )
             }))
-            .child(
-                div()
-                    .pt(px(S1_5))
-                    .caption()
-                    .mono()
-                    .text_color(rgb(palette.muted))
-                    .child(screen.facts_from),
-            )
     }
 
-    fn actions(screen: &Screen, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        card(palette)
-            .px(px(S4))
-            .py(px(S3))
+    /// Everything but a view's Data and DDL: what needs a person, the
+    /// thing itself, then its facts.
+    fn body(&self, screen: Screen, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let note = screen.callout.as_ref().map(|(title, words)| {
+            callout(title, words, palette).child(Self::buttons(&screen, At::Note, palette, cx))
+        });
+        div()
+            .id("object-body")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .pb(px(S6))
             .flex()
-            .flex_wrap()
-            .gap(px(S2))
-            .children(screen.actions.iter().enumerate().map(|(i, action)| {
-                Button::new(("object-action", i), action.label.clone())
-                    .kind(if action.primary {
-                        Kind::Primary
-                    } else {
-                        Kind::Secondary
-                    })
-                    .render(palette)
-                    .debug_selector(|| format!("action-{i}"))
-                    .on_click(cx.listener(move |view, _, _, cx| view.act(i, cx)))
-            }))
+            .flex_col()
+            .gap(px(S4))
+            .children(note)
+            .child(self.main(screen.main, palette))
+            .child(Self::facts(screen.facts, palette))
+            .into_any_element()
     }
 }
-
-/// Half the small spacing step, for a footnote under the facts.
-const S1_5: f32 = 4.;
 
 impl Render for ObjectView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -407,74 +503,55 @@ impl Render for ObjectView {
         let Some(screen) = screen else {
             return base.child(self.not_ready(palette, cx));
         };
-        let facts = Self::facts(&screen, palette).into_any_element();
-        let callout = screen
-            .callout
-            .as_ref()
-            .map(|(title, body)| callout(title, body, palette));
-        let actions = (!screen.actions.is_empty())
-            .then(|| Self::actions(&screen, palette, cx).into_any_element());
-        let left = self.left(screen.left, palette);
-        base.child(
-            div()
-                .id("object-body")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(px(S6))
-                .pb(px(S6))
-                .flex()
-                .items_start()
-                .gap(px(S4))
-                .child(div().flex_1().min_w_0().child(left))
+        // Entity handles are cheap references.
+        let room = || div().flex_1().min_h_0().w_full();
+        match (&self.grid, self.shown) {
+            (Some(grid), Sub::Data) => base.child(room().child(grid.clone())),
+            (Some(_), Sub::Ddl) => base
                 .child(
                     div()
-                        .w(px(480.))
                         .flex_none()
+                        .px(px(PAGE))
+                        .py(px(10.))
                         .flex()
-                        .flex_col()
-                        .gap(px(S4))
-                        .child(facts)
-                        .children(callout)
-                        .children(actions),
-                ),
-        )
+                        .justify_end()
+                        .child(Self::buttons(&screen, At::Ddl, palette, cx)),
+                )
+                .child(room().child(self.editor.clone())),
+            _ => base.child(self.body(screen, palette, cx)),
+        }
     }
 }
 
 // ---- What each kind's screen says ----
 
-/// What the screen shows, worked out from what was read: no drawing, so
+/// What the page shows, worked out from what was read: no drawing, so
 /// it can be checked on its own.
 pub(super) struct Screen {
     title: String,
+    /// What kind of thing it is, in a line.
     subtitle: String,
-    left: Left,
+    /// The database's own comment, said instead of the subtitle.
+    comment: Option<Box<str>>,
+    main: Main,
     facts: Vec<Fact>,
-    /// Where the facts come from, in the catalog's words.
-    facts_from: &'static str,
     callout: Option<(String, String)>,
     actions: Vec<Action>,
 }
 
-enum Left {
+impl Screen {
+    fn said(&self) -> &str {
+        self.comment.as_deref().unwrap_or(&self.subtitle)
+    }
+}
+
+enum Main {
     /// The text is in the view's editor.
     Code {
-        title: &'static str,
-        note: &'static str,
         lines: usize,
     },
-    Words {
-        title: &'static str,
-        note: &'static str,
-        text: String,
-    },
-    Rows {
-        title: &'static str,
-        note: &'static str,
-        rows: Rows,
-    },
+    Words(String),
+    Rows(Rows),
 }
 
 /// A table of values: column labels, then each row's cells.
@@ -516,10 +593,22 @@ const fn fact(label: &'static str, value: String, tone: Tone) -> Fact {
     Fact { label, value, tone }
 }
 
+/// Where an action's button goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Beside the name.
+    Head,
+    /// Over a view's DDL.
+    Ddl,
+    /// With the note it puts right.
+    Note,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Action {
     label: String,
-    primary: bool,
+    icon: Icon,
+    at: At,
     does: Does,
 }
 
@@ -537,7 +626,8 @@ enum Does {
 struct Asked<'a> {
     schema: &'a str,
     name: &'a str,
-    data_sql: Option<&'a str>,
+    /// It holds rows a query can start from.
+    has_rows: bool,
     security_invoker: bool,
 }
 
@@ -551,30 +641,64 @@ fn screen(object: &ObjectRead, asked: &Asked<'_>) -> Screen {
     }
 }
 
-/// The text the editor shows: a definition or source.
-fn source_text(details: &ObjectDetails) -> Option<&str> {
-    match details {
-        ObjectDetails::View(view) => Some(view.definition.trim_start_matches(' ')),
-        ObjectDetails::Materialized(view) => Some(view.definition.trim_start_matches(' ')),
+/// The text the editor shows: the statement that makes it, or its source.
+fn source_text(object: &ObjectRead) -> Option<String> {
+    match object.details() {
+        ObjectDetails::View(view) => Some(object.replace_view(&view.definition)),
+        ObjectDetails::Materialized(view) => Some(object.create_kept_view(&view.definition)),
         // Its trailing newline would show as an empty last line.
-        ObjectDetails::Function(function) => function.source.as_deref().map(str::trim_end),
+        ObjectDetails::Function(function) => {
+            function.source.as_deref().map(|s| s.trim_end().to_owned())
+        }
         ObjectDetails::Sequences(_) | ObjectDetails::Type(_) => None,
     }
 }
 
-fn code_left(title: &'static str, note: &'static str, text: &str) -> Left {
-    Left::Code {
-        title,
-        note,
-        lines: text.trim_end().lines().count(),
+fn open_in_query(sql: String, at: At) -> Action {
+    Action {
+        label: "Open in Query".to_owned(),
+        icon: Icon::Code,
+        at,
+        does: Does::Sql(sql),
     }
 }
 
-fn open_data(asked: &Asked<'_>, primary: bool) -> Option<Action> {
-    asked.data_sql.map(|sql| Action {
-        label: "Open as data".to_owned(),
-        primary,
-        does: Does::Sql(sql.to_owned()),
+/// Its first rows, as a query to go on from.
+fn query_it(asked: &Asked<'_>) -> Option<Action> {
+    asked.has_rows.then(|| Action {
+        label: "Query it".to_owned(),
+        icon: Icon::Code,
+        at: At::Head,
+        does: Does::Sql(first_rows(asked.schema, asked.name)),
+    })
+}
+
+/// A view's columns: a comment only where one has it.
+fn columns(all: &[ViewColumn]) -> Main {
+    let said = all.iter().any(|column| column.comment.is_some());
+    Main::Rows(Rows {
+        columns: [
+            ("column", Some(220.), false),
+            ("type", if said { Some(240.) } else { None }, false),
+        ]
+        .into_iter()
+        .chain(said.then_some(("means", None, false)))
+        .collect(),
+        cells: all
+            .iter()
+            .map(|column| {
+                let comment = column.comment.as_deref().unwrap_or_default();
+                [&*column.name, &*column.type_name]
+                    .into_iter()
+                    .map(|text| plain(text.to_owned()))
+                    .chain(said.then(|| Cell {
+                        text: comment.to_owned(),
+                        tone: Tone::Plain,
+                        mono: false,
+                    }))
+                    .collect()
+            })
+            .collect(),
     })
 }
 
@@ -633,31 +757,29 @@ fn view_screen(object: &ObjectRead, view: &ViewDetails, asked: &Asked<'_>) -> Sc
             ),
         )
     });
-    let mut actions: Vec<Action> = open_data(asked, true).into_iter().collect();
-    actions.push(Action {
-        label: "Edit as CREATE OR REPLACE".to_owned(),
-        primary: false,
-        does: Does::Sql(object.replace_view(&view.definition)),
-    });
+    let mut actions: Vec<Action> = query_it(asked).into_iter().collect();
+    actions.push(open_in_query(
+        object.replace_view(&view.definition),
+        At::Ddl,
+    ));
     if !view.exposes.is_empty() && asked.security_invoker {
         actions.push(Action {
-            label: "Draft security_invoker".to_owned(),
-            primary: false,
+            label: "Write the fix".to_owned(),
+            icon: Icon::Code,
+            at: At::Note,
             does: Does::Sql(object.runs_as_reader()),
         });
     }
     Screen {
         title: asked.name.to_owned(),
-        subtitle: format!(
-            "Plain view · owner {} · {}",
-            view.owner,
-            units::count(
-                u64::try_from(view.used_by.len()).unwrap_or(u64::MAX),
-                "dependant",
-                "dependants"
-            )
-        ),
-        left: code_left("Definition", "pg_get_viewdef(oid, true)", &view.definition),
+        subtitle: if view.reads.is_empty() {
+            "Reads no table".to_owned()
+        } else {
+            format!("Reads {}", view.reads.join(", "))
+        },
+        // The page's own copy.
+        comment: view.comment.clone(),
+        main: columns(&view.columns),
         facts: vec![
             fact(
                 "Reads",
@@ -670,40 +792,36 @@ fn view_screen(object: &ObjectRead, view: &ViewDetails, asked: &Asked<'_>) -> Sc
             ),
             fact(
                 "Used by",
-                names(&view.used_by, "nothing in the database"),
+                names(&view.used_by, "Nothing in the database"),
                 Tone::Plain,
             ),
             rights,
-            fact("Columns", view.columns.to_string(), Tone::Plain),
+            fact("Owner", view.owner.to_string(), Tone::Plain),
         ],
-        facts_from: "pg_depend · pg_rewrite · pg_class.reloptions · aclexplode",
         callout,
         actions,
     }
 }
 
 fn matview_screen(object: &ObjectRead, view: &MatviewDetails, asked: &Asked<'_>) -> Screen {
-    let rows = view.rows.map_or_else(
-        || "rows not counted yet".to_owned(),
-        |n| units::count(n, "row", "rows"),
-    );
+    let rows = view.rows.map(|n| units::count(n, "row", "rows"));
     let refresh = match &view.unique_index {
         Some(index) => fact(
             "Refresh",
-            format!("CONCURRENTLY possible: unique index {index}"),
+            format!("Can run CONCURRENTLY: unique index {index}"),
             Tone::Good,
         ),
         None => fact(
             "Refresh",
-            "blocks readers while it runs: no unique index for CONCURRENTLY".to_owned(),
+            "Blocks readers while it runs: no unique index for CONCURRENTLY".to_owned(),
             Tone::Warning,
         ),
     };
     let cost = if view.reads.is_empty() {
-        "reads no table".to_owned()
+        "Reads no table".to_owned()
     } else {
         format!(
-            "reads {}",
+            "Reads {}",
             view.reads
                 .iter()
                 .map(|(name, bytes)| format!("{name} ({})", units::bytes(*bytes)))
@@ -712,57 +830,49 @@ fn matview_screen(object: &ObjectRead, view: &MatviewDetails, asked: &Asked<'_>)
         )
     };
     let concurrently = view.unique_index.is_some() && view.populated;
-    let callout = if view.populated {
+    let callout = (!view.populated).then(|| {
         (
-            "PostgreSQL doesn’t record refresh times".to_owned(),
-            "Nothing in the catalog says when it was last refreshed. If a scheduled job \
-             refreshes it, that job’s schedule is the place to look."
-                .to_owned(),
-        )
-    } else {
-        (
-            "Not populated yet".to_owned(),
+            "Holds no rows yet".to_owned(),
             "It was made WITH NO DATA: reading it fails until it is refreshed once.".to_owned(),
         )
-    };
+    });
     let mut actions = vec![Action {
         label: if concurrently {
-            "Refresh concurrently"
+            "Write a concurrent refresh"
         } else {
-            "Refresh"
+            "Write a refresh"
         }
         .to_owned(),
-        primary: true,
+        icon: Icon::Code,
+        at: if view.populated { At::Head } else { At::Note },
         does: Does::Sql(object.refresh(concurrently)),
     }];
-    actions.extend(open_data(asked, false));
+    actions.extend(query_it(asked));
+    actions.push(open_in_query(
+        object.create_kept_view(&view.definition),
+        At::Ddl,
+    ));
     Screen {
         title: asked.name.to_owned(),
-        subtitle: format!(
-            "{rows} · {} · {}",
-            units::bytes(view.bytes),
-            if view.populated {
-                "populated"
-            } else {
-                "not populated"
-            }
-        ),
-        left: code_left(
-            "Definition",
-            "pg_get_viewdef · pg_matviews",
-            &view.definition,
-        ),
+        subtitle: rows
+            .into_iter()
+            .chain([units::bytes(view.bytes)])
+            .collect::<Vec<_>>()
+            .join(", "),
+        // The page's own copy.
+        comment: view.comment.clone(),
+        main: columns(&view.columns),
         facts: vec![
             refresh,
             fact("Refresh cost", cost, Tone::Plain),
+            fact("Owner", view.owner.to_string(), Tone::Plain),
             fact(
                 "Read by",
-                names(&view.used_by, "nothing in the database"),
+                names(&view.used_by, "Nothing in the database"),
                 Tone::Plain,
             ),
         ],
-        facts_from: "pg_class.relispopulated · pg_index · pg_depend",
-        callout: Some(callout),
+        callout,
         actions,
     }
 }
@@ -858,28 +968,23 @@ fn function_screen(object: &ObjectRead, function: &FunctionDetails) -> Screen {
     let mut actions = Vec::new();
     if risky {
         actions.push(Action {
-            label: "Draft the fix".to_owned(),
-            primary: true,
+            label: "Write the fix".to_owned(),
+            icon: Icon::Code,
+            at: At::Note,
             does: Does::Sql(object.secure_function(&function.signature, function.public_execute)),
         });
     }
     if let Some(source) = &function.source {
-        actions.push(Action {
-            label: "Edit source".to_owned(),
-            primary: !risky,
-            does: Does::Sql(source.to_string()),
-        });
+        actions.push(open_in_query(source.to_string(), At::Head));
     }
-    let left = match &function.source {
-        Some(source) => code_left("Source", "pg_get_functiondef(oid)", source),
-        None => Left::Words {
-            title: "Source",
-            note: "pg_proc",
-            text: format!(
-                "An {} has no single source to show: it is made of other functions.",
-                function.kind
-            ),
+    let main = match &function.source {
+        Some(source) => Main::Code {
+            lines: source.trim_end().lines().count(),
         },
+        None => Main::Words(format!(
+            "An {} has no single source to show: it is made of other functions.",
+            function.kind
+        )),
     };
     let owner = if function.owner_superuser {
         format!("{} (superuser)", function.owner)
@@ -888,26 +993,34 @@ fn function_screen(object: &ObjectRead, function: &FunctionDetails) -> Screen {
     };
     Screen {
         title: function.signature.to_string(),
+        // Beside a comment, what it is goes with the facts.
+        facts: function
+            .comment
+            .is_some()
+            .then(|| fact("Is", subtitle.clone(), Tone::Plain))
+            .into_iter()
+            .chain([
+                fact("Owner", owner, Tone::Plain),
+                executable,
+                match &function.search_path {
+                    Some(path) => fact("search_path", path.to_string(), Tone::Plain),
+                    None => fact(
+                        "search_path",
+                        "not set".to_owned(),
+                        if function.security_definer {
+                            Tone::Warning
+                        } else {
+                            Tone::Plain
+                        },
+                    ),
+                },
+                fact("Calls", calls, Tone::Plain),
+            ])
+            .collect(),
         subtitle,
-        left,
-        facts: vec![
-            fact("Owner", owner, Tone::Plain),
-            executable,
-            match &function.search_path {
-                Some(path) => fact("search_path", path.to_string(), Tone::Plain),
-                None => fact(
-                    "search_path",
-                    "not set".to_owned(),
-                    if function.security_definer {
-                        Tone::Warning
-                    } else {
-                        Tone::Plain
-                    },
-                ),
-            },
-            fact("Calls", calls, Tone::Plain),
-        ],
-        facts_from: "pg_proc · has_function_privilege · pg_stat_user_functions",
+        // The page's own copy.
+        comment: function.comment.clone(),
+        main,
         callout,
         actions,
     }
@@ -1037,8 +1150,13 @@ fn sequences_screen(object: &ObjectRead, all: &[SequenceInfo], picked: &str) -> 
                 .and_then(|column| object.widen(column, &top.name))
         {
             actions.push(Action {
-                label: "Draft a bigint migration".to_owned(),
-                primary: true,
+                label: "Write the change to bigint".to_owned(),
+                icon: Icon::Code,
+                at: if callout.is_some() {
+                    At::Note
+                } else {
+                    At::Head
+                },
                 does: Does::Sql(sql),
             });
         }
@@ -1049,28 +1167,24 @@ fn sequences_screen(object: &ObjectRead, all: &[SequenceInfo], picked: &str) -> 
             "sequence",
             "sequences",
         ),
-        subtitle: "how close each is to its limit".to_owned(),
-        left: Left::Rows {
-            title: "Sequences by headroom",
-            note: "pg_sequences.last_value · pg_attribute type",
-            rows: Rows {
-                columns: vec![
-                    ("Sequence", None, false),
-                    ("Last value", Some(130.), true),
-                    ("Used", Some(110.), false),
-                ],
-                cells,
-            },
-        },
+        subtitle: "How close each is to its limit".to_owned(),
+        comment: None,
+        main: Main::Rows(Rows {
+            columns: vec![
+                ("Sequence", None, false),
+                ("Last value", Some(130.), true),
+                ("Used", Some(130.), false),
+            ],
+            cells,
+        }),
         facts,
-        facts_from: "pg_sequence · pg_depend",
         callout,
         actions,
     }
 }
 
 /// The type's subtitle and what the left card shows of it.
-fn type_shape(shape: &TypeShape, columns: usize) -> (String, Left) {
+fn type_shape(shape: &TypeShape, columns: usize) -> (String, Main) {
     match shape {
         TypeShape::Enum(values) => (
             format!(
@@ -1078,20 +1192,14 @@ fn type_shape(shape: &TypeShape, columns: usize) -> (String, Left) {
                 units::count(u64::try_from(values.len()).unwrap_or(0), "value", "values"),
                 units::count(u64::try_from(columns).unwrap_or(0), "column", "columns")
             ),
-            Left::Rows {
-                title: "Values, in sort order",
-                note: "pg_enum ORDER BY enumsortorder",
-                rows: Rows {
-                    columns: vec![("Value", None, false), ("#", Some(60.), true)],
-                    cells: values
-                        .iter()
-                        .enumerate()
-                        .map(|(i, value)| {
-                            vec![plain(value.to_string()), plain((i + 1).to_string())]
-                        })
-                        .collect(),
-                },
-            },
+            Main::Rows(Rows {
+                columns: vec![("Value", None, false), ("#", Some(60.), true)],
+                cells: values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, value)| vec![plain(value.to_string()), plain((i + 1).to_string())])
+                    .collect(),
+            }),
         ),
         TypeShape::Domain {
             base,
@@ -1116,14 +1224,10 @@ fn type_shape(shape: &TypeShape, columns: usize) -> (String, Left) {
             );
             (
                 format!("domain over {base}"),
-                Left::Rows {
-                    title: "Definition",
-                    note: "pg_type · pg_constraint",
-                    rows: Rows {
-                        columns: vec![("", Some(90.), false), ("", None, false)],
-                        cells,
-                    },
-                },
+                Main::Rows(Rows {
+                    columns: vec![("", Some(90.), false), ("", None, false)],
+                    cells,
+                }),
             )
         }
         TypeShape::Composite(attributes) => (
@@ -1135,37 +1239,29 @@ fn type_shape(shape: &TypeShape, columns: usize) -> (String, Left) {
                     "attributes"
                 )
             ),
-            Left::Rows {
-                title: "Attributes",
-                note: "pg_attribute",
-                rows: Rows {
-                    columns: vec![("Name", None, false), ("Type", None, false)],
-                    cells: attributes
-                        .iter()
-                        .map(|(name, type_name)| {
-                            vec![plain(name.to_string()), plain(type_name.to_string())]
-                        })
-                        .collect(),
-                },
-            },
+            Main::Rows(Rows {
+                columns: vec![("Name", None, false), ("Type", None, false)],
+                cells: attributes
+                    .iter()
+                    .map(|(name, type_name)| {
+                        vec![plain(name.to_string()), plain(type_name.to_string())]
+                    })
+                    .collect(),
+            }),
         ),
         TypeShape::Range { subtype } => (
             format!("range of {subtype}"),
-            Left::Words {
-                title: "Definition",
-                note: "pg_range",
-                text: format!("Ranges of {subtype} values, with bounds that may be open."),
-            },
+            Main::Words(format!(
+                "Ranges of {subtype} values, with bounds that may be open."
+            )),
         ),
         TypeShape::Other => (
             "type".to_owned(),
-            Left::Words {
-                title: "Definition",
-                note: "pg_type",
-                text: "A base type defined in C: its input and output functions are its \
+            Main::Words(
+                "A base type defined in C: its input and output functions are its \
                        definition."
                     .to_owned(),
-            },
+            ),
         ),
     }
 }
@@ -1176,7 +1272,7 @@ fn type_screen(object: &ObjectRead, found: &TypeDetails, asked: &Asked<'_>) -> S
         .iter()
         .filter(|d| &*d.kind == "column")
         .count();
-    let (subtitle, left) = type_shape(&found.shape, columns);
+    let (subtitle, main) = type_shape(&found.shape, columns);
     let unused = found.used_by.is_empty();
     let mut facts = vec![
         fact(
@@ -1240,7 +1336,8 @@ fn type_screen(object: &ObjectRead, found: &TypeDetails, asked: &Asked<'_>) -> S
     if let Some((table, _)) = similar.and_then(|s| s.column.split_once('.')) {
         actions.push(Action {
             label: format!("See {}", similar.map_or("", |s| &s.column)),
-            primary: true,
+            icon: Icon::Table,
+            at: At::Head,
             does: Does::Open {
                 schema: asked.schema.into(),
                 name: table.into(),
@@ -1250,17 +1347,23 @@ fn type_screen(object: &ObjectRead, found: &TypeDetails, asked: &Asked<'_>) -> S
     }
     if unused {
         actions.push(Action {
-            label: "Drop the type".to_owned(),
-            primary: actions.is_empty(),
+            label: "Write the DROP".to_owned(),
+            icon: Icon::Code,
+            at: if callout.is_some() {
+                At::Note
+            } else {
+                At::Head
+            },
             does: Does::Sql(object.drop_type()),
         });
     }
     Screen {
         title: asked.name.to_owned(),
         subtitle,
-        left,
+        // The page's own copy.
+        comment: found.comment.clone(),
+        main,
         facts,
-        facts_from: "pg_type · pg_depend · pg_stats",
         callout,
         actions,
     }
@@ -1268,14 +1371,14 @@ fn type_screen(object: &ObjectRead, found: &TypeDetails, asked: &Asked<'_>) -> S
 
 // ---- Pieces ----
 
-/// What the header calls each kind, after where it is.
+/// What the header calls each kind.
 const fn kind_word(kind: ObjectKind) -> &'static str {
     match kind {
-        ObjectKind::View => "view",
-        ObjectKind::MaterializedView => "materialized view",
-        ObjectKind::Function | ObjectKind::Aggregate => "function",
-        ObjectKind::Sequence => "sequences",
-        _ => "type",
+        ObjectKind::View => "A view",
+        ObjectKind::MaterializedView => "A kept (materialized) view",
+        ObjectKind::Function | ObjectKind::Aggregate => "A function",
+        ObjectKind::Sequence => "Sequences",
+        _ => "A type",
     }
 }
 
@@ -1288,35 +1391,7 @@ fn tone(tone: Tone, palette: &Palette) -> u32 {
     }
 }
 
-/// A card's head: its title, and where its content comes from.
-fn card_head(title: &'static str, note: &'static str, palette: &Palette) -> Div {
-    div()
-        .h(px(CARD_HEAD + 8.))
-        .px(px(S4))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(S3))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            div()
-                .body()
-                .semibold()
-                .text_color(rgb(palette.work_text))
-                .child(title),
-        )
-        .child(
-            div()
-                .caption()
-                .mono()
-                .truncate()
-                .text_color(rgb(palette.muted))
-                .child(note),
-        )
-}
-
-fn rows_card(title: &'static str, note: &'static str, rows: Rows, palette: &Palette) -> AnyElement {
+fn rows_list(rows: Rows, palette: &Palette) -> AnyElement {
     let columns: Vec<_> = rows
         .columns
         .iter()
@@ -1348,22 +1423,21 @@ fn rows_card(title: &'static str, note: &'static str, rows: Rows, palette: &Pale
                 .collect()
         })
         .collect();
-    card(palette)
-        .child(card_head(title, note, palette))
-        .child(flat_table(&columns, cells, None, palette))
-        .into_any_element()
+    flat_table(&columns, cells, None, palette)
 }
 
 /// A note that needs attention: a tinted card, a bold title, words.
-fn callout(title: &str, body: &str, palette: &Palette) -> AnyElement {
+fn callout(title: &str, body: &str, palette: &Palette) -> Div {
     let warning: Hsla = rgb(palette.warning).into();
     div()
+        .mx(px(PAGE))
+        .flex()
+        .flex_col()
+        .gap(px(S2))
         .px(px(S4))
         .py(px(S3))
-        .rounded(px(theme::size::RADIUS_LARGE))
+        .rounded(px(RADIUS_LARGE))
         .bg(warning.opacity(0.1))
-        .border_1()
-        .border_color(warning.opacity(0.45))
         .body()
         .child(
             div()
@@ -1376,7 +1450,6 @@ fn callout(title: &str, body: &str, palette: &Palette) -> AnyElement {
                 .text_color(rgb(palette.work_text))
                 .child(body.to_owned()),
         )
-        .into_any_element()
 }
 
 #[cfg(test)]

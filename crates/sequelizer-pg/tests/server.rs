@@ -1585,6 +1585,20 @@ async fn a_key_the_bastion_does_not_know_is_refused() {
 }
 
 #[tokio::test]
+async fn extensions_are_listed_with_their_versions() {
+    use sequelizer_engine::ObjectKind;
+
+    // Every database has this one, unless somebody dropped it.
+    let listing = server().await.objects().await.unwrap();
+    let language = listing
+        .in_database(ObjectKind::Extension)
+        .iter()
+        .find(|x| &*x.name == "plpgsql")
+        .unwrap();
+    assert_eq!(language.detail.as_deref(), Some("1.0"));
+}
+
+#[tokio::test]
 async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
     let db = admin().await;
     db.batch_execute(
@@ -2766,7 +2780,12 @@ async fn a_views_details_say_what_it_reads_and_whom_it_shows_what(
         "{}",
         view.definition
     );
-    assert_eq!(view.columns, 2);
+    let columns: Vec<(&str, &str)> = view
+        .columns
+        .iter()
+        .map(|c| (&*c.name, &*c.type_name))
+        .collect();
+    assert_eq!(columns, [("id", "bigint"), ("email", "text")]);
     assert_eq!(
         &*view.reads,
         ["sqz_kinds.customers".into(), "sqz_kinds.orders".into()]

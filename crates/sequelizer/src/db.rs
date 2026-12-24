@@ -553,6 +553,11 @@ impl ObjectRead {
         sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
     }
 
+    /// The statement that makes the materialized view.
+    pub fn create_kept_view(&self, definition: &str) -> String {
+        sequelizer_pg::ddl::create_materialized_view(&self.schema, &self.name, definition)
+    }
+
     /// Makes the view run with its reader's rights.
     pub fn runs_as_reader(&self) -> String {
         sequelizer_pg::ddl::view_runs_as_reader(&self.schema, &self.name)

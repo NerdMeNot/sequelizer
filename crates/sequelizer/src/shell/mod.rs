@@ -1360,7 +1360,7 @@ impl Shell {
         let object = if kind == ObjectKind::Table {
             self.table_view(schema, name, index, window, cx)
         } else if screen {
-            self.object_view(schema, name, kind, &sql, window, cx)
+            self.object_view(schema, name, kind, index, window, cx)
         } else {
             None
         };
@@ -1479,16 +1479,8 @@ impl Shell {
                         view.update(cx, |view, cx| view.run_import(connection, window, cx));
                     }
                 }
-                TableEvent::NoKey => {
-                    let tab = shell.tabs.iter().find(|tab| {
-                        tab.object.as_ref().is_some_and(
-                            |object| matches!(&object.view, Shown::Table(v) if v == view),
-                        )
-                    });
-                    if let Some(tab) = tab {
-                        tab.editor.update(cx, |editor, cx| editor.run_statement(cx));
-                    }
-                }
+                TableEvent::NoKey => shell
+                    .run_own_statement(|shown| matches!(shown, Shown::Table(v) if v == view), cx),
             },
         );
         view.read(cx).focus_handle(cx).focus(window, cx);
@@ -1496,6 +1488,18 @@ impl Shell {
             view: Shown::Table(view),
             _events: events,
         })
+    }
+
+    /// Runs the statement waiting in the editor of the tab showing what
+    /// `is_shown` picks: its rows come through the server's cursor.
+    fn run_own_statement(&self, is_shown: impl Fn(&Shown) -> bool, cx: &mut Context<Self>) {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| tab.object.as_ref().is_some_and(|o| is_shown(&o.view)));
+        if let Some(tab) = tab {
+            tab.editor.update(cx, |editor, cx| editor.run_statement(cx));
+        }
     }
 
     /// Commits a table's reviewed edits. The connection holds one cursor,
@@ -1543,25 +1547,25 @@ impl Shell {
     }
 
     /// The screen of a view, materialized view, function, sequence or
-    /// type, reading its details now. `sql` opens its rows, if it has any.
+    /// type, for the tab at `index`, reading its details now. If it holds
+    /// rows, its Data is the tab's results.
     fn object_view(
         &self,
         schema: &str,
         name: &str,
         kind: ObjectKind,
-        sql: &str,
+        index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ObjectTab> {
-        let Link::Open { connection, .. } = &self.link else {
+        let (Link::Open { connection, .. }, Some(tab)) = (&self.link, self.tabs.get(index)) else {
             return None;
         };
         let opened = object::Opened {
             schema,
             name,
             kind,
-            // Its own copy, handed back when the person asks for the rows.
-            data_sql: kind.has_rows().then(|| sql.to_owned()),
+            grid: kind.has_rows().then(|| tab.results.clone()),
             security_invoker: connection.capabilities().view_security_invoker,
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
@@ -1580,6 +1584,8 @@ impl Shell {
                         view.update(cx, |view, cx| view.load(connection, cx));
                     }
                 }
+                ObjectEvent::Rows => shell
+                    .run_own_statement(|shown| matches!(shown, Shown::Other(v) if v == view), cx),
                 ObjectEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 ObjectEvent::Open { schema, name, kind } => {
                     shell.open_object(schema, name, *kind, true, true, window, cx);

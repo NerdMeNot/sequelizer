@@ -8,7 +8,7 @@
 # target/test-ssh/.
 #
 #   scripts/test-servers.sh          start (or restart) them all
-#   scripts/test-servers.sh stop     remove the containers
+#   scripts/test-servers.sh stop     remove the containers and their data
 #
 # Then, for each port: SEQUELIZER_PG_PORT=5514 cargo test -p sequelizer-pg --features server-tests
 set -eu
@@ -16,8 +16,8 @@ set -eu
 versions="${SEQUELIZER_PG_VERSIONS:-14 15 16 17 18}"
 
 if [ "${1:-}" = "stop" ]; then
-    for v in $versions; do docker rm -f "sequelizer-pg$v" >/dev/null 2>&1 || true; done
-    docker rm -f sequelizer-ssh >/dev/null 2>&1 || true
+    for v in $versions; do docker rm -fv "sequelizer-pg$v" >/dev/null 2>&1 || true; done
+    docker rm -fv sequelizer-ssh >/dev/null 2>&1 || true
     docker network rm sequelizer-net >/dev/null 2>&1 || true
     exit 0
 fi
@@ -41,7 +41,7 @@ cp "$certs/ca.crt" "$tls_dir/ca.crt"
 
 for v in $versions; do
     name="sequelizer-pg$v"
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker rm -fv "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" -e POSTGRES_PASSWORD=sqz -p "127.0.0.1:55$v:5432" \
         "postgres:$v-alpine" >/dev/null
 done
@@ -82,7 +82,7 @@ rm -f "$ssh_dir/id_ed25519" "$ssh_dir/id_ed25519.pub"
 ssh-keygen -q -t ed25519 -N "" -C sequelizer-tests -f "$ssh_dir/id_ed25519"
 docker network create sequelizer-net >/dev/null 2>&1 || true
 for v in $versions; do docker network connect sequelizer-net "sequelizer-pg$v" 2>/dev/null || true; done
-docker rm -f sequelizer-ssh >/dev/null 2>&1 || true
+docker rm -fv sequelizer-ssh >/dev/null 2>&1 || true
 docker run -d --name sequelizer-ssh --network sequelizer-net -p 127.0.0.1:2222:22 alpine:3 sh -c '
     apk add --no-cache openssh >/dev/null &&
     ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key &&
@@ -90,7 +90,7 @@ docker run -d --name sequelizer-ssh --network sequelizer-net -p 127.0.0.1:2222:2
     mkdir -p /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh &&
     touch /ready-for-key && while [ ! -s /home/tunnel/.ssh/authorized_keys ]; do sleep 0.2; done;
     exec /usr/sbin/sshd -D -e -o HostKey=/etc/ssh/ssh_host_ed25519_key \
-        -o AllowTcpForwarding=yes -o PasswordAuthentication=no -o PerSourcePenalties=no' >/dev/null
+        -o AllowTcpForwarding=yes -o PasswordAuthentication=no -o PerSourcePenalties=no -o MaxStartups=100' >/dev/null
 tries=0
 until docker exec sequelizer-ssh test -f /ready-for-key 2>/dev/null; do
     tries=$((tries + 1))

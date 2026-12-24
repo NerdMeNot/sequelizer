@@ -127,11 +127,14 @@ const TYPES: &str = concat!(
     own!("t.oid", "pg_catalog.pg_type")
 );
 
-/// The database's event triggers, with the event each fires on and
-/// whether it is switched off; extensions' own left out. Any login may
-/// read `pg_event_trigger`.
-const EVENT_TRIGGERS: &str = concat!(
-    "SELECT e.evtname, e.evtevent, e.evtenabled = 'D'
+/// The database's own objects. Its extensions, with their versions; and
+/// its event triggers, with the event each fires on and whether it is
+/// switched off, extensions' own left out. Any login may read both.
+const IN_DATABASE: &str = concat!(
+    "SELECT x.extname, x.extversion, false, true
+     FROM pg_catalog.pg_extension x
+     UNION ALL
+     SELECT e.evtname, e.evtevent::text, e.evtenabled = 'D', false
      FROM pg_catalog.pg_event_trigger e
      WHERE ",
     own!("e.oid", "pg_catalog.pg_event_trigger")
@@ -245,12 +248,12 @@ impl Server {
 
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
-        let (schemas, relations, routines, types, triggers) = tokio::try_join!(
+        let (schemas, relations, routines, types, in_database) = tokio::try_join!(
             self.listing_query(SCHEMAS),
             self.listing_query(RELATIONS),
             self.listing_query(ROUTINES),
             self.listing_query(TYPES),
-            self.listing_query(EVENT_TRIGGERS),
+            self.listing_query(IN_DATABASE),
         )?;
         let schemas = schemas
             .iter()
@@ -269,23 +272,28 @@ impl Server {
             .chain(types.iter().map(|row| type_(&schemas, row)))
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
-        let triggers = triggers
+        let in_database = in_database
             .iter()
             .map(|row| {
-                let event: &str = row.try_get(1)?;
+                let detail: &str = row.try_get(1)?;
                 let off: bool = row.try_get(2)?;
+                let extension: bool = row.try_get(3)?;
                 Ok(DatabaseObject {
                     name: row.try_get::<_, &str>(0)?.into(),
-                    kind: ObjectKind::EventTrigger,
-                    detail: Some(if off {
-                        format!("{event}, off").into()
+                    kind: if extension {
+                        ObjectKind::Extension
                     } else {
-                        event.into()
+                        ObjectKind::EventTrigger
+                    },
+                    detail: Some(if off {
+                        format!("{detail}, off").into()
+                    } else {
+                        detail.into()
                     }),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Listing::new(schemas, objects).with_database_objects(triggers))
+        Ok(Listing::new(schemas, objects).with_database_objects(in_database))
     }
 
     /// One relation's columns and their types, in order: for peeking at a

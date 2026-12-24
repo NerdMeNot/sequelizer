@@ -49,7 +49,7 @@ pub mod roles;
 pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
-    TypeDetails, TypeShape, ViewDetails, Volatility,
+    TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 mod table;
 pub use table::{
@@ -410,9 +410,7 @@ impl ObjectKind {
     #[must_use]
     pub const fn surface(self) -> Surface {
         match self {
-            Self::Extension | Self::Publication | Self::Subscription | Self::ForeignServer => {
-                Surface::Admin
-            }
+            Self::Publication | Self::Subscription | Self::ForeignServer => Surface::Admin,
             _ => Surface::Work,
         }
     }
@@ -762,7 +760,8 @@ mod tests {
         assert_eq!(work.first(), Some(&ObjectKind::Table));
         assert!(work.iter().all(|kind| kind.surface() == Surface::Work));
         assert!(!work.contains(&ObjectKind::Publication));
-        assert!(!work.contains(&ObjectKind::Extension));
+        // What is installed is for anyone to see; installing is Admin's.
+        assert!(work.contains(&ObjectKind::Extension));
     }
 
     #[test]

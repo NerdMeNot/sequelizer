@@ -5,11 +5,11 @@
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_engine::{
     Calls, Dependency, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind,
-    SequenceInfo, Similar, TypeDetails, TypeShape, ViewDetails, Volatility,
+    SequenceInfo, Similar, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
 use super::{
-    Asked, Does, Left, ObjectEvent, ObjectView, Opened, Read, Screen, Tone, screen, share, used,
+    Asked, At, Does, Main, ObjectEvent, ObjectView, Opened, Read, Screen, Tone, screen, share, used,
 };
 use crate::db::ObjectRead;
 
@@ -24,9 +24,17 @@ fn dependency(kind: &str, name: &str) -> Dependency {
 const ASKED: Asked<'static> = Asked {
     schema: "shop",
     name: "paid_orders",
-    data_sql: Some("SELECT * FROM shop.paid_orders"),
+    has_rows: true,
     security_invoker: true,
 };
+
+fn column(name: &str, comment: Option<&str>) -> ViewColumn {
+    ViewColumn {
+        name: name.into(),
+        type_name: "bigint".into(),
+        comment: comment.map(Into::into),
+    }
+}
 
 fn view(exposes: bool, runs_as_owner: Option<bool>) -> ObjectRead {
     ObjectRead::made(
@@ -36,7 +44,7 @@ fn view(exposes: bool, runs_as_owner: Option<bool>) -> ObjectRead {
             owner: "app_owner".into(),
             comment: None,
             definition: " SELECT id\n   FROM shop.orders;".into(),
-            columns: 1,
+            columns: vec![column("id", None)],
             reads: vec!["shop.orders".into()],
             used_by: vec![dependency("view", "shop.weekly")],
             runs_as_owner,
@@ -83,22 +91,18 @@ fn a_view_that_exposes_a_table_says_so_and_drafts_the_fix_where_the_server_has_i
     let shown = screen(&read, &ASKED);
     assert_eq!(
         labels(&shown),
-        [
-            "Open as data",
-            "Edit as CREATE OR REPLACE",
-            "Draft security_invoker"
-        ]
+        ["Query it", "Open in Query", "Write the fix"]
     );
     assert_eq!(
-        sql_of(&shown, "Open as data"),
-        "SELECT * FROM shop.paid_orders"
+        sql_of(&shown, "Query it"),
+        "SELECT *\nFROM shop.paid_orders\nLIMIT 100"
     );
     assert_eq!(
-        sql_of(&shown, "Edit as CREATE OR REPLACE"),
+        sql_of(&shown, "Open in Query"),
         "CREATE OR REPLACE VIEW shop.paid_orders AS\nSELECT id\n   FROM shop.orders;\n"
     );
     assert_eq!(
-        sql_of(&shown, "Draft security_invoker"),
+        sql_of(&shown, "Write the fix"),
         "ALTER VIEW shop.paid_orders SET (security_invoker = on);\n"
     );
     let (title, body) = shown.callout.as_ref().unwrap();
@@ -114,10 +118,7 @@ fn a_view_that_exposes_a_table_says_so_and_drafts_the_fix_where_the_server_has_i
         ..ASKED
     };
     let shown = screen(&view(true, None), &fourteen);
-    assert_eq!(
-        labels(&shown),
-        ["Open as data", "Edit as CREATE OR REPLACE"]
-    );
+    assert_eq!(labels(&shown), ["Query it", "Open in Query"]);
     assert!(shown.callout.as_ref().unwrap().1.contains("PostgreSQL 15"));
     assert_eq!(
         fact(&shown, "Runs as").0,
@@ -128,10 +129,7 @@ fn a_view_that_exposes_a_table_says_so_and_drafts_the_fix_where_the_server_has_i
     let shown = screen(&view(false, Some(false)), &ASKED);
     assert!(shown.callout.is_none());
     assert_eq!(fact(&shown, "security_invoker").1, Tone::Good);
-    assert_eq!(
-        labels(&shown),
-        ["Open as data", "Edit as CREATE OR REPLACE"]
-    );
+    assert_eq!(labels(&shown), ["Query it", "Open in Query"]);
 }
 
 fn matview(unique_index: Option<&str>, populated: bool) -> ObjectRead {
@@ -142,6 +140,7 @@ fn matview(unique_index: Option<&str>, populated: bool) -> ObjectRead {
             owner: "app_owner".into(),
             comment: None,
             definition: " SELECT 1 AS one;".into(),
+            columns: vec![column("one", None)],
             rows: Some(365),
             bytes: 16_384,
             populated,
@@ -156,26 +155,30 @@ fn matview(unique_index: Option<&str>, populated: bool) -> ObjectRead {
 fn a_materialized_view_refreshes_concurrently_only_when_it_can() {
     let asked = Asked {
         name: "daily",
-        data_sql: Some("SELECT * FROM shop.daily"),
         ..ASKED
     };
     let shown = screen(&matview(Some("daily_day"), true), &asked);
-    assert_eq!(labels(&shown), ["Refresh concurrently", "Open as data"]);
     assert_eq!(
-        sql_of(&shown, "Refresh concurrently"),
+        labels(&shown),
+        ["Write a concurrent refresh", "Query it", "Open in Query"]
+    );
+    assert_eq!(
+        sql_of(&shown, "Write a concurrent refresh"),
         "REFRESH MATERIALIZED VIEW CONCURRENTLY shop.daily;\n"
     );
     assert_eq!(fact(&shown, "Refresh").1, Tone::Good);
-    assert_eq!(fact(&shown, "Refresh cost").0, "reads shop.orders (1.0 MB)");
+    assert_eq!(fact(&shown, "Refresh cost").0, "Reads shop.orders (1.0 MB)");
     assert_eq!(
-        shown.callout.as_ref().unwrap().0,
-        "PostgreSQL doesn’t record refresh times"
+        sql_of(&shown, "Open in Query"),
+        "CREATE MATERIALIZED VIEW shop.daily AS\nSELECT 1 AS one;\n"
     );
+    assert_eq!(shown.actions[0].at, At::Head);
+    assert!(shown.callout.is_none());
 
     // No unique index: the plain refresh, and a warning about it.
     let shown = screen(&matview(None, true), &asked);
     assert_eq!(
-        sql_of(&shown, "Refresh"),
+        sql_of(&shown, "Write a refresh"),
         "REFRESH MATERIALIZED VIEW shop.daily;\n"
     );
     assert_eq!(fact(&shown, "Refresh").1, Tone::Warning);
@@ -183,13 +186,9 @@ fn a_materialized_view_refreshes_concurrently_only_when_it_can() {
     // Never populated: CONCURRENTLY would fail, so even with the index
     // the first refresh is plain.
     let shown = screen(&matview(Some("daily_day"), false), &asked);
-    assert_eq!(labels(&shown)[0], "Refresh");
-    assert_eq!(shown.callout.as_ref().unwrap().0, "Not populated yet");
-    assert!(
-        shown.subtitle.ends_with("not populated"),
-        "{}",
-        shown.subtitle
-    );
+    assert_eq!(labels(&shown)[0], "Write a refresh");
+    assert_eq!(shown.callout.as_ref().unwrap().0, "Holds no rows yet");
+    assert_eq!(shown.actions[0].at, At::Note);
 }
 
 fn function(security_definer: bool, search_path: Option<&str>, source: Option<&str>) -> ObjectRead {
@@ -227,13 +226,13 @@ fn a_security_definer_function_without_a_search_path_gets_the_fix_drafted() {
         shown.subtitle,
         "plpgsql · VOLATILE · SECURITY DEFINER · returns void"
     );
-    assert_eq!(labels(&shown), ["Draft the fix", "Edit source"]);
+    assert_eq!(labels(&shown), ["Write the fix", "Open in Query"]);
     assert_eq!(
-        sql_of(&shown, "Draft the fix"),
+        sql_of(&shown, "Write the fix"),
         "ALTER FUNCTION shop.refund(order_id bigint) SET search_path = pg_catalog, shop;\n\
          REVOKE EXECUTE ON FUNCTION shop.refund(order_id bigint) FROM PUBLIC;\n"
     );
-    assert_eq!(sql_of(&shown, "Edit source"), source);
+    assert_eq!(sql_of(&shown, "Open in Query"), source);
     let (title, _) = shown.callout.as_ref().unwrap();
     assert_eq!(
         title,
@@ -250,15 +249,14 @@ fn a_security_definer_function_without_a_search_path_gets_the_fix_drafted() {
         &ASKED,
     );
     assert!(shown.callout.is_none());
-    assert_eq!(labels(&shown), ["Edit source"]);
-    assert!(shown.actions[0].primary);
+    assert_eq!(labels(&shown), ["Open in Query"]);
 }
 
 #[test]
 fn an_aggregate_has_no_source_to_edit() {
     let shown = screen(&function(false, None, None), &ASKED);
     assert_eq!(labels(&shown), [""; 0]);
-    assert!(matches!(shown.left, Left::Words { .. }));
+    assert!(matches!(shown.main, Main::Words(_)));
     assert!(shown.callout.is_none());
 }
 
@@ -330,7 +328,7 @@ fn sequences_are_ranked_by_headroom_and_the_closest_one_gets_a_plan() {
     };
     let shown = screen(&read, &asked);
     assert_eq!(shown.title, "3 sequences");
-    let Left::Rows { rows, .. } = &shown.left else {
+    let Main::Rows(rows) = &shown.main else {
         panic!("not a table");
     };
     let first: Vec<&str> = rows.cells.iter().map(|r| r[0].text.as_str()).collect();
@@ -355,7 +353,7 @@ fn sequences_are_ranked_by_headroom_and_the_closest_one_gets_a_plan() {
         "Plan the bigint change while it’s cheap to schedule"
     );
     assert_eq!(
-        sql_of(&shown, "Draft a bigint migration"),
+        sql_of(&shown, "Write the change to bigint"),
         "-- Rewrites shop.events, holding a lock that blocks reads and writes until it ends.\n\
          ALTER TABLE shop.events ALTER COLUMN id TYPE bigint;\n\
          ALTER SEQUENCE shop.events_id_seq AS bigint;\n"
@@ -396,7 +394,7 @@ fn status_type(used_by: Vec<Dependency>, similar: Vec<Similar>) -> ObjectRead {
 fn an_enum_nothing_uses_points_at_the_column_that_holds_its_values() {
     let asked = Asked {
         name: "order_status",
-        data_sql: None,
+        has_rows: false,
         ..ASKED
     };
     let similar = Similar {
@@ -407,7 +405,7 @@ fn an_enum_nothing_uses_points_at_the_column_that_holds_its_values() {
     };
     let shown = screen(&status_type(Vec::new(), vec![similar]), &asked);
     assert_eq!(shown.subtitle, "enum · 3 values · used by 0 columns");
-    assert_eq!(labels(&shown), ["See orders.status", "Drop the type"]);
+    assert_eq!(labels(&shown), ["See orders.status", "Write the DROP"]);
     assert_eq!(
         shown.actions[0].does,
         Does::Open {
@@ -417,7 +415,7 @@ fn an_enum_nothing_uses_points_at_the_column_that_holds_its_values() {
         }
     );
     assert_eq!(
-        sql_of(&shown, "Drop the type"),
+        sql_of(&shown, "Write the DROP"),
         "DROP TYPE shop.order_status;\n"
     );
     assert_eq!(shown.callout.as_ref().unwrap().0, "Made, then never used");
@@ -457,7 +455,7 @@ fn a_domain_lists_its_base_and_its_rules() {
     );
     let shown = screen(&read, &ASKED);
     assert_eq!(shown.subtitle, "domain over bigint");
-    let Left::Rows { rows, .. } = &shown.left else {
+    let Main::Rows(rows) = &shown.main else {
         panic!("not a table");
     };
     let text: Vec<(&str, &str)> = rows
@@ -492,12 +490,13 @@ fn bench(
 ) {
     cx.update(crate::editor::bind_keys);
     let (view, cx) = cx.add_window_view(|_, cx| {
+        let grid = cx.new(|cx| crate::grid::ResultGrid::new(cx));
         let mut view = ObjectView::new(
             Opened {
                 schema: "shop",
                 name: "paid_orders",
                 kind,
-                data_sql: Some("SELECT * FROM shop.paid_orders".to_owned()),
+                grid: kind.has_rows().then_some(grid),
                 security_invoker: true,
                 source: crate::editor::Source::default(),
             },
@@ -530,23 +529,61 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn a_views_actions_open_its_rows_and_its_drafts_in_sql_tabs(cx: &mut TestAppContext) {
     let (view, events, cx) = bench(view(true, Some(true)), ObjectKind::View, cx);
-    // The definition is in the editor, its leading space gone.
+    // The statement that makes it is in the editor.
     let text = view.read_with(cx, |view, cx| {
         view.editor.read(cx).slice(0..usize::MAX).to_owned()
     });
-    assert_eq!(text, "SELECT id\n   FROM shop.orders;");
+    assert_eq!(
+        text,
+        "CREATE OR REPLACE VIEW shop.paid_orders AS\nSELECT id\n   FROM shop.orders;\n"
+    );
     click("action-0", cx);
     click("action-2", cx);
     click("refresh-object", cx);
     assert_eq!(
         events.read_with(cx, |events, _| events.clone()),
         [
-            ObjectEvent::OpenSql("SELECT * FROM shop.paid_orders".to_owned()),
+            ObjectEvent::OpenSql("SELECT *\nFROM shop.paid_orders\nLIMIT 100".to_owned()),
             ObjectEvent::OpenSql(
                 "ALTER VIEW shop.paid_orders SET (security_invoker = on);\n".to_owned()
             ),
             ObjectEvent::Refresh,
         ]
+    );
+}
+
+#[gpui::test]
+fn a_views_rows_are_read_once_and_only_when_its_data_is_shown(cx: &mut TestAppContext) {
+    let (_, events, cx) = bench(view(false, Some(false)), ObjectKind::View, cx);
+    let so_far = |cx: &mut VisualTestContext| events.read_with(cx, |events, _| events.clone());
+    assert_eq!(so_far(cx), []);
+    click("sub-Data", cx);
+    click("sub-DDL", cx);
+    // Its DDL opens from its own tab.
+    click("action-1", cx);
+    click("sub-Data", cx);
+    assert_eq!(
+        so_far(cx),
+        [
+            ObjectEvent::Rows,
+            ObjectEvent::OpenSql(
+                "CREATE OR REPLACE VIEW shop.paid_orders AS\nSELECT id\n   FROM shop.orders;\n"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_views_columns_say_what_they_mean_only_where_somebody_said_it() {
+    let shown = |columns: &[ViewColumn]| match super::columns(columns) {
+        Main::Rows(rows) => (rows.columns.len(), rows.cells[0].len()),
+        Main::Code { .. } | Main::Words(_) => panic!("not a list"),
+    };
+    assert_eq!(shown(&[column("id", None)]), (2, 2));
+    assert_eq!(
+        shown(&[column("id", None), column("day", Some("Local day"))]),
+        (3, 3)
     );
 }
 

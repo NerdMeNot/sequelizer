@@ -19,7 +19,7 @@ use gpui::{
     uniform_list,
 };
 use sequelizer_context::{Catalog, Column, Name};
-use sequelizer_engine::{Capabilities, Care, Container, Listing, Object, ObjectKind, Surface};
+use sequelizer_engine::{Capabilities, Care, Container, Found, Listing, Object, ObjectKind};
 use sequelizer_store::{Pin, Scope};
 
 use super::kind_mark;
@@ -186,9 +186,6 @@ pub struct Explorer {
     kinds: Vec<ObjectKind>,
     /// The Work kinds that belong to the database itself (event triggers).
     database_kinds: Vec<ObjectKind>,
-    /// The Admin kinds the engine has, named under More so people know
-    /// where they went.
-    admin_kinds: Vec<ObjectKind>,
     kind: ObjectKind,
     schema: Option<u32>,
     database: Box<str>,
@@ -260,7 +257,6 @@ impl Explorer {
             catalog: None,
             kinds: vec![ObjectKind::Table],
             database_kinds: Vec::new(),
-            admin_kinds: Vec::new(),
             kind: ObjectKind::Table,
             schema: None,
             database: Box::default(),
@@ -284,12 +280,6 @@ impl Explorer {
         self.database_kinds = capabilities
             .work_kinds()
             .filter(|kind| kind.container() == Container::Database)
-            .collect();
-        self.admin_kinds = capabilities
-            .object_kinds
-            .iter()
-            .copied()
-            .filter(|kind| kind.surface() == Surface::Admin)
             .collect();
         if !self.kinds.contains(&self.kind) && !self.database_kinds.contains(&self.kind) {
             self.kind = self.kinds.first().copied().unwrap_or(ObjectKind::Table);
@@ -865,6 +855,13 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
     let schema_name = listing.schema_at(schema).map_or("", |s| &*s.name);
     let plural = kind.plural().to_lowercase();
     let span = listing.span(schema, kind);
+    // Kept views are views too: they follow them, marked.
+    let kept = if kind == ObjectKind::View {
+        listing.span(schema, ObjectKind::MaterializedView)
+    } else {
+        0..0
+    };
+    let count = span.len() + kept.len();
     if query.is_empty() {
         let pinned: Vec<Line> = pins
             .iter()
@@ -875,7 +872,7 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
             })
             .collect();
         let heading = (!pinned.is_empty()).then(|| Line::Caption("Pinned".into()));
-        let body = if span.is_empty() {
+        let body = if count == 0 {
             let note = listing.schema_at(schema).map(|s| {
                 let create = if s.can_create {
                     format!("You can CREATE in {schema_name}; it is owned by {}.", s.owner)
@@ -894,7 +891,6 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
             .chain(note)
             .collect::<Vec<_>>()
         } else {
-            let count = span.len();
             let words = if count == 1 {
                 format!("1 {} in {schema_name}", kind.singular())
             } else {
@@ -905,7 +901,7 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
                 .then(|| Line::Caption(words.into()));
             caption
                 .into_iter()
-                .chain(span.map(|at| Line::Object {
+                .chain(span.chain(kept).map(|at| Line::Object {
                     at,
                     place: Place::Here,
                 }))
@@ -914,6 +910,12 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
         return heading.into_iter().chain(pinned).chain(body).collect();
     }
     let found = listing.find(query, schema, kind, ELSEWHERE);
+    let (kept_here, elsewhere): (Vec<usize>, Vec<usize>) =
+        found.elsewhere.iter().partition(|at| kept.contains(at));
+    let found = Found {
+        here: found.here.into_iter().chain(kept_here).collect(),
+        elsewhere,
+    };
     let here = if found.here.is_empty() {
         let missing = Line::Caption(
             format!("No {} in {schema_name} matches “{query}”", kind.singular()).into(),
@@ -930,7 +932,7 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
             format!(
                 "{} of {} {plural} in {schema_name}",
                 grouped(found.here.len()),
-                grouped(span.len())
+                grouped(count)
             )
             .into(),
         ))
@@ -1126,6 +1128,9 @@ impl Explorer {
         if place == Place::Elsewhere && object.kind != self.kind {
             return Some(object.kind.singular().to_owned());
         }
+        if self.kind == ObjectKind::View && object.kind == ObjectKind::MaterializedView {
+            return Some("kept".to_owned());
+        }
         object
             .rows
             .map(units::compact)
@@ -1244,41 +1249,6 @@ fn menu_caption(text: &str, palette: &Palette) -> AnyElement {
         .text_color(rgb(palette.muted))
         .child(text.to_owned())
         .into_any_element()
-}
-
-/// A sentence at the foot of a menu.
-fn menu_note(text: String, palette: &Palette) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .px(px(S2))
-        .pt(px(S2))
-        .pb(px(S1))
-        .small()
-        .text_color(rgb(palette.muted))
-        .child(text)
-        .into_any_element()
-}
-
-/// "Extensions, publications and foreign servers": kinds' plurals as a
-/// sentence begins them.
-fn sentence_list(kinds: &[ObjectKind]) -> String {
-    let words: Vec<String> = kinds
-        .iter()
-        .enumerate()
-        .map(|(i, kind)| {
-            let plural = kind.plural();
-            if i == 0 {
-                plural.to_owned()
-            } else {
-                plural.to_lowercase()
-            }
-        })
-        .collect();
-    match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => words.concat(),
-    }
 }
 
 /// The lines for one of the database's own kinds: a heading, then each
@@ -1497,53 +1467,41 @@ impl Explorer {
             ))
     }
 
-    /// More's menu: the schema's other kinds, the database's own, and
-    /// the Admin kinds named so people know where they went.
+    /// More's menu: the schema's other kinds, then the database's own,
+    /// each with how many there are. Kinds with none aren't listed.
     fn kinds_menu(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let item = |id, text, detail, current| menu_item(id, text, detail, current, palette);
-        let kind_item = |id: (&'static str, usize), kind: ObjectKind| {
-            item(
-                id,
-                kind.plural().to_owned(),
-                grouped(self.count(kind)),
-                kind == self.kind,
-            )
-            .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
-            .into_any_element()
-        };
-        let schema_name = self
-            .schema
-            .and_then(|s| self.listing.schema_at(s))
-            .map_or("", |s| &*s.name);
-        let in_schema = self
+        let there: Vec<ObjectKind> = self
             .kinds
             .iter()
+            .chain(&self.database_kinds)
             .copied()
             .filter(|kind| !TABBED.contains(kind))
+            .filter(|&kind| kind == self.kind || self.count(kind) > 0)
+            .collect();
+        if there.is_empty() {
+            return vec![menu_caption("Nothing else here", palette)];
+        }
+        there
+            .into_iter()
             .enumerate()
-            .map(|(i, kind)| kind_item(("kind", i), kind));
-        let in_database = self
-            .database_kinds
-            .iter()
-            .enumerate()
-            .map(|(i, kind)| kind_item(("database-kind", i), *kind));
-        let admin = (!self.admin_kinds.is_empty()).then(|| {
-            menu_note(
-                format!(
-                    "{} change the server, so they belong to Admin, not here.",
-                    sentence_list(&self.admin_kinds)
-                ),
-                palette,
-            )
-        });
-        std::iter::once(menu_caption(&format!("In {schema_name}"), palette))
-            .chain(in_schema)
-            .chain(
-                (!self.database_kinds.is_empty())
-                    .then(|| menu_caption(&format!("In database {}", self.database), palette)),
-            )
-            .chain(in_database)
-            .chain(admin)
+            .map(|(i, kind)| {
+                let (which, _) = kind_mark(kind, palette);
+                let words = match kind {
+                    ObjectKind::MaterializedView => "Kept views",
+                    kind => kind.plural(),
+                };
+                row(palette)
+                    .id(("kind", i))
+                    .debug_selector(|| format!("kind-{}", kind.key()))
+                    .cursor_pointer()
+                    .when(kind == self.kind, |d| d.bg(rgb(palette.selection)))
+                    .hover(|s| s.bg(rgb(palette.hover)))
+                    .child(icon(which, MARK, palette.muted))
+                    .child(div().flex_1().min_w_0().truncate().body().child(words))
+                    .child(aside(grouped(self.count(kind)), palette))
+                    .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
+                    .into_any_element()
+            })
             .collect()
     }
 
@@ -1917,7 +1875,7 @@ mod tests {
     use sequelizer_engine::{DatabaseObject, Listing, Object, ObjectKind, Schema};
     use sequelizer_store::Pin;
 
-    use super::{Line, Place, database_lines, default_schema, lines, qualified, sentence_list};
+    use super::{Line, Place, database_lines, default_schema, lines, qualified};
 
     fn listing() -> Listing {
         let schema = |name: &str, can_create| Schema {
@@ -1977,6 +1935,56 @@ mod tests {
             })
         ));
         assert_eq!(built.len(), 5);
+    }
+
+    #[test]
+    fn kept_views_are_listed_after_the_views_they_are() {
+        let object = |schema, name: &str, kind| Object {
+            schema,
+            name: name.into(),
+            kind,
+            detail: None,
+            rows: None,
+            bytes: None,
+            care: None,
+        };
+        let schema = |name: &str| Schema {
+            name: name.into(),
+            owner: "app".into(),
+            can_create: true,
+        };
+        let listing = Listing::new(
+            vec![schema("sales"), schema("stock")],
+            vec![
+                object(0, "daily_orders", ObjectKind::View),
+                object(0, "a_month_of_orders", ObjectKind::MaterializedView),
+                object(1, "orders_kept", ObjectKind::MaterializedView),
+            ],
+        );
+        let shown = |query: &str| -> Vec<(String, Place)> {
+            lines(&listing, &[], 0, ObjectKind::View, query)
+                .iter()
+                .filter_map(|line| match line {
+                    Line::Object { at, place } => {
+                        Some((listing.objects()[*at].name.to_string(), *place))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let here = |name: &str| (name.to_owned(), Place::Here);
+        assert_eq!(shown(""), [here("daily_orders"), here("a_month_of_orders")]);
+        // Found while filtering too; another schema's stays elsewhere.
+        assert_eq!(
+            shown("orders"),
+            [
+                here("daily_orders"),
+                here("a_month_of_orders"),
+                ("orders_kept".to_owned(), Place::Elsewhere)
+            ]
+        );
+        let all = lines(&listing, &[], 0, ObjectKind::View, "");
+        assert_eq!(captions(&all), ["2 views in sales"]);
     }
 
     #[test]
@@ -2083,19 +2091,5 @@ mod tests {
         );
         let none = database_lines(&self::listing(), "shop", ObjectKind::EventTrigger, "");
         assert_eq!(captions(&none), ["No event triggers in shop."]);
-    }
-
-    #[test]
-    fn admin_kinds_are_named_as_a_sentence() {
-        assert_eq!(
-            sentence_list(&[
-                ObjectKind::Extension,
-                ObjectKind::Publication,
-                ObjectKind::ForeignServer
-            ]),
-            "Extensions, publications and foreign servers"
-        );
-        assert_eq!(sentence_list(&[ObjectKind::Extension]), "Extensions");
-        assert_eq!(sentence_list(&[]), "");
     }
 }

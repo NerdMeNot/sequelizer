@@ -1,0 +1,6 @@
+Engine logos, one file per engine, named engine-<url scheme>.svg.
+
+engine-postgres.svg: the PostgreSQL elephant, as one path, from Simple
+Icons (https://simpleicons.org), which publishes its icons under CC0 1.0
+Universal. The PostgreSQL name and logo are trademarks of their owner;
+Sequelizer uses the logo only to say which engine a database runs on.

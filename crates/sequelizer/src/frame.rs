@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use crate::assets::Icon;
-use crate::launcher::{Ask, Launcher};
+use crate::connect::{Ask, Connections};
 use crate::licences::Licences;
 use crate::settings::{self, Settings};
 use crate::shell::Shell;
@@ -54,7 +54,7 @@ pub enum Closing {
 }
 
 impl EventEmitter<PageEvent> for Shell {}
-impl EventEmitter<PageEvent> for Launcher {}
+impl EventEmitter<PageEvent> for Connections {}
 
 /// The page shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub struct Frame {
     page: Page,
     /// Where a page that came over goes back to.
     back: Page,
-    home: Entity<Launcher>,
+    home: Entity<Connections>,
     /// The connection this window holds; `None` makes it Home.
     work: Option<Open>,
     /// Made on first visit and kept: a page Settings was on stays.
@@ -103,7 +103,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(appearance: Appearance, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let home = cx.new(|cx| Launcher::new(window, cx));
+        let home = cx.new(|cx| Connections::new(window, cx));
         if home.read(cx).appearance() != appearance {
             home.update(cx, |home, cx| home.set_look(appearance, cx));
         }
@@ -283,7 +283,7 @@ impl Frame {
     /// its connection's name, or Home.
     pub fn holds(&self, cx: &App) -> SharedString {
         self.shell().map_or_else(
-            || SharedString::from("Home"),
+            || SharedString::from("Connections"),
             |shell| shell.read(cx).label(),
         )
     }
@@ -318,7 +318,7 @@ impl Frame {
         self.shell().map(Entity::entity_id)
     }
 
-    fn shell(&self) -> Option<&Entity<Shell>> {
+    pub fn shell(&self) -> Option<&Entity<Shell>> {
         self.work.as_ref().map(|open| &open.shell)
     }
 
@@ -346,7 +346,8 @@ impl Frame {
 
     /// Home reads the saved list again: a workspace changed one.
     pub fn reread(&self, window: &Window, cx: &mut Context<Self>) {
-        self.home.update(cx, |_, cx| Launcher::reread(window, cx));
+        self.home
+            .update(cx, |_, cx| Connections::reread(window, cx));
     }
 
     /// Light or dark, for every page of this window.
@@ -382,8 +383,8 @@ impl Frame {
         let back: SharedString = match self.back {
             Page::Work => self
                 .shell()
-                .map_or_else(|| "Home".into(), |shell| shell.read(cx).label()),
-            _ => "Home".into(),
+                .map_or_else(|| "Connections".into(), |shell| shell.read(cx).label()),
+            _ => "Connections".into(),
         };
         let title = match self.page {
             Page::Settings => "Settings",

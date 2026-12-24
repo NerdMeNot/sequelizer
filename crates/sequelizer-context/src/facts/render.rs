@@ -266,6 +266,10 @@ pub fn render_database(facts: &DatabaseFacts) -> String {
 }
 
 fn render_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
+    if !facts.about.is_empty() {
+        let about: Vec<&str> = facts.about.iter().map(super::Line::as_str).collect();
+        writeln!(out, "What it is: {}", about.join(" "))?;
+    }
     if let Some(time) = &facts.time {
         writeln!(
             out,

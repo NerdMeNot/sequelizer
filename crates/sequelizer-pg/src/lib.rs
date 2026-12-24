@@ -24,6 +24,7 @@ mod dial;
 pub mod drafted;
 pub mod edit;
 mod explain;
+mod fits;
 pub mod health;
 pub mod import;
 pub mod keyset;

@@ -1,58 +1,69 @@
-//! The database at first sight (the Arriving boards' R6): the page a
-//! window opens on once a database is connected from Home. Its size, its
-//! largest and busiest tables and its schemas, from one read of the
-//! catalog and the activity statistics (no row is read); what to do
-//! next; and, for a connection just saved, what it was saved as, renamed
-//! or moved to another environment in place.
-
-use std::time::{SystemTime, UNIX_EPOCH};
+//! A database's own page: what its window opens on (the boards' "Opening a
+//! database"; there is no Home, the person decided, 2026-12-23). Its
+//! tables, most used first, from one read of the catalog and the activity
+//! statistics (no row is read); what this login may not open, with the
+//! line that would allow it; the server's other databases when this one
+//! has no table; and one offer to describe it with AI, gone for good once
+//! declined (`meaning`, which the page then shows: what the database is, what
+//! only the person would know, its words and schemas). For a connection just saved, also what it was saved as,
+//! renamed or moved to another environment in place.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
-    rgb,
+    AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
+    prelude::*, px, rgb,
 };
-use sequelizer_engine::arrival::{Arrival, Ranked, SchemaTables};
+use sequelizer_engine::arrival::{Arrival, Elsewhere, Listed};
 use sequelizer_engine::{AiAccess, Protection};
-use sequelizer_store::{Environment, SavedConnection};
+use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
 
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::shell::meaning::{Meaning, MeaningEvent, Stage};
+use crate::theme::size::{CARD_HEAD, CARD_ROW, ICON, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, caption, dot, icon, keys_chip, popover_shadow};
+use crate::ui::{Button, Kind, dot, icon, icon_button, popover_shadow, tip};
 use crate::units;
 
 /// What the page asks the workspace to do.
 pub(super) enum ArrivedEvent {
-    /// Ask a question: the assistant.
+    /// Ask about it: the assistant.
     Ask,
-    /// A table pressed: its tab, on what is known about it.
+    /// A new, empty query tab.
+    NewQuery,
+    /// Read its tables again.
+    Refresh,
+    /// No model answers yet: where one is picked.
+    ChooseModel,
+    /// A table pressed: its tab.
     OpenTable { schema: Box<str>, name: Box<str> },
-    /// Browse: a table's tab, on its rows.
-    Browse { schema: Box<str>, name: Box<str> },
+    /// Another database on this server pressed.
+    Switch(Box<str>),
     /// The saved connection was renamed or moved: the window's copy.
     Changed(Box<SavedConnection>),
 }
 
-/// What the page is opened with.
+/// What the page is opened with. The server's side of it comes with the
+/// connection, which may still be opening.
 pub(super) struct Opened {
-    pub database: Box<str>,
-    /// "PostgreSQL 16.4".
-    pub server: String,
-    pub host: Box<str>,
-    pub environment: Option<Environment>,
+    /// What the window calls the connection.
+    pub label: Box<str>,
     /// The saved connection, and whether it was saved just now.
     pub saved: Option<(SavedConnection, bool)>,
     pub appearance: Appearance,
 }
 
 enum Read {
-    Reading { _task: Task<()> },
-    Ready { arrival: Arrival, at: SystemTime },
+    /// No connection yet: the window says how that is going.
+    Waiting,
+    /// Kept so the read isn't dropped; replaced when it answers.
+    Reading {
+        _task: Task<()>,
+    },
+    Ready(Arrival),
     Failed(SharedString),
 }
 
@@ -79,13 +90,25 @@ enum Toast {
 pub(super) struct ArrivedView {
     appearance: Appearance,
     focus: FocusHandle,
+    label: Box<str>,
     database: SharedString,
+    /// "PostgreSQL 16.4".
     server: SharedString,
-    host: SharedString,
-    environment: Option<Environment>,
+    login: SharedString,
     saved: Option<SavedConnection>,
     read: Read,
+    /// Whether to offer to describe it: nothing is known about it yet,
+    /// and the offer was never declined.
+    /// `None` while the store is being asked.
+    offer: Option<bool>,
+    /// The line that allows the rest is on the clipboard.
+    copied: bool,
     toast: Toast,
+    /// What is known about the database, once connected: the window's, so
+    /// a description goes on with this page closed.
+    meaning: Option<(Entity<Meaning>, [Subscription; 2])>,
+    /// A read under way while the last one is shown.
+    again: Option<Task<()>>,
 }
 
 impl EventEmitter<ArrivedEvent> for ArrivedView {}
@@ -104,13 +127,42 @@ impl ArrivedView {
         Self {
             appearance: opened.appearance,
             focus: cx.focus_handle(),
-            database: SharedString::from(opened.database.into_string()),
-            server: SharedString::from(opened.server),
-            host: SharedString::from(opened.host.into_string()),
-            environment: opened.environment,
+            label: opened.label,
+            database: SharedString::default(),
+            server: SharedString::default(),
+            login: SharedString::default(),
             saved,
-            read: Read::Failed(SharedString::default()),
+            read: Read::Waiting,
+            offer: None,
+            copied: false,
             toast: if new { Toast::Shown } else { Toast::Hidden },
+            meaning: None,
+            again: None,
+        }
+    }
+
+    /// Shows what `meaning` knows.
+    pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
+        let seen = cx.observe(&meaning, |_, _, cx| cx.notify());
+        let asked = cx.subscribe(&meaning, |_, _, event, cx| {
+            if let MeaningEvent::ChooseModel = event {
+                cx.emit(ArrivedEvent::ChooseModel);
+            }
+        });
+        self.meaning = Some((meaning, [seen, asked]));
+        cx.notify();
+    }
+
+    fn stage(&self, cx: &gpui::App) -> Stage {
+        self.meaning
+            .as_ref()
+            .map_or(Stage::Nothing, |(meaning, _)| meaning.read(cx).stage())
+    }
+
+    /// Describe it, or Describe again: what would be read is said first.
+    fn describe(&self, cx: &mut Context<Self>) {
+        if let Some((meaning, _)) = &self.meaning {
+            meaning.update(cx, Meaning::set_up);
         }
     }
 
@@ -127,15 +179,23 @@ impl ArrivedView {
 
     /// Reads the database at first sight: one round trip.
     pub(super) fn load(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        let moved = *self.database != *connection.database();
+        self.database = SharedString::from(connection.database().to_owned());
+        self.login = SharedString::from(connection.user().to_owned());
+        self.server = SharedString::from(format!(
+            "{} {}",
+            connection.capabilities().dialect.display_name(),
+            connection.version()
+        ));
+        self.copied = false;
+        self.read_offer(cx);
         let reading = connection.arrival();
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
+                view.again = None;
                 view.read = match read {
-                    Ok(arrival) => Read::Ready {
-                        arrival,
-                        at: SystemTime::now(),
-                    },
+                    Ok(arrival) => Read::Ready(arrival),
                     Err(error) => Read::Failed(error.to_string().into()),
                 };
                 // SEQUELIZER_DEV_TOAST=move presses Change environment,
@@ -147,16 +207,68 @@ impl ArrivedView {
             })
             .ok();
         });
-        self.read = Read::Reading { _task: task };
+        // What was shown stays until the new read comes: no flash.
+        if matches!(self.read, Read::Ready(_)) && !moved {
+            self.again = Some(task);
+        } else {
+            self.read = Read::Reading { _task: task };
+        }
         cx.notify();
     }
 
-    /// The largest table, which Browse and Teach name.
-    fn largest(&self) -> Option<&Ranked> {
-        match &self.read {
-            Read::Ready { arrival, .. } => arrival.largest.first(),
-            Read::Reading { .. } | Read::Failed(_) => None,
-        }
+    /// For tests: the tables and whether to offer are both read.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn is_ready(&self) -> bool {
+        matches!(self.read, Read::Ready(_)) && self.offer.is_some()
+    }
+
+    /// Where what is known about the database is kept: with all its
+    /// environments, or under the connection's own name.
+    fn key(&self) -> (Box<str>, Box<str>) {
+        self.saved
+            .as_ref()
+            .filter(|saved| *saved.database == *self.database)
+            .map_or_else(
+                // The store's job takes its own copies.
+                || (Box::clone(&self.label), (*self.database).into()),
+                |saved| (database_key(saved.group.id).into(), Box::default()),
+            )
+    }
+
+    fn read_offer(&mut self, cx: &Context<Self>) {
+        self.offer = None;
+        let key = self.key();
+        let asked = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &key.0,
+                database: &key.1,
+            };
+            Ok::<_, sequelizer_store::Error>(
+                store.setting(&declined(&key))?.is_none()
+                    && store.knowledge_history(scope, 1)?.is_empty(),
+            )
+        });
+        cx.spawn(async move |view, cx| {
+            // Unreadable: nothing is offered; the store said why.
+            let offer = matches!(asked.await, Some(Ok(true)));
+            view.update(cx, |view, cx| {
+                view.offer = Some(offer);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Not now: never offered again on this database.
+    fn decline(&mut self, cx: &mut Context<Self>) {
+        self.offer = Some(false);
+        let key = self.key();
+        cx.global::<Local>().send(move |store| {
+            // Not kept, it is only offered once more.
+            store.set_setting(&declined(&key), "yes").ok();
+        });
+        cx.notify();
     }
 
     // ---- The toast's changes ----
@@ -327,8 +439,6 @@ impl ArrivedView {
 
     fn moved(&mut self, to: Environment, access: AiAccess, cx: &mut Context<Self>) {
         if let Some(saved) = &mut self.saved {
-            // The page's copy marks it; the saved connection's is the window's.
-            self.environment = Some(to.clone());
             saved.environment = to;
             saved.ai_access = access;
         }
@@ -347,253 +457,223 @@ impl ArrivedView {
 
     // ---- Drawing ----
 
-    fn header(&self, palette: &Palette) -> impl IntoElement {
-        let about = match &self.read {
-            Read::Ready { arrival, .. } => [
-                Some(self.server.to_string()),
-                Some(self.host.to_string()),
-                Some(format!(
-                    "{} in {}",
-                    units::count(arrival.tables, "table", "tables"),
-                    units::count(arrival.schemas, "schema", "schemas")
-                )),
-                Some(units::bytes(arrival.bytes)),
-                Some("read just now, one query".to_owned()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · "),
-            Read::Reading { .. } => format!("{} · {} · reading…", self.server, self.host),
-            Read::Failed(_) => format!("{} · {}", self.server, self.host),
+    fn header(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let holds = match &self.read {
+            Read::Ready(arrival) => format!(
+                "{} · {} · ",
+                units::bytes(arrival.bytes),
+                units::count(arrival.tables, "table", "tables")
+            ),
+            Read::Waiting | Read::Reading { .. } | Read::Failed(_) => String::new(),
         };
         div()
+            .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(S1))
+            .items_center()
+            .gap(px(S2))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().mono_headline().child(self.database.clone()))
-                    .children(self.environment.as_ref().map(|e| pill(e, palette))),
-            )
-            .child(
-                div()
-                    .body()
-                    .tabular()
-                    .text_color(rgb(palette.muted))
-                    .child(about),
-            )
-            .child(
-                div()
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child("Opened in a window of its own. Home stays in its window (⇧⌘H); the next database opens another."),
-            )
-    }
-
-    fn cards(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let (arrival, at) = match &self.read {
-            Read::Ready { arrival, at } => (arrival, *at),
-            Read::Reading { .. } => {
-                return note(palette, "Reading the catalog and the statistics…").into_any_element();
-            }
-            Read::Failed(why) => {
-                return note(
-                    palette,
-                    &format!("Couldn't read the database's sizes: {why}"),
-                )
-                .into_any_element();
-            }
-        };
-        let since = arrival.stats_since.map_or_else(
-            || "Busiest · reads so far".to_owned(),
-            |since| format!("Busiest · reads since {}", day(since, at)),
-        );
-        div()
-            .flex()
-            .gap(px(14.))
-            .child(
-                card(palette)
-                    .flex_1()
-                    .child(caption("Largest tables", palette))
-                    .children(Self::largest_rows(arrival, palette, cx))
-                    .when(arrival.largest.is_empty(), |d| {
-                        d.child(muted("No tables yet.", palette))
-                    }),
-            )
-            .child(
-                card(palette)
-                    .flex_1()
-                    .child(caption(&since, palette))
-                    .children(arrival.busiest.iter().enumerate().map(|(i, table)| {
-                        table_row(("busiest", i), table, palette, cx)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .small()
-                                    .tabular()
-                                    .text_color(rgb(palette.muted))
-                                    .child(match table.value {
-                                        1 => "1 read".to_owned(),
-                                        n => format!("{} reads", units::compact(n)),
-                                    }),
-                            )
-                            .into_any_element()
-                    }))
-                    .when(arrival.busiest.is_empty(), |d| {
-                        d.child(muted("No reads counted yet.", palette))
-                    }),
-            )
-            .child(
-                card(palette)
-                    .flex_1()
-                    .child(caption("Schemas", palette))
-                    .children(
-                        arrival
-                            .by_schema
-                            .iter()
-                            .map(|schema| schema_row(schema, palette)),
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().headline().truncate().child(self.database.clone()))
+                    .child(
+                        div()
+                            .body()
+                            .tabular()
+                            .truncate()
+                            .text_color(rgb(palette.muted))
+                            .child(format!("{} · {holds}as {}", self.server, self.login)),
                     ),
             )
-            .into_any_element()
+            .child(
+                Button::new("page-query", "New query")
+                    .icon(Icon::Code)
+                    .render(palette)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::NewQuery))),
+            )
+            .child(
+                Button::new("page-ask", "Ask about it")
+                    .icon(Icon::Chat)
+                    .render(palette)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Ask))),
+            )
+            .children(self.describes(palette, cx))
+            .child(
+                icon_button("page-refresh", Icon::Retry, palette.muted, palette)
+                    .tooltip(tip("Read its tables again", None, self.appearance))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Refresh))),
+            )
     }
 
-    fn largest_rows(arrival: &Arrival, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let most = arrival.largest.first().map_or(1, |t| t.value.max(1));
-        arrival
-            .largest
-            .iter()
-            .enumerate()
-            .map(|(i, table)| {
-                let share = units::fraction(table.value, most);
-                table_row(("largest", i), table, palette, cx)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(S4))
-                            .max_w(px(BAR))
-                            .h(px(6.))
-                            .rounded(px(3.))
-                            .bg(rgb(palette.chip))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded(px(3.))
-                                    .bg(rgb(palette.accent))
-                                    .w(gpui::relative(share)),
-                            ),
+    /// Describe it, or Describe again; not while the offer below says it.
+    fn describes(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let words = match (self.stage(cx), self.offer) {
+            (Stage::Described, _) => "Describe again",
+            (Stage::Nothing, Some(false)) => "Describe it",
+            _ => return None,
+        };
+        Some(
+            Button::new("page-describe-again", words)
+                .icon(Icon::Sparkle)
+                .render(palette)
+                .debug_selector(|| "page-describe-again".to_owned())
+                .on_click(cx.listener(|view, _, _, cx| view.describe(cx))),
+        )
+    }
+
+    fn body(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        match &self.read {
+            Read::Waiting | Read::Reading { .. } => {
+                vec![muted("Reading its tables…", palette).into_any_element()]
+            }
+            Read::Failed(why) => {
+                vec![muted(&format!("Couldn't read its tables: {why}"), palette).into_any_element()]
+            }
+            Read::Ready(arrival) if arrival.tables == 0 => {
+                Self::empty(&arrival.elsewhere, palette, cx)
+            }
+            Read::Ready(arrival) => {
+                let closed = arrival.tables.saturating_sub(arrival.readable);
+                let band = match &arrival.allow {
+                    Some(allow) => {
+                        Some(self.limited(arrival.readable, arrival.tables, allow, palette, cx))
+                    }
+                    None if self.offer == Some(true) && self.stage(cx) == Stage::Nothing => {
+                        Some(Self::offered(palette, cx))
+                    }
+                    None => None,
+                };
+                let head = if arrival.by_use() {
+                    "Most used first"
+                } else {
+                    "Largest first"
+                };
+                let (open, shut): (Vec<_>, Vec<_>) =
+                    arrival.listed.iter().partition(|table| table.readable);
+                let more = |listed: &[&Listed], of: u64| {
+                    of.saturating_sub(u64::try_from(listed.len()).unwrap_or(of))
+                };
+                let (more_open, more_shut) = (more(&open, arrival.readable), more(&shut, closed));
+                band.into_iter()
+                    .chain(
+                        (!open.is_empty())
+                            .then(|| table_list(head, &open, more_open, arrival, palette, cx)),
                     )
-                    .child(
-                        div()
-                            .w(px(62.))
-                            .flex_none()
-                            .text_right()
-                            .small()
-                            .tabular()
-                            .text_color(rgb(palette.muted))
-                            .child(units::bytes(table.value)),
+                    .chain(
+                        (!shut.is_empty()).then(|| {
+                            table_list("Names only", &shut, more_shut, arrival, palette, cx)
+                        }),
                     )
-                    .into_any_element()
-            })
+                    .collect()
+            }
+        }
+    }
+
+    /// Nothing in here: the server's other databases, since the wrong one
+    /// is the usual reason.
+    fn empty(others: &[Elsewhere], palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let said = if others.is_empty() {
+            "No tables in here yet. New query is the place to create one."
+        } else {
+            "No tables in here yet. Did you mean another database on this server?"
+        };
+        let list = (!others.is_empty()).then(|| {
+            card(palette)
+                .child(list_head("Also on this server", false, palette))
+                .children(others.iter().enumerate().map(|(i, other)| {
+                    let name = Box::clone(&other.name);
+                    let selector = format!("elsewhere-{name}");
+                    list_row(("elsewhere", i), palette)
+                        .debug_selector(move || selector)
+                        .cursor_pointer()
+                        .hover(|row| row.bg(rgb(palette.hover)))
+                        .child(icon(Icon::Database, ICON, palette.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .medium()
+                                .child(SharedString::from(other.name.to_string())),
+                        )
+                        .child(figure(units::bytes(other.bytes)))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ArrivedEvent::Switch(Box::clone(&name)));
+                        }))
+                }))
+                .into_any_element()
+        });
+        std::iter::once(div().prose().child(said).into_any_element())
+            .chain(list)
             .collect()
     }
 
-    fn next_steps(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let largest = self.largest();
-        let step = |id: &'static str,
-                    mark: Icon,
-                    title: String,
-                    said: &'static str,
-                    keys: Option<&'static str>| {
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .px(px(S4))
-                .py(px(14.))
-                .rounded(px(RADIUS_LARGE))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.work))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(palette.strong)))
-                .child(
-                    div()
-                        .size(px(30.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS))
-                        .bg(rgb(palette.chip))
-                        .child(icon(mark, 16., palette.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().body().semibold().child(title))
-                        .child(div().small().text_color(rgb(palette.muted)).child(said)),
-                )
-                .children(keys.map(|keys| keys_chip(keys, palette, false)))
-        };
-        let ask = step(
-            "arrived-ask",
+    /// The one offer: describe it with AI, or never be asked again.
+    fn offered(palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        band(
             Icon::Sparkle,
-            "Ask a question".to_owned(),
-            "In words; it shows the SQL first",
-            Some("⌘I"),
+            "Let AI describe all of it",
+            "What each table, column and code means. You can do it any time.",
+            palette,
         )
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Ask)));
-        let table_steps = largest.map(|table| {
-            let (schema, name) = (Box::clone(&table.schema), Box::clone(&table.name));
-            let (schema2, name2) = (Box::clone(&schema), Box::clone(&name));
-            let shown = shown_name(&table.schema, &table.name);
-            [
-                step(
-                    "arrived-browse",
-                    Icon::Table,
-                    format!("Browse {shown}"),
-                    "Its largest table's rows",
-                    None,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ArrivedEvent::Browse {
-                        schema: Box::clone(&schema),
-                        name: Box::clone(&name),
-                    });
-                }))
-                .into_any_element(),
-                step(
-                    "arrived-teach",
-                    Icon::Edit,
-                    format!("Teach Sequelizer about {shown}"),
-                    "What its rows and columns mean, on its Knowledge tab",
-                    None,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ArrivedEvent::OpenTable {
-                        schema: Box::clone(&schema2),
-                        name: Box::clone(&name2),
-                    });
-                }))
-                .into_any_element(),
-            ]
-        });
-        div()
-            .flex()
-            .gap(px(14.))
-            .child(ask)
-            .children(table_steps.into_iter().flatten())
+        .child(
+            Button::new("page-not-now", "Not now")
+                .kind(Kind::Quiet)
+                .render(palette)
+                .debug_selector(|| "page-not-now".to_owned())
+                .on_click(cx.listener(|view, _, _, cx| view.decline(cx))),
+        )
+        .child(
+            Button::new("page-describe", "Describe it")
+                .kind(Kind::Primary)
+                .render(palette)
+                .debug_selector(|| "page-describe".to_owned())
+                .on_click(cx.listener(|view, _, _, cx| view.describe(cx))),
+        )
+        .into_any_element()
+    }
+
+    fn limited(
+        &self,
+        readable: u64,
+        tables: u64,
+        allow: &str,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let which = if readable == 0 {
+            format!("{} may open none of the {tables} tables", self.login)
+        } else {
+            format!("{} may open {readable} of {tables} tables", self.login)
+        };
+        let sql = allow.to_owned();
+        band(
+            Icon::Alert,
+            &which,
+            "An admin can allow the rest, for reading only. The lines to send them are ready.",
+            palette,
+        )
+        .child(
+            Button::new(
+                "page-allow",
+                if self.copied {
+                    "Copied"
+                } else {
+                    "Copy the GRANT"
+                },
+            )
+            .icon(Icon::Copy)
+            .render(palette)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(sql.clone()));
+                view.copied = true;
+                cx.notify();
+            })),
+        )
+        .into_any_element()
     }
 
     /// What a new connection was saved as, with Rename and Change
@@ -666,10 +746,12 @@ impl ArrivedView {
                     .gap(px(2.))
                     .child(
                         div().flex().gap(px(S1)).child("Saved as").child(
-                            div().mono().semibold().truncate().child(format!(
-                                "{} · {}",
-                                saved.group.name, saved.environment.name
-                            )),
+                            // Drawn from the page's own copy.
+                            div()
+                                .mono()
+                                .semibold()
+                                .truncate()
+                                .child(SharedString::from(saved.group.name.to_string())),
                         ),
                     )
                     .child(
@@ -803,47 +885,54 @@ impl ArrivedView {
 impl Render for ArrivedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        div()
+        // Entity handles are cheap references.
+        let meaning = self.meaning.as_ref().map(|(meaning, _)| meaning.clone());
+        let (telling, asking) = meaning.as_ref().map_or((None, None), |meaning| {
+            let meaning = meaning.read(cx);
+            (meaning.telling().cloned(), meaning.asking().cloned())
+        });
+        let page = div()
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .bg(rgb(palette.tree))
-            .text_color(rgb(palette.work_text))
-            .child(
-                div()
-                    .id("arrived")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .px(px(32.))
-                    .py(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S4))
-                    .child(self.header(palette))
-                    .child(self.cards(palette, cx))
-                    .child(self.next_steps(palette, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S1))
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("The editor opens empty with")
-                            .child(keys_chip("⌘T", palette, false))
-                            .child("when you want it."),
-                    ),
-            )
-            .children(self.toast(palette, cx))
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.code.current_line))
+            .text_color(rgb(palette.work_text));
+        if self.stage(cx).is_whole() {
+            return page.children(meaning);
+        }
+        page.child(
+            div()
+                .id("arrived")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(20.))
+                .py(px(S4))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(self.header(palette, cx))
+                .children(meaning)
+                .children(self.body(palette, cx)),
+        )
+        .children(telling)
+        .children(self.toast(palette, cx))
+        .children(asking)
     }
 }
 
-/// The largest tables' bars: long enough to compare, short enough to
-/// leave the names their room in a narrow window.
-const BAR: f32 = 96.;
+/// The setting that says the offer to describe a database was declined.
+fn declined(key: &(Box<str>, Box<str>)) -> String {
+    format!("offer.describe.declined:{}/{}", key.0, key.1)
+}
 
-/// The least room a table's name keeps: its bar gives way first.
-const NAME: f32 = 72.;
+/// The figures' columns: "1.9 M", "1.1 GB".
+const FIGURE: f32 = 70.;
+
+/// A schema's column beside the table's name.
+const SCHEMA: f32 = 96.;
 
 /// Cancel: back to what it was saved as.
 fn back(id: &'static str, palette: &Palette, cx: &Context<ArrivedView>) -> impl IntoElement {
@@ -876,111 +965,186 @@ fn pill(environment: &Environment, palette: &Palette) -> Div {
 
 fn card(palette: &Palette) -> Div {
     div()
-        .min_w_0()
-        .px(px(S4))
-        .py(px(14.))
+        .flex_none()
         .flex()
         .flex_col()
-        .gap(px(9.))
         .rounded(px(RADIUS_LARGE))
+        .overflow_hidden()
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(rgb(palette.line))
         .bg(rgb(palette.work))
 }
 
 fn muted(text: &str, palette: &Palette) -> Div {
     div()
-        .small()
+        .body()
         .text_color(rgb(palette.muted))
         .child(SharedString::from(text.to_owned()))
 }
 
-fn note(palette: &Palette, text: &str) -> Div {
-    card(palette).child(muted(text, palette))
-}
-
-/// A table in a card: its name, pressed to open it.
-fn table_row(
-    id: (&'static str, usize),
-    table: &Ranked,
-    palette: &Palette,
-    cx: &Context<ArrivedView>,
-) -> gpui::Stateful<Div> {
-    let (schema, name) = (Box::clone(&table.schema), Box::clone(&table.name));
-    let shown = shown_name(&table.schema, &table.name);
+/// Something the page has to say, with what to press beside it.
+fn band(which: Icon, title: &str, said: &'static str, palette: &Palette) -> Div {
     div()
-        .id(id)
+        .flex_none()
         .flex()
         .items_center()
-        .gap(px(10.))
-        .small()
-        .cursor_pointer()
+        .gap(px(S3))
+        .py(px(S3))
+        .pl(px(S4))
+        .pr(px(S3))
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(palette.chip))
+        .bg(rgb(palette.dock))
+        .child(icon(which, 20., palette.accent))
         .child(
             div()
                 .flex_1()
-                .min_w(px(NAME))
-                .truncate()
-                .mono()
-                .hover(|s| s.text_color(rgb(palette.accent)))
-                .child(shown),
-        )
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(ArrivedEvent::OpenTable {
-                schema: Box::clone(&schema),
-                name: Box::clone(&name),
-            });
-        }))
-}
-
-fn schema_row(schema: &SchemaTables, palette: &Palette) -> impl IntoElement {
-    let holds = schema.comment.as_deref().map_or_else(
-        || {
-            let names = schema.largest.join(", ");
-            if u64::try_from(schema.largest.len()).is_ok_and(|n| n < schema.tables) {
-                format!("{names}…")
-            } else {
-                names
-            }
-        },
-        str::to_owned,
-    );
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .small()
-        .child(
-            div()
+                .min_w_0()
                 .flex()
-                .gap(px(S2))
+                .flex_col()
                 .child(
                     div()
-                        .mono()
+                        .body()
                         .semibold()
-                        .child(SharedString::from(schema.name.to_string())),
+                        .child(SharedString::from(title.to_owned())),
                 )
-                .child(div().text_color(rgb(palette.muted)).child(units::count(
-                    schema.tables,
-                    "table",
-                    "tables",
-                ))),
-        )
-        .child(
-            div()
-                .caption()
-                .truncate()
-                .text_color(rgb(palette.muted))
-                .child(holds),
+                .child(div().body().text_color(rgb(palette.muted)).child(said)),
         )
 }
 
-/// A table as people say it: `orders` in `public`, else `billing.payments`.
-fn shown_name(schema: &str, name: &str) -> String {
-    if schema == "public" {
-        name.to_owned()
-    } else {
-        format!("{schema}.{name}")
-    }
+fn figure(text: String) -> Div {
+    div()
+        .w(px(FIGURE))
+        .flex_none()
+        .text_right()
+        .tabular()
+        .child(text)
+}
+
+fn list_head(title: &'static str, figures: bool, palette: &Palette) -> Div {
+    div()
+        .h(px(CARD_HEAD))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .px(px(S4))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(div().flex_1().child(title))
+        .when(figures, |head| {
+            head.child(figure("Rows, about".to_owned()))
+                .child(figure("Size".to_owned()))
+        })
+}
+
+fn list_row(id: (&'static str, usize), palette: &Palette) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(CARD_ROW))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .px(px(S4))
+        .border_t_1()
+        .border_color(rgb(palette.line))
+        .body()
+}
+
+/// Tables with how much each is used (or, before any read was counted,
+/// how big it is) as a bar, and `more` said to be in the list beside.
+fn table_list(
+    title: &'static str,
+    tables: &[&Listed],
+    more: u64,
+    arrival: &Arrival,
+    palette: &Palette,
+    cx: &Context<ArrivedView>,
+) -> AnyElement {
+    let by_use = arrival.by_use();
+    let measure = |table: &Listed| if by_use { table.reads } else { table.bytes };
+    let most = arrival
+        .listed
+        .iter()
+        .map(measure)
+        .max()
+        .unwrap_or_default()
+        .max(1);
+    card(palette)
+        .child(list_head(title, true, palette))
+        .children(tables.iter().enumerate().map(|(i, table)| {
+            let share = units::fraction(measure(table), most);
+            let first = i == 0 && table.readable;
+            let row = list_row(
+                (if table.readable { "table" } else { "closed" }, i),
+                palette,
+            )
+            .child(icon(Icon::Table, ICON, palette.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .mono()
+                    .child(SharedString::from(table.name.to_string())),
+            )
+            .child(
+                div()
+                    .w(px(SCHEMA))
+                    .flex_none()
+                    .truncate()
+                    .text_color(rgb(palette.muted))
+                    .child(SharedString::from(table.schema.to_string())),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .h(px(7.))
+                        .min_w(px(2.))
+                        .rounded_r(px(S1))
+                        .bg(rgb(match (table.readable, first) {
+                            (false, _) => palette.border,
+                            (true, true) => palette.accent,
+                            (true, false) => palette.bar,
+                        }))
+                        .w(gpui::relative(share)),
+                ),
+            )
+            .child(figure(
+                table.rows.map_or_else(|| "–".to_owned(), units::compact),
+            ))
+            .child(figure(units::bytes(table.bytes)));
+            if table.readable {
+                // The event's own copies of the name.
+                let (schema, name) = (Box::clone(&table.schema), Box::clone(&table.name));
+                row.debug_selector(move || format!("page-table-{i}"))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(palette.hover)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ArrivedEvent::OpenTable {
+                            schema: Box::clone(&schema),
+                            name: Box::clone(&name),
+                        });
+                    }))
+            } else {
+                row.text_color(rgb(palette.muted))
+            }
+        }))
+        .when(more > 0, |list| {
+            list.child(
+                div()
+                    .px(px(S4))
+                    .py(px(S2))
+                    .border_t_1()
+                    .border_color(rgb(palette.line))
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(format!("and {} more, in the list", units::grouped(more))),
+            )
+        })
+        .into_any_element()
 }
 
 /// The word the environment was guessed from: the part of the host, or
@@ -992,29 +1156,9 @@ fn guessed_from(host: &str, database: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A day as "Dec 7", or "Dec 7, 2025" in another year than `now`'s.
-fn day(at: SystemTime, now: SystemTime) -> String {
-    let days = |t: SystemTime| {
-        t.duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_secs() / 86_400).ok())
-            .unwrap_or_default()
-    };
-    let (year, month, day) = units::civil(days(at));
-    let (this_year, _, _) = units::civil(days(now));
-    let month = units::month_name(month);
-    if year == this_year {
-        format!("{month} {day}")
-    } else {
-        format!("{month} {day}, {year}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
-    use super::{day, guessed_from, shown_name};
+    use super::{declined, guessed_from};
 
     #[test]
     fn the_environment_is_said_to_be_guessed_from_the_word_that_says_it() {
@@ -1034,13 +1178,10 @@ mod tests {
     }
 
     #[test]
-    fn tables_and_days_are_said_as_people_say_them() {
-        assert_eq!(shown_name("public", "orders"), "orders");
-        assert_eq!(shown_name("billing", "payments"), "billing.payments");
-        let dec_7 = UNIX_EPOCH + Duration::from_hours(20_794 * 24); // 2026-12-07
-        let now = dec_7 + Duration::from_hours(6 * 24);
-        assert_eq!(day(dec_7, now), "Dec 7");
-        let next_year = now + Duration::from_hours(365 * 24);
-        assert_eq!(day(dec_7, next_year), "Dec 7, 2026");
+    fn declining_the_offer_is_kept_for_that_database_alone() {
+        let saved = ("database:4".into(), Box::default());
+        let unsaved = ("dev".into(), "orders".into());
+        assert_ne!(declined(&saved), declined(&unsaved));
+        assert_eq!(declined(&unsaved), "offer.describe.declined:dev/orders");
     }
 }

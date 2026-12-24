@@ -19,6 +19,7 @@ use sequelizer_ai::Gateway;
 use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
+use sequelizer_engine::Running;
 use sequelizer_store::{KeptColumn, Scope, ValueWord, Write};
 
 use super::{Assistant, Place, Rules};
@@ -96,6 +97,33 @@ impl Ran {
     }
 }
 
+/// What an answer's card shows: its drawing, its rows or its query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Face {
+    Chart,
+    Rows,
+    Sql,
+}
+
+/// What a word was taken as, without the word: a chip says both,
+/// "sales → orders.total".
+pub(super) fn taken_as(meaning: &ask::Meaning) -> &str {
+    let chip = &*meaning.chip;
+    chip.split_once(" → ").map_or(chip, |(_, taken)| taken)
+}
+
+/// What the line about a guessed word says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum Guess {
+    /// What was taken, for the person to agree with or not.
+    #[default]
+    Asked,
+    /// Why it was taken.
+    Why,
+    /// What became of the last one agreed with.
+    Agreed(Box<str>),
+}
+
 /// A turn read in phases.
 #[derive(Debug, Clone)]
 pub(super) struct Asking {
@@ -114,6 +142,8 @@ pub(super) struct Asking {
     pub(super) trail: Vec<Step>,
     pub(super) trail_open: bool,
     pub(super) sql_open: bool,
+    /// The face of its card the person turned to, once they have.
+    pub(super) face: Option<Face>,
     /// The months, after "Our year starts in…" was picked.
     pub(super) year_open: bool,
     /// Why it stopped, when it failed.
@@ -123,6 +153,8 @@ pub(super) struct Asking {
     /// Parts whose assumed meaning the person pressed to change: what
     /// they pick for one is confirmed.
     pub(super) doubted: Vec<usize>,
+    /// What the line about a guessed word says.
+    pub(super) guess: Guess,
 }
 
 /// A table's overview as read, and the questions it suggests next.
@@ -135,6 +167,21 @@ pub(super) struct Profiled {
 }
 
 impl Asking {
+    /// The faces its card has, and the one shown: the drawing first, where
+    /// the rows have a shape to draw.
+    pub(super) fn faces(&self, ran: &Ran) -> (&'static [Face], Face) {
+        let faces: &[Face] = match ran.shape {
+            ask::shape::Shape::Rows => &[Face::Rows, Face::Sql],
+            _ => &[Face::Chart, Face::Rows, Face::Sql],
+        };
+        let shown = self
+            .face
+            .filter(|face| faces.contains(face))
+            .or_else(|| faces.first().copied())
+            .unwrap_or(Face::Rows);
+        (faces, shown)
+    }
+
     pub(super) fn new() -> Self {
         Self {
             reading: Reading::default(),
@@ -147,10 +194,12 @@ impl Asking {
             trail: Vec::new(),
             trail_open: false,
             sql_open: false,
+            face: None,
             year_open: false,
             why: None,
             overview: None,
             doubted: Vec::new(),
+            guess: Guess::default(),
         }
     }
 
@@ -250,8 +299,8 @@ impl std::fmt::Debug for Session {
 
 impl Session {
     /// The AI may run reads here: the query can be run from the panel.
-    pub(super) fn reads(&self) -> bool {
-        self.rules.reads().is_some()
+    pub(super) fn runs(&self) -> bool {
+        self.rules.runs()
     }
 }
 
@@ -366,6 +415,44 @@ impl Assistant {
         self.settle_reading(cx);
     }
 
+    /// "That's right" on the guess made for part `part` of the newest
+    /// answer: nothing is asked or run again. A measure is kept as the
+    /// team's term; anything else is settled for this conversation.
+    pub(super) fn agree(&mut self, part: usize, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        let Some(agreed) = asking.reading.agree(part) else {
+            return;
+        };
+        let term = agreed.meaning().and_then(|m| ask::as_term(agreed, m));
+        let chip = agreed.meaning().map_or("", taken_as);
+        let said = if term.is_some() {
+            format!(
+                "Kept: “{}” is {chip}. Answers use it from now on.",
+                agreed.words
+            )
+        } else {
+            format!("“{}” is {chip}, for this conversation.", agreed.words)
+        };
+        asking.guess = Guess::Agreed(said.into());
+        if let Some(term) = term {
+            self.keep_term(term, cx);
+        }
+        cx.notify();
+    }
+
+    /// Why a meaning was guessed, in place of the guess, or back.
+    pub(super) fn show_why(&mut self, cx: &mut Context<Self>) {
+        if let Some(asking) = self.asking_mut() {
+            asking.guess = match asking.guess {
+                Guess::Why => Guess::Asked,
+                _ => Guess::Why,
+            };
+            cx.notify();
+        }
+    }
+
     /// A measure the person confirmed becomes the team's term, so the next
     /// question that says it is read the same way; kept in the database's
     /// facts, where Database › About shows and changes it.
@@ -435,32 +522,42 @@ impl Assistant {
         let (key, database) = place.knowledge.clone();
         // The job's own copy of the facts: its terms are marked too.
         let about = about.clone();
+        // The page and its History show it too. A weak handle is a cheap
+        // reference.
+        let meaning = self.known.as_ref().map(|(meaning, _)| meaning.clone());
         // Kept on its own: the answer goes on whether or not it is written.
-        local
-            .ask(move |store| {
-                let scope = Scope {
-                    connection: &key,
-                    database: &database,
-                };
-                let at = SystemTime::now();
-                let wrote = store
-                    .write_knowledge(
-                        scope,
-                        None,
-                        Write {
-                            text: &about.to_yaml(),
-                            shape: None,
-                            by_ai: false,
-                            what,
-                            at,
-                        },
-                    )
+        let keeping = local.ask(move |store| {
+            let scope = Scope {
+                connection: &key,
+                database: &database,
+            };
+            let at = SystemTime::now();
+            let wrote = store
+                .write_knowledge(
+                    scope,
+                    None,
+                    Write {
+                        text: &about.to_yaml(),
+                        shape: None,
+                        by_ai: false,
+                        what,
+                        at,
+                    },
+                )
+                .ok();
+            // Where a term came from is the Atlas's; the answer needs none of it.
+            crate::shell::atlas::note_terms(store, scope, &about, at).ok();
+            wrote
+        });
+        cx.spawn(async move |_, cx| {
+            keeping.await;
+            if let Some(meaning) = meaning {
+                meaning
+                    .update(cx, crate::shell::meaning::Meaning::changed)
                     .ok();
-                // Where a term came from is the Atlas's; the answer needs none of it.
-                crate::shell::atlas::note_terms(store, scope, &about, at).ok();
-                wrote
-            })
-            .detach_into(cx);
+            }
+        })
+        .detach();
     }
 
     /// The person said what a word means: that part is read again.
@@ -526,6 +623,7 @@ impl Assistant {
             return;
         }
         asking.doubted.push(part);
+        asking.guess = Guess::default();
         asking.sql = None;
         asking.written = None;
         asking.ran = None;
@@ -588,24 +686,42 @@ impl Assistant {
 
     /// The person pressed Run.
     pub(super) fn run_asked(&mut self, cx: &mut Context<Self>) {
+        self.start_run("run by the person", cx);
+    }
+
+    /// Runs the query waiting; `by` says for the audit log who started it.
+    fn start_run(&mut self, by: &'static str, cx: &mut Context<Self>) {
         // The task keeps its own handle on the session (mostly `Arc`s).
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.asking_task.is_some() || !session.reads() {
+        if self.asking_task.is_some() || !session.runs() {
             return;
         }
         self.asking_task = Some(cx.spawn(async move |this, cx| {
-            let state = flow::run(&this, &session, cx).await;
+            let state = flow::run(&this, &session, by, cx).await;
             flow::finish(&this, state, cx);
         }));
         cx.notify();
+    }
+
+    /// Runs the newest answer's query where reads run without asking; what
+    /// it assumed is still shown over its rows, to change.
+    pub(super) fn run_unasked(&mut self, cx: &mut Context<Self>) {
+        let unasked = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.rules.running() == Running::Reads);
+        if unasked && ready(self) {
+            self.start_run("run without asking, as set", cx);
+        }
     }
 
     /// `SEQUELIZER_DEV_ASK_RUN=1`: presses Run once a query waits for it.
     /// `SEQUELIZER_DEV_ASK_PICK=<n>|year:<month>`: presses the nth choice of
     /// the first part read several ways, or says when the year starts.
     /// `SEQUELIZER_DEV_ASK_DOUBT=1`: presses the first assumed chip, once.
+    /// `SEQUELIZER_DEV_ASK_AGREE=1`: presses That's right on the first guess.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
         if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
@@ -640,6 +756,12 @@ impl Assistant {
             // The choices are open now: ASK_PICK may press one.
             self.dev_run_asked(cx);
             return;
+        }
+        if std::env::var_os("SEQUELIZER_DEV_ASK_AGREE").is_some()
+            && let Some(asking) = self.asking_mut()
+            && let Some((part, ..)) = asking.reading.guessed()
+        {
+            self.agree(part, cx);
         }
         if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
             self.run_asked(cx);
@@ -708,6 +830,14 @@ impl Assistant {
         }
     }
 
+    /// Turns an answer's card to its drawing, its rows or its query.
+    pub(super) fn turn_card(&mut self, index: usize, face: Face, cx: &mut Context<Self>) {
+        if let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) {
+            asking.face = Some(face);
+            cx.notify();
+        }
+    }
+
     /// Shows a turn's whole query, or its first lines.
     pub(super) fn toggle_sql(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) {
@@ -731,7 +861,8 @@ impl Assistant {
         let Some(turn) = self.turns.get(index) else {
             return (String::new(), None);
         };
-        if matches!(turn.state, super::State::Working(_)) {
+        // A description isn't a question to go on from.
+        if matches!(turn.state, super::State::Working(_)) || turn.described.is_some() {
             return (String::new(), None);
         }
         let carried = |carried: ask::Carried<'_>| (carried.text(), carried.line());
@@ -809,20 +940,6 @@ fn values_of(columns: Vec<KeptColumn>, words: &[ValueWord]) -> Values {
     )
 }
 
-/// A store job whose answer nobody waits for.
-trait DetachInto {
-    fn detach_into<V: 'static>(self, cx: &Context<V>);
-}
-
-impl<F: Future + 'static> DetachInto for F {
-    fn detach_into<V: 'static>(self, cx: &Context<V>) {
-        cx.spawn(async move |_, _| {
-            self.await;
-        })
-        .detach();
-    }
-}
-
 /// The state a turn read in phases ends in, for the panel's footer.
 pub(super) const fn waiting(phase: Phase) -> Option<&'static str> {
     match phase {
@@ -842,5 +959,5 @@ pub(super) fn ready(assistant: &Assistant) -> bool {
         .last()
         .and_then(|t| t.ask.as_ref())
         .is_some_and(|a| a.phase == Phase::Ready)
-        && assistant.session.as_ref().is_some_and(Session::reads)
+        && assistant.session.as_ref().is_some_and(Session::runs)
 }

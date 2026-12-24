@@ -11,6 +11,7 @@
 
 mod add_row;
 mod export;
+pub(super) use export::downloads;
 mod import;
 pub(super) mod knowledge;
 mod review;
@@ -28,6 +29,8 @@ use sequelizer_engine::{
     Reference, Script, Shape, TableDetails, TriggerState,
 };
 
+use super::meaning::Meaning;
+use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::profile::{self, Profiled};
 use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
@@ -46,7 +49,7 @@ use sequelizer_engine::filter::{Filter, Test};
 /// The table tab's sub-tabs, in the order they show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sub {
-    Knowledge,
+    Meaning,
     Data,
     Profile,
     Structure,
@@ -60,7 +63,7 @@ pub(super) enum Sub {
 
 impl Sub {
     const ALL: [Self; 10] = [
-        Self::Knowledge,
+        Self::Meaning,
         Self::Data,
         Self::Profile,
         Self::Structure,
@@ -74,7 +77,7 @@ impl Sub {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Knowledge => "Knowledge",
+            Self::Meaning => "Meaning",
             Self::Data => "Data",
             Self::Profile => "Profile",
             Self::Structure => "Structure",
@@ -100,7 +103,7 @@ impl Sub {
     fn count(self, details: &TableDetails) -> Option<usize> {
         let counts = details.counts();
         match self {
-            Self::Knowledge | Self::Data | Self::Profile | Self::Ddl => None,
+            Self::Meaning | Self::Data | Self::Profile | Self::Ddl => None,
             Self::Structure => Some(counts.columns),
             Self::Indexes => Some(counts.indexes),
             Self::Relations => Some(counts.relations),
@@ -132,10 +135,10 @@ pub(super) enum TableEvent {
     Export,
     /// An import is to be checked or run on the connection.
     Import,
-    /// Draft the table's knowledge with the AI: the tab says what to.
-    DraftKnowledge(Entity<knowledge::KnowledgeView>),
-    /// Show the table in the Atlas.
-    OpenInAtlas,
+    /// No model answers yet: where one is picked.
+    ChooseModel,
+    /// Every change to what is known, on the database's page.
+    History,
     /// Something the audit log keeps: what was done, and how it went.
     Audit { what: String, outcome: String },
 }
@@ -170,8 +173,8 @@ pub(super) struct TableView {
     place: SharedString,
     read: Read,
     shown: Sub,
-    /// Knowledge: what people wrote about the table.
-    knowledge: Entity<knowledge::KnowledgeView>,
+    /// Meaning: what is known about the table, once the window has it.
+    meaning: Option<(Entity<TableMeaning>, Subscription)>,
     profile: Profiled,
     /// The tab's results grid: Data.
     grid: Entity<ResultGrid>,
@@ -185,7 +188,6 @@ pub(super) struct TableView {
     /// Data's filters, over the grid.
     filters: Entity<FilterBar>,
     _filter_events: Subscription,
-    _knowledge_events: Subscription,
     /// The login, for saying what it may read.
     login: SharedString,
     /// The person chose to see only the columns the login may read.
@@ -268,9 +270,6 @@ pub(super) struct Opened<'a> {
     pub(super) appearance: Appearance,
     /// On production, the connection's name, typed to commit edits.
     pub(super) confirm: Option<SharedString>,
-    /// Where its knowledge is kept: the connection's label and the
-    /// database.
-    pub(super) scope: knowledge::KnowledgeScope,
 }
 
 impl TableView {
@@ -281,23 +280,30 @@ impl TableView {
 }
 
 impl TableView {
-    /// The Knowledge tab, and its requests passed on to the shell.
-    fn knowledge_view(
-        scope: knowledge::KnowledgeScope,
-        name: sequelizer_context::Name,
-        appearance: Appearance,
-        cx: &mut Context<Self>,
-    ) -> (Entity<knowledge::KnowledgeView>, Subscription) {
-        let view = cx.new(|cx| knowledge::KnowledgeView::new(scope, name, appearance, cx));
-        let events =
-            cx.subscribe(
-                &view,
-                |_, view, event: &knowledge::KnowledgeEvent, cx| match event {
-                    knowledge::KnowledgeEvent::Draft => cx.emit(TableEvent::DraftKnowledge(view)),
-                    knowledge::KnowledgeEvent::Changed => {}
-                },
-            );
-        (view, events)
+    /// Shows what `meaning` knows of the table on its Meaning tab.
+    pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
+        let has = self.meaning.as_ref();
+        if has.is_some_and(|(view, _)| view.read(cx).draws(&meaning)) {
+            return;
+        }
+        let name = sequelizer_context::Name::new(&self.schema, &self.name);
+        let appearance = self.appearance;
+        let view = cx.new(|cx| TableMeaning::new(meaning, name, appearance, cx));
+        let events = cx.subscribe(&view, |_, _, event, cx| match event {
+            TableMeaningEvent::ChooseModel => cx.emit(TableEvent::ChooseModel),
+            TableMeaningEvent::History => cx.emit(TableEvent::History),
+        });
+        self.meaning = Some((view, events));
+        cx.notify();
+    }
+
+    /// Shows the Meaning tab, asking about `line`, which differs here.
+    pub(super) fn ask_differs(&mut self, line: &str, cx: &mut Context<Self>) {
+        self.shown = Sub::Meaning;
+        if let Some((meaning, _)) = &self.meaning {
+            meaning.update(cx, |meaning, cx| meaning.ask_differs(line, cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn new(opened: Opened<'_>, window: &Window, cx: &mut Context<Self>) -> Self {
@@ -310,14 +316,7 @@ impl TableView {
             source,
             appearance,
             confirm,
-            scope,
         } = opened;
-        let (knowledge, knowledge_events) = Self::knowledge_view(
-            scope,
-            sequelizer_context::Name::new(schema, name),
-            appearance,
-            cx,
-        );
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
@@ -367,7 +366,7 @@ impl TableView {
                 if dev_wants_data() {
                     Sub::Data
                 } else {
-                    Sub::Knowledge
+                    Sub::Meaning
                 }
             });
         Self {
@@ -379,7 +378,7 @@ impl TableView {
             place: place.into(),
             read: Read::Missing,
             shown,
-            knowledge,
+            meaning: None,
             profile: Profiled::NotRead,
             grid,
             index_last_used,
@@ -392,7 +391,6 @@ impl TableView {
             uses: Some(Uses::DependsOn),
             filters,
             _filter_events: filter_events,
-            _knowledge_events: knowledge_events,
             login: SharedString::default(),
             // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
             // screenshots. For development, never in normal use.
@@ -430,11 +428,6 @@ impl TableView {
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
-                if let Ok(Some(table)) = &read {
-                    let details = table.details();
-                    view.knowledge
-                        .update(cx, |knowledge, cx| knowledge.set_table(details, cx));
-                }
                 view.read = match read {
                     Ok(Some(table)) => Read::Ready(Box::new(table)),
                     Ok(None) => Read::Missing,
@@ -604,8 +597,9 @@ impl TableView {
 
     pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        self.knowledge
-            .update(cx, |knowledge, cx| knowledge.set_appearance(appearance, cx));
+        if let Some((meaning, _)) = &self.meaning {
+            meaning.update(cx, |meaning, cx| meaning.set_appearance(appearance, cx));
+        }
         self.filters
             .update(cx, |bar, cx| bar.set_appearance(appearance, cx));
         self.ddl
@@ -619,12 +613,6 @@ impl TableView {
             Read::Ready(table) => Some(table),
             _ => None,
         }
-    }
-
-    /// Browse: shows Data, read once the details come.
-    pub(super) fn browse(&mut self, cx: &mut Context<Self>) {
-        self.show_data(cx);
-        cx.notify();
     }
 
     /// Shows Data, reading its first rows if they haven't been.
@@ -773,22 +761,15 @@ impl TableView {
             .child(self.sub_tabs(palette, cx))
     }
 
-    /// "Known: 3 of 7 columns · Open in Atlas", once the columns and the
-    /// facts are read.
-    fn known_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let (known, of) = self.knowledge.read(cx).known_columns()?;
+    /// Which environments its description is for.
+    fn known_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let shared = self.meaning.as_ref()?.0.read(cx).shared(cx)?;
         Some(
             div()
-                .id("open-in-atlas")
-                .debug_selector(|| "open-in-atlas".to_owned())
                 .pt(px(S1))
                 .small()
-                .tabular()
-                .cursor_pointer()
                 .text_color(rgb(palette.muted))
-                .hover(|s| s.text_color(rgb(palette.accent)))
-                .child(format!("Known: {known} of {of} columns · Open in Atlas"))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::OpenInAtlas))),
+                .child(shared),
         )
     }
 
@@ -1243,13 +1224,13 @@ impl TableView {
     }
 
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        if self.shown == Sub::Knowledge {
+        if self.shown == Sub::Meaning {
             // Entity handles are cheap references.
             return div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(self.knowledge.clone())
+                .children(self.meaning.as_ref().map(|(view, _)| view.clone()))
                 .into_any_element();
         }
         if self.shown == Sub::Data
@@ -1303,7 +1284,7 @@ impl TableView {
             Sub::Triggers => vec![triggers(&self.name, details, palette)],
             Sub::Policies => vec![policies(&self.name, details, palette)],
             Sub::Grants => vec![grants(details, palette)],
-            Sub::Knowledge | Sub::Data | Sub::Ddl => Vec::new(),
+            Sub::Meaning | Sub::Data | Sub::Ddl => Vec::new(),
         };
         div()
             .id("table-cards")

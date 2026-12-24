@@ -1,4 +1,4 @@
-//! Files the person chooses on the sheet (the server's CA certificate, a
+//! Files the person chooses on the form (the server's CA certificate, a
 //! client certificate and its key, an SSH key), read once off the UI
 //! thread, checked, and copied into Sequelizer: the originals aren't read
 //! again. Certificates go to Sequelizer's own file; keys go only to the

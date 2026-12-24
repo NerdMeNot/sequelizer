@@ -185,13 +185,35 @@ pub fn step(
     (preamble, tools): (Arc<str>, Arc<[Tool]>),
     heard: Option<UnboundedSender<Box<str>>>,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
+    step_within(
+        io,
+        gateway,
+        vendor,
+        conversation,
+        (preamble, tools),
+        heard,
+        STEP_TOKENS,
+    )
+}
+
+/// [`step`], writing at most `max_tokens`: a description of a wide table
+/// is longer than an answer.
+pub fn step_within(
+    io: &Io,
+    gateway: &Arc<Gateway>,
+    vendor: &'static str,
+    conversation: Conversation,
+    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    heard: Option<UnboundedSender<Box<str>>>,
+    max_tokens: u64,
+) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     let gateway = Arc::clone(gateway);
     let task = io.spawn(async move {
         let mut conversation = conversation;
         let turn = Turn {
             preamble: &preamble,
             tools: &tools,
-            max_tokens: STEP_TOKENS,
+            max_tokens,
         };
         let stepping = async {
             match &heard {

@@ -950,6 +950,58 @@ fn what_the_ai_may_read_is_kept_with_its_change_audited() {
 }
 
 #[test]
+fn who_starts_the_ais_queries_is_kept_with_its_change_audited() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let audit = change("-- AI", "srini");
+    store
+        .set_ai_running(prod, Protection::Protected, (AiAccess::Read, true), &audit)
+        .unwrap();
+    let ai = store.connection_ai(prod, Protection::Protected).unwrap();
+    assert!(ai.unasked);
+    // What it may be sent is as it was: nothing from a table.
+    assert_eq!(ai.privacy, AiPrivacy::default_for(Protection::Protected));
+    let saved = store.connections().unwrap();
+    assert_eq!(saved[0].ai_access, AiAccess::Read);
+    // Changing what it is sent leaves this alone.
+    store
+        .set_ai_privacy(prod, AiPrivacy::default_for(Protection::Shared), &audit)
+        .unwrap();
+    assert!(
+        store
+            .connection_ai(prod, Protection::Protected)
+            .unwrap()
+            .unasked
+    );
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 2);
+    // Lowered and raised again, its reads ask first.
+    for access in [AiAccess::SuggestOnly, AiAccess::Read] {
+        store.set_ai_access(prod, access, &audit).unwrap();
+    }
+    assert!(
+        !store
+            .connection_ai(prod, Protection::Protected)
+            .unwrap()
+            .unasked
+    );
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 4);
+    // A connection that isn't there keeps nothing, and logs nothing.
+    assert!(
+        store
+            .set_ai_running(
+                prod + 1,
+                Protection::Protected,
+                (AiAccess::Read, true),
+                &audit
+            )
+            .is_err()
+    );
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 4);
+}
+
+#[test]
 fn a_connection_moved_into_production_drops_what_the_ai_may_do() {
     let mut store = Store::open_in_memory().unwrap();
     let id = store
@@ -973,6 +1025,14 @@ fn a_connection_moved_into_production_drops_what_the_ai_may_do() {
             &change("-- AI privacy: rows up to 50", "srini_rw"),
         )
         .unwrap();
+    store
+        .set_ai_running(
+            id,
+            Protection::Personal,
+            (AiAccess::Read, true),
+            &change("-- AI reads run", "srini_rw"),
+        )
+        .unwrap();
     assert_eq!(
         store.move_connection(id, PRODUCTION).unwrap(),
         AiAccess::SuggestOnly
@@ -982,6 +1042,7 @@ fn a_connection_moved_into_production_drops_what_the_ai_may_do() {
     let strict = AiPrivacy::default_for(Protection::Protected);
     let ai = store.connection_ai(id, Protection::Protected).unwrap();
     assert_eq!(ai.privacy.personal, Personal::Never);
+    assert!(!ai.unasked);
     assert!(ai.privacy.sample_rows <= strict.sample_rows);
     // Out of production it keeps suggest only until a person raises it.
     assert_eq!(
@@ -1108,6 +1169,25 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     assert_eq!(store.thread(first).unwrap(), vec![retried, again]);
     assert!(!store.replace_thread_turn(i64::MAX, &turn).unwrap());
 
+    // Named by the person; a blank name is no name.
+    assert!(store.rename_thread(first, "  Slow orders ").unwrap());
+    assert!(!store.rename_thread(first, "  ").unwrap());
+    assert_eq!(&*store.threads(PROD, 10).unwrap()[0].title, "Slow orders");
+    assert!(!store.rename_thread(i64::MAX, "Nobody's").unwrap());
+
+    // Pinned, it stays over newer ones until it is let go.
+    let newer = store.start_thread(PROD, "And customers?", at).unwrap();
+    let order = |store: &Store| -> Vec<(i64, bool)> {
+        let listed = store.threads(PROD, 10).unwrap();
+        listed.iter().map(|t| (t.id, t.pinned)).collect()
+    };
+    assert_eq!(order(&store), [(newer, false), (first, false)]);
+    assert!(store.pin_thread(first, true).unwrap());
+    assert_eq!(order(&store), [(first, true), (newer, false)]);
+    assert!(store.pin_thread(first, false).unwrap());
+    assert_eq!(order(&store), [(newer, false), (first, false)]);
+    assert!(store.forget_thread(newer).unwrap());
+
     assert!(store.forget_thread(first).unwrap());
     assert_eq!(store.thread(first).unwrap().len(), 0);
     assert_eq!(store.threads(PROD, 10).unwrap().len(), 0);
@@ -1227,12 +1307,12 @@ fn environments_are_named_by_the_person_and_go_before_production() {
             .unwrap(),
         Err(EnvironmentProblem::NoName)
     );
-    // Red is protected's alone: a shared one asking for it gets amber.
+    // A colour means nothing by itself: a shared one may be red.
     let qa = store
         .add_environment("qa", Protection::Shared, Hue::Red)
         .unwrap()
         .unwrap();
-    assert_eq!(store.environment(qa).unwrap().unwrap().hue, Hue::Amber);
+    assert_eq!(store.environment(qa).unwrap().unwrap().hue, Hue::Red);
 
     store.move_environment(uat, 0).unwrap();
     assert_eq!(store.environments().unwrap()[0].id, uat);
@@ -1315,7 +1395,8 @@ fn becoming_protected_lowers_its_connections_and_leaving_it_raises_nothing() {
         .unwrap();
     let saved = store.connections().unwrap().remove(0);
     assert_eq!(saved.ai_access, AiAccess::SuggestOnly);
-    assert_eq!(saved.environment.hue, Hue::Red);
+    // Its colour stays the one picked: the kind decides nothing of it.
+    assert_eq!(saved.environment.hue, Hue::Amber);
     let ai = store.connection_ai(id, Protection::Protected).unwrap();
     assert!(!ai.privacy.sends_data());
     assert_eq!(ai.privacy.personal, Personal::Never);
@@ -1870,4 +1951,122 @@ fn the_atlas_counts_guesses_and_keeps_a_reading_a_day() {
             }
         ]
     );
+}
+
+#[test]
+fn a_window_opens_where_it_was_left() {
+    use sequelizer_store::{KeptQuery, KeptTab, LeftOff};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store.save_connection(None, &settings("orders")).unwrap();
+    let other = store.save_connection(None, &settings("other")).unwrap();
+    assert_eq!(store.left_off(id).unwrap(), LeftOff::default());
+
+    let left = LeftOff {
+        tabs: vec![
+            KeptTab::Page,
+            KeptTab::Query(KeptQuery {
+                sql: "SELECT 'é\n';".into(),
+                cursor: 4,
+                number: 3,
+                title: None,
+                saved: Some(7),
+                carried: Some("staging".into()),
+            }),
+            KeptTab::Object {
+                schema: "public".into(),
+                name: "Odd \"name\"".into(),
+                kind: ObjectKind::MaterializedView,
+            },
+        ],
+        active: 1,
+    };
+    store.keep_tabs(id, &left).unwrap();
+    assert_eq!(store.left_off(id).unwrap(), left);
+    assert_eq!(store.left_off(other).unwrap(), LeftOff::default());
+
+    // Kept again: in place of the last, not beside it.
+    let fewer = LeftOff {
+        tabs: vec![KeptTab::Page],
+        active: 0,
+    };
+    store.keep_tabs(id, &fewer).unwrap();
+    assert_eq!(store.left_off(id).unwrap(), fewer);
+
+    // Editing the connection keeps them; forgetting it forgets them.
+    store
+        .save_connection(Some(id), &settings("orders"))
+        .unwrap();
+    assert_eq!(store.left_off(id).unwrap(), fewer);
+    store.forget_connection(id).unwrap();
+    assert_eq!(store.left_off(id).unwrap(), LeftOff::default());
+    assert!(store.keep_tabs(id, &fewer).is_err(), "no such connection");
+}
+
+/// What each environment's statistics say, and what a person said of a
+/// line there, come back as kept, apart from each other.
+#[test]
+fn statistics_and_choices_are_kept_for_each_environment() {
+    use sequelizer_context::facts::read_table;
+    use sequelizer_context::fits::{Choice, ColumnStat, Stats};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let scope = Scope {
+        connection: "database:1",
+        database: "",
+    };
+    let name = Name::new("sales", "refunds");
+    let stat = ColumnStat {
+        type_name: "numeric(10,2)".into(),
+        read: true,
+        distinct: Some(-0.5),
+        nulls: Some(0.0),
+        common: vec![("a\tb".into(), 0.25), ("9".into(), 0.125)],
+        low: Some(1.5),
+        middle: Some(34.0),
+        high: Some(210.25),
+        decimals: Some(true),
+    };
+    let stats: Stats = [
+        ("amount".into(), stat),
+        ("note".into(), ColumnStat::default()),
+    ]
+    .into();
+    let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+    for environment in [3, 4] {
+        store
+            .keep_column_stats(
+                scope,
+                environment,
+                &[(name.clone(), stats.clone())].into(),
+                at,
+            )
+            .unwrap();
+    }
+    store.keep_column_stats(scope, 4, &[].into(), at).unwrap();
+    let (all, read) = store.column_stats(scope).unwrap();
+    assert_eq!(all, [(3, [(name.clone(), stats)].into())].into());
+    assert_eq!(read, [(3, at)].into());
+
+    let cents = Box::new(read_table("columns:\n  amount:\n    unit: cents\n").unwrap());
+    let said = [
+        ("unit:amount", Choice::Here(cents)),
+        ("per", Choice::Same),
+        ("time:sent_at", Choice::Later),
+        ("codes:status", Choice::Asked),
+        ("leave-out:status <> 9", Choice::Here(Box::default())),
+    ];
+    for (line, choice) in &said {
+        store.choose_fit(scope, 4, &name, line, choice).unwrap();
+    }
+    let kept = store.fit_choices(scope, 4).unwrap();
+    assert_eq!(kept[&name].len(), said.len());
+    for (line, choice) in &said {
+        assert_eq!(kept[&name].get(*line), Some(choice));
+    }
+    assert!(store.fit_choices(scope, 3).unwrap().is_empty());
+    store
+        .forget_fits(scope, &name, &["unit:amount".to_owned()])
+        .unwrap();
+    assert_eq!(store.fit_choices(scope, 4).unwrap()[&name].len(), 4);
 }

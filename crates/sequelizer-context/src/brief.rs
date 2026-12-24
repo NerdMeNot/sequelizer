@@ -482,7 +482,7 @@ impl Brief<'_> {
                 )?;
                 text.push_str("- explain plans a query without running it. explain_analyze runs it to time each step, and asks the person first: use it only when the timings matter, and if they say no, carry on with explain.\n");
                 if reads.withholds_personal {
-                    text.push_str("- Columns marked personal are left out or redacted from what you see; don't try to work around that.\n");
+                    text.push_str("- Columns marked personal are left out or redacted from what you see, and a query that filters, joins, groups or sorts on one, or works one into an expression, is refused; don't try to work around that.\n");
                 }
             }
             None => text.push_str(

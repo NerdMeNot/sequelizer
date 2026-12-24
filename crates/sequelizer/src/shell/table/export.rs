@@ -102,7 +102,7 @@ fn marked_personal(comment: Option<&str>) -> bool {
 }
 
 /// The folder the save panel opens in: Downloads, else home.
-pub(super) fn downloads() -> PathBuf {
+pub(in crate::shell) fn downloads() -> PathBuf {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let downloads = home.join("Downloads");
     if downloads.is_dir() { downloads } else { home }

@@ -108,12 +108,7 @@ impl Store {
         )?;
         let added = tx.execute(
             "INSERT INTO environment (name, protection, hue, position) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                name,
-                protection.key(),
-                hue.within(protection).key(),
-                position
-            ],
+            params![name, protection.key(), hue.key(), position],
         );
         if let Err(problem) = taken(added, name)? {
             return Ok(Err(problem));
@@ -143,7 +138,7 @@ impl Store {
         let tx = self.db.transaction()?;
         let changed = tx.execute(
             "UPDATE environment SET name = ?2, protection = ?3, hue = ?4 WHERE id = ?1",
-            params![id, name, protection.key(), hue.within(protection).key()],
+            params![id, name, protection.key(), hue.key()],
         );
         if let Err(problem) = taken(changed, name)? {
             return Ok(Err(problem));
@@ -155,7 +150,7 @@ impl Store {
                 params![id, AiAccess::default_for(Protection::Protected).key()],
             )?;
             tx.execute(
-                "UPDATE connection_ai SET sample_rows = min(sample_rows, ?2), personal = ?3
+                "UPDATE connection_ai SET sample_rows = min(sample_rows, ?2), personal = ?3, unasked = 0
                  WHERE connection IN (SELECT id FROM saved_connection WHERE environment_id = ?1)",
                 params![id, strict.sample_rows, Personal::Never.key()],
             )?;
@@ -194,7 +189,7 @@ impl Store {
                 ],
             )?;
             tx.execute(
-                "UPDATE connection_ai SET sample_rows = min(sample_rows, ?2), personal = ?3
+                "UPDATE connection_ai SET sample_rows = min(sample_rows, ?2), personal = ?3, unasked = 0
                  WHERE connection = ?1",
                 params![connection, strict.sample_rows, Personal::Never.key()],
             )?;

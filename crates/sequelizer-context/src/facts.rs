@@ -20,14 +20,16 @@ mod diff;
 pub mod form;
 mod read;
 mod render;
+mod whole;
 pub mod yaml;
 
 use std::fmt;
 
 pub use check::{Finding, Problem, check, check_database, holds_number, holds_time};
-pub use diff::{Field, FieldChange, apply, changes, fields};
-pub use read::{ReadError, read_database, read_schema, read_table};
+pub use diff::{Field, FieldChange, apply, changes, fields, undone};
+pub use read::{ReadError, read_database, read_draft, read_schema, read_table};
 pub use render::{Touch, render, render_database, render_schema, terms_in, touched};
+pub use whole::{Ask, Choice, Reply, Whole, WholeFrom, read_whole, whole_preamble};
 
 use crate::Name;
 
@@ -280,6 +282,8 @@ pub struct ColumnFacts {
     pub personal: bool,
     /// Kept for history; nothing should read it.
     pub avoid: bool,
+    /// What other environments call it: it was renamed ([`crate::renamed`]).
+    pub also: Vec<Box<str>>,
 }
 
 impl ColumnFacts {
@@ -291,7 +295,8 @@ impl ColumnFacts {
         }
     }
 
-    /// Whether nothing is said about it.
+    /// Whether nothing is said about it; another name says nothing by
+    /// itself.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.means.is_none()
@@ -510,6 +515,9 @@ pub struct Term {
     pub means: Line,
 }
 
+/// At most this many lines on what a database is.
+pub const ABOUT: usize = 3;
+
 /// At most this many rules for a database.
 pub const RULES: usize = 10;
 
@@ -551,6 +559,9 @@ pub fn month_number(name: &str) -> Option<u8> {
 /// What is known about the whole database, for every table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DatabaseFacts {
+    /// What the database is, a sentence each, at most [`ABOUT`]: "A web
+    /// shop. A customer places an order for one or more products."
+    pub about: Vec<Line>,
     /// Where times are kept, unless a column says otherwise.
     pub time: Option<Time>,
     /// How money is kept, unless a column says otherwise.
@@ -568,7 +579,8 @@ pub struct DatabaseFacts {
 impl DatabaseFacts {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.time.is_none()
+        self.about.is_empty()
+            && self.time.is_none()
             && self.money.is_none()
             && self.test_data.is_empty()
             && self.terms.is_empty()

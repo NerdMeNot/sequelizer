@@ -17,7 +17,7 @@ use crate::ai;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::{
-    Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for,
+    Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for, withheld,
 };
 
 mod compare;
@@ -48,7 +48,7 @@ pub(in crate::shell::assistant) async fn begin(
         });
     })
     .ok()?;
-    if session.reads()
+    if session.runs()
         && let Some(table) = ask::overview::asks_overview(question, &session.catalog)
     {
         // Owned: the catalog is read again while the overview runs.
@@ -57,7 +57,8 @@ pub(in crate::shell::assistant) async fn begin(
     }
     let started = Instant::now();
     let earlier = Some(&*session.earlier).filter(|e| !e.is_empty());
-    let request = ask::split_request(question, earlier);
+    // With the tables added to it: they are part of what is asked.
+    let request = ask::split_request(&session.question, earlier);
     let (_, stepped) = one_shot(&session, ask::SPLIT_RULES, asking(&request), None, cx).await;
     let stepped = match stepped {
         Ok(stepped) => stepped,
@@ -139,7 +140,7 @@ fn session_of(
         let session = Session {
             earlier: assistant.carried_before().into(),
             turn: assistant.turns.last()?.id,
-            question: question.into(),
+            question: assistant.about(question).into(),
             gateway: Arc::clone(gateway),
             vendor: asked.vendor,
             model: asked.model.clone(),
@@ -204,7 +205,7 @@ async fn propose(
     let mut guessed: Vec<(String, sequelizer_context::Name)> = Vec::new();
     for proposal in &proposals {
         let checked = match &proposal.value {
-            Some(value) if session.reads() => {
+            Some(value) if session.runs() => {
                 let probe = sequelizer_pg::values::value_probe(
                     (
                         &proposal.table.schema,
@@ -418,6 +419,7 @@ pub(super) async fn write(
 pub(super) async fn run(
     this: &WeakEntity<Assistant>,
     session: &Session,
+    by: &'static str,
     cx: &mut AsyncApp,
 ) -> State {
     set_phase(this, Phase::Running, "Running…", cx);
@@ -431,7 +433,7 @@ pub(super) async fn run(
         return State::Stopped("Closed".into());
     };
     let started = Instant::now();
-    let read = read(this, session, &sql, cx).await;
+    let read = read_for(this, session, (&sql, SHOWN_ROWS, by), cx).await;
     let rows = match read {
         Ok(rows) => rows,
         Err(why) => {
@@ -454,7 +456,7 @@ pub(super) async fn run(
         ..ran
     };
     let count = ran.rows.len();
-    let summary_request = summary_request(session, &ran);
+    let summary_request = summary_request(session, sent_now(this, session, cx), &ran);
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
             asking.trail.push(Step {
@@ -514,11 +516,25 @@ pub(super) async fn run(
     State::Done
 }
 
+/// How many rows may go to the model now: what this answer started with,
+/// or less, had the person turned it down since.
+fn sent_now(this: &WeakEntity<Assistant>, session: &Session, cx: &AsyncApp) -> usize {
+    let started = session.rules.privacy.sample_rows;
+    let now = this
+        .read_with(cx, |assistant, _| {
+            assistant
+                .rules
+                .as_ref()
+                .map_or(0, |rules| rules.privacy.sample_rows)
+        })
+        .unwrap_or(0);
+    usize::from(started.min(now))
+}
+
 /// What the model is told to say what the rows answer: the question, the
 /// rows AI privacy lets go, and what code noticed. `None` when no rows go.
-fn summary_request(session: &Session, ran: &Ran) -> Option<String> {
+fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<String> {
     let count = ran.rows.len();
-    let sent_rows = usize::from(session.rules.privacy.sample_rows);
     (sent_rows > 0 && count > 0).then(|| {
         let noticed = ran.shape.noticed();
         let noticed = if noticed.is_empty() {
@@ -567,6 +583,8 @@ pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncA
     this.update(cx, |assistant, cx| {
         assistant.asking_task = None;
         assistant.update_turn(cx, |turn| turn.state = state);
+        assistant.note_differs(cx);
+        assistant.run_unasked(cx);
         assistant.dev_run_asked(cx);
     })
     .ok();
@@ -579,6 +597,8 @@ pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncA
     if let Some(keeping) = keeping {
         cx.spawn(async move |_| keeping.await).detach();
     }
+    // A question sent meanwhile waited for these rows.
+    this.update(cx, Assistant::ask_queued).ok();
 }
 
 /// Sends one request on its own, with `rules` as the preamble and no tools.
@@ -640,7 +660,7 @@ async fn check(
     sql: &str,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    if !session.reads() {
+    if !session.runs() {
         let explaining = this
             .read_with(cx, |assistant, _| {
                 assistant
@@ -682,16 +702,6 @@ async fn check(
     planned
 }
 
-/// The query's rows, through the AI's read-only session, audited.
-async fn read(
-    this: &WeakEntity<Assistant>,
-    session: &Session,
-    sql: &str,
-    cx: &mut AsyncApp,
-) -> Result<sequelizer_pg::Rows, String> {
-    read_for(this, session, (sql, SHOWN_ROWS, "run by the person"), cx).await
-}
-
 /// At most `rows` rows of `sql`, through the AI's read-only session,
 /// audited with `why` it was read.
 async fn read_for(
@@ -701,6 +711,7 @@ async fn read_for(
     cx: &mut AsyncApp,
 ) -> Result<sequelizer_pg::Rows, String> {
     open_reader(this, cx).await?;
+    let personal = withheld(this, session.rules.privacy.personal, cx).await?;
     let reading = this
         .read_with(cx, |assistant, _| {
             assistant.reader.as_ref().map(|reader| {
@@ -708,7 +719,7 @@ async fn read_for(
                     sql,
                     (session.rules.access, &session.rules.scope),
                     Limits::default().with_rows(most),
-                    session.rules.privacy.personal,
+                    personal,
                 )
             })
         })

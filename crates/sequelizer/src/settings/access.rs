@@ -404,7 +404,7 @@ impl Settings {
             )
             .child(note(
                 palette,
-                "The catalog (names, types, keys, sizes) always goes: the assistant can't help without it. Rows and the common values in statistics go only where allowed. Personal columns are the ones commented [pii] in the database; their values are left out, or replaced with <redacted>, before anything is sent.",
+                "The catalog (names, types, keys, sizes) always goes: the assistant can't help without it. Rows and the common values in statistics go only where allowed. Personal columns are the ones marked Personal in a table's Meaning, or commented [pii] in the database; their values are left out, or replaced with <redacted>, before anything is sent.",
             ))
     }
 

@@ -283,7 +283,7 @@ pub fn read(store: &mut Store, place: &Place, live: Option<Arc<Catalog>>) -> Res
         .collect();
     let known = known::knowledge(written, &catalogs);
     let learned = match &catalog {
-        Some(catalog) => learned(store, place, &members, catalog)?,
+        Some(catalog) => learned(store, place, &members, catalog)?.0,
         None => Learned::default(),
     };
     let left: Vec<&str> = schemas
@@ -344,7 +344,7 @@ pub fn read(store: &mut Store, place: &Place, live: Option<Arc<Catalog>>) -> Res
 
 /// What was written, read into each table's facts, each schema's and the
 /// database's. Texts that aren't facts are left out.
-fn sorted(
+pub(in crate::shell) fn sorted(
     written: &[sequelizer_store::Written],
 ) -> (
     BTreeMap<Name, Facts>,
@@ -377,7 +377,7 @@ fn sorted(
 
 /// The database's environments and replicas, in pipeline order, each
 /// with its cached catalog.
-fn members(store: &Store, place: &Place) -> Result<Vec<Member>, Error> {
+pub(in crate::shell) fn members(store: &Store, place: &Place) -> Result<Vec<Member>, Error> {
     let Some((group, _)) = place.group else {
         return Ok(Vec::new());
     };
@@ -403,13 +403,14 @@ fn members(store: &Store, place: &Place) -> Result<Vec<Member>, Error> {
         .collect()
 }
 
-/// What the person's statements on every environment teach.
-fn learned(
+/// What the person's statements on every environment teach, and how many
+/// there were.
+pub(in crate::shell) fn learned(
     store: &Store,
     place: &Place,
     members: &[Member],
     catalog: &Catalog,
-) -> Result<Learned, Error> {
+) -> Result<(Learned, usize), Error> {
     let scopes: Vec<(&str, &str)> = if members.is_empty() {
         vec![(&*place.label, &*place.database)]
     } else {
@@ -443,7 +444,8 @@ fn learned(
         schemas.sort_by_key(|s| *s != "public");
         schemas
     };
-    Ok(learn(place.dialect, &statements, catalog, &search_path))
+    let learned = learn(place.dialect, &statements, catalog, &search_path);
+    Ok((learned, statements.len()))
 }
 
 /// How much would be understood with every waiting proposal kept.

@@ -81,9 +81,11 @@ pub struct ThreadTurn {
 pub struct ThreadSummary {
     pub id: i64,
     pub started_at: SystemTime,
-    /// Its first question.
+    /// Its first question, or the name the person gave it.
     pub title: Box<str>,
     pub turns: u32,
+    /// Kept at the top of the list.
+    pub pinned: bool,
 }
 
 impl Store {
@@ -148,13 +150,13 @@ impl Store {
         Ok(true)
     }
 
-    /// The newest threads of `scope`, newest first.
+    /// The threads of `scope`: the pinned ones, then the newest first.
     pub fn threads(&self, scope: Scope<'_>, limit: u32) -> Result<Vec<ThreadSummary>> {
         let mut statement = self.db.prepare(
-            "SELECT t.id, t.started_at, t.title, count(u.id)
+            "SELECT t.id, t.started_at, t.title, count(u.id), t.pinned
              FROM thread t LEFT JOIN thread_turn u ON u.thread = t.id
              WHERE t.connection = ?1 AND t.database = ?2
-             GROUP BY t.id ORDER BY t.id DESC LIMIT ?3",
+             GROUP BY t.id ORDER BY t.pinned DESC, t.id DESC LIMIT ?3",
         )?;
         let rows = statement.query_map(params![scope.connection, scope.database, limit], |r| {
             Ok(ThreadSummary {
@@ -162,6 +164,7 @@ impl Store {
                 started_at: time(r.get(1)?),
                 title: r.get::<_, String>(2)?.into(),
                 turns: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(u32::MAX),
+                pinned: r.get(4)?,
             })
         })?;
         rows.map(|row| Ok(row?)).collect()
@@ -220,6 +223,29 @@ impl Store {
             Ok(ThreadTurn { steps, ..turn })
         })
         .collect()
+    }
+
+    /// Names thread `thread` as the person has it. A blank name changes
+    /// nothing. Whether it was named.
+    pub fn rename_thread(&self, thread: i64, title: &str) -> Result<bool> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(false);
+        }
+        let changed = self
+            .db
+            .prepare("UPDATE thread SET title = ?2 WHERE id = ?1")?
+            .execute(params![thread, title])?;
+        Ok(changed > 0)
+    }
+
+    /// Keeps thread `thread` at the top of the list, or no longer.
+    pub fn pin_thread(&self, thread: i64, pinned: bool) -> Result<bool> {
+        let changed = self
+            .db
+            .prepare("UPDATE thread SET pinned = ?2 WHERE id = ?1")?
+            .execute(params![thread, pinned])?;
+        Ok(changed > 0)
     }
 
     /// Forgets thread `thread` and everything in it.

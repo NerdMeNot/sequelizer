@@ -518,6 +518,291 @@ fn stop_ends_the_answer_and_asks_the_question_waiting(cx: &mut TestAppContext) {
     });
 }
 
+/// A work window with its tables read, showing Converse from the rail.
+fn converse_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    let (shell, cx) = work_window(cx, Io::start().unwrap());
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    click("rail-converse", cx);
+    shell.read_with(cx, |s, _| assert!(s.converse_shown()));
+    (shell, cx)
+}
+
+/// A question sent while an answer's query runs waits for its rows. It
+/// was asked at once, and the rows went to the new question's turn while
+/// the first said "Running…" for good.
+#[gpui::test]
+fn a_question_sent_while_a_query_runs_waits_for_it(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    let (shell, cx) = converse_window(cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assistant.update(cx, |a, cx| {
+        a.show_answer("Refunds a week.", AiAccess::Read, cx);
+        a.run_never(cx);
+        assert!(a.ask("What were the reasons?", cx));
+    });
+    assistant.read_with(cx, |a, _| {
+        assert_eq!(a.asked_count(), 1);
+        assert_eq!(a.queued(), Some("What were the reasons?"));
+    });
+    // Stopping the run asks it.
+    assistant.update(cx, super::assistant::Assistant::stop);
+    assistant.read_with(cx, |a, _| {
+        assert_eq!(a.asked_count(), 2);
+        assert_eq!(a.queued(), None);
+    });
+}
+
+/// A read in an answer waits for the person, once or for the rest of the
+/// conversation, and doesn't run once denied; with reads set to run it
+/// asks nothing, and turned off while one waits, allowing it is too late.
+#[gpui::test]
+fn a_read_in_an_answer_waits_for_the_person(cx: &mut TestAppContext) {
+    use super::assistant::{Assistant, Decision};
+    use sequelizer_engine::{AiAccess, Running};
+
+    let (shell, cx) = converse_window(cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assistant.update(cx, |a, cx| a.show_answer("Looking.", AiAccess::Read, cx));
+    let ask = |cx: &mut VisualTestContext| {
+        let said = assistant.update(cx, |_, cx| Assistant::may_read(cx));
+        cx.run_until_parked();
+        said
+    };
+    for (decision, may) in [
+        (Decision::Deny, false),
+        (Decision::Once, true),
+        (Decision::Thread, true),
+    ] {
+        let said = ask(cx);
+        assert_eq!(said.get(), None);
+        assistant.update(cx, |a, cx| a.decide(decision, cx));
+        cx.run_until_parked();
+        assert_eq!(said.get(), Some((may, true)));
+    }
+    // Allowed for the conversation: it waits no more.
+    assert_eq!(ask(cx).get(), Some((true, true)));
+
+    // A new conversation asks again.
+    assistant.update(cx, |a, cx| {
+        a.forget(cx);
+        a.show_answer("Looking.", AiAccess::Read, cx);
+    });
+    let said = ask(cx);
+    assert_eq!(said.get(), None);
+    assistant.update(cx, |a, cx| {
+        a.set_running(Running::ByYou);
+        a.decide(Decision::Once, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(said.get().map(|(may, _)| may), Some(false));
+
+    assistant.update(cx, |a, _| a.set_running(Running::Reads));
+    assert_eq!(ask(cx).get(), Some((true, false)));
+}
+
+/// Converse on a saved production connection, with a model set up that is
+/// never asked, and its controls.
+fn production_converse(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<super::assistant::controls::Controls>,
+    &mut VisualTestContext,
+) {
+    use sequelizer_engine::Protection;
+
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let local = Local::start(None).unwrap();
+    let mut saved = saved_to(&local, "postgres");
+    let id = saved.id;
+    saved = wait(local.ask(move |store| {
+        let environments = store.environments().unwrap();
+        let production = environments
+            .iter()
+            .find(|e| e.protection == Protection::Protected)
+            .unwrap();
+        store.move_connection(id, production.id).unwrap();
+        // A provider at an address nothing listens on: it is never asked.
+        let check = sequelizer_store::Check {
+            at: std::time::SystemTime::now(),
+            model: "none".into(),
+            reply: "ok".into(),
+            elapsed: Duration::from_millis(1),
+            cost_usd: None,
+        };
+        store
+            .keep_ai_provider(
+                "ollama",
+                sequelizer_store::KeyFrom::None,
+                Some("http://127.0.0.1:1"),
+                &check,
+            )
+            .unwrap();
+        store.set_ai_job_model("answers", "ollama/none").unwrap();
+        store.connections().unwrap().pop().unwrap()
+    }))
+    .unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+        crate::field::bind_keys(cx);
+    });
+    let opening = Opening::Connect {
+        target: target(),
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "postgres".into(),
+        saved: Some(saved),
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection", |cx| {
+        shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    click("rail-converse", cx);
+    until(cx, "the question box", |cx| {
+        cx.debug_bounds("converse-reach").is_some()
+    });
+    let controls = shell.read_with(cx, |s, cx| {
+        Entity::clone(s.converse.view.read(cx).controls())
+    });
+    (shell, controls, cx)
+}
+
+/// Letting the AI run reads on production waits for the database's name;
+/// once typed it is kept, audited, and in force in the conversation, and
+/// going back asks nothing.
+#[gpui::test]
+fn letting_the_ai_read_production_waits_for_its_name(cx: &mut TestAppContext) {
+    use sequelizer_engine::Running;
+
+    let (shell, controls, cx) = production_converse(cx);
+    let running = |cx: &VisualTestContext| controls.read_with(cx, |c, _| c.running());
+    click("converse-reach", cx);
+    until(cx, "the controls", |cx| {
+        cx.debug_bounds("controls-running-2").is_some()
+    });
+    assert_eq!(running(cx), (Some(Running::ByYou), false));
+
+    click("controls-running-2", cx);
+    assert_eq!(running(cx), (Some(Running::ByYou), true));
+    cx.simulate_input("postgre");
+    click("controls-allow", cx);
+    assert_eq!(running(cx), (Some(Running::ByYou), true));
+    cx.simulate_input("s");
+    click("controls-allow", cx);
+    until(cx, "the change", |cx| {
+        running(cx) == (Some(Running::Reads), false)
+    });
+    // The window's own copy, which other screens read.
+    shell.read_with(cx, |s, _| {
+        assert_eq!(
+            s.saved.as_ref().unwrap().ai_access,
+            sequelizer_engine::AiAccess::Read
+        );
+    });
+    click("controls-running-0", cx);
+    until(cx, "it back", |cx| {
+        running(cx) == (Some(Running::ByYou), false)
+    });
+    // Pressed again, its button closes it; esc does too.
+    click("converse-reach", cx);
+    assert!(cx.debug_bounds("controls-running-0").is_none());
+    click("converse-reach", cx);
+    until(cx, "the controls again", |cx| {
+        cx.debug_bounds("controls-running-0").is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("controls-running-0").is_none());
+    let audited = cx.update(|_, cx| {
+        cx.global::<Local>().ask(|store| {
+            store
+                .audit_log(
+                    Scope {
+                        connection: "postgres",
+                        database: "postgres",
+                    },
+                    10,
+                )
+                .unwrap()
+                .len()
+        })
+    });
+    assert_eq!(wait(audited), Some(2));
+}
+
+/// Converse: leaving a conversation while it is answered keeps what was
+/// said and gives the waiting question back; it can be opened again; and
+/// ⌘I goes back to the tabs with the conversation beside them.
+#[gpui::test]
+fn a_conversation_left_half_way_is_kept_and_opened_again(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    let (shell, cx) = converse_window(cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assistant.update(cx, |a, cx| {
+        a.show_answer("Most orders are", AiAccess::Read, cx);
+        a.write_never(cx);
+        assert!(a.ask("And last week?", cx));
+    });
+    click("conversation-new", cx);
+    assistant.read_with(cx, |a, cx| {
+        assert!(!a.busy());
+        assert_eq!(a.asked_count(), 0);
+        assert_eq!(a.queued(), None);
+        assert_eq!(a.composed(cx), "And last week?");
+    });
+    until(cx, "the conversation left to be listed", |cx| {
+        cx.debug_bounds("conversation-0").is_some()
+    });
+    // Its answer was written to disk after it was left: the new
+    // conversation isn't joined to it.
+    assistant.read_with(cx, |a, _| assert_eq!(a.thread(), None));
+
+    click("conversation-0", cx);
+    until(cx, "the conversation opened again", |cx| {
+        assistant.read_with(cx, |a, _| a.asked_count() == 1)
+    });
+    assistant.read_with(cx, |a, _| assert!(a.thread().is_some()));
+
+    cx.dispatch_action(super::ToggleAssistant);
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        assert!(!s.converse_shown());
+        assert_eq!(s.dock, super::Dock::Assistant);
+    });
+    assistant.read_with(cx, |a, _| assert_eq!(a.asked_count(), 1));
+}
+
+/// A table added to a question is said with it; the tab's own table,
+/// only looked at, isn't.
+#[gpui::test]
+fn a_table_added_goes_with_the_question(cx: &mut TestAppContext) {
+    let (shell, cx) = converse_window(cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let tray = || {
+        vec![super::assistant::Chip {
+            label: "Table",
+            text: "billing.refunds".into(),
+            sql: false,
+        }]
+    };
+    assistant.update(cx, |a, cx| {
+        a.set_tray(tray(), false, cx);
+        assert_eq!(a.about("How many a week?"), "How many a week?");
+        a.set_tray(tray(), true, cx);
+        assert_eq!(
+            a.about("How many a week?"),
+            "How many a week? (about billing.refunds)"
+        );
+    });
+}
+
 /// A connection the server ends: the window says so at once, gets it
 /// back by itself, and keeps its tab and the SQL typed in it.
 #[gpui::test]
@@ -597,4 +882,1483 @@ fn a_dropped_connection_comes_back_by_itself_with_the_tabs_kept(cx: &mut TestApp
         1,
     ))
     .unwrap();
+}
+
+/// Saves a connection to `database` on the test server, in the first
+/// environment, and reads it back.
+fn saved_to(local: &Local, database: &'static str) -> sequelizer_store::SavedConnection {
+    use sequelizer_store::{ConnectionSettings, Joining, PasswordFrom};
+
+    let to = target();
+    wait(local.ask(move |store| {
+        let environment = store.environments().unwrap().first().unwrap().id;
+        let id = store
+            .save_connection(
+                None,
+                &ConnectionSettings {
+                    name: database,
+                    engine: sequelizer_engine::Engine::Postgres,
+                    host: &to.host,
+                    port: to.port,
+                    database,
+                    user: &to.user,
+                    tls: sequelizer_engine::TlsMode::Off,
+                    environment,
+                    ai_access: sequelizer_engine::AiAccess::SuggestOnly,
+                    route: None,
+                    joining: Joining::New(database),
+                    replica: false,
+                    password: &PasswordFrom::Ask,
+                },
+            )
+            .unwrap();
+        let mut saved = store.connections().unwrap();
+        saved.retain(|s| s.id == id);
+        saved.pop().unwrap()
+    }))
+    .unwrap()
+}
+
+/// A saved connection opens on its database's own page. With no table in
+/// it, the server's other databases are offered, and one pressed is what
+/// the page and its tab then show; a table pressed opens; the offer to
+/// describe it, once declined, stays declined.
+#[gpui::test]
+fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
+    const EMPTY: &str = "sqz_window_page_empty";
+    const FULL: &str = "sqz_window_page";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for database in [EMPTY, FULL] {
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+            format!("CREATE DATABASE {database}"),
+        ] {
+            wait(admin.run(&sql, 1)).unwrap();
+        }
+    }
+    let setup = open(&io, FULL);
+    // Large enough to be among the first of the server's databases.
+    wait(setup.run(
+        "CREATE TABLE public.orders AS SELECT g AS id, repeat('x', 900) AS note \
+         FROM generate_series(1, 60000) g",
+        1,
+    ))
+    .unwrap();
+    drop(setup);
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, EMPTY);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+    let mut target = target();
+    target.database = EMPTY.into();
+    let opening = Opening::Connect {
+        target,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: EMPTY.into(),
+        saved: Some(saved),
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    let title = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let tab = s.tabs.first().unwrap();
+            assert!(tab.object.as_ref().is_some_and(ObjectTab::is_arrived));
+            tab.title.clone().unwrap().to_string()
+        })
+    };
+    assert_eq!(title(cx), EMPTY);
+    until(cx, "the server's other databases", |cx| {
+        cx.debug_bounds("elsewhere-sqz_window_page").is_some()
+    });
+    click("elsewhere-sqz_window_page", cx);
+    until(cx, "the other database's tables", |cx| {
+        cx.debug_bounds("page-table-0").is_some() && cx.debug_bounds("page-not-now").is_some()
+    });
+    let other = shell.read_with(cx, |s, _| {
+        s.link.connection().unwrap().database().to_owned()
+    });
+    assert_eq!((title(cx), &*other), (FULL.to_owned(), FULL));
+
+    click("page-not-now", cx);
+    let page = shell.read_with(cx, |s, _| match &s.tabs[0].object.as_ref().unwrap().view {
+        super::Shown::Arrived(view) => Entity::clone(view),
+        _ => unreachable!(),
+    });
+    shell.update(cx, |s, cx| {
+        let connection = s.link.connection().unwrap();
+        page.update(cx, |page, cx| page.load(connection, cx));
+    });
+    until(cx, "the page read again", |cx| {
+        page.read_with(cx, |page, _| page.is_ready())
+    });
+    assert!(cx.debug_bounds("page-not-now").is_none());
+
+    click("page-table-0", cx);
+    shell.read_with(cx, |s, _| {
+        assert!(
+            s.active_tab()
+                .unwrap()
+                .object
+                .as_ref()
+                .unwrap()
+                .table()
+                .is_some()
+        );
+        assert_eq!(s.tabs.len(), 2);
+    });
+    cx.update(|window, _| window.remove_window());
+    drop((shell, page));
+    for database in [EMPTY, FULL] {
+        wait(admin.run(
+            &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+            1,
+        ))
+        .unwrap();
+    }
+}
+
+/// Opens `saved`'s workspace, as a window of its own.
+fn reopen<'a>(
+    saved: &sequelizer_store::SavedConnection,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let mut target = target();
+    target.database = saved.database.clone();
+    let opening = Opening::Connect {
+        target,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: saved.name.clone(),
+        saved: Some(saved.clone()),
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the connection and the tabs kept", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.link.connection().is_some()
+                && matches!(s.keeping, super::left_off::Keeping::On { .. })
+        })
+    });
+    (shell, cx)
+}
+
+/// Closes the window as its close button does. Whatever still holds the
+/// workspace then (a read in flight; here, a handle never dropped) must
+/// not matter to the next window.
+fn close(shell: Entity<Shell>, cx: &mut VisualTestContext) {
+    let closes = shell.update_in(cx, |s, window, cx| {
+        s.may_close(super::Closing::Window, window, cx)
+    });
+    assert!(closes);
+    cx.update(|window, _| window.remove_window());
+    std::mem::forget(shell);
+    cx.run_until_parked();
+}
+
+/// A window opens with the tabs it was closed with: SQL unrun and where
+/// the cursor was, a table read once looked at, SQL carried to a
+/// protected environment still waiting for the name. Its last tab closed,
+/// the next window starts on the page.
+#[gpui::test]
+fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
+    const LEFT: &str = "sqz_window_left";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {LEFT} WITH (FORCE)"),
+        format!("CREATE DATABASE {LEFT}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, LEFT);
+    wait(setup.run("CREATE TABLE public.orders (id int PRIMARY KEY)", 1)).unwrap();
+    drop(setup);
+    let local = Local::start(None).unwrap();
+    let mut saved = saved_to(&local, LEFT);
+    saved.environment = sequelizer_store::Environment::starting("production").unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+    });
+
+    let titles = |shell: &Entity<Shell>, cx: &VisualTestContext| -> Vec<(u32, Option<String>)> {
+        shell.read_with(cx, |s, _| {
+            s.tabs
+                .iter()
+                .map(|t| (t.number, t.title.as_ref().map(ToString::to_string)))
+                .collect()
+        })
+    };
+    let (shell, cx) = reopen(&saved, cx);
+    assert_eq!(titles(&shell, cx), [(1, Some(LEFT.to_owned()))]);
+    // The dot: on the rail while something is wrong; turned off, it goes,
+    // and stays off in the next window.
+    until(cx, "whether it is watched", |cx| {
+        shell.read_with(cx, |s, _| s.is_watched())
+    });
+    assert!(cx.debug_bounds("rail-trouble").is_none());
+    shell.update(cx, Shell::show_trouble);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-trouble").is_some());
+    shell.update(cx, Shell::switch_watch);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-trouble").is_none());
+    shell.update_in(cx, |s, window, cx| {
+        s.new_tab("SELECT 1;\nSELECT 2;", window, cx);
+        let editor = Entity::clone(&s.active_tab().unwrap().editor);
+        editor.update(cx, |editor, cx| editor.go_to(12, cx));
+        let table = sequelizer_engine::ObjectKind::Table;
+        s.open_object("public", "orders", table, true, true, window, cx);
+        s.carry_in("DELETE FROM orders", "staging".into(), window, cx);
+        // The page closed, the first query in front.
+        s.close_tab(0, window, cx);
+        s.show_tab(0, window, cx);
+    });
+    close(shell, cx);
+
+    let (shell, cx) = reopen(&saved, cx);
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.is_watched(), "turned off stays off");
+        assert_eq!((s.tabs.len(), s.active), (3, 0));
+        let query = &s.tabs[0];
+        assert_eq!(query.number, 2);
+        assert_eq!(query.editor.read(cx).text(), "SELECT 1;\nSELECT 2;");
+        assert_eq!(query.editor.read(cx).cursor_offset(), 12);
+        assert!(query.last.is_none(), "nothing runs by itself");
+        assert!(s.tabs[1].object.is_none() && s.tabs[1].waiting.is_some());
+        let carried = s.tabs[2].arrived.as_ref().unwrap();
+        assert_eq!(carried.waits_for_name(), Some("staging"));
+    });
+    // Looked at: read now.
+    shell.update_in(cx, |s, window, cx| s.show_tab(1, window, cx));
+    until(cx, "the table", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.tabs[1]
+                .object
+                .as_ref()
+                .and_then(ObjectTab::table)
+                .is_some()
+        })
+    });
+
+    // Each tab closed on purpose, the last one with the window.
+    for _ in 0..3 {
+        shell.update_in(cx, |s, window, cx| s.close_tab(0, window, cx));
+    }
+    cx.update(|window, _| window.remove_window());
+    std::mem::forget(shell);
+    let (shell, cx) = reopen(&saved, cx);
+    assert_eq!(titles(&shell, cx), [(1, Some(LEFT.to_owned()))]);
+    close(shell, cx);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {LEFT} WITH (FORCE)"), 1)).unwrap();
+}
+
+/// A model on this Mac that answers what `reply` makes of each request's
+/// text, and every text it was sent.
+fn scripted_model(
+    reply: impl Fn(&str) -> String + Send + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead as _, Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&sent);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let asked = String::from_utf8(body).unwrap();
+            let said = reply(&asked).replace('\\', "\\\\").replace('"', "\\\"");
+            let said = said.replace('\n', "\\n");
+            log.lock().unwrap().push(asked);
+            let body = format!(
+                "{{\"id\":\"x\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"none\",\
+                 \"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\
+                 \"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}],\
+                 \"usage\":{{\"prompt_tokens\":400,\"completion_tokens\":40,\"total_tokens\":440}}}}"
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (address, sent)
+}
+
+/// What the scripted model writes of the shop below.
+fn describes_the_shop(asked: &str) -> String {
+    if asked.contains("Work in what the person said") {
+        if asked.contains("amount is in cents") {
+            "tables:\n  - sales.refunds\n".to_owned()
+        } else {
+            "tables:\n  - sales.orders\n".to_owned()
+        }
+    } else if asked.contains("is for the courier") {
+        "columns:\n  note: \"For the courier\"\n".to_owned()
+    } else if asked.contains("Split the person's question") {
+        if asked.contains("How much sales") {
+            "data: yes\nmeasure: sales\nshape: a total\n".to_owned()
+        } else {
+            "data: no\n".to_owned()
+        }
+    } else if asked.contains("Write one read-only query") {
+        "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
+    } else if asked.contains("only 9 is real") && asked.contains("Write the facts") {
+        "leave_out:\n  - keep: \"status = 9\"\n    why: \"The rest are tests\"\n".to_owned()
+    } else if asked.contains("amount is in cents") {
+        "columns:\n  amount:\n    unit: cents\n  status:\n    means: \"How far it is\"\n".to_owned()
+    } else if asked.contains("they shouldn't count") && asked.contains("Write the facts") {
+        "leave_out:\n  - keep: \"status <> 9\"\n    why: \"They are tests\"\n".to_owned()
+    } else if asked.contains("Describe the whole database") {
+        "about:\n  - \"A web shop.\"\nschemas:\n  sales: \"Orders and refunds\"\nterms:\n  - name: \"Refunded\"\n    means: \"What was paid back\"\n    sql: \"sum(refunds.amount)\"\nquestions:\n  - table: sales.refunds\n    column: status\n    ask: \"Are refunds with status 9 real?\"\n    why: \"Nothing explains 9\"\n    answers:\n      - say: \"Tests, leave them out\"\n        keep: \"status <> 9\"\n      - say: \"Real, count them\"\n"
+            .to_owned()
+    } else if asked.contains("Write the facts about sales.refunds") {
+        "row: \"One refund\"\ncolumns:\n  id: \"Its number\"\n  order_id: \"The order paid back\"\n  status:\n    means: \"How far it is\"\n    codes:\n      \"1\": \"asked\"\n      \"2\": \"paid\"\n  amount:\n    means: \"What was paid back\"\n    unit: cents\n    currency: EUR\n"
+            .to_owned()
+    } else {
+        "row: \"One order\"\ncolumns:\n  id: \"Its number\"\n  note: \"Written by the AI\"\n"
+            .to_owned()
+    }
+}
+
+/// A saved connection, on the first environment that isn't protected, to
+/// a new database `name` holding a small shop; the AI may `access` it,
+/// and the scripted model answers.
+fn shop_window<'a>(
+    name: &'static str,
+    access: sequelizer_engine::AiAccess,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, name);
+    for sql in [
+        "CREATE SCHEMA sales",
+        "CREATE SCHEMA import",
+        "CREATE TABLE import.files (id int, body text)",
+        "CREATE TABLE sales.orders (id int PRIMARY KEY, note text)",
+        "CREATE TABLE sales.refunds (id int PRIMARY KEY, order_id int REFERENCES sales.orders, \
+         status int, amount numeric)",
+        "INSERT INTO sales.orders SELECT g, 'marker-zq' FROM generate_series(1, 20) g",
+        "INSERT INTO sales.refunds SELECT g, g, CASE WHEN g > 18 THEN 9 ELSE 1 + g % 2 END, \
+         g + 0.5 FROM generate_series(1, 20) g",
+        "ANALYZE",
+    ] {
+        wait(setup.run(sql, 1)).unwrap();
+    }
+    drop(setup);
+    let (address, sent) = scripted_model(describes_the_shop);
+    let local = Local::start(None).unwrap();
+    let id = saved_to(&local, name).id;
+    let saved = wait(local.ask(move |store| {
+        let environments = store.environments().unwrap();
+        let open = environments.iter().find(|e| !e.is_protected()).unwrap();
+        store.move_connection(id, open.id).unwrap();
+        let audit = sequelizer_store::Audit {
+            scope: Scope {
+                connection: name,
+                database: name,
+            },
+            actor: sequelizer_store::Actor::Person,
+            surface: sequelizer_engine::Surface::Work,
+            sql: "AI access",
+            question: None,
+            approved_by: None,
+            outcome: "ok",
+        };
+        store.set_ai_access(id, access, &audit).unwrap();
+        let check = sequelizer_store::Check {
+            at: std::time::SystemTime::now(),
+            model: "none".into(),
+            reply: "ok".into(),
+            elapsed: Duration::from_millis(1),
+            cost_usd: None,
+        };
+        store
+            .keep_ai_provider(
+                "ollama",
+                sequelizer_store::KeyFrom::None,
+                Some(&address),
+                &check,
+            )
+            .unwrap();
+        store.set_ai_job_model("answers", "ollama/none").unwrap();
+        store.connections().unwrap().pop().unwrap()
+    }))
+    .unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::shell::bind_keys(cx);
+        crate::field::bind_keys(cx);
+    });
+    let mut target = target();
+    target.database = name.into();
+    let opening = Opening::Connect {
+        target,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: name.into(),
+        saved: Some(saved),
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "the offer to describe it", |cx| {
+        cx.debug_bounds("page-describe").is_some()
+    });
+    click("page-describe", cx);
+    until(cx, "the setup, its tables read", |cx| {
+        cx.debug_bounds("meaning-schema-1").is_some()
+    });
+    (shell, sent, cx)
+}
+
+/// What is kept about `table` of the saved database, and where each fact
+/// came from.
+fn kept(
+    shell: &Entity<Shell>,
+    table: &Name,
+    cx: &VisualTestContext,
+) -> (
+    sequelizer_context::facts::Facts,
+    sequelizer_context::atlas::Ledger,
+) {
+    let table = table.clone();
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let asking = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let key = sequelizer_store::database_key(group);
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let text = store.knowledge(scope, Some(&table)).unwrap();
+            let facts =
+                text.map_or_default(|k| sequelizer_context::facts::read_table(&k.text).unwrap());
+            (facts, store.ledger(scope).unwrap())
+        })
+    });
+    wait(asking).unwrap()
+}
+
+/// One press describes the database: each table is kept at once, its
+/// facts checked against the data, raw files left alone; what only a
+/// person knows is asked once, and the answer kept as theirs. Describing
+/// it again writes over nothing a person said.
+#[gpui::test]
+fn the_ai_describes_a_whole_database_and_asks_only_what_it_cant_know(cx: &mut TestAppContext) {
+    use sequelizer_context::atlas::Source;
+    use sequelizer_engine::AiAccess;
+
+    let (shell, sent, cx) = shop_window("sqz_window_meaning", AiAccess::Read, cx);
+    click("meaning-start", cx);
+    until(cx, "the description", |cx| {
+        cx.debug_bounds("meaning-answer").is_some()
+    });
+    let refunds = Name::new("sales", "refunds");
+    let (facts, ledger) = kept(&shell, &refunds, cx);
+    let amount = facts.column("amount").unwrap();
+    assert!(amount.means.is_some());
+    assert_eq!(amount.unit, None, "20.5 isn't in cents");
+    assert_eq!(facts.column("status").unwrap().codes.len(), 2);
+    assert!(
+        ledger
+            .checks(&refunds, "code:status:1")
+            .iter()
+            .all(|c| c.ok)
+    );
+    assert_eq!(ledger.checks(&refunds, "code:status:1").len(), 1);
+    assert_eq!(
+        ledger.mark(&refunds, "means:status").unwrap().source,
+        Source::Drafted
+    );
+    let files = kept(&shell, &Name::new("import", "files"), cx).0;
+    assert!(files.is_empty());
+    {
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 3, "two tables and the whole");
+        assert!(sent.iter().any(|asked| asked.contains("marker-zq")));
+        assert!(sent.last().unwrap().contains("status also holds 9"));
+    }
+
+    click("meaning-answer", cx);
+    until(cx, "the question", |cx| {
+        cx.debug_bounds("meaning-next").is_some()
+    });
+    click("meaning-next", cx);
+    until(cx, "the answer kept", |cx| {
+        !kept(&shell, &refunds, cx).0.leave_out.is_empty()
+    });
+    until(cx, "no question left", |cx| {
+        cx.debug_bounds("meaning-answer").is_none()
+    });
+    let (facts, ledger) = kept(&shell, &refunds, cx);
+    assert_eq!(&*facts.leave_out[0].keep, "status <> 9");
+    assert_eq!(
+        ledger
+            .mark(&refunds, "leave-out:status <> 9")
+            .unwrap()
+            .source,
+        Source::Told
+    );
+
+    click("page-describe-again", cx);
+    until(cx, "the setup again", |cx| {
+        cx.debug_bounds("meaning-start").is_some()
+    });
+    click("meaning-start", cx);
+    until(cx, "described again", |cx| {
+        sent.lock().unwrap().len() == 6 && cx.debug_bounds("page-describe-again").is_some()
+    });
+    let facts = kept(&shell, &refunds, cx).0;
+    assert_eq!(facts.leave_out.len(), 1, "a person's answer outlives it");
+    assert!(cx.debug_bounds("meaning-answer").is_none(), "asked once");
+}
+
+/// Where the AI may only suggest, a description is written from names
+/// alone: no row is read, and none is sent.
+#[gpui::test]
+fn a_description_from_names_reads_and_sends_no_row(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_meaning_names";
+    let (shell, sent, cx) = shop_window(NAME, AiAccess::SuggestOnly, cx);
+    // Pressing it does nothing here.
+    click("meaning-values", cx);
+    click("meaning-start", cx);
+    until(cx, "the description", |cx| {
+        cx.debug_bounds("meaning-answer").is_some()
+    });
+    let facts = kept(&shell, &Name::new("sales", "refunds"), cx).0;
+    assert!(facts.column("status").unwrap().means.is_some());
+    assert!(!sent.lock().unwrap().iter().any(|s| s.contains("marker-zq")));
+    let log = cx.read(|cx| {
+        cx.global::<Local>().ask(|store| {
+            store
+                .audit_log(
+                    Scope {
+                        connection: NAME,
+                        database: NAME,
+                    },
+                    50,
+                )
+                .unwrap()
+        })
+    });
+    let read_by_ai = wait(log)
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.actor == sequelizer_store::Actor::Ai)
+        .count();
+    assert_eq!(read_by_ai, 0);
+}
+
+/// Stopped, a run keeps nothing more. What the person says is missing is
+/// worked into the table it is about, as theirs, and describing the
+/// database again leaves it.
+#[gpui::test]
+fn stop_ends_a_description_and_the_persons_words_outlive_the_next(cx: &mut TestAppContext) {
+    use sequelizer_context::atlas::Source;
+    use sequelizer_engine::AiAccess;
+
+    let (shell, _sent, cx) = shop_window("sqz_window_meaning_told", AiAccess::SuggestOnly, cx);
+    let orders = Name::new("sales", "orders");
+    click("meaning-start", cx);
+    click("meaning-stop", cx);
+    until(cx, "the offer again", |cx| {
+        cx.debug_bounds("page-describe").is_some()
+    });
+    assert!(kept(&shell, &orders, cx).0.is_empty());
+
+    click("page-describe", cx);
+    click("meaning-start", cx);
+    until(cx, "the description", |cx| {
+        cx.debug_bounds("meaning-telling").is_some()
+    });
+    let means = |shell: &Entity<Shell>, cx: &VisualTestContext| {
+        let facts = kept(shell, &orders, cx).0;
+        facts
+            .column("note")
+            .unwrap()
+            .means
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .to_owned()
+    };
+    assert_eq!(means(&shell, cx), "Written by the AI");
+    click("meaning-telling", cx);
+    cx.simulate_input("The note is for the courier");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the words worked in", |cx| {
+        means(&shell, cx) == "For the courier"
+    });
+    let ledger = kept(&shell, &orders, cx).1;
+    assert_eq!(
+        ledger.mark(&orders, "means:note").unwrap().source,
+        Source::Told
+    );
+
+    // Taken back from the card, then put back from History.
+    until(cx, "what it changed", |cx| {
+        cx.debug_bounds("meaning-told-undo").is_some()
+    });
+    click("meaning-told-undo", cx);
+    until(cx, "the words taken back", |cx| {
+        means(&shell, cx) == "Written by the AI"
+    });
+    let ledger = kept(&shell, &orders, cx).1;
+    assert_eq!(
+        ledger.mark(&orders, "means:note").unwrap().source,
+        Source::Drafted,
+        "the AI's line is the AI's again"
+    );
+    click("meaning-history", cx);
+    until(cx, "History", |cx| {
+        cx.debug_bounds("meaning-undo-newest").is_some()
+    });
+    click("meaning-undo-newest", cx);
+    until(cx, "the words put back", |cx| {
+        means(&shell, cx) == "For the courier"
+    });
+    click("meaning-past-close", cx);
+
+    click("page-describe-again", cx);
+    until(cx, "the setup again", |cx| {
+        cx.debug_bounds("meaning-start").is_some()
+    });
+    click("meaning-start", cx);
+    until(cx, "described again", |cx| {
+        cx.debug_bounds("page-describe-again").is_some()
+    });
+    assert_eq!(means(&shell, cx), "For the courier");
+}
+
+/// A table's Meaning tab: the table described on its own, a line changed
+/// by hand and kept as the person's, a wrong one said in place, why a
+/// line is believed, and the box starting from it.
+#[gpui::test]
+fn a_table_is_described_and_changed_on_its_meaning_tab(cx: &mut TestAppContext) {
+    use sequelizer_context::atlas::Source;
+    use sequelizer_engine::AiAccess;
+
+    let (shell, sent, cx) = shop_window("sqz_window_meaning_table", AiAccess::Read, cx);
+    let refunds = Name::new("sales", "refunds");
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_object(
+                "sales",
+                "refunds",
+                sequelizer_engine::ObjectKind::Table,
+                true,
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    until(cx, "a line for every column", |cx| {
+        cx.debug_bounds("meaning-column-3").is_some()
+    });
+    assert!(cx.debug_bounds("meaning-mark-0").is_some());
+    click("table-describe", cx);
+    until(cx, "the table described", |cx| {
+        !kept(&shell, &refunds, cx).0.is_empty()
+    });
+    assert_eq!(sent.lock().unwrap().len(), 1, "one table, one answer");
+    assert!(kept(&shell, &Name::new("sales", "orders"), cx).0.is_empty());
+
+    // The last line, by hand; a column that isn't there is said in place.
+    until(cx, "the lines again", |cx| {
+        cx.debug_bounds("meaning-column-3").is_some()
+    });
+    click("meaning-column-3", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Euros paid back");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("orders.nowhere");
+    click("meaning-edit-keep", cx);
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("meaning-edit-keep").is_some(),
+        "a wrong line stays open"
+    );
+    cx.simulate_keystrokes("cmd-a backspace");
+    click("meaning-edit-keep", cx);
+    until(cx, "the line kept", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
+    let (facts, ledger) = kept(&shell, &refunds, cx);
+    let amount = facts.column("amount").unwrap();
+    assert_eq!(amount.means.as_ref().unwrap().as_str(), "Euros paid back");
+    assert_eq!(facts.joins, []);
+    // Text written by hand is the person's.
+    assert!(
+        ledger
+            .mark(&refunds, "means:amount")
+            .is_none_or(|mark| mark.source == Source::Told)
+    );
+
+    click("meaning-mark-2", cx);
+    until(cx, "why it is believed", |cx| {
+        cx.debug_bounds("meaning-wrong").is_some()
+    });
+    click("meaning-wrong", cx);
+    until(cx, "the card gone", |cx| {
+        cx.debug_bounds("meaning-wrong").is_none()
+    });
+    assert!(cx.debug_bounds("meaning-telling").is_some());
+}
+
+/// What `sales.refunds` is, written on another environment than `here`,
+/// whose statistics say its amounts are whole cents there.
+fn staging_in_cents(key: &str, here: i64, cx: &VisualTestContext) {
+    use sequelizer_context::atlas::{Mark, Source};
+    use sequelizer_context::facts;
+    use sequelizer_context::fits::ColumnStat;
+
+    let scope_key = key.to_owned();
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let name = Name::new("sales", "refunds");
+            let scope = Scope {
+                connection: &scope_key,
+                database: "",
+            };
+            let all = store.environments().unwrap();
+            let there = all.iter().find(|e| e.id != here).unwrap().id;
+            let text = "columns:\n  id:\n    means: \"Its number\"\n  amount:\n    \
+                        means: \"Paid back\"\n    unit: cents\n    currency: EUR\n";
+            let facts = facts::read_table(text).unwrap();
+            let at = std::time::SystemTime::now();
+            let write = sequelizer_store::Write {
+                text: &facts.to_yaml(),
+                shape: None,
+                by_ai: true,
+                what: "Described",
+                at,
+            };
+            store.write_knowledge(scope, Some(&name), write).unwrap();
+            let marks: Vec<(String, Mark)> = facts::fields(&facts)
+                .iter()
+                .map(|(field, _)| (field.key(), Mark::new(Source::Drafted, at).on(Some(there))))
+                .collect();
+            store.mark_facts(scope, &name, &marks).unwrap();
+            let stat = |type_name: &str, middle| ColumnStat {
+                type_name: type_name.into(),
+                read: true,
+                middle: Some(middle),
+                decimals: Some(false),
+                ..ColumnStat::default()
+            };
+            let stats = [
+                ("id".into(), stat("integer", 9.0)),
+                ("amount".into(), stat("bigint", 1_050.0)),
+            ];
+            store
+                .keep_column_stats(scope, there, &[(name, stats.into())].into(), at)
+                .unwrap();
+        })
+    }))
+    .unwrap();
+}
+
+/// The facts of `sales.refunds` as answers are told them on `here`, and
+/// how many lines nobody has been asked about.
+fn told(
+    shell: &Entity<Shell>,
+    key: &str,
+    here: i64,
+    cx: &VisualTestContext,
+) -> (sequelizer_context::facts::Facts, usize) {
+    let key = key.to_owned();
+    let catalog = shell.read_with(cx, |s, cx| s.explorer.read(cx).shared_catalog());
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().map(|saved| saved.group.id));
+    let asking = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let all = store.environments().unwrap();
+            let environment = all.iter().find(|e| e.id == here).unwrap();
+            let written = store.all_knowledge(scope).unwrap();
+            let catalog = catalog.unwrap();
+            let fitted =
+                super::meaning::fit::fitted(store, scope, (group, environment), &catalog, written)
+                    .unwrap();
+            let one = fitted.written.iter().find(|w| w.table.is_some()).unwrap();
+            (
+                sequelizer_context::facts::read_table(&one.text).unwrap(),
+                fitted.unasked.len(),
+            )
+        })
+    });
+    wait(asking).unwrap()
+}
+
+/// A line written on staging that this environment's statistics speak
+/// against: marked as not used, left out of what answers are told, asked
+/// about once, and used again as the person says it is here.
+#[gpui::test]
+fn a_line_that_differs_here_is_asked_about_and_not_used_until_then(cx: &mut TestAppContext) {
+    use sequelizer_context::facts;
+    use sequelizer_context::fits::Choice;
+    use sequelizer_engine::AiAccess;
+
+    let (shell, _sent, cx) = shop_window("sqz_window_differs", AiAccess::Read, cx);
+    let refunds = Name::new("sales", "refunds");
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let here = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().environment.id);
+    let key = sequelizer_store::database_key(group);
+    staging_in_cents(&key, here, cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.reload_page(cx);
+            shell.ask_differs(&refunds, "unit:amount", window, cx);
+        });
+    });
+    // Asked as soon as this server's statistics are in, read by the app.
+    until(cx, "the question", |cx| {
+        cx.debug_bounds("differs-keep").is_some()
+    });
+    let told = |cx: &VisualTestContext| told(&shell, &key, here, cx);
+    let (used, unasked) = told(cx);
+    assert_eq!(used.column("amount").unwrap().unit, None);
+    assert_eq!((used.watch.len(), unasked), (1, 1));
+    // Nothing of what is known for every environment changed.
+    let cents = Some(facts::Unit::Cents);
+    assert_eq!(
+        kept(&shell, &refunds, cx).0.column("amount").unwrap().unit,
+        cents
+    );
+
+    cx.simulate_keystrokes("escape");
+    until(cx, "the question gone", |cx| {
+        cx.debug_bounds("differs-keep").is_none()
+    });
+    click("table-differs", cx);
+    until(cx, "the question again", |cx| {
+        cx.debug_bounds("differs-keep").is_some()
+    });
+    click("differs-keep", cx);
+    until(cx, "nothing left to ask", |cx| {
+        cx.debug_bounds("differs-keep").is_none() && cx.debug_bounds("table-differs").is_none()
+    });
+    let (used, unasked) = told(cx);
+    assert_eq!(
+        used.column("amount").unwrap().unit,
+        Some(facts::Unit::Money)
+    );
+    assert_eq!((used.watch.len(), unasked), (0, 0));
+    assert_eq!(
+        kept(&shell, &refunds, cx).0.column("amount").unwrap().unit,
+        cents
+    );
+
+    // The line's own mark asks again, with what was said picked.
+    click("meaning-mark-3", cx);
+    until(cx, "the question, settled", |cx| {
+        cx.debug_bounds("differs-answer-2").is_some()
+    });
+    click("differs-answer-2", cx);
+    click("differs-keep", cx);
+    until(cx, "not known after all", |cx| {
+        cx.debug_bounds("table-differs").is_some()
+    });
+    let kept_key = key.clone();
+    let choices = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &kept_key,
+                database: "",
+            };
+            store.fit_choices(scope, here).unwrap()
+        })
+    });
+    let choices = wait(choices).unwrap();
+    assert_eq!(choices[&refunds]["unit:amount"], Choice::Later);
+    assert_eq!(told(cx).1, 0, "an answer doesn't ask again");
+}
+
+/// The shop's window, in Converse, nothing described and its tables read.
+fn shop_converse<'a>(
+    name: &'static str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
+    let (shell, sent, cx) = shop_window(name, sequelizer_engine::AiAccess::Read, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    click("rail-converse", cx);
+    (shell, sent, cx)
+}
+
+/// Asks `question` in the conversation shown.
+fn asks(shell: &Entity<Shell>, question: &str, cx: &mut VisualTestContext) {
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assert!(assistant.update(cx, |a, cx| a.ask(question, cx)));
+}
+
+/// The whole database is described from a conversation, which ends on
+/// what came of it: what only a person knows is answered in place, and
+/// its buttons lead to the page and History.
+#[gpui::test]
+fn a_conversation_describes_the_database_and_asks_in_place(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_describe", cx);
+    asks(&shell, "Describe this database and everything in it", cx);
+    until(cx, "what came of it", |cx| {
+        cx.debug_bounds("described-open").is_some()
+    });
+    {
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 3, "two tables and the whole, no question");
+    }
+    let refunds = Name::new("sales", "refunds");
+    assert!(!kept(&shell, &refunds, cx).0.is_empty());
+    assert!(cx.debug_bounds("converse-made-0").is_some());
+
+    click("asking-choice-0", cx);
+    until(cx, "the answer kept", |cx| {
+        !kept(&shell, &refunds, cx).0.leave_out.is_empty()
+    });
+    assert!(cx.debug_bounds("asking-choice-0").is_none(), "asked once");
+
+    click("described-changed", cx);
+    shell.read_with(cx, |shell, cx| {
+        assert!(!shell.converse_shown());
+        let meaning = shell.meaning.as_ref().unwrap().view.read(cx);
+        assert_eq!(meaning.stage(), super::meaning::Stage::History);
+    });
+    shell.update_in(cx, Shell::open_converse);
+    cx.run_until_parked();
+    click("described-open", cx);
+    shell.read_with(cx, |shell, cx| {
+        let meaning = shell.meaning.as_ref().unwrap().view.read(cx);
+        assert_eq!(meaning.stage(), super::meaning::Stage::Described);
+    });
+}
+
+/// Leaving the conversation lets a description go on; Stop ends it, and
+/// writes nothing more.
+#[gpui::test]
+fn a_description_outlives_its_conversation_but_not_stop(cx: &mut TestAppContext) {
+    use super::assistant::Assistant;
+
+    let (shell, _sent, cx) = shop_converse("sqz_window_converse_stop", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let runs = |shell: &Entity<Shell>, cx: &VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            let meaning = shell.meaning.as_ref().unwrap().view.read(cx);
+            meaning.progress().is_some()
+        })
+    };
+    asks(&shell, "Describe the whole database", cx);
+    until(cx, "it under way", |cx| runs(&shell, cx));
+    assistant.update(cx, Assistant::stop);
+    cx.run_until_parked();
+    assert!(!runs(&shell, cx));
+    assert!(
+        kept(&shell, &Name::new("sales", "refunds"), cx)
+            .0
+            .is_empty()
+    );
+
+    asks(&shell, "Describe the whole database", cx);
+    until(cx, "it under way again", |cx| runs(&shell, cx));
+    assistant.update(cx, Assistant::forget);
+    until(cx, "it done", |cx| !runs(&shell, cx));
+    assert_eq!(assistant.read_with(cx, |a, _| a.asked_count()), 0);
+    until(cx, "both tables kept", |cx| {
+        ["orders", "refunds"]
+            .iter()
+            .all(|table| !kept(&shell, &Name::new("sales", table), cx).0.is_empty())
+    });
+}
+
+/// What a person says is so is kept as theirs before it is answered, goes
+/// with the answer, and is taken back in one press.
+#[gpui::test]
+fn what_is_said_in_a_conversation_is_kept_used_and_undone(cx: &mut TestAppContext) {
+    use sequelizer_context::atlas::Source;
+
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_told", cx);
+    let refunds = Name::new("sales", "refunds");
+    let said = "In refunds, status 9 are tests, they shouldn't count";
+    asks(&shell, said, cx);
+    until(cx, "it kept", |cx| cx.debug_bounds("told-undo").is_some());
+    let (facts, ledger) = kept(&shell, &refunds, cx);
+    assert_eq!(&*facts.leave_out[0].keep, "status <> 9");
+    let mark = ledger.mark(&refunds, "leave-out:status <> 9").unwrap();
+    assert_eq!(mark.source, Source::Told);
+    assert_eq!(sent.lock().unwrap().len(), 1, "nothing to answer yet");
+
+    asks(&shell, "Which refunds look odd?", cx);
+    until(cx, "an answer told of it", |_| {
+        let sent = sent.lock().unwrap();
+        sent.iter()
+            .any(|asked| asked.contains("look odd") && asked.contains("status <> 9"))
+    });
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the answer", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+
+    click("told-undo", cx);
+    until(cx, "it taken back", |cx| {
+        kept(&shell, &refunds, cx).0.leave_out.is_empty()
+    });
+    assert!(cx.debug_bounds("told-undo").is_none());
+}
+
+/// What the rows speak against isn't kept until the person has seen the
+/// figures: left as it was, or kept, and then the answer is made with it.
+#[gpui::test]
+fn what_the_rows_speak_against_waits_for_the_person(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_against", cx);
+    let refunds = Name::new("sales", "refunds");
+    let said = "In refunds only 9 is real, the rest are tests";
+    let rules = |cx: &VisualTestContext| kept(&shell, &refunds, cx).0.leave_out.len();
+    asks(&shell, said, cx);
+    until(cx, "the figures", |cx| {
+        cx.debug_bounds("against-leave").is_some()
+    });
+    assert_eq!(rules(cx), 0);
+    click("against-leave", cx);
+    until(cx, "it left", |cx| {
+        cx.debug_bounds("against-leave").is_none()
+    });
+    assert_eq!((rules(cx), sent.lock().unwrap().len()), (0, 1));
+
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the turn ended", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    asks(&shell, said, cx);
+    until(cx, "the figures again", |cx| {
+        cx.debug_bounds("against-mine").is_some()
+    });
+    assert_eq!(sent.lock().unwrap().len(), 2, "no answer spent on it");
+    until(cx, "the turn ended again", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    // Pressed while the turn is still being filed, it waits for that.
+    assistant.update(cx, crate::shell::Assistant::write_never);
+    click("against-mine", cx);
+    until(cx, "it kept", |cx| rules(cx) == 1);
+    assert_eq!(sent.lock().unwrap().len(), 2, "the turn hasn't ended");
+    assistant.update(cx, crate::shell::Assistant::ended);
+    until(cx, "an answer made with it", |_| {
+        let sent = sent.lock().unwrap();
+        let answers = sent.iter().skip(2);
+        answers
+            .into_iter()
+            .any(|asked| asked.contains("status = 9"))
+    });
+    assert_eq!(
+        rules(cx),
+        1,
+        "the database's one environment: anyone's line"
+    );
+}
+
+/// Kept all the same where the database has another environment, it is
+/// used here alone: the line all of them share stays, and what was said
+/// here can be taken back. A line changed by hand is held against the
+/// rows too.
+#[gpui::test]
+fn what_the_rows_speak_against_is_kept_for_here_alone(cx: &mut TestAppContext) {
+    use sequelizer_context::facts::Unit;
+
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, _sent, cx) = shop_window("sqz_window_against_here", access, cx);
+    let refunds = Name::new("sales", "refunds");
+    let (group, here, id) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.group.id, saved.environment.id, saved.id)
+    });
+    // The same database on another environment.
+    let other = cx.read(|cx| saved_to(cx.global::<Local>(), "sqz_window_against_there").id);
+    assert_ne!(other, id);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let all = store.environments().unwrap();
+            let elsewhere = all.iter().find(|e| e.id != here).unwrap().id;
+            store.move_connection(other, elsewhere).unwrap();
+            store
+                .move_to_group(other, sequelizer_store::Joining::Group(group), false)
+                .unwrap();
+        })
+    }))
+    .unwrap();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.reload_page(cx);
+            let table = sequelizer_engine::ObjectKind::Table;
+            shell.open_object("sales", "refunds", table, true, true, window, cx);
+        });
+    });
+    until(cx, "the lines", |cx| {
+        cx.debug_bounds("meaning-column-3").is_some()
+    });
+    click("meaning-telling", cx);
+    cx.simulate_input("amount is in cents");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the figures", |cx| {
+        cx.debug_bounds("against-mine").is_some()
+    });
+    let shared = |cx: &VisualTestContext| {
+        let facts = kept(&shell, &refunds, cx).0;
+        (
+            facts.column("status").is_some(),
+            facts.column("amount").and_then(|c| c.unit),
+        )
+    };
+    assert_eq!(shared(cx), (true, None), "the rest of it is kept");
+    click("against-mine", cx);
+    let key = sequelizer_store::database_key(group);
+    let used = |cx: &VisualTestContext| {
+        let facts = told(&shell, &key, here, cx).0;
+        facts.column("amount").and_then(|c| c.unit)
+    };
+    until(cx, "it used here", |cx| used(cx) == Some(Unit::Cents));
+    assert_eq!(shared(cx), (true, None), "the others don't use it");
+
+    // Until it is drawn its place is empty, and a press is the line's.
+    until(cx, "its mark", |cx| {
+        let mark = cx.debug_bounds("meaning-mark-3");
+        mark.is_some_and(|mark| mark.size.height > gpui::px(0.))
+    });
+    click("meaning-mark-3", cx);
+    until(cx, "why it is so", |cx| {
+        cx.debug_bounds("meaning-take-back").is_some()
+    });
+    click("meaning-take-back", cx);
+    until(cx, "it taken back", |cx| used(cx).is_none());
+
+    // By hand: amounts aren't order numbers.
+    click("meaning-column-3", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    cx.simulate_input("Paid back");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("orders.id");
+    click("meaning-edit-keep", cx);
+    until(cx, "its figures", |cx| {
+        cx.debug_bounds("against-leave").is_some()
+    });
+    let facts = kept(&shell, &refunds, cx).0;
+    assert_eq!(
+        facts
+            .column("amount")
+            .unwrap()
+            .means
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "Paid back"
+    );
+    assert_eq!(facts.joins, []);
+}
+
+/// A column marked personal in Meaning, with nothing said in the database:
+/// the AI's session keeps its values back from the next read on, a query
+/// that would tell them is refused, and no request to the model has them.
+#[gpui::test]
+fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, sent, cx) = shop_window("sqz_window_personal", access, cx);
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let mark = |text: &'static str, cx: &VisualTestContext| {
+        wait(cx.read(|cx| {
+            cx.global::<Local>().ask(move |store| {
+                let key = sequelizer_store::database_key(group);
+                let scope = Scope {
+                    connection: &key,
+                    database: "",
+                };
+                let write = sequelizer_store::Write {
+                    text,
+                    shape: None,
+                    by_ai: false,
+                    what: "You said: so",
+                    at: std::time::SystemTime::now(),
+                };
+                let orders = Name::new("sales", "orders");
+                store.write_knowledge(scope, Some(&orders), write).unwrap();
+            })
+        }))
+        .unwrap();
+    };
+    let read = |sql: &str, cx: &mut VisualTestContext| {
+        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let heard = std::rc::Rc::clone(&answer);
+        shell.update(cx, |shell, cx| {
+            shell.assistant.update(cx, |assistant, cx| {
+                assistant.probe(
+                    sql.into(),
+                    move |rows, _| *heard.borrow_mut() = Some(rows),
+                    cx,
+                );
+            });
+        });
+        until(cx, "the read", |_| answer.borrow().is_some());
+        answer.take().unwrap()
+    };
+    // A local environment sends personal columns unless told otherwise.
+    let id = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().id);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            use sequelizer_engine::{AiPrivacy, Protection};
+            let audit = sequelizer_store::Audit {
+                scope: Scope {
+                    connection: "sqz_window_personal",
+                    database: "sqz_window_personal",
+                },
+                actor: sequelizer_store::Actor::Person,
+                surface: sequelizer_engine::Surface::Work,
+                sql: "AI privacy",
+                question: None,
+                approved_by: None,
+                outcome: "ok",
+            };
+            let privacy = AiPrivacy::default_for(Protection::Shared);
+            store.set_ai_privacy(id, privacy, &audit).unwrap();
+        })
+    }))
+    .unwrap();
+    let note = "SELECT note FROM sales.orders ORDER BY id LIMIT 1";
+    let value = |rows: super::assistant::draft::Probed| rows.expect("read")[0][0].clone();
+    assert_eq!(value(read(note, cx)).as_deref(), Some("marker-zq"));
+
+    mark(
+        "# sequelizer facts 1\ncolumns:\n  note:\n    personal: yes\n",
+        cx,
+    );
+    assert_eq!(value(read(note, cx)).as_deref(), Some("<redacted>"));
+    let filtered = "SELECT count(*) FROM sales.orders WHERE note LIKE 'marker%'";
+    assert!(read(filtered, cx).is_err());
+
+    // Describing the database reads its rows too.
+    click("meaning-start", cx);
+    until(cx, "the description", |cx| {
+        cx.debug_bounds("meaning-answer").is_some()
+    });
+    {
+        let sent = sent.lock().unwrap();
+        assert!(sent.iter().any(|s| s.contains("<redacted>")));
+        assert!(!sent.iter().any(|s| s.contains("marker-zq")));
+    }
+
+    // Unmarked, it is read again.
+    mark(
+        "# sequelizer facts 1\ncolumns:\n  note:\n    means: \"Anything\"\n",
+        cx,
+    );
+    assert_eq!(value(read(note, cx)).as_deref(), Some("marker-zq"));
+}
+
+/// Opens `sales.refunds` where production, as last read on this Mac,
+/// calls `amount` `paid`, and what is known is written under that name.
+fn paid_on_production((shell, there): (&Entity<Shell>, &'static str), cx: &mut VisualTestContext) {
+    use sequelizer_context::{Catalog, Column, Table};
+
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let other = cx.read(|cx| saved_to(cx.global::<Local>(), there).id);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let all = store.environments().unwrap();
+            let production = all.iter().find(|e| e.is_protected()).unwrap().id;
+            store.move_connection(other, production).unwrap();
+            store
+                .move_to_group(other, sequelizer_store::Joining::Group(group), false)
+                .unwrap();
+            let name = Name::new("sales", "refunds");
+            let columns = [
+                ("id", "integer"),
+                ("order_id", "integer"),
+                ("status", "integer"),
+                ("paid", "numeric"),
+            ];
+            let columns = columns.map(|(name, kind)| Column::new(name, kind));
+            let before = Catalog::new(vec![Table::new(name.clone(), columns.to_vec())]);
+            let at = std::time::SystemTime::now();
+            let read = Scope {
+                connection: there,
+                database: there,
+            };
+            store.note_catalog(read, "old", &before, at).unwrap();
+            let key = sequelizer_store::database_key(group);
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let write = sequelizer_store::Write {
+                text: "# sequelizer facts 1\nleave_out:\n  - keep: \"paid > 0\"\n    \
+                       why: \"Empty ones\"\ncolumns:\n  paid:\n    means: \"Given back\"\n    \
+                       personal: yes\n",
+                shape: None,
+                by_ai: false,
+                what: "You said: so",
+                at,
+            };
+            store.write_knowledge(scope, Some(&name), write).unwrap();
+        })
+    }))
+    .unwrap();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.reload_page(cx);
+            let table = sequelizer_engine::ObjectKind::Table;
+            shell.open_object("sales", "refunds", table, true, true, window, cx);
+        });
+    });
+    until(cx, "the question", |cx| {
+        cx.debug_bounds("renamed-same").is_some()
+    });
+}
+
+/// A renamed column is asked about once. The same thing, it is one line
+/// under both names: read here by its name here, and kept, whatever is
+/// changed here, under the one it had.
+#[gpui::test]
+fn a_renamed_column_keeps_its_line_under_both_names(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, sent, cx) = shop_window("sqz_window_renamed", access, cx);
+    let refunds = Name::new("sales", "refunds");
+    paid_on_production((&shell, "sqz_window_renamed_there"), cx);
+    let (key, here) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (
+            sequelizer_store::database_key(saved.group.id),
+            saved.environment.id,
+        )
+    });
+    let facts = told(&shell, &key, here, cx).0;
+    let guarded = facts.column("amount").unwrap();
+    assert!(guarded.personal && guarded.means.is_none(), "not used yet");
+
+    click("renamed-same", cx);
+    until(cx, "it answered", |cx| {
+        cx.debug_bounds("renamed-same").is_none()
+    });
+    until(cx, "what production calls it", |cx| {
+        cx.debug_bounds("renamed-elsewhere").is_some()
+    });
+    let facts = told(&shell, &key, here, cx).0;
+    assert!(facts.column("paid").is_none());
+    assert_eq!(
+        facts
+            .column("amount")
+            .unwrap()
+            .means
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "Given back"
+    );
+    assert_eq!(&*facts.leave_out[0].keep, "amount > 0");
+
+    click("meaning-column-3", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    cx.simulate_input("Paid back, not ");
+    click("meaning-edit-keep", cx);
+    until(cx, "it kept", |cx| {
+        let facts = kept(&shell, &refunds, cx).0;
+        let paid = facts.column("paid").and_then(|c| c.means.as_ref());
+        paid.is_some_and(|means| means.as_str().contains("Paid back"))
+    });
+    let facts = kept(&shell, &refunds, cx).0;
+    assert_eq!(facts.columns.len(), 1, "one line for both");
+    assert_eq!(facts.columns[0].also, ["amount".into()]);
+    assert_eq!(&*facts.leave_out[0].keep, "paid > 0");
+    assert_eq!(sent.lock().unwrap().len(), 0, "nothing was sent");
+}
+
+/// Different things: what was known stays with the old name, and it isn't
+/// asked again.
+#[gpui::test]
+fn two_different_columns_are_not_asked_about_again(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, _sent, cx) = shop_window("sqz_window_apart", access, cx);
+    paid_on_production((&shell, "sqz_window_apart_there"), cx);
+    click("renamed-apart", cx);
+    until(cx, "it answered", |cx| {
+        cx.debug_bounds("renamed-apart").is_none()
+    });
+    let (facts, ledger) = kept(&shell, &Name::new("sales", "refunds"), cx);
+    assert_eq!(facts.columns[0].also.len(), 0);
+    let refunds = Name::new("sales", "refunds");
+    assert!(ledger.mark(&refunds, "apart:paid>amount").is_some());
+}
+
+/// A guessed word is said beside the answer; agreeing asks and runs
+/// nothing again, and the next question reads the word that way.
+#[gpui::test]
+fn a_guess_agreed_with_is_kept_and_not_made_again(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_guess", cx);
+    asks(&shell, "How much sales?", cx);
+    until(cx, "the guess", |cx| cx.debug_bounds("guess-yes").is_some());
+    let before = sent.lock().unwrap().len();
+    click("guess-yes", cx);
+    until(cx, "the word kept", |cx| {
+        let meaning = shell.read_with(cx, |s, _| Entity::clone(&s.meaning.as_ref().unwrap().view));
+        meaning.read_with(cx, |meaning, _| meaning.knows_word("Sales"))
+    });
+    assert!(cx.debug_bounds("guess-yes").is_none());
+    assert_eq!(sent.lock().unwrap().len(), before);
+
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assistant.update(cx, super::assistant::Assistant::forget);
+    asks(&shell, "How much sales?", cx);
+    until(cx, "the second answer", |cx| {
+        sent.lock().unwrap().len() >= before + 2 && assistant.read_with(cx, |a, _| !a.busy())
+    });
+    assert!(
+        cx.debug_bounds("guess-yes").is_none(),
+        "a term, not a guess"
+    );
 }

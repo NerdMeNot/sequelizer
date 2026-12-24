@@ -17,6 +17,7 @@
 //! [`glance`] reads a question while it is typed, by lookups alone.
 //! No IO: the app does the sending, the planning and the running.
 
+pub mod axis;
 pub mod carried;
 pub mod glance;
 pub mod overview;
@@ -26,6 +27,7 @@ pub mod reading;
 pub mod shape;
 pub mod split;
 pub mod text;
+pub mod told;
 pub mod values;
 pub mod write;
 
@@ -35,6 +37,7 @@ pub use period::{Day, Period};
 pub use propose::{PROPOSE_RULES, Proposal, as_term, propose_request, read_proposals};
 pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source, read};
 pub use split::{SPLIT_RULES, Split, read_split, split_request};
+pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use values::{Indexed, Values};
 pub use write::{
     SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, redact, sql_of, write_request,

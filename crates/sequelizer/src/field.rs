@@ -99,7 +99,16 @@ pub enum FieldEvent {
     Submit,
 }
 
+/// Who draws the box around the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Own,
+    /// The view it sits in, which shows the focus too.
+    Outer,
+}
+
 pub struct TextField {
+    frame: Frame,
     editor: Editor,
     focus: FocusHandle,
     secret: bool,
@@ -148,6 +157,7 @@ impl TextField {
         // The cursor starts at the end, as in any Mac text field.
         editor.move_cursors(Motion::DocEnd, false);
         Self {
+            frame: Frame::Own,
             editor,
             focus: cx.focus_handle().tab_stop(true),
             secret: false,
@@ -172,6 +182,15 @@ impl TextField {
     /// Shows the text in the code face, for URLs and the like.
     pub fn mono(self) -> Self {
         Self { mono: true, ..self }
+    }
+
+    #[must_use]
+    /// Draws no box: the view it sits in does.
+    pub fn frameless(self) -> Self {
+        Self {
+            frame: Frame::Outer,
+            ..self
+        }
     }
 
     pub fn with_placeholder(self, placeholder: impl Into<SharedString>) -> Self {
@@ -378,24 +397,27 @@ impl Render for TextField {
             .h(px(HEIGHT))
             .w_full()
             .flex()
-            .px(px(PAD))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(if focused {
-                palette.accent
-            } else {
-                palette.strong
-            }))
-            .bg(rgb(if focused { palette.work } else { palette.input }))
-            // The focus ring: a soft halo, so focus reads at a glance.
-            .when(focused, |d| {
-                d.shadow(vec![BoxShadow {
-                    inset: false,
-                    color: rgba(palette.focus).into(),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(3.),
-                }])
+            .when(self.frame == Frame::Outer, Styled::items_center)
+            .when(self.frame == Frame::Own, |d| {
+                d.px(px(PAD))
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(rgb(if focused {
+                        palette.accent
+                    } else {
+                        palette.strong
+                    }))
+                    .bg(rgb(if focused { palette.work } else { palette.input }))
+                    // The focus ring: a soft halo, so focus reads at a glance.
+                    .when(focused, |d| {
+                        d.shadow(vec![BoxShadow {
+                            inset: false,
+                            color: rgba(palette.focus).into(),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(3.),
+                        }])
+                    })
             })
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))

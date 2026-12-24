@@ -6,9 +6,12 @@ use gpui::{
     ClipboardItem, Context, Div, IntoElement, ParentElement, Render, SharedString, Styled,
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
+use sequelizer_context::Name;
 use sequelizer_context::Part;
-use sequelizer_engine::AiAccess;
+use sequelizer_context::fits::{self, Difference};
+use sequelizer_engine::{AiAccess, Running};
 
+use super::describe::view::{against_view, described_view, told_view};
 use super::writes::{WriteStage, rows_said};
 use super::{
     Assistant, AssistantEvent, Chip, Decision, Going, Rules, State, Trace, Turn, starters,
@@ -21,7 +24,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type;
 use crate::ui::{Button, Kind, icon, icon_button, tip};
-use crate::{markdown, units, windows};
+use crate::{markdown, units};
 use sequelizer_pg::Limits;
 
 /// The panel's width: room for a sentence and a short query side by side
@@ -152,10 +155,10 @@ impl Assistant {
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         // What it may do here, in a few words: the footer says the rest.
         let does = match self.rules.as_ref() {
-            Some(rules) if rules.access == AiAccess::DraftWrites && rules.reads().is_some() => {
+            Some(rules) if rules.access == AiAccess::DraftWrites && rules.runs() => {
                 "Reads and explains. Writes wait for you."
             }
-            Some(rules) if rules.reads().is_none() => "Explains and writes SQL. Runs nothing.",
+            Some(rules) if !rules.runs() => "Explains and writes SQL. Runs nothing.",
             _ => "Reads and explains. Never writes.",
         };
         div()
@@ -185,7 +188,7 @@ impl Assistant {
             )
             .child(
                 icon_button("assistant-expand", Icon::Sidebar, palette.muted, palette)
-                    .tooltip(tip("Open the conversation as a tab", None, self.appearance))
+                    .tooltip(tip("Open it in Converse", None, self.appearance))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Expand))),
             )
             .child(
@@ -435,6 +438,18 @@ impl Assistant {
             .flex()
             .flex_col()
             .gap(px(S1 + 2.))
+            .child(self.over_composer(palette, cx))
+            .child(self.composer_box(palette, window, cx))
+    }
+
+    /// What the next question builds on, what is being answered, and what
+    /// the words typed mean here: over the question box, in the panel and
+    /// in Converse.
+    pub(super) fn over_composer(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S1 + 2.))
             .when(self.editing(), |d| {
                 d.child(super::again::editing_line(&cx.entity().downgrade(), palette))
             })
@@ -451,7 +466,42 @@ impl Assistant {
                         super::QUESTION_CHARS
                     ))
             }))
-            .child(self.composer_box(palette, window, cx))
+    }
+
+    /// Send or Stop, as Converse's question box shows it.
+    pub(super) fn send(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let typed = !self.composer.read(cx).text().trim().is_empty();
+        self.send_button(palette, (typed, self.busy() && !typed), cx)
+    }
+
+    /// How far the AI goes here, in two words, said whole on hover; a
+    /// press changes it.
+    pub(super) fn reach(&self, palette: &Palette) -> gpui::Stateful<Div> {
+        let on = self.place.as_ref().map(super::ask::environment_of);
+        let said = match (self.rules.as_ref().map(Rules::running), on) {
+            (Some(Running::Reads), Some(on)) => format!("Reads {on}"),
+            (Some(Running::Ask), Some(_)) => "Asks before each query".to_owned(),
+            _ => "Suggests only".to_owned(),
+        };
+        Button::new("converse-reach", said)
+            .kind(Kind::Quiet)
+            .icon(Icon::View)
+            .small()
+            .render(palette)
+            .debug_selector(|| "converse-reach".to_owned())
+            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
+    }
+
+    /// The model that answers; a press changes it.
+    pub(super) fn model_button(&self, palette: &Palette) -> gpui::Stateful<Div> {
+        let model = self.rules.as_ref().and_then(|rules| rules.model.as_deref());
+        Button::new("converse-model", super::controls::model_name(model))
+            .kind(Kind::Quiet)
+            .small()
+            .menu()
+            .render(palette)
+            .debug_selector(|| "converse-model".to_owned())
+            .tooltip(tip("The model that answers", None, self.appearance))
     }
 
     /// The question box, a card: the text on top, growing with it; under
@@ -464,7 +514,7 @@ impl Assistant {
         palette: &Palette,
         (typed, stop): (bool, bool),
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         send_disc("assistant-send", (typed, stop), palette, self.appearance).on_click(cx.listener(
             move |assistant, _, _, cx| {
                 if stop {
@@ -491,7 +541,7 @@ impl Assistant {
 
     /// Where questions go and as whom; what the assistant may do there on
     /// hover.
-    pub(super) fn scope_label(&self, id: &'static str) -> impl IntoElement {
+    fn scope_label(&self, id: &'static str) -> impl IntoElement {
         let scope = self.place.as_ref().map_or("", |place| &*place.label);
         div()
             .id(id)
@@ -503,7 +553,7 @@ impl Assistant {
     }
 
     /// The answers model's name, without its provider.
-    pub(super) fn model_name(&self) -> SharedString {
+    fn model_name(&self) -> SharedString {
         let model = self
             .rules
             .as_ref()
@@ -549,6 +599,9 @@ impl Assistant {
         let status = match (self.busy(), queued) {
             (true, Some(_)) => {
                 format!("{answering} Your next question is asked after this answer.")
+            }
+            (true, None) if self.turns.last().is_some_and(Turn::is_describing) => {
+                "It goes on by itself: work on, or start another conversation.".to_owned()
             }
             (true, None) => format!("{answering} Type your next question: it waits for this one."),
             (false, Some(_)) if self.reading_tables() => {
@@ -620,13 +673,10 @@ fn promise(rules: Option<&Rules>) -> String {
             "Read-only · {} s · {} rows. Anything that changes data comes back as SQL for you.",
             reads.timeout_secs, reads.rows
         ),
-        None if rules.privacy.sample_rows == 0 => {
-            "Rows are never sent from this connection, so it only writes SQL; you run it."
-                .to_owned()
+        None if rules.runs() => {
+            "It runs reads and shows you the rows. None are sent to the model.".to_owned()
         }
-        None => {
-            "Suggest only: it writes SQL; you run it. Change it in Settings › AI access.".to_owned()
-        }
+        None => "It writes SQL; you run it.".to_owned(),
     }
 }
 
@@ -663,7 +713,22 @@ pub(super) fn turn_view(
         .flex()
         .flex_col()
         .gap(px(S2 + 2.))
-        .child(question_row(assistant, this, index, turn, palette))
+        .child(question_row(assistant, this, (index, turn), palette, wide))
+        .children(
+            turn.told
+                .as_deref()
+                .map(|told| told_view(this, turn.id, told, palette)),
+        )
+        .children(
+            turn.against
+                .as_deref()
+                .map(|against| against_view(this, turn.id, against, palette)),
+        )
+        .children(
+            turn.described
+                .as_ref()
+                .map(|described| described_view(this, turn, described, palette)),
+        )
         .children(turn.ask.as_ref().map(|asking| {
             super::ask::view::asking_view(
                 this,
@@ -684,12 +749,13 @@ pub(super) fn turn_view(
             assistant
                 .pending()
                 .filter(|pending| pending.turn == turn.id)
-                .map(|pending| timing_card(assistant, this, &pending.sql, palette)),
+                .map(|pending| permission_card(assistant, this, pending, palette)),
         )
         .children(
             parts
                 .into_iter()
-                .filter(|_| turn.ask.is_none())
+                // A description's words are its card's.
+                .filter(|_| turn.ask.is_none() && turn.described.is_none())
                 .enumerate()
                 .map(|(part, piece)| match piece {
                     Part::Text(text) if part == last => words_view(text, offered, palette),
@@ -729,7 +795,56 @@ pub(super) fn turn_view(
                 .keep_offer(index, turn)
                 .map(|table| super::keep::keep_card(assistant, this, turn, table, palette)),
         )
+        .children(
+            turn.differs
+                .as_deref()
+                .map(|found| differs_row(this, assistant, (turn.id, found), palette)),
+        )
         .children(state_and_again(assistant, this, (index, turn), queries, palette).into_iter().flatten())
+}
+
+/// "Amounts look like cents on production, so the unit of amount isn't
+/// used.", said once, with where to settle it.
+fn differs_row(
+    this: &WeakEntity<Assistant>,
+    assistant: &Assistant,
+    (turn, (name, difference)): (u64, &(Name, Difference)),
+    palette: &Palette,
+) -> Div {
+    let here = assistant
+        .place
+        .as_ref()
+        .and_then(|place| place.environment.as_ref())
+        .map_or("this connection", |e| &*e.name);
+    let what = fits::about(&difference.key);
+    let this = this.clone();
+    // The click's own copies.
+    let (table, line) = (name.clone(), difference.key.clone());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .px(px(S3))
+        .py(px(S2))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .child(icon(Icon::Scales, ICON_SMALL, palette.warning))
+        .child(div().flex_1().min_w_0().small().child(format!(
+            "{} on {here}, so {what} isn't used.",
+            fits::sentence(&difference.why)
+        )))
+        .child(
+            Button::new(("turn-differs", turn), "Settle it")
+                .render(palette)
+                .debug_selector(|| "turn-differs".to_owned())
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |_, cx| {
+                        cx.emit(AssistantEvent::Differs(table.clone(), line.clone()));
+                    })
+                    .ok();
+                }),
+        )
 }
 
 /// How the turn ended, and on the newest its versions and Retry: in the
@@ -781,9 +896,9 @@ fn again_of(
 fn question_row(
     assistant: &Assistant,
     this: &WeakEntity<Assistant>,
-    index: usize,
-    turn: &Turn,
+    (index, turn): (usize, &Turn),
     palette: &Palette,
+    wide: bool,
 ) -> Div {
     let newest = index + 1 == assistant.turns.len();
     let editing = newest && assistant.editing();
@@ -807,7 +922,7 @@ fn question_row(
         })
         .child(
             div()
-                .max_w(px(300.))
+                .max_w(px(if wide { 560. } else { 300. }))
                 .px(px(S3))
                 .py(px(S2))
                 .rounded(px(RADIUS_LARGE + 4.))
@@ -1147,7 +1262,7 @@ fn sql_block(
                         if target.is_some() {
                             "New tab"
                         } else {
-                            "Open in editor"
+                            "Open in Query"
                         },
                     )
                     .kind(Kind::Quiet)
@@ -1188,14 +1303,15 @@ fn sql_block(
         )
 }
 
-/// The model wants to run a query to time it: the person allows it once,
-/// for the rest of the thread, or not.
-fn timing_card(
+/// The model wants to run a query, to read it or to time it: the person
+/// allows it once, for the rest of the conversation, or not.
+fn permission_card(
     assistant: &Assistant,
     this: &WeakEntity<Assistant>,
-    sql: &str,
+    pending: &super::Pending,
     palette: &Palette,
 ) -> Div {
+    let timed = pending.how == super::How::Timed;
     let database = assistant
         .place
         .as_ref()
@@ -1230,25 +1346,28 @@ fn timing_card(
                 .caption()
                 .text_color(rgb(palette.muted))
                 .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
-                .child("The assistant wants to run a query for real"),
+                .child(if timed {
+                    "It wants to run a query to time it"
+                } else {
+                    "It wants to run a query"
+                }),
         )
-        .child(
-            div()
-                .px(px(S2))
-                .pt(px(S2))
-                .small()
-                .child(format!(
-                    "explain_analyze runs the query below on {database} to time each step: read-only, rolled back, stopped after {} s. Only its plan comes back.",
-                    Limits::default().statement_timeout.as_secs()
-                )),
-        )
+        .child(div().px(px(S2)).pt(px(S2)).small().child(format!(
+            "On {database}: read-only, stopped after {} s. {}",
+            Limits::default().statement_timeout.as_secs(),
+            if timed {
+                "Only its plan comes back."
+            } else {
+                "Its rows go to the model."
+            }
+        )))
         .child(
             div()
                 .px(px(S2))
                 .py(px(S2))
                 .small()
                 .mono()
-                .child(sql.to_owned()),
+                .child(pending.sql.to_string()),
         )
         .child(
             div()
@@ -1257,7 +1376,12 @@ fn timing_card(
                 .flex()
                 .items_center()
                 .gap(px(S1))
-                .child(button("timing-once", "Allow once", Kind::Primary, Decision::Once))
+                .child(button(
+                    "timing-once",
+                    "Allow once",
+                    Kind::Primary,
+                    Decision::Once,
+                ))
                 .child(button(
                     "timing-thread",
                     "Allow for this conversation",
@@ -1528,8 +1652,14 @@ fn state_view(
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
         // A turn read in phases says its own steps and spend in one line.
-        State::Working(_) | State::Done if turn.ask.is_some() => div(),
-        State::Working(doing) => quiet.child(shimmer(("working", turn.id), doing, palette)),
+        State::Working(_) | State::Done if turn.ask.is_some() || turn.described.is_some() => div(),
+        // Only something said: its line says what came of it.
+        State::Done
+            if (turn.told.is_some() || turn.against.is_some()) && turn.answer.is_empty() =>
+        {
+            div()
+        }
+        State::Working(doing) => quiet.child(shimmer(("working", turn.id), *doing, palette)),
         State::Stopped(why) => quiet.child(why.to_string()),
         State::Done => answer_bar(turn, queries, palette, this, newest).children(controls),
         State::Failed { trouble, settings } => {
@@ -1604,7 +1734,7 @@ fn failure_view(
     let headline = super::headline(trouble.cause);
     let again = newest && trouble.cause.passing();
     let afresh = newest && trouble.cause == sequelizer_ai::Cause::TooLong;
-    let (on_again, on_afresh) = (this.clone(), this.clone());
+    let (on_again, on_afresh, on_settle) = (this.clone(), this.clone(), this.clone());
     div()
         .flex()
         .flex_col()
@@ -1667,7 +1797,9 @@ fn failure_view(
                             .small()
                             .render(palette)
                             .on_click(move |_, _, cx| {
-                                cx.defer(move |cx| windows::show_settings(page, cx));
+                                on_settle
+                                    .update(cx, |_, cx| cx.emit(AssistantEvent::Settle(page)))
+                                    .ok();
                             })
                     })),
             )
@@ -1711,7 +1843,7 @@ pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
 
 /// The round send button: Send when something is typed, Stop while an
 /// answer is written and nothing is.
-pub(super) fn send_disc(
+fn send_disc(
     id: &'static str,
     (typed, stop): (bool, bool),
     palette: &Palette,
@@ -1744,13 +1876,33 @@ pub(super) fn send_disc(
 
 /// The question box as a card: the text on top, growing with it; under
 /// it where questions go, the model and the send button.
-pub(super) fn composer_card(
+fn composer_card(
     input: impl IntoElement,
     (scope, model): (impl IntoElement, SharedString),
     button: impl IntoElement,
     focused: bool,
     palette: &Palette,
 ) -> Div {
+    composer_frame(focused, palette)
+        .child(div().px(px(S3)).pt(px(S2 + 2.)).pb(px(2.)).child(input))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .pl(px(S3))
+                .pr(px(S1 + 2.))
+                .pb(px(S1 + 2.))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(scope)
+                .child(div().flex_none().child(model))
+                .child(button),
+        )
+}
+
+/// The question box's edge: the accent and its ring while typed in.
+pub(super) fn composer_frame(focused: bool, palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1774,21 +1926,6 @@ pub(super) fn composer_card(
             blur_radius: px(if focused { 0. } else { 3. }),
             spread_radius: px(if focused { 3. } else { 0. }),
         }])
-        .child(div().px(px(S3)).pt(px(S2 + 2.)).pb(px(2.)).child(input))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .pl(px(S3))
-                .pr(px(S1 + 2.))
-                .pb(px(S1 + 2.))
-                .caption()
-                .text_color(rgb(palette.muted))
-                .child(scope)
-                .child(div().flex_none().child(model))
-                .child(button),
-        )
 }
 
 /// Words that shine while something works: a soft band of light passes
@@ -1796,18 +1933,23 @@ pub(super) fn composer_card(
 /// once the work ends.
 pub(super) fn shimmer(
     id: impl Into<gpui::ElementId>,
-    words: &'static str,
+    words: impl Into<SharedString>,
     palette: &Palette,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     use gpui::{Animation, AnimationExt as _};
     let (dim, lit) = (palette.muted, palette.work_text);
-    div().with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(1_600)).repeat(),
-        move |line, t| {
-            line.child(gpui::StyledText::new(words).with_highlights(shine(words, t, dim, lit)))
-        },
-    )
+    let words = words.into();
+    div()
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(1_600)).repeat(),
+            move |line, t| {
+                let shine = shine(&words, t, dim, lit);
+                // A shared string: each frame takes a reference.
+                line.child(gpui::StyledText::new(words.clone()).with_highlights(shine))
+            },
+        )
+        .into_any_element()
 }
 
 /// Each character's colour as the band, centred at `t` (0 to 1, with room

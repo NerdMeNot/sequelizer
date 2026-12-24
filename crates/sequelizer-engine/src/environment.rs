@@ -95,17 +95,6 @@ impl Protection {
             .find(|protection| protection.key() == key)
     }
 
-    /// The colours an environment of this kind may take. Red is
-    /// protected's alone, so red always means take care.
-    #[must_use]
-    pub const fn hues(self) -> &'static [Hue] {
-        match self {
-            Self::Protected => &[Hue::Red],
-            Self::Shared => &[Hue::Amber, Hue::Blue, Hue::Purple],
-            Self::Personal => &[Hue::Green, Hue::Grey],
-        }
-    }
-
     /// Whether moving an environment from `self` to `to` must be
     /// confirmed by typing the names of the databases it affects: any
     /// step away from protected.
@@ -115,24 +104,39 @@ impl Protection {
     }
 }
 
-/// An environment's colour: the window's bar, its pill and its dot.
+/// An environment's colour: the window's bar, its pill and its dot. A
+/// colour means nothing by itself: any environment takes any of them (the
+/// person decided, 2026-12-23); how careful to be is its [`Protection`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hue {
     Red,
+    Orange,
     Amber,
-    Blue,
-    Purple,
     Green,
+    Teal,
+    Cyan,
+    Blue,
+    Indigo,
+    Purple,
+    Pink,
+    Brown,
     Grey,
 }
 
 impl Hue {
-    pub const ALL: [Self; 6] = [
+    /// Every colour, in the order a picker shows them.
+    pub const ALL: [Self; 12] = [
         Self::Red,
+        Self::Orange,
         Self::Amber,
-        Self::Blue,
-        Self::Purple,
         Self::Green,
+        Self::Teal,
+        Self::Cyan,
+        Self::Blue,
+        Self::Indigo,
+        Self::Purple,
+        Self::Pink,
+        Self::Brown,
         Self::Grey,
     ];
 
@@ -141,10 +145,16 @@ impl Hue {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Red => "red",
+            Self::Orange => "orange",
             Self::Amber => "amber",
-            Self::Blue => "blue",
-            Self::Purple => "purple",
             Self::Green => "green",
+            Self::Teal => "teal",
+            Self::Cyan => "cyan",
+            Self::Blue => "blue",
+            Self::Indigo => "indigo",
+            Self::Purple => "purple",
+            Self::Pink => "pink",
+            Self::Brown => "brown",
             Self::Grey => "grey",
         }
     }
@@ -154,15 +164,29 @@ impl Hue {
         Self::ALL.into_iter().find(|hue| hue.key() == key)
     }
 
-    /// The colour `protection` takes when this one isn't one of its own.
+    /// The colour a new environment starts on until the person picks one:
+    /// the first, in an order that keeps neighbours easy to tell apart,
+    /// that none of `taken` has; with every colour taken, the first.
     #[must_use]
-    pub fn within(self, protection: Protection) -> Self {
-        let hues = protection.hues();
-        if hues.contains(&self) {
-            self
-        } else {
-            hues.first().copied().unwrap_or(Self::Grey)
-        }
+    pub fn free(taken: &[Self]) -> Self {
+        const ORDER: [Hue; 12] = [
+            Hue::Blue,
+            Hue::Green,
+            Hue::Purple,
+            Hue::Orange,
+            Hue::Teal,
+            Hue::Pink,
+            Hue::Amber,
+            Hue::Indigo,
+            Hue::Cyan,
+            Hue::Brown,
+            Hue::Grey,
+            Hue::Red,
+        ];
+        ORDER
+            .into_iter()
+            .find(|hue| !taken.contains(hue))
+            .unwrap_or(Self::Blue)
     }
 }
 
@@ -192,16 +216,14 @@ mod tests {
     }
 
     #[test]
-    fn red_is_protected_alone() {
-        for protection in Protection::ALL {
-            assert_eq!(
-                protection.hues().contains(&Hue::Red),
-                protection == Protection::Protected
-            );
-        }
-        assert_eq!(Hue::Red.within(Protection::Shared), Hue::Amber);
-        assert_eq!(Hue::Green.within(Protection::Protected), Hue::Red);
-        assert_eq!(Hue::Purple.within(Protection::Shared), Hue::Purple);
+    fn a_new_environment_starts_on_a_colour_nobody_has() {
+        assert_eq!(Hue::free(&[]), Hue::Blue);
+        assert_eq!(Hue::free(&[Hue::Blue, Hue::Green]), Hue::Purple);
+        // The starting four leave eight free.
+        let starting = STARTING_ENVIRONMENTS.map(|(_, _, hue)| hue);
+        assert!(!starting.contains(&Hue::free(&starting)));
+        // With every colour taken it still answers.
+        assert_eq!(Hue::free(&Hue::ALL), Hue::Blue);
     }
 
     #[test]
@@ -214,9 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn the_starting_environments_keep_their_colours_within_their_kinds() {
-        for (_, protection, hue) in STARTING_ENVIRONMENTS {
-            assert_eq!(hue.within(protection), hue);
+    fn the_starting_environments_each_have_their_own_colour() {
+        let hues = STARTING_ENVIRONMENTS.map(|(_, _, hue)| hue);
+        for (at, hue) in hues.iter().enumerate() {
+            assert!(!hues[..at].contains(hue), "{hue:?}");
         }
     }
 }

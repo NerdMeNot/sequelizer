@@ -50,12 +50,7 @@ pub fn read_table(text: &str) -> Result<Facts, ReadError> {
         match at {
             "row" => facts.row = Some(line(at, value, LINE_CHARS)?),
             "per" => facts.per = idents(at, value)?,
-            "deprecated" => {
-                facts.deprecated = Some(match text_of(at, value)? {
-                    t if is_yes(t) => None,
-                    t => Some(line_text(at, t, LINE_CHARS)?),
-                });
-            }
+            "deprecated" => facts.deprecated = Some(deprecated(at, value)?),
             "leave_out" => facts.leave_out = items(at, value, filter)?,
             "columns" => facts.columns = columns(value)?,
             "watch" => facts.watch = items(at, value, watch)?,
@@ -64,6 +59,127 @@ pub fn read_table(text: &str) -> Result<Facts, ReadError> {
         }
     }
     Ok(facts)
+}
+
+fn deprecated(at: &str, value: &Node) -> Result<Option<Line>, ReadError> {
+    Ok(match text_of(at, value)? {
+        t if is_yes(t) => None,
+        t => Some(line_text(at, t, LINE_CHARS)?),
+    })
+}
+
+/// One table's facts from what a model wrote: a line that is too long is
+/// cut, and a field that isn't a fact is left out rather than losing the
+/// rest of the table with it.
+///
+/// # Errors
+/// Where it isn't YAML at all.
+pub fn read_draft(text: &str) -> Result<Facts, ReadError> {
+    let mut facts = Facts::default();
+    for (key, value) in top(text)? {
+        let at = &*key;
+        let value = &shortened(at, value);
+        match at {
+            "row" => facts.row = line(at, value, LINE_CHARS).ok(),
+            "per" => facts.per = idents(at, value).unwrap_or_default(),
+            "deprecated" => facts.deprecated = deprecated(at, value).ok(),
+            "leave_out" => facts.leave_out = good_items(at, value, filter),
+            "columns" => {
+                facts.columns = entries(at, value)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|(name, given)| drafted_column(name, given))
+                    .filter(|column| !column.is_empty())
+                    .collect();
+            }
+            "watch" => facts.watch = good_items(at, value, watch),
+            "joins" => facts.joins = good_items(at, value, join),
+            _ => {}
+        }
+    }
+    Ok(facts)
+}
+
+/// A column's facts, without the fields that aren't facts; its meaning
+/// alone may stand in place of its fields.
+fn drafted_column(name: &str, given: &Node) -> Option<ColumnFacts> {
+    let name = ident(name, name).ok()?;
+    if let Node::Scalar(means) = given {
+        return Some(ColumnFacts {
+            means: Line::cut(means),
+            ..ColumnFacts::named(&name)
+        });
+    }
+    let given = entries(&name, given).ok()?;
+    column(&name, &name, given).ok().or_else(|| {
+        let good: Vec<(Box<str>, Node)> = given
+            .iter()
+            .filter(|field| column(&name, &name, std::slice::from_ref(field)).is_ok())
+            .cloned()
+            .collect();
+        column(&name, &name, &good).ok()
+    })
+}
+
+/// The items of a list that can be read, the others left out.
+pub(super) fn good_items<T>(
+    at: &str,
+    node: &Node,
+    each: impl Fn(&str, &[(Box<str>, Node)]) -> Result<T, ReadError>,
+) -> Vec<T> {
+    let Node::List(list) = node else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|item| each(at, entries(at, item).ok()?).ok())
+        .collect()
+}
+
+/// The fields that hold words, cut to a line where a model wrote more.
+const WORDS: [&str; 11] = [
+    "row",
+    "deprecated",
+    "means",
+    "why",
+    "line",
+    "note",
+    "about",
+    "schemas",
+    "codes",
+    "ask",
+    "say",
+];
+
+/// `node`, the value of `key`, with its words cut to fit a line and empty
+/// codes left out.
+pub(super) fn shortened(key: &str, node: Node) -> Node {
+    match node {
+        Node::Scalar(text) if WORDS.contains(&key) => {
+            Node::Scalar(Line::cut(&text).map_or_else(Box::default, |line| line.as_str().into()))
+        }
+        Node::Scalar(text) => Node::Scalar(text),
+        Node::List(items) => {
+            Node::List(items.into_iter().map(|item| shortened(key, item)).collect())
+        }
+        // Their keys are values and names, not fields.
+        Node::Map(entries) if matches!(key, "codes" | "schemas") => Node::Map(
+            entries
+                .into_iter()
+                .map(|(name, value)| (name, shortened(key, value)))
+                .filter(|(_, value)| *value != Node::Scalar(Box::default()))
+                .take(MAX_CODES)
+                .collect(),
+        ),
+        Node::Map(entries) => Node::Map(
+            entries
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = shortened(&name, value);
+                    (name, value)
+                })
+                .collect(),
+        ),
+    }
 }
 
 /// The database's facts from `text`.
@@ -79,6 +195,12 @@ pub fn read_database(text: &str) -> Result<DatabaseFacts, ReadError> {
     for (key, value) in &top(text)? {
         let at = &**key;
         match at {
+            "about" => {
+                facts.about = lines(at, value, LINE_CHARS)?;
+                if facts.about.len() > super::ABOUT {
+                    return fail(at, format!("has more than {} lines", super::ABOUT));
+                }
+            }
             "time" => stored = Some(zone(at, value)?),
             "reported" => reported = Some(zone(at, value)?),
             "money" => money = Some(unit(at, value)?),
@@ -146,7 +268,7 @@ pub fn read_schema(text: &str) -> Result<SchemaFacts, ReadError> {
 }
 
 /// The top map of `text`, which may start with [`super::MARK`].
-fn top(text: &str) -> Result<Vec<(Box<str>, Node)>, ReadError> {
+pub(super) fn top(text: &str) -> Result<Vec<(Box<str>, Node)>, ReadError> {
     match yaml::parse(text) {
         Ok(Node::Map(entries)) => Ok(entries),
         Ok(_) => fail("", "expected fields, `name: value`"),
@@ -158,14 +280,14 @@ fn is_yes(text: &str) -> bool {
     matches!(text, "yes" | "true")
 }
 
-fn text_of<'n>(at: &str, node: &'n Node) -> Result<&'n str, ReadError> {
+pub(super) fn text_of<'n>(at: &str, node: &'n Node) -> Result<&'n str, ReadError> {
     match node {
         Node::Scalar(text) => Ok(text),
         _ => fail(at, "expected a text"),
     }
 }
 
-fn line(at: &str, node: &Node, limit: usize) -> Result<Line, ReadError> {
+pub(super) fn line(at: &str, node: &Node, limit: usize) -> Result<Line, ReadError> {
     line_text(at, text_of(at, node)?, limit)
 }
 
@@ -174,7 +296,7 @@ fn line_text(at: &str, text: &str, limit: usize) -> Result<Line, ReadError> {
 }
 
 /// SQL of one line, at most [`SQL_CHARS`].
-fn sql(at: &str, node: &Node) -> Result<Box<str>, ReadError> {
+pub(super) fn sql(at: &str, node: &Node) -> Result<Box<str>, ReadError> {
     let text = text_of(at, node)?.trim();
     if text.is_empty() {
         return fail(at, "is empty");
@@ -198,7 +320,7 @@ fn flag(at: &str, node: &Node) -> Result<bool, ReadError> {
 
 /// A column or other identifier: one line, no more than 63 bytes as
 /// most engines allow.
-fn ident(at: &str, text: &str) -> Result<Box<str>, ReadError> {
+pub(super) fn ident(at: &str, text: &str) -> Result<Box<str>, ReadError> {
     let text = text.trim();
     if text.is_empty() || text.len() > 128 || text.chars().any(char::is_control) {
         return fail(at, "isn't a column's name");
@@ -226,7 +348,7 @@ fn idents(at: &str, node: &Node) -> Result<Vec<Box<str>>, ReadError> {
     Ok(list)
 }
 
-fn entries<'n>(at: &str, node: &'n Node) -> Result<&'n [(Box<str>, Node)], ReadError> {
+pub(super) fn entries<'n>(at: &str, node: &'n Node) -> Result<&'n [(Box<str>, Node)], ReadError> {
     match node {
         Node::Map(entries) => Ok(entries),
         Node::Scalar(text) if text.is_empty() => Ok(&[]),
@@ -254,13 +376,13 @@ fn items<T>(
 }
 
 /// The fields of one item, each looked up by name, refusing others.
-struct Fields<'n> {
+pub(super) struct Fields<'n> {
     at: &'n str,
     entries: &'n [(Box<str>, Node)],
 }
 
 impl<'n> Fields<'n> {
-    fn new(
+    pub(super) fn new(
         at: &'n str,
         entries: &'n [(Box<str>, Node)],
         known: &[&str],
@@ -271,14 +393,14 @@ impl<'n> Fields<'n> {
         Ok(Self { at, entries })
     }
 
-    fn get(&self, key: &str) -> Option<(String, &'n Node)> {
+    pub(super) fn get(&self, key: &str) -> Option<(String, &'n Node)> {
         self.entries
             .iter()
             .find(|(k, _)| &**k == key)
             .map(|(_, v)| (format!("{}.{key}", self.at), v))
     }
 
-    fn need(&self, key: &str) -> Result<(String, &'n Node), ReadError> {
+    pub(super) fn need(&self, key: &str) -> Result<(String, &'n Node), ReadError> {
         self.get(key)
             .map_or_else(|| fail(self.at, format!("needs `{key}`")), Ok)
     }
@@ -392,7 +514,15 @@ fn column(at: &str, name: &str, given: &[(Box<str>, Node)]) -> Result<ColumnFact
         at,
         given,
         &[
-            "means", "unit", "currency", "time", "reported", "codes", "personal", "avoid",
+            "means",
+            "unit",
+            "currency",
+            "time",
+            "reported",
+            "codes",
+            "personal",
+            "avoid",
+            "also_named",
         ],
     )?;
     let mut facts = ColumnFacts::named(name);
@@ -442,6 +572,9 @@ fn column(at: &str, name: &str, given: &[(Box<str>, Node)]) -> Result<ColumnFact
     if let Some((a, p)) = fields.get("avoid") {
         facts.avoid = flag(&a, p)?;
     }
+    if let Some((a, names)) = fields.get("also_named") {
+        facts.also = idents(&a, names)?;
+    }
     Ok(facts)
 }
 
@@ -464,7 +597,7 @@ fn test_data(at: &str, entries: &[(Box<str>, Node)]) -> Result<TestData, ReadErr
     })
 }
 
-fn term(at: &str, entries: &[(Box<str>, Node)]) -> Result<Term, ReadError> {
+pub(super) fn term(at: &str, entries: &[(Box<str>, Node)]) -> Result<Term, ReadError> {
     let fields = Fields::new(at, entries, &["name", "also", "sql", "means"])?;
     let (n, name) = fields.need("name")?;
     let (s, text) = fields.need("sql")?;
@@ -482,7 +615,7 @@ fn term(at: &str, entries: &[(Box<str>, Node)]) -> Result<Term, ReadError> {
 }
 
 /// A list of lines (or one line, or none), each at most `limit`.
-fn lines(at: &str, value: &Node, limit: usize) -> Result<Vec<Line>, ReadError> {
+pub(super) fn lines(at: &str, value: &Node, limit: usize) -> Result<Vec<Line>, ReadError> {
     match value {
         Node::Scalar(one) if one.is_empty() => Ok(Vec::new()),
         Node::Scalar(one) => Ok(vec![line_text(at, one, limit)?]),
@@ -573,6 +706,7 @@ mod tests {
     #[test]
     fn a_database_reads_back_as_written() {
         let facts = DatabaseFacts {
+            about: vec![Line::new("A web shop.").unwrap()],
             time: Some(Time {
                 stored: Zone::new("UTC").unwrap(),
                 reported: Zone::new("Europe/Berlin"),

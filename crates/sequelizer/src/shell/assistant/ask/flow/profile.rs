@@ -70,7 +70,7 @@ pub(in crate::shell::assistant) async fn overview(
         .into_iter()
         .map(String::into_boxed_str)
         .collect();
-    let with_values = session.rules.privacy.sample_rows > 0;
+    let with_values = super::sent_now(this, session, cx) > 0;
     let told = profile.text(with_values);
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {

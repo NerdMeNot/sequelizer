@@ -42,6 +42,7 @@ struct ColumnFields {
     codes: Entity<TextField>,
     personal: bool,
     avoid: bool,
+    also: Vec<Box<str>>,
 }
 
 struct WatchFields {
@@ -141,6 +142,7 @@ impl FormFields {
                 codes: make(&c.codes, "value = meaning; value = meaning", false, cx),
                 personal: c.personal,
                 avoid: c.avoid,
+                also: c.also.clone(),
             })
             .collect();
         let watch = form
@@ -213,6 +215,7 @@ impl FormFields {
                     codes: text(&c.codes),
                     personal: c.personal,
                     avoid: c.avoid,
+                    also: c.also.clone(),
                 })
                 .collect(),
             watch: self

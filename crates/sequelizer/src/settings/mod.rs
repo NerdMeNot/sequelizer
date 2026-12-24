@@ -149,7 +149,7 @@ const MOST_LIMIT: f64 = 100_000.;
 
 /// A typed monthly limit: dollars (`20`, `$20`, `1,500.50`), or nothing
 /// for no limit. `Err` says what is wrong with it.
-fn parse_limit(typed: &str) -> Result<Option<f64>, &'static str> {
+pub(crate) fn parse_limit(typed: &str) -> Result<Option<f64>, &'static str> {
     let bare: String = typed
         .trim()
         .trim_start_matches('$')
@@ -172,7 +172,7 @@ fn parse_limit(typed: &str) -> Result<Option<f64>, &'static str> {
     Ok(Some(limit))
 }
 
-fn usd(amount: f64) -> String {
+pub(crate) fn usd(amount: f64) -> String {
     if amount == 0.0 {
         "$0".into()
     } else if amount >= 0.01 {
@@ -184,7 +184,7 @@ fn usd(amount: f64) -> String {
 }
 
 /// Price per million tokens in and out: "$2 / $10".
-fn price(model: ModelInfo<'_>) -> String {
+pub(crate) fn price(model: ModelInfo<'_>) -> String {
     let round = |p: f64| {
         let text = format!("{p:.2}");
         text.trim_end_matches('0').trim_end_matches('.').to_owned()

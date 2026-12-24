@@ -31,6 +31,14 @@ pub(super) struct Arrived {
     guard: Option<Guard>,
 }
 
+impl Arrived {
+    /// The environment it came from, while its first run here still waits
+    /// for the database's name.
+    pub(super) fn waits_for_name(&self) -> Option<&str> {
+        self.guard.as_ref().map(|_| &*self.from)
+    }
+}
+
 /// The first run of carried SQL on a protected environment, waiting.
 struct Guard {
     field: Entity<TextField>,
@@ -248,7 +256,7 @@ impl Shell {
     }
 
     /// Focuses the guard's field of the tab shown, if it has one.
-    fn focus_guard(&self, window: &mut Window, cx: &mut gpui::App) {
+    pub(super) fn focus_guard(&self, window: &mut Window, cx: &mut gpui::App) {
         if let Some(guard) = self
             .active_tab()
             .and_then(|tab| tab.arrived.as_ref())

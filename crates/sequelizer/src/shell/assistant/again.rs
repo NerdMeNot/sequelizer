@@ -8,7 +8,7 @@ use gpui::{
     px, rgb,
 };
 
-use super::{Assistant, AssistantEvent, State, Turn};
+use super::{Assistant, State, Turn};
 use crate::assets::Icon;
 use crate::local::Local;
 use crate::theme::Palette;
@@ -142,11 +142,8 @@ impl Assistant {
             return;
         };
         self.editing = Some(turn.id);
-        // The composer and the thread tab's reply box each own their text.
-        let question = turn.question.clone();
         self.composer
-            .update(cx, |field, cx| field.set_text(&question, cx));
-        cx.emit(AssistantEvent::Edit(question));
+            .update(cx, |field, cx| field.set_text(&turn.question, cx));
         cx.notify();
     }
 
@@ -154,7 +151,6 @@ impl Assistant {
     pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             self.composer.update(cx, |field, cx| field.set_text("", cx));
-            cx.emit(AssistantEvent::Edit(Box::default()));
             cx.notify();
         }
     }
@@ -169,7 +165,7 @@ impl Assistant {
     /// Writes the shown version over the turn kept on disk. Unwritten, the
     /// reopened thread shows the version written last; the screen is right
     /// either way.
-    fn keep_shown(&self, cx: &Context<Self>) {
+    pub(super) fn keep_shown(&self, cx: &Context<Self>) {
         let Some(turn) = self.turns.last() else {
             return;
         };

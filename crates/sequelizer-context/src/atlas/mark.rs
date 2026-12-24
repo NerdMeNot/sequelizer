@@ -49,6 +49,8 @@ pub struct Mark {
     /// What it was based on, a line each: "Values seen: 6 distinct in 412
     /// sampled rows", and the read that saw them.
     pub evidence: Vec<Box<str>>,
+    /// The environment it was written on, by its id, where that is known.
+    pub environment: Option<i64>,
 }
 
 impl Mark {
@@ -59,6 +61,7 @@ impl Mark {
             by: None,
             at,
             evidence: Vec::new(),
+            environment: None,
         }
     }
 
@@ -73,6 +76,15 @@ impl Mark {
     #[must_use]
     pub fn with_evidence(self, evidence: Vec<Box<str>>) -> Self {
         Self { evidence, ..self }
+    }
+
+    /// Written on `environment`.
+    #[must_use]
+    pub fn on(self, environment: Option<i64>) -> Self {
+        Self {
+            environment,
+            ..self
+        }
     }
 }
 
@@ -192,6 +204,24 @@ impl Ledger {
     #[must_use]
     pub fn level(&self, table: &Name, key: &str) -> Level {
         level(self.mark(table, key), self.checks(table, key))
+    }
+
+    /// The same marks and checks, each under the key `to` gives it.
+    #[must_use]
+    pub fn rekeyed(&self, to: impl Fn(&Name, &str) -> String) -> Self {
+        let key = |(table, key): &(Name, Box<str>)| (table.clone(), to(table, key).into());
+        Self {
+            marks: self
+                .marks
+                .iter()
+                .map(|(k, m)| (key(k), m.clone()))
+                .collect(),
+            checks: self
+                .checks
+                .iter()
+                .map(|(k, c)| (key(k), c.clone()))
+                .collect(),
+        }
     }
 
     /// Every mark, by table and key.

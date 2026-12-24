@@ -1,0 +1,432 @@
+//! Meaning (the boards' "Ask once. AI describes the whole database"): on
+//! the database's own page, the AI writes down what each table, column
+//! and code is, in one go. It is asked once (which schemas, a few values
+//! or names only), goes on while the person works, and each table is kept
+//! and used by answers as soon as it is written: there is no queue to
+//! review. What a person said is never written over, what the data refutes
+//! isn't kept (`sequelizer-context`'s `meaning`), and the few things only
+//! a person would know are asked at the end, a press each. Told what is
+//! wrong or missing in the person's own words, it works that in, but
+//! for what the rows speak against, which waits for the person (`against`).
+//!
+//! One set for the database, shared by all its environments, in
+//! Sequelizer's own file (`data`); only a run's samples and checks read
+//! the database, through the AI's read-only session, audited (`run`).
+
+mod against;
+mod asking;
+mod converse;
+mod data;
+pub(super) mod differs;
+pub(super) mod fit;
+mod page;
+mod past;
+pub(super) mod renamed;
+mod run;
+mod steps;
+pub(super) mod table;
+pub(super) mod telling;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use gpui::{
+    Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity, prelude::*,
+};
+use sequelizer_context::fits::{Choice, Stats};
+use sequelizer_context::{Catalog, Name};
+use sequelizer_store::{Error, Store};
+
+pub(super) use self::against::{mine_label, says_otherwise};
+pub(super) use self::asking::Asking;
+use self::asking::AskingEvent;
+use self::converse::Waiting;
+pub(super) use self::converse::{Finished, Progress, nothing_described};
+use self::data::Known;
+use self::past::Past;
+use self::run::Run;
+use self::telling::Telling;
+use super::assistant::Assistant;
+use super::atlas::data::Place;
+use crate::local::Local;
+use crate::theme::Appearance;
+
+/// What Meaning asks of the window.
+pub(super) enum MeaningEvent {
+    /// What is known changed: answers read it again.
+    Changed,
+    /// No model answers yet: where one is picked.
+    ChooseModel,
+    /// Ask the server's statistics about these columns, to compare what
+    /// is known with this environment: [`Meaning::compared`].
+    Compare(Vec<(Name, Vec<Box<str>>)>),
+}
+
+/// What the page draws of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// Nothing is described: only the offer.
+    Nothing,
+    /// Asked once: what to describe, and from what.
+    Setup,
+    Running,
+    Described,
+    /// Every change to what is known.
+    History,
+}
+
+impl Stage {
+    /// Whether it takes the page's whole room.
+    pub(super) const fn is_whole(self) -> bool {
+        matches!(self, Self::Setup | Self::Running | Self::History)
+    }
+}
+
+/// What the person picked on the setup.
+#[derive(Debug, Default)]
+struct Setup {
+    /// Schemas whose tick was changed from what it started as.
+    turned: BTreeSet<Box<str>>,
+    /// A few values too, or names only; `None` is values where allowed.
+    values: Option<bool>,
+}
+
+impl Setup {
+    /// Whether `schema` is described.
+    fn ticks(&self, schema: &data::Schema) -> bool {
+        schema.aside.is_none() != self.turned.contains(&schema.name)
+    }
+}
+
+pub(super) struct Meaning {
+    appearance: Appearance,
+    place: Place,
+    /// The window's assistant: it reads and writes through it.
+    assistant: WeakEntity<Assistant>,
+    /// This window's catalog, once read.
+    catalog: Option<Arc<Catalog>>,
+    known: Option<Known>,
+    failed: Option<SharedString>,
+    reading: Option<Task<()>>,
+    setup: Option<Setup>,
+    run: Option<Run>,
+    /// How many runs there were: the newest's id.
+    runs: u64,
+    /// Tables the last run couldn't describe, and why the first wasn't.
+    missed: Option<SharedString>,
+    past: Option<Past>,
+    /// Conversations that asked for a description.
+    waiting: Waiting,
+    /// The server was asked for its statistics, and hasn't said or
+    /// couldn't: not asked again until what is known is read afresh.
+    comparing: bool,
+    asking: Option<(Entity<Asking>, Subscription)>,
+    telling: Entity<Telling>,
+    /// `SEQUELIZER_DEV_MEANING`, until pressed once.
+    dev: Option<String>,
+}
+
+impl EventEmitter<MeaningEvent> for Meaning {}
+
+impl Meaning {
+    pub(super) fn new(
+        place: Place,
+        catalog: Option<Arc<Catalog>>,
+        assistant: WeakEntity<Assistant>,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let owner = cx.weak_entity();
+        let telling = cx.new(|cx| Telling::new(owner, None, appearance, cx));
+        let mut meaning = Self {
+            appearance,
+            place,
+            assistant,
+            catalog,
+            known: None,
+            failed: None,
+            reading: None,
+            setup: None,
+            run: None,
+            runs: 0,
+            missed: None,
+            past: None,
+            waiting: Waiting::default(),
+            comparing: false,
+            asking: None,
+            telling,
+            dev: std::env::var("SEQUELIZER_DEV_MEANING").ok(),
+        };
+        meaning.load(cx);
+        meaning
+    }
+
+    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        self.telling
+            .update(cx, |telling, cx| telling.set_appearance(appearance, cx));
+        if let Some((asking, _)) = &self.asking {
+            asking.update(cx, |asking, cx| asking.set_appearance(appearance, cx));
+        }
+        cx.notify();
+    }
+
+    /// The window's catalog was read (again).
+    pub(super) fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
+        self.catalog = Some(catalog);
+        self.refresh(cx);
+    }
+
+    /// Whether it is about the database `key` names.
+    pub(super) fn is_about(&self, place: &Place) -> bool {
+        self.place.key == place.key && self.place.label == place.label
+    }
+
+    /// Where it is, once its environment may have changed.
+    pub(super) fn set_place(&mut self, place: Place, cx: &Context<Self>) {
+        self.place = place;
+        self.load(cx);
+    }
+
+    pub(super) fn stage(&self) -> Stage {
+        if self.run.is_some() {
+            Stage::Running
+        } else if self.setup.is_some() {
+            Stage::Setup
+        } else if self.past.is_some() {
+            Stage::History
+        } else if self.known.as_ref().and_then(Known::described).is_some() {
+            Stage::Described
+        } else {
+            Stage::Nothing
+        }
+    }
+
+    /// The question being asked, drawn over the page.
+    pub(super) fn asking(&self) -> Option<&Entity<Asking>> {
+        self.asking.as_ref().map(|(asking, _)| asking)
+    }
+
+    /// Where the person says what is wrong or missing, while a model
+    /// answers.
+    pub(super) fn telling(&self) -> Option<&Entity<Telling>> {
+        let answers = self.known.as_ref().is_some_and(|k| k.model.is_some());
+        (answers && self.stage() == Stage::Described).then_some(&self.telling)
+    }
+
+    /// Reads what is known again; what is shown stays until it comes.
+    pub(super) fn load(&mut self, cx: &Context<Self>) {
+        // The job's own copies: where to read, and the catalog's handle.
+        let place = self.place.clone();
+        let catalog = self.catalog.as_ref().map(Arc::clone);
+        let asking = cx
+            .global::<Local>()
+            .ask(move |store| data::read(store, &place, catalog));
+        self.reading = Some(cx.spawn(async move |meaning, cx| {
+            let read = asking.await;
+            meaning
+                .update(cx, |meaning, cx| {
+                    match read {
+                        Some(Ok(known)) => {
+                            meaning.known = Some(known);
+                            meaning.compare(cx);
+                            meaning.tell_waiting(cx);
+                        }
+                        Some(Err(error)) => {
+                            meaning.failed = Some(error.to_string().into());
+                            meaning.let_waiting_go();
+                        }
+                        None => {
+                            meaning.failed = Some(CLOSED.into());
+                            meaning.let_waiting_go();
+                        }
+                    }
+                    meaning.dev_press(cx);
+                    cx.notify();
+                })
+                .ok();
+        }));
+    }
+
+    /// Asks for this environment's statistics when it is time.
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.known.as_mut().and_then(|k| k.compared.wanted.take());
+        if let Some(asked) = wanted
+            && !self.comparing
+        {
+            self.comparing = true;
+            cx.emit(MeaningEvent::Compare(asked));
+        }
+    }
+
+    /// What the server said of the columns it was asked about; `None`
+    /// when it couldn't: what was read before stands.
+    pub(super) fn compared(
+        &self,
+        asked: Vec<(Name, Vec<Box<str>>)>,
+        found: Option<BTreeMap<Name, Stats>>,
+        cx: &Context<Self>,
+    ) {
+        let (Some(found), Some(catalog)) = (found, self.catalog.as_ref().map(Arc::clone)) else {
+            return;
+        };
+        self.keep(
+            move |store, place| match &place.environment {
+                Some(here) => {
+                    let at = (place.scope(), here.id);
+                    fit::keep_stats(store, at, &catalog, &asked, found)
+                }
+                None => Ok(()),
+            },
+            |meaning, (), cx| {
+                meaning.comparing = false;
+                meaning.changed(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Refresh: what is known is read again, and the statistics with it
+    /// if they couldn't be before.
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.comparing = false;
+        self.load(cx);
+    }
+
+    /// Keeps what a person said of a line that differs here.
+    fn choose(&self, name: &Name, line: &str, choice: Choice, cx: &Context<Self>) {
+        // The job's own copies.
+        let (name, line) = (name.clone(), Box::<str>::from(line));
+        let catalog = self.catalog.as_ref().map(Arc::clone);
+        self.keep(
+            move |store, place| match (&place.environment, &catalog) {
+                (Some(here), Some(catalog)) => {
+                    let at = (place.scope(), here.id);
+                    fit::choose(store, at, catalog, (&name, &line), &choice)
+                }
+                _ => Ok(()),
+            },
+            |meaning, (), cx| meaning.changed(cx),
+            cx,
+        );
+    }
+
+    /// Runs `job` on the store's thread for this database, then `then`
+    /// with what it gave; a failure is said on the page.
+    fn keep<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Store, &Place) -> Result<T, Error> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        // The job's own copy of where.
+        let place = self.place.clone();
+        let keeping = cx.global::<Local>().ask(move |store| job(store, &place));
+        cx.spawn(async move |meaning, cx| {
+            let kept = keeping.await;
+            meaning
+                .update(cx, |meaning, cx| {
+                    match kept {
+                        Some(Ok(value)) => then(meaning, value, cx),
+                        Some(Err(error)) => {
+                            meaning.failed = Some(format!("Not kept: {error}").into());
+                        }
+                        None => meaning.failed = Some(CLOSED.into()),
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Something was kept: read it again, and answers read it too.
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+        self.load_past(cx);
+        cx.emit(MeaningEvent::Changed);
+    }
+
+    /// Describe it: what would be read is said first.
+    pub(super) fn set_up(&mut self, cx: &mut Context<Self>) {
+        if self.run.is_none() {
+            self.setup = Some(Setup::default());
+            self.failed = None;
+            // The rights may have changed since.
+            self.load(cx);
+            cx.notify();
+        }
+    }
+
+    fn cancel_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup = None;
+        cx.notify();
+    }
+
+    /// Answer them: the questions, one at a time.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let Some(known) = self.known.as_ref().filter(|k| !k.asks.is_empty()) else {
+            return;
+        };
+        // The dialog's own copies: they go as they are answered.
+        let asks = known.asks.clone();
+        let appearance = self.appearance;
+        let asking = cx.new(|cx| Asking::new(asks, appearance, cx));
+        let events = cx.subscribe(&asking, |meaning, _, event, cx| {
+            if matches!(event, AskingEvent::Closed) {
+                meaning.asking = None;
+                cx.notify();
+            }
+            meaning.answered(event, cx);
+        });
+        self.asking = Some((asking, events));
+        cx.notify();
+    }
+
+    /// Keeps an answer as it is given.
+    fn answered(&self, event: &AskingEvent, cx: &Context<Self>) {
+        let AskingEvent::Answered(ask, answer) = event else {
+            return;
+        };
+        // The store's job owns them.
+        let table = self.catalog.as_ref().and_then(|c| c.get(&ask.table));
+        let (ask, answer, table) = (ask.clone(), answer.clone(), table.cloned());
+        self.keep(
+            move |store, place| data::keep_answer(store, place, &ask, &answer, table.as_ref()),
+            |meaning, (), cx| meaning.changed(cx),
+            cx,
+        );
+    }
+
+    /// For development, never in normal use: `SEQUELIZER_DEV_MEANING=
+    /// setup|names|start|ask|history` shows the setup (with names only picked),
+    /// starts it (which calls the answers model: point it at a local
+    /// server), shows the first question or History; once, after the catalog is
+    /// read. Use a scratch `SEQUELIZER_STORE`.
+    fn dev_press(&mut self, cx: &mut Context<Self>) {
+        if self.catalog.is_none() {
+            return;
+        }
+        let Some(press) = self.dev.take() else {
+            return;
+        };
+        match press.as_str() {
+            "setup" => self.setup = Some(Setup::default()),
+            "names" => {
+                self.setup = Some(Setup {
+                    values: Some(false),
+                    ..Setup::default()
+                });
+            }
+            "start" => {
+                self.setup = Some(Setup::default());
+                self.start(cx);
+            }
+            "ask" => self.ask(cx),
+            "history" => self.open_past(cx),
+            _ => {}
+        }
+    }
+}
+
+const CLOSED: &str = "Sequelizer's own file isn't open.";

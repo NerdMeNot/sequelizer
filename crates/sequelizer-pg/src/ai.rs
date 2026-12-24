@@ -22,7 +22,8 @@
 //!    its body does: its body is not in the plan, and the AI runs as the
 //!    connection's own login, which may be able to do anything.
 //!
-//! 5. Personal columns (those commented `[pii]`) are left out or redacted
+//! 5. Personal columns (those commented `[pii]`, and those marked in
+//!    Sequelizer: [`AiSession::withholding`]) are left out or redacted
 //!    when the connection's [`Personal`] setting says so. Which result
 //!    column came from which table column is the server's answer; a query
 //!    that works a personal column into anything else (an expression, a
@@ -35,7 +36,8 @@
 
 use std::time::Duration;
 
-use sequelizer_engine::{AiAccess, AiScope, AiVerdict, Personal, StatementKind};
+use sequelizer_engine::{AiAccess, AiScope, AiVerdict, Marked, Personal, StatementKind};
+use tokio_postgres::types::Type;
 use tokio_postgres::{SimpleQueryMessage, Transaction};
 
 use crate::personal::{self, Withheld};
@@ -147,6 +149,7 @@ pub struct AiSession<'s> {
     server: &'s mut Server,
     limits: Limits,
     scope: AiScope,
+    marked: Marked,
 }
 
 impl AiSession<'_> {
@@ -154,6 +157,13 @@ impl AiSession<'_> {
     #[must_use]
     pub fn within(self, scope: AiScope) -> Self {
         Self { scope, ..self }
+    }
+
+    /// The same session, with `marked` as personal as the columns
+    /// commented `[pii]`: treated as each read says personal ones are.
+    #[must_use]
+    pub fn withholding(self, marked: Marked) -> Self {
+        Self { marked, ..self }
     }
 }
 
@@ -169,6 +179,7 @@ impl Server {
                 server: self,
                 limits,
                 scope: AiScope::everything(),
+                marked: Marked::default(),
             }),
             AiVerdict::NeedsApproval | AiVerdict::SuggestOnly => Err(Refused::AccessTooLow),
         }
@@ -202,7 +213,8 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let prepared = match prepare(&tx, sql, limits, personal, &self.scope).await {
+        let prepared = match prepare(&tx, sql, limits, (personal, &self.marked), &self.scope).await
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 tx.rollback().await?;
@@ -233,7 +245,14 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let prepared = prepare(&tx, sql, self.limits, Personal::Sent, &self.scope).await;
+        let prepared = prepare(
+            &tx,
+            sql,
+            self.limits,
+            (Personal::Sent, &self.marked),
+            &self.scope,
+        )
+        .await;
         tx.rollback().await?;
         Ok(prepared?.plan.into_boxed_slice())
     }
@@ -257,16 +276,17 @@ impl AiSession<'_> {
             .read_only(true)
             .start()
             .await?;
-        let timed = match prepare(&tx, sql, self.limits, personal, &self.scope).await {
-            Ok(_) => {
-                tx.query_typed(&format!("EXPLAIN (ANALYZE, VERBOSE) {sql}"), &[])
-                    .await
-            }
-            Err(error) => {
-                tx.rollback().await?;
-                return Err(error);
-            }
-        };
+        let timed =
+            match prepare(&tx, sql, self.limits, (personal, &self.marked), &self.scope).await {
+                Ok(_) => {
+                    tx.query_typed(&format!("EXPLAIN (ANALYZE, VERBOSE) {sql}"), &[])
+                        .await
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
+            };
         tx.rollback().await?;
         Ok(timed?
             .iter()
@@ -283,7 +303,7 @@ async fn prepare(
     tx: &Transaction<'_>,
     sql: &str,
     limits: Limits,
-    personal: Personal,
+    (personal, marked): (Personal, &Marked),
     scope: &AiScope,
 ) -> Result<Prepared> {
     let settings = format!(
@@ -296,6 +316,7 @@ async fn prepare(
     let explain = format!("EXPLAIN (VERBOSE) {sql}");
     let declare = format!("DECLARE sequelizer_ai NO SCROLL CURSOR FOR {sql}");
     let guarded = personal != Personal::Sent;
+    let marked = personal::Names::of(marked);
     // Sent together, in order. DECLARE plans the query but runs nothing;
     // only FETCH does. All are awaited, then checked in the order they
     // were sent: once one fails the rest only say "transaction is
@@ -307,7 +328,17 @@ async fn prepare(
         tx.execute_typed(&declare, &[]),
         async {
             if guarded {
-                Some(tx.query_typed(personal::COLUMNS, &[]).await)
+                Some(
+                    tx.query_typed(
+                        personal::COLUMNS,
+                        &[
+                            (&marked.schemas, Type::TEXT_ARRAY),
+                            (&marked.tables, Type::TEXT_ARRAY),
+                            (&marked.columns, Type::TEXT_ARRAY),
+                        ],
+                    )
+                    .await,
+                )
             } else {
                 None
             }

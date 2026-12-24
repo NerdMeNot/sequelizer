@@ -268,6 +268,7 @@ impl AtlasView {
             current,
             values,
             note: None,
+            whole_table: None,
         };
         let Some(assistant) = self.assistant.upgrade() else {
             return;

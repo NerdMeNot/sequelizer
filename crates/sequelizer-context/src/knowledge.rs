@@ -6,7 +6,7 @@
 //! marks the text out of date; and how much of it a question may take.
 
 use crate::changes::altered;
-use crate::{Change, Column, Table};
+use crate::{Change, Column, Name, Table};
 
 /// The most of one text that goes with a question, in tokens (estimated
 /// at 4 bytes each, as [`crate::Budget`] does).
@@ -51,6 +51,12 @@ pub fn shape(table: &Table) -> String {
 /// added, dropped or given another type. `None` while it is the same.
 #[must_use]
 pub fn since(shape: &str, table: &Table) -> Option<Change> {
+    altered(&shaped(&table.name, shape), table)
+}
+
+/// The table `name` as it was when a text was written against `shape`.
+#[must_use]
+pub fn shaped(name: &Name, shape: &str) -> Table {
     let columns = shape
         .lines()
         .filter_map(|line| {
@@ -58,12 +64,12 @@ pub fn since(shape: &str, table: &Table) -> Option<Change> {
             Some(Column::new(name, type_name))
         })
         .collect();
-    altered(&Table::new(table.name.clone(), columns), table)
+    Table::new(name.clone(), columns)
 }
 
 /// Whether `word` appears in `line` as a whole word: not inside a longer
 /// name (`reason` isn't in `reason_note`).
-fn names(line: &str, word: &str) -> bool {
+pub(crate) fn names(line: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
     line.match_indices(word).any(|(at, _)| {
         let before = line.get(..at).and_then(|s| s.chars().next_back());
@@ -252,6 +258,10 @@ pub struct DraftFrom<'a> {
     /// What a person said to change ("refunds moved to billing.refunds
     /// in March"), when the draft is to work it in.
     pub note: Option<&'a str>,
+    /// Say what every column holds, not only the unclear ones.
+    pub every_column: bool,
+    /// How the person's own queries read the table, a line each.
+    pub queries: Option<&'a str>,
 }
 
 /// The shape a draft answers in, with every limit.
@@ -350,7 +360,19 @@ pub fn draft_preamble(from: &DraftFrom<'_>) -> String {
             note.trim()
         )
     });
-    format!("{head}{comment}Columns:\n{columns}{references}{samples}{current}{note}")
+    let every = if from.every_column {
+        "\nSay what every column holds, even where the name is plain, in a few words for someone \
+         new here. Give `unit` to every number that measures something, and `codes` to every \
+         column whose sample values are a short list of codes.\n"
+    } else {
+        ""
+    };
+    let queries = from.queries.map_or_else(String::new, |queries| {
+        format!("\nHow people here read it:\n{queries}\n")
+    });
+    format!(
+        "{head}{comment}Columns:\n{columns}{references}{samples}{queries}{every}{current}{note}"
+    )
 }
 
 /// A model's answer without the code fence some models wrap it in.
@@ -569,6 +591,8 @@ mod tests {
             samples: Some("id | total\n1 | 1250"),
             environment: Some("staging"),
             note: Some("total excludes VAT"),
+            every_column: true,
+            queries: Some("- joined to public.customers on customer_id, 9 times"),
         };
         let preamble = draft_preamble(&from);
         assert!(preamble.contains("Answer with the YAML alone"));
@@ -581,6 +605,8 @@ mod tests {
         assert!(preamble.contains("Table public.orders, about 400000 rows"));
         assert!(preamble.contains("- total integer -- cents"));
         assert!(preamble.contains("Sample rows from staging"));
+        assert!(preamble.contains("Say what every column holds"));
+        assert!(preamble.contains("How people here read it:\n- joined to public.customers"));
         assert!(preamble.contains("One row per order."));
         let facts = draft_preamble(&DraftFrom {
             current: Some("# sequelizer facts 1\nrow: \"One order.\""),

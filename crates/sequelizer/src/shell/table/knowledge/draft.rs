@@ -73,6 +73,7 @@ impl KnowledgeView {
             values: *values,
             // The assistant's task owns its copy of the words.
             note: note.clone(),
+            whole_table: None,
         })
     }
 
@@ -377,6 +378,8 @@ pub(in crate::shell) fn estimate(table: &Table, current: &str, rows: Option<u16>
         samples: None,
         environment: None,
         note: None,
+        every_column: false,
+        queries: None,
     });
     let base = u64::try_from(knowledge::tokens(&preamble)).unwrap_or(u64::MAX);
     let values = rows.map_or(0, |rows| {

@@ -134,17 +134,34 @@ pub fn check_database(facts: &DatabaseFacts, catalog: &Catalog) -> Vec<(usize, P
 
 impl Facts {
     /// The same facts with every mention of the column `from` moved to
-    /// `to`: what a person means by "it was renamed".
+    /// `to`, in the rules' SQL too: what a person means by "it was
+    /// renamed".
     #[must_use]
     pub fn renamed(&self, from: &str, to: &str) -> Self {
         let swap = |name: &str| -> Box<str> { if name == from { to } else { name }.into() };
         Self {
             per: self.per.iter().map(|n| swap(n)).collect(),
+            leave_out: self
+                .leave_out
+                .iter()
+                .map(|f| super::Filter {
+                    keep: crate::renamed::in_sql(&f.keep, from, to).into(),
+                    ..f.clone()
+                })
+                .collect(),
             columns: self
                 .columns
                 .iter()
                 .map(|c| super::ColumnFacts {
                     name: swap(&c.name),
+                    // One of its other names, now its own: the one it
+                    // had takes that place.
+                    also: if *c.name == *from {
+                        let other = |n: &str| if n == to { from } else { n }.into();
+                        c.also.iter().map(|n| other(n)).collect()
+                    } else {
+                        c.also.clone()
+                    },
                     ..c.clone()
                 })
                 .collect(),
@@ -166,6 +183,68 @@ impl Facts {
                 .collect(),
             ..self.clone()
         }
+    }
+
+    /// The same facts without what is only about `column`; a warning that
+    /// names others too stays, on those.
+    #[must_use]
+    pub fn without_column(&self, column: &str) -> Self {
+        let others = |names: &[Box<str>]| -> Vec<Box<str>> {
+            names.iter().filter(|n| ***n != *column).cloned().collect()
+        };
+        Self {
+            // A row isn't told apart by part of a key.
+            per: if self.per.iter().any(|n| **n == *column) {
+                Vec::new()
+            } else {
+                self.per.clone()
+            },
+            columns: self
+                .columns
+                .iter()
+                .filter(|c| *c.name != *column)
+                .cloned()
+                .collect(),
+            watch: self
+                .watch
+                .iter()
+                .map(|w| (w, others(&w.columns)))
+                .filter(|(w, left)| w.columns.is_empty() || !left.is_empty())
+                .map(|(w, columns)| super::Watch {
+                    columns,
+                    ..w.clone()
+                })
+                .collect(),
+            joins: self
+                .joins
+                .iter()
+                .filter(|j| *j.column != *column)
+                .cloned()
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Leaves an id that only links tables unmarked: a model calls
+    /// `customer_id` personal, and the AI's session refuses to join on a
+    /// personal column. Who the person is, is in the row it points to.
+    /// Never used on what a person marked.
+    pub fn without_keys_personal(&mut self, table: &Table) {
+        for said in self.columns.iter_mut().filter(|c| c.personal) {
+            let Some(column) = table.columns.iter().find(|c| c.name == said.name) else {
+                continue;
+            };
+            let kind = &*column.type_name;
+            let plain = matches!(kind, "smallint" | "integer" | "bigint" | "uuid");
+            let refers = table
+                .references
+                .iter()
+                .any(|r| r.columns.contains(&said.name));
+            if plain && (refers || &*said.name == "id") {
+                said.personal = false;
+            }
+        }
+        self.columns.retain(|c| !c.is_empty());
     }
 
     /// The facts that fit `table`, and how many didn't: a fact about a
@@ -284,6 +363,58 @@ mod tests {
             }],
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn a_model_marks_no_plain_key_personal() {
+        use crate::{Column, Reference};
+
+        let table = Table {
+            references: Box::new([Reference::new(
+                &["customer_id"],
+                Name::new("sales", "customers"),
+                &["id"],
+            )]),
+            ..Table::new(
+                Name::new("sales", "orders"),
+                vec![
+                    Column::new("id", "bigint"),
+                    Column::new("customer_id", "integer"),
+                    Column::new("tax_id", "bigint"),
+                    Column::new("email", "text"),
+                ],
+            )
+        };
+        let mut facts = crate::facts::read_table(
+            "columns:\n  id:\n    personal: yes\n  customer_id:\n    means: \"Who bought\"\n    \
+             personal: yes\n  tax_id:\n    personal: yes\n  email:\n    personal: yes\n",
+        )
+        .unwrap();
+        facts.without_keys_personal(&table);
+        let marked: Vec<&str> = facts
+            .columns
+            .iter()
+            .filter(|c| c.personal)
+            .map(|c| &*c.name)
+            .collect();
+        // A number that isn't a key can be somebody's.
+        assert_eq!(marked, ["tax_id", "email"]);
+        assert!(facts.column("customer_id").unwrap().means.is_some());
+        assert!(facts.column("id").is_none(), "it said nothing else");
+    }
+
+    #[test]
+    fn a_removed_column_takes_what_was_only_about_it() {
+        let facts = Facts {
+            per: vec!["reason".into(), "id".into()],
+            ..written()
+        };
+        let left = facts.without_column("reason");
+        assert_eq!(left.columns.len(), 1);
+        assert!(left.column("amount_cents").is_some());
+        assert_eq!(left.watch, []);
+        assert_eq!(left.per, []);
+        assert_eq!(written().without_column("nothing"), written());
     }
 
     #[test]

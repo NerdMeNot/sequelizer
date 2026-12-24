@@ -53,6 +53,9 @@ pub fn merged(base: &Facts, add: &Facts) -> Facts {
         }
         into.personal |= column.personal;
         into.avoid |= column.avoid;
+        if into.also.is_empty() {
+            into.also.clone_from(&column.also);
+        }
     }
     for watch in &add.watch {
         if !out.watch.contains(watch) {
@@ -95,6 +98,7 @@ pub fn without(facts: &Facts, field: &Field) -> Facts {
         (Field::Code(_, value), Some(c)) => c.codes.retain(|code| code.value != *value),
         (Field::Personal(_), Some(c)) => c.personal = false,
         (Field::Avoid(_), Some(c)) => c.avoid = false,
+        (Field::Also(_), Some(c)) => c.also.clear(),
         _ => {}
     }
     out.columns.retain(|c| !c.is_empty());

@@ -34,6 +34,8 @@ pub(super) struct AboutForm {
     money: Option<Unit>,
     /// The month the business's year starts in, 1 to 12.
     year_starts: Option<u8>,
+    /// What the database is: not on this form, kept as it was.
+    about: Vec<facts::Line>,
     currency: Entity<TextField>,
     tests: Vec<[Entity<TextField>; 3]>,
     /// Name, other words, SQL, meaning.
@@ -127,6 +129,8 @@ impl AboutForm {
             reported,
             money: form.money,
             year_starts: form.year_starts,
+            // The form shown keeps its own copy.
+            about: form.about.clone(),
             currency,
             tests,
             terms,
@@ -140,6 +144,7 @@ impl AboutForm {
         // Each field's text is copied into the form's own values.
         let text = |field: &Entity<TextField>| field.read(cx).text().to_owned();
         DatabaseForm {
+            about: self.about.clone(),
             year_starts: self.year_starts,
             time: text(&self.time),
             reported: text(&self.reported),

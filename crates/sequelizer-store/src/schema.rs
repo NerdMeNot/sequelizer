@@ -613,6 +613,75 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (connection, database, day)
     ) WITHOUT ROWID;
     ",
+    // The tabs each saved connection's window had open, so it opens where
+    // it was left. A query's text is here, run or not; never its rows.
+    "
+    CREATE TABLE open_tab (
+        connection INTEGER NOT NULL REFERENCES saved_connection (id) ON DELETE CASCADE,
+        position   INTEGER NOT NULL,
+        active     INTEGER NOT NULL,
+        kind       TEXT    NOT NULL,
+        schema     TEXT    NOT NULL,
+        title      TEXT,
+        sql        TEXT    NOT NULL,
+        cursor     INTEGER NOT NULL,
+        number     INTEGER NOT NULL,
+        saved      INTEGER,
+        carried    TEXT,
+        PRIMARY KEY (connection, position)
+    ) WITHOUT ROWID;
+    ",
+    // A conversation the person keeps at the top of the list.
+    "
+    ALTER TABLE thread ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    ",
+    // Whether the AI's reads run without asking, where it may run them.
+    "
+    ALTER TABLE connection_ai ADD COLUMN unasked INTEGER NOT NULL DEFAULT 0;
+    ",
+    // Whether what is known of a table fits each environment: where a fact
+    // was written (NULL for those kept before: not known), what the
+    // server's statistics say there of the columns that can be compared
+    // (never a personal one's), and what a person said of a line that
+    // differs.
+    "
+    ALTER TABLE atlas_mark ADD COLUMN environment INTEGER;
+    -- An id may be used again by an environment added later.
+    CREATE TRIGGER environment_gone AFTER DELETE ON environment BEGIN
+        UPDATE atlas_mark SET environment = NULL WHERE environment = OLD.id;
+    END;
+    CREATE TABLE column_stat (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        environment INTEGER NOT NULL REFERENCES environment (id) ON DELETE CASCADE,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        col         TEXT    NOT NULL,
+        type_name   TEXT    NOT NULL,
+        was_read    INTEGER NOT NULL,
+        n_distinct  REAL,
+        nulls       REAL,
+        low         REAL,
+        middle      REAL,
+        high        REAL,
+        decimals    INTEGER,
+        common      TEXT    NOT NULL,
+        at          INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, environment, schema, tbl, col)
+    ) WITHOUT ROWID;
+    CREATE TABLE fit_choice (
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        environment INTEGER NOT NULL REFERENCES environment (id) ON DELETE CASCADE,
+        schema      TEXT    NOT NULL,
+        tbl         TEXT    NOT NULL,
+        line        TEXT    NOT NULL,
+        choice      TEXT    NOT NULL,
+        instead     TEXT    NOT NULL DEFAULT '',
+        at          INTEGER NOT NULL,
+        PRIMARY KEY (connection, database, environment, schema, tbl, line)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -853,8 +922,8 @@ mod tests {
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM pragma_table_info('connection_ai')"),
-            5,
-            "privacy is left, and the scope added after"
+            6,
+            "privacy is left, and the scope and asking added after"
         );
         assert_eq!(
             count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),

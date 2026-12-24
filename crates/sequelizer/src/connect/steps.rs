@@ -1,0 +1,601 @@
+//! Connecting, step by step, drawn in place under the form: reaching the
+//! server, encrypting, signing in, reading what is inside. A connection
+//! that failed is taken again one step at a time to say where it stopped
+//! and why; Test does the same without saving anything. Steps arrive from
+//! the IO thread as they finish.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Div, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Task, Window, div, prelude::*, px, rgb,
+};
+use sequelizer_engine::{Checked, ConnectProblem, Level, Step};
+
+use super::guess::explain;
+use crate::assets::Icon;
+use crate::db::{self, Credentials, Target};
+use crate::io::Io;
+use crate::theme::size::{RADIUS, S1, S2, S4};
+use crate::theme::ty::Type as _;
+use crate::theme::{Appearance, Palette};
+use crate::ui::{Button, Kind, icon};
+use crate::units;
+use crate::windows;
+
+/// What the check asks of the form holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckEvent {
+    /// Trust this key for the bastion at `host:port`, then try again.
+    Trust {
+        host: Box<str>,
+        port: u16,
+        fingerprint: Box<str>,
+    },
+}
+
+/// How the check ended, once it has.
+#[derive(Debug)]
+enum Outcome {
+    /// Every step passed: the server's version, and how long it all took.
+    Passed { version: Box<str>, took: Duration },
+    Failed {
+        problem: ConnectProblem,
+        message: Box<str>,
+        /// The bastion's key, when it is one Sequelizer hasn't met.
+        fingerprint: Option<Box<str>>,
+    },
+}
+
+/// Who connects where, for the steps' words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub host: Box<str>,
+    pub port: u16,
+    pub user: Box<str>,
+    /// The bastion, when the connection goes through one.
+    pub bastion: Option<(Box<str>, u16)>,
+}
+
+impl Who {
+    pub fn of(target: &Target) -> Self {
+        // Copied: the target goes to the IO thread.
+        Self {
+            host: target.host.clone(),
+            port: target.port,
+            user: target.user.clone(),
+            bastion: target.route.as_ref().map(|r| (r.host.clone(), r.port)),
+        }
+    }
+}
+
+/// How a line stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Done,
+    /// Done, with something worth knowing: TLS off.
+    Note,
+    Failed,
+    Now,
+    Waiting,
+}
+
+/// One line of the box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub took: Option<Duration>,
+    pub mark: Mark,
+}
+
+/// The stages the box shows, each one or more of the driver's steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Bastion,
+    Reach,
+    Encrypt,
+    SignIn,
+    Inside,
+}
+
+impl Stage {
+    const fn steps(self, tunnelled: bool) -> &'static [Step] {
+        match (self, tunnelled) {
+            (Self::Bastion, _) => &[Step::Dns, Step::Ssh],
+            (Self::Reach, true) => &[Step::Tcp],
+            (Self::Reach, false) => &[Step::Dns, Step::Tcp],
+            (Self::Encrypt, _) => &[Step::Tls],
+            (Self::SignIn, _) => &[Step::SignIn],
+            (Self::Inside, _) => &[
+                Step::Version,
+                Step::Privileges,
+                Step::Extensions,
+                Step::Clock,
+            ],
+        }
+    }
+
+    /// The words while it is happening, or waiting to.
+    fn doing(self, who: &Who) -> String {
+        match self {
+            Self::Bastion => who.bastion.as_ref().map_or_else(
+                || "Signing in to the bastion".to_owned(),
+                |(host, _)| format!("Signing in to the bastion {host}"),
+            ),
+            Self::Reach => format!("Reaching {}:{}", who.host, who.port),
+            Self::Encrypt => "Encrypting".to_owned(),
+            Self::SignIn => format!("Signing in as {}", who.user),
+            Self::Inside => "Reading what’s inside".to_owned(),
+        }
+    }
+
+    /// The words once it is done; `found` is what its last step found.
+    fn done(self, who: &Who, found: &Checked) -> String {
+        match self {
+            Self::Bastion => who.bastion.as_ref().map_or_else(
+                || "Signed in to the bastion".to_owned(),
+                |(host, _)| format!("Signed in to the bastion {host}"),
+            ),
+            Self::Reach => format!("Reached {}:{}", who.host, who.port),
+            Self::Encrypt if found.level == Level::Note => "Not encrypted: TLS is off".to_owned(),
+            Self::Encrypt if found.detail.is_empty() => "Encrypted".to_owned(),
+            Self::Encrypt => format!("Encrypted with {}", found.detail),
+            Self::SignIn => format!("Signed in as {}", who.user),
+            Self::Inside => "Read what’s inside".to_owned(),
+        }
+    }
+}
+
+/// How many lines the box has, so it keeps its height from the first.
+pub const fn line_count(tunnelled: bool) -> usize {
+    if tunnelled { 5 } else { 4 }
+}
+
+/// The box's lines from the steps taken so far. `failed`: the headline of
+/// what stopped it, once it has; `ended`: no step is still to come.
+pub fn lines(who: &Who, steps: &[Checked], failed: Option<&str>, ended: bool) -> Vec<Line> {
+    let tunnelled = who.bastion.is_some();
+    let stages = [
+        Stage::Bastion,
+        Stage::Reach,
+        Stage::Encrypt,
+        Stage::SignIn,
+        Stage::Inside,
+    ];
+    let mut current_given = false;
+    stages
+        .into_iter()
+        .filter(|stage| tunnelled || *stage != Stage::Bastion)
+        .map(|stage| {
+            let of = stage.steps(tunnelled);
+            let taken = || steps.iter().filter(|c| of.contains(&c.step));
+            let took = taken().map(|c| c.took).reduce(|a, b| a + b);
+            let stopped_here = taken().any(|c| c.level == Level::Failed);
+            let last = of
+                .last()
+                .and_then(|last| steps.iter().find(|c| c.step == *last));
+            // A step that passed, and (when it ended well) the stages whose
+            // later steps the driver had no reason to take.
+            let passed = last.filter(|_| !stopped_here);
+            let (text, mark) = match passed {
+                Some(found) => {
+                    let mark = if found.level == Level::Note {
+                        Mark::Note
+                    } else {
+                        Mark::Done
+                    };
+                    (stage.done(who, found), mark)
+                }
+                None if !current_given => {
+                    current_given = true;
+                    match failed {
+                        Some(headline) => (
+                            format!("{}: {}", stage.doing(who), lower_first(headline)),
+                            Mark::Failed,
+                        ),
+                        None if ended => (stage.doing(who), Mark::Waiting),
+                        None => (stage.doing(who), Mark::Now),
+                    }
+                }
+                None => (stage.doing(who), Mark::Waiting),
+            };
+            Line { text, took, mark }
+        })
+        .collect()
+}
+
+/// A headline as the end of a sentence: "The password…" → "the password…".
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
+}
+
+pub struct Check {
+    appearance: Appearance,
+    who: Who,
+    steps: Vec<Checked>,
+    outcome: Option<Outcome>,
+    /// Kept so the check is not dropped; dropping it would stop it.
+    _task: Task<()>,
+}
+
+impl EventEmitter<CheckEvent> for Check {}
+
+impl std::fmt::Debug for Check {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Check")
+            .field("steps", &self.steps.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Check {
+    /// Starts checking at once. Nothing is stored, whatever the password.
+    pub fn start(
+        target: Target,
+        credentials: Credentials,
+        appearance: Appearance,
+        cx: &Context<Self>,
+    ) -> Self {
+        let who = Who::of(&target);
+        let ready = windows::prepared(target, cx);
+        let task = cx.spawn(async move |check, cx| {
+            let target = ready.await;
+            let (mut steps, testing) =
+                cx.update(|cx| db::test(cx.global::<Io>(), target, credentials));
+            while let Some(step) = steps.recv().await {
+                let shown = check.update(cx, |check, cx| {
+                    check.steps.push(step);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            let outcome = match testing.await {
+                Ok(tested) => Outcome::Passed {
+                    version: tested.version.to_string().into(),
+                    took: tested.took,
+                },
+                Err(error) => Outcome::Failed {
+                    problem: error.connect_problem(),
+                    message: error.to_string().into(),
+                    fingerprint: error.unknown_host_key().map(Box::from),
+                },
+            };
+            check
+                .update(cx, |check, cx| {
+                    check.outcome = Some(outcome);
+                    cx.notify();
+                })
+                .ok();
+        });
+        Self {
+            appearance,
+            who,
+            steps: Vec::new(),
+            outcome: None,
+            _task: task,
+        }
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        cx.notify();
+    }
+
+    /// What stopped it, once it has stopped.
+    pub const fn problem(&self) -> Option<ConnectProblem> {
+        match &self.outcome {
+            Some(Outcome::Failed { problem, .. }) => Some(*problem),
+            _ => None,
+        }
+    }
+
+    /// Whether it is still taking steps.
+    pub const fn running(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// The bastion's key, unknown here, and Trust this key and try again.
+    fn trust(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let Some(Outcome::Failed {
+            problem: problem @ (ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged),
+            fingerprint: Some(fingerprint),
+            ..
+        }) = &self.outcome
+        else {
+            return None;
+        };
+        let label = if *problem == ConnectProblem::SshHostChanged {
+            "Trust the new key and try again"
+        } else {
+            "Trust this key and try again"
+        };
+        let (host, port) = self.who.bastion.as_ref()?;
+        // Copied into the event: the box keeps its own to show.
+        let (event_fingerprint, host, port) = (fingerprint.clone(), host.clone(), *port);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(S2))
+                .child(
+                    div()
+                        .mono()
+                        .child(SharedString::from(fingerprint.to_string())),
+                )
+                .child(
+                    Button::new("trust", label)
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(CheckEvent::Trust {
+                                host: host.clone(),
+                                port,
+                                fingerprint: event_fingerprint.clone(),
+                            });
+                        })),
+                ),
+        )
+    }
+}
+
+impl Render for Check {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.appearance.palette();
+        let headline = self.problem().map(|problem| explain(problem).0);
+        let rows = lines(
+            &self.who,
+            &self.steps,
+            headline.as_deref(),
+            self.outcome.is_some(),
+        );
+        let after: Option<AnyElement> = match &self.outcome {
+            None => None,
+            Some(Outcome::Passed { version, took }) => Some(
+                div()
+                    .text_color(rgb(palette.ok))
+                    .child(format!(
+                        "It connects: {version}, in {}. Nothing was saved.",
+                        units::duration(*took)
+                    ))
+                    .into_any_element(),
+            ),
+            Some(Outcome::Failed {
+                problem, message, ..
+            }) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S1))
+                    .child(explain(*problem).1)
+                    .child(
+                        div()
+                            .mono()
+                            .text_color(rgb(palette.muted))
+                            .child(SharedString::from(message.to_string())),
+                    )
+                    .children(self.trust(palette, cx))
+                    .into_any_element(),
+            ),
+        };
+        frame(palette, self.who.bastion.is_some())
+            .children(rows.iter().map(|line| row(line, palette)))
+            .children(after.map(|after| div().pt(px(S1)).pl(px(26.)).child(after)))
+    }
+}
+
+/// The box while the connection itself is being made: one line, in the
+/// room the steps would take.
+pub fn connecting(who: &Who, palette: &Palette) -> Div {
+    let line = Line {
+        text: format!("Connecting to {}:{} as {}", who.host, who.port, who.user),
+        took: None,
+        mark: Mark::Now,
+    };
+    frame(palette, who.bastion.is_some()).child(row(&line, palette))
+}
+
+/// The row's height, and the space between rows.
+const ROW: f32 = 16.;
+const BETWEEN: f32 = 6.;
+
+fn frame(palette: &Palette, tunnelled: bool) -> Div {
+    // As many lines as the steps will take, so nothing below moves as
+    // they come in. A handful of lines: the cast is exact.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "four or five lines, exact in an f32"
+    )]
+    let count = line_count(tunnelled) as f32;
+    div()
+        .min_h(px(count * ROW + (count - 1.) * BETWEEN + 20.))
+        .flex()
+        .flex_col()
+        .gap(px(BETWEEN))
+        .px(px(S4))
+        .py(px(10.))
+        .rounded(px(RADIUS + 2.))
+        .bg(rgb(palette.input))
+        .small()
+}
+
+fn row(line: &Line, palette: &Palette) -> Div {
+    let disc = |fill: u32, which: Icon| {
+        div()
+            .size(px(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(fill))
+            .child(icon(which, 10., palette.on_accent))
+    };
+    let ring = |color: u32, width: f32| {
+        div()
+            .size(px(ROW))
+            .flex_none()
+            .rounded_full()
+            .border(px(width))
+            .border_color(rgb(color))
+            .bg(rgb(palette.work))
+    };
+    let mark = match line.mark {
+        Mark::Done => disc(palette.ok, Icon::Check),
+        Mark::Note => disc(palette.warning, Icon::Check),
+        Mark::Failed => disc(palette.danger, Icon::Close),
+        Mark::Now => ring(palette.accent, 2.),
+        Mark::Waiting => ring(palette.strong, 1.5),
+    };
+    let ink = match line.mark {
+        Mark::Waiting => palette.muted,
+        Mark::Failed => palette.danger,
+        Mark::Done | Mark::Note | Mark::Now => palette.work_text,
+    };
+    div()
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .text_color(rgb(ink))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(SharedString::from(line.text.clone())),
+        )
+        .children(line.took.map(|took| {
+            div()
+                .flex_none()
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(units::duration(took))
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sequelizer_engine::{Checked, Level, Step};
+
+    use super::{Mark, Who, lines};
+
+    fn who(bastion: bool) -> Who {
+        Who {
+            host: "db.staging.internal".into(),
+            port: 5432,
+            user: "app_user".into(),
+            bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
+        }
+    }
+
+    fn step(step: Step, level: Level, detail: &str) -> Checked {
+        Checked {
+            step,
+            level,
+            detail: detail.into(),
+            error: None,
+            took: Duration::from_millis(9),
+        }
+    }
+
+    #[test]
+    fn steps_read_as_the_board_writes_them_while_it_signs_in() {
+        let taken = [
+            step(Step::Dns, Level::Ok, "10.0.0.4"),
+            step(Step::Tcp, Level::Ok, ""),
+            step(Step::Tls, Level::Ok, "TLSv1.3"),
+        ];
+        let shown = lines(&who(false), &taken, None, false);
+        let said: Vec<(&str, Mark)> = shown.iter().map(|l| (l.text.as_str(), l.mark)).collect();
+        assert_eq!(
+            said,
+            [
+                ("Reached db.staging.internal:5432", Mark::Done),
+                ("Encrypted with TLSv1.3", Mark::Done),
+                ("Signing in as app_user", Mark::Now),
+                ("Reading what’s inside", Mark::Waiting),
+            ]
+        );
+        // DNS and TCP are one line: their times add up.
+        assert_eq!(shown[0].took, Some(Duration::from_millis(18)));
+        assert_eq!(shown[2].took, None);
+    }
+
+    #[test]
+    fn a_password_turned_down_stops_at_signing_in() {
+        let taken = [
+            step(Step::Dns, Level::Ok, ""),
+            step(Step::Tcp, Level::Ok, ""),
+            step(Step::Tls, Level::Note, "off"),
+            step(Step::SignIn, Level::Failed, ""),
+        ];
+        let shown = lines(
+            &who(false),
+            &taken,
+            Some("The password was turned down"),
+            true,
+        );
+        assert_eq!(shown[1].text, "Not encrypted: TLS is off");
+        assert_eq!(shown[1].mark, Mark::Note);
+        assert_eq!(
+            shown[2].text,
+            "Signing in as app_user: the password was turned down"
+        );
+        assert_eq!(shown[2].mark, Mark::Failed);
+        assert_eq!(shown[3].mark, Mark::Waiting);
+    }
+
+    #[test]
+    fn a_host_never_found_fails_on_the_first_line_with_no_step_passed() {
+        let taken = [step(Step::Dns, Level::Failed, "")];
+        let shown = lines(
+            &who(false),
+            &taken,
+            Some("The host name wasn’t found"),
+            true,
+        );
+        assert_eq!(shown[0].mark, Mark::Failed);
+        assert!(shown[1..].iter().all(|l| l.mark == Mark::Waiting));
+    }
+
+    #[test]
+    fn through_a_bastion_there_is_a_line_for_it_first() {
+        let taken = [
+            step(Step::Dns, Level::Ok, ""),
+            step(Step::Ssh, Level::Ok, ""),
+        ];
+        let shown = lines(&who(true), &taken, None, false);
+        assert_eq!(shown.len(), 5);
+        assert_eq!(
+            shown[0].text,
+            "Signed in to the bastion bastion.example.com"
+        );
+        assert_eq!(shown[1].mark, Mark::Now);
+    }
+
+    #[test]
+    fn a_check_that_passed_has_every_line_done() {
+        let taken = [
+            Step::Dns,
+            Step::Tcp,
+            Step::Tls,
+            Step::SignIn,
+            Step::Version,
+            Step::Privileges,
+            Step::Extensions,
+            Step::Clock,
+        ]
+        .map(|s| step(s, Level::Ok, ""));
+        let shown = lines(&who(false), &taken, None, true);
+        assert!(shown.iter().all(|l| l.mark == Mark::Done), "{shown:?}");
+        assert_eq!(shown[3].text, "Read what’s inside");
+    }
+}

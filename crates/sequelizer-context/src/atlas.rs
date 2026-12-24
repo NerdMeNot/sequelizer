@@ -23,3 +23,4 @@ pub use interview::{AT_MOST, Answer, Answered, Asked, Question, answer, question
 pub use mark::{Check, Ledger, Level, Mark, Source, level};
 pub use need::{Need, Needed, TableUnderstanding, Understanding, needs, understanding};
 pub use probe::{Planned, Probe, Seen, judge, probes};
+pub(crate) use probe::{count, number};

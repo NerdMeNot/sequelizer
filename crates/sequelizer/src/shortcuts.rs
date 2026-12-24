@@ -151,7 +151,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Previous tab", Box::new(shell::PreviousTab)),
         ("Close tab", Box::new(shell::CloseTab)),
         ("Show history", Box::new(shell::ShowHistory)),
-        ("Show chats", Box::new(shell::ShowChats)),
+        (
+            "Converse: ask about this database",
+            Box::new(shell::ShowConverse),
+        ),
         (
             "Same SQL in the next environment's window",
             Box::new(shell::NextEnvironment),

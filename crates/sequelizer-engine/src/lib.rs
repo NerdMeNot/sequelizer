@@ -21,6 +21,7 @@ pub mod admin;
 pub mod arrival;
 mod check;
 pub mod compare;
+pub mod trouble;
 pub use session::Transaction;
 mod session;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};
@@ -29,7 +30,7 @@ mod objects;
 mod privacy;
 pub use environment::{Hue, Protection, STARTING_ENVIRONMENTS};
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
-pub use privacy::{AiPrivacy, Personal, SAMPLE_ROWS};
+pub use privacy::{AiPrivacy, Marked, MarkedColumn, Personal, SAMPLE_ROWS};
 mod scope;
 pub use scope::{AiScope, ScopeEntry, ScopeError};
 pub mod edit;
@@ -69,11 +70,23 @@ impl Engine {
     /// Every engine this build supports.
     pub const ALL: [Self; 1] = [Self::Postgres];
 
+    /// Engines on their way, by the names people know them by: shown
+    /// where an engine is picked, and not yet connected to.
+    pub const COMING: [&'static str; 4] = ["SQLite", "Turso", "MySQL", "MariaDB"];
+
     /// The name people know it by.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
+        }
+    }
+
+    /// The scheme of its connection URLs: "postgres".
+    #[must_use]
+    pub const fn url_scheme(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
         }
     }
 
@@ -415,6 +428,9 @@ pub enum Surface {
     /// its map, facts, glossary and rules. Reads the data only to check a
     /// fact, as the AI's read-only session, and never changes it.
     Atlas,
+    /// Conversations about the database, a page of their own: questions,
+    /// their answers as live previews, and the ways on from each.
+    Converse,
 }
 
 /// How a connection is secured on the wire.
@@ -588,9 +604,81 @@ impl AiAccess {
     }
 }
 
+/// Who starts the queries the AI writes on one connection. Ordered: each
+/// leaves the person out of more than the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Running {
+    /// The AI writes them; the person runs them, in Query.
+    ByYou,
+    /// Each one waits for the person.
+    Ask,
+    /// Reads run as soon as they are written and checked.
+    Reads,
+}
+
+impl Running {
+    pub const ALL: [Self; 3] = [Self::ByYou, Self::Ask, Self::Reads];
+
+    /// What a connection's access level, and whether its reads run
+    /// `unasked`, come to.
+    #[must_use]
+    pub const fn of(access: AiAccess, unasked: bool) -> Self {
+        match (access, unasked) {
+            (AiAccess::SuggestOnly, _) => Self::ByYou,
+            (AiAccess::Read | AiAccess::DraftWrites, false) => Self::Ask,
+            (AiAccess::Read | AiAccess::DraftWrites, true) => Self::Reads,
+        }
+    }
+
+    /// The access level this needs, on a connection at `now`: one that
+    /// drafts writes goes on drafting them.
+    #[must_use]
+    pub const fn access(self, now: AiAccess) -> AiAccess {
+        match (self, now) {
+            (Self::ByYou, _) => AiAccess::SuggestOnly,
+            (_, AiAccess::DraftWrites) => AiAccess::DraftWrites,
+            _ => AiAccess::Read,
+        }
+    }
+
+    /// Whether moving to `self` from `now` must be confirmed by typing the
+    /// database's name: any step further on a protected environment.
+    #[must_use]
+    pub fn needs_typed_confirmation(self, now: Self, protection: Protection) -> bool {
+        protection == Protection::Protected && self > now
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_starts_the_ais_queries_follows_its_access() {
+        use {AiAccess as A, Running as R};
+        // Left over from before it was lowered, it runs nothing.
+        assert_eq!(R::of(A::SuggestOnly, true), R::ByYou);
+        for (running, access) in [
+            (R::ByYou, A::SuggestOnly),
+            (R::Ask, A::Read),
+            (R::Reads, A::Read),
+        ] {
+            assert_eq!(running.access(A::Read), access);
+            assert_eq!(R::of(running.access(A::Read), running == R::Reads), running);
+        }
+        // Drafting writes isn't lost by choosing when reads run.
+        assert_eq!(R::Reads.access(A::DraftWrites), A::DraftWrites);
+        assert_eq!(R::ByYou.access(A::DraftWrites), A::SuggestOnly);
+    }
+
+    #[test]
+    fn letting_the_ai_go_further_on_production_is_typed() {
+        use Protection::{Protected, Shared};
+        assert!(Running::Ask.needs_typed_confirmation(Running::ByYou, Protected));
+        assert!(Running::Reads.needs_typed_confirmation(Running::Ask, Protected));
+        assert!(!Running::Ask.needs_typed_confirmation(Running::Reads, Protected));
+        assert!(!Running::Reads.needs_typed_confirmation(Running::ByYou, Shared));
+    }
 
     #[test]
     fn saved_keys_round_trip_and_unknown_keys_are_none() {

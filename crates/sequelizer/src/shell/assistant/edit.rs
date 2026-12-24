@@ -259,7 +259,7 @@ impl InlineEdit {
 
     fn start(&mut self, instruction: Box<str>, cx: &mut Context<Self>) {
         self.stage = Stage::Working;
-        let rules = read_rules(&self.place, cx);
+        let rules = read_rules(&self.place, Arc::clone(&self.catalog), cx);
         let job = Job {
             place: self.place.clone(),
             catalog: Arc::clone(&self.catalog),
@@ -268,7 +268,10 @@ impl InlineEdit {
             instruction,
         };
         self.task = Some(cx.spawn(async move |this, cx| {
-            let stage = rewrite(job, rules.await, cx).await;
+            // Its own handle on the catalog.
+            let whole = Arc::clone(&job.catalog);
+            let rules = super::compared(rules.await, &job.place, whole, cx).await;
+            let stage = rewrite(job, rules, cx).await;
             this.update(cx, |edit, cx| {
                 edit.stage = stage;
                 edit.task = None;

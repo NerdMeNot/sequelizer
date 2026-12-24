@@ -1,8 +1,7 @@
-//! What a window shows when a database is first opened in it: its size,
-//! its largest and busiest tables, and its schemas. Read in one round
-//! trip, from the catalog and the activity statistics; no row is read.
-
-use std::time::SystemTime;
+//! What a window shows when a database is first opened in it: its tables,
+//! most used first, and which of them this login may open. Read in one
+//! round trip, from the catalog and the activity statistics; no row is
+//! read.
 
 /// A database at first sight.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -12,34 +11,69 @@ pub struct Arrival {
     /// Tables, a partitioned table counted once, outside the system's
     /// schemas.
     pub tables: u64,
-    /// Schemas holding at least one of them.
-    pub schemas: u64,
-    /// The largest tables, largest first, in bytes with their indexes.
-    pub largest: Vec<Ranked>,
-    /// The tables read most often since `stats_since`, most first: scans
-    /// of the table and of its indexes.
-    pub busiest: Vec<Ranked>,
-    /// The schemas with the most tables first, with what their comment
-    /// says.
-    pub by_schema: Vec<SchemaTables>,
-    /// When the server's activity statistics began.
-    pub stats_since: Option<SystemTime>,
+    /// Those of them this login may read at least one column of.
+    pub readable: u64,
+    /// The first of them: those it may open, then by reads since the
+    /// server's statistics began, then by size.
+    pub listed: Vec<Listed>,
+    /// What an admin would run to let this login read the rest, when
+    /// there is a rest.
+    pub allow: Option<Box<str>>,
+    /// With no table at all: the other databases on this server the login
+    /// may connect to, largest first. The wrong one is the usual reason.
+    pub elsewhere: Vec<Elsewhere>,
 }
 
-/// A table and how much of something it has.
+impl Arrival {
+    /// Whether the server has counted any read, so that the tables are in
+    /// order of use; otherwise they are in order of size.
+    #[must_use]
+    pub fn by_use(&self) -> bool {
+        self.listed.iter().any(|table| table.reads > 0)
+    }
+}
+
+/// A table, how big it is and how much it is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ranked {
+pub struct Listed {
     pub schema: Box<str>,
     pub name: Box<str>,
-    pub value: u64,
+    /// The planner's estimate; none before the table is first analysed.
+    pub rows: Option<u64>,
+    /// On disk, with its indexes.
+    pub bytes: u64,
+    /// Scans of it and of its indexes since the statistics began.
+    pub reads: u64,
+    pub readable: bool,
 }
 
-/// A schema, how many tables it holds, its comment, and its largest
-/// tables (up to three).
+/// Another database on the same server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaTables {
+pub struct Elsewhere {
     pub name: Box<str>,
-    pub tables: u64,
-    pub comment: Option<Box<str>>,
-    pub largest: Vec<Box<str>>,
+    pub bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arrival, Listed};
+
+    #[test]
+    fn tables_are_by_use_only_once_a_read_was_counted() {
+        let table = |reads| Listed {
+            schema: "public".into(),
+            name: "orders".into(),
+            rows: None,
+            bytes: 8_192,
+            reads,
+            readable: true,
+        };
+        let of = |listed| Arrival {
+            listed,
+            ..Arrival::default()
+        };
+        assert!(!of(vec![]).by_use());
+        assert!(!of(vec![table(0)]).by_use());
+        assert!(of(vec![table(0), table(3)]).by_use());
+    }
 }

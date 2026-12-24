@@ -2,10 +2,8 @@
 
 mod ai;
 mod ai_reader;
-mod arrive;
 mod assets;
-mod checks;
-mod connections;
+mod connect;
 mod db;
 mod delimited;
 mod editor;
@@ -13,7 +11,6 @@ mod field;
 mod frame;
 mod grid;
 mod io;
-mod launcher;
 mod licences;
 mod local;
 mod markdown;
@@ -34,7 +31,7 @@ use gpui::{
     App, BorrowAppContext as _, KeyBinding, Menu, MenuItem, SystemMenuType, Window, actions,
 };
 
-use crate::launcher::Ask;
+use crate::connect::Ask;
 use crate::windows::Opening;
 
 actions!(
@@ -92,6 +89,8 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     // Sequelizer's own file, opened on its own thread.
     cx.set_global(local::Local::start(local::default_path())?);
     cx.on_app_quit(|cx| {
+        // Each window's tabs, before the store's thread ends.
+        windows::keep_tabs(cx);
         // Open connections get a moment to close politely.
         cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
         // Queued history writes finish before the store's thread ends.
@@ -104,7 +103,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     editor::bind_keys(cx);
     field::bind_keys(cx);
     frame::bind_keys(cx);
-    connections::bind_keys(cx);
+    connect::bind_keys(cx);
     textarea::bind_keys(cx);
     // After the field's: Up and Down in the explorer's filter move its
     // selection.
@@ -283,7 +282,7 @@ pub fn menus(open: &[Listed]) -> Vec<Menu> {
         MenuItem::action("Minimize", Minimize),
         MenuItem::action("Zoom", Zoom),
         MenuItem::separator(),
-        MenuItem::action("Home", ShowConnections),
+        MenuItem::action("Connections", ShowConnections),
         MenuItem::action("Cycle Through Windows", CycleWindows),
     ]
     .into_iter()
@@ -403,7 +402,7 @@ mod tests {
             },
             Listed {
                 id: 9,
-                title: "Home".into(),
+                title: "Connections".into(),
                 front: false,
             },
         ];
@@ -431,7 +430,7 @@ mod tests {
             listed,
             vec![
                 ("orders staging".to_owned(), true, Some(7)),
-                ("Home".to_owned(), false, Some(9)),
+                ("Connections".to_owned(), false, Some(9)),
             ]
         );
         // With no window listed, no separator is left hanging at the end.

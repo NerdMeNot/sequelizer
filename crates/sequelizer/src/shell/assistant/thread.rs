@@ -1,7 +1,7 @@
 //! The assistant's threads on disk: each finished turn is kept in
 //! Sequelizer's own file (its question, the steps the AI took and its
-//! answer, never the rows it saw), so a thread can be read again, from the
-//! rail's Conversations or the assistant's earlier ones, and continued.
+//! answer, never the rows it saw), so a thread can be read again, from
+//! Converse's list or the assistant's earlier ones, and continued.
 
 use std::future::Future;
 use std::time::SystemTime;
@@ -39,6 +39,19 @@ impl Turn {
     /// thread's answers go back to the model, and values never do), never
     /// its rows.
     pub(super) fn kept_answer(&self) -> String {
+        let answered = self.answered();
+        // What was kept from the question, or wasn't, is part of what
+        // came of it.
+        let told = self.told.as_ref().filter(|told| told.undone.is_none());
+        told.map(|told| told.words())
+            .into_iter()
+            .chain(self.against.as_ref().map(|against| against.words()))
+            .chain((!answered.is_empty()).then_some(answered))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn answered(&self) -> String {
         let Some(asking) = self.ask.as_ref().filter(|_| self.answer.trim().is_empty()) else {
             return self.answer.clone();
         };
@@ -97,6 +110,10 @@ impl Turn {
             streaming: String::new(),
             ask: None,
             shown: 0,
+            differs: None,
+            described: None,
+            told: None,
+            against: None,
             again: Again::default(),
             began: std::time::Instant::now(),
             took: None,
@@ -205,9 +222,11 @@ impl Assistant {
                 return;
             };
             this.update(&mut cx, |assistant, cx| {
-                assistant.thread = Some(thread);
+                // Another conversation may be shown by now: this turn's
+                // isn't the one the next question joins.
                 if let Some(turn) = assistant.turns.iter_mut().find(|turn| turn.id == turn_id) {
                     turn.again.kept_as = Some(row);
+                    assistant.thread = Some(thread);
                 }
                 assistant.recent = recent;
                 cx.notify();
@@ -252,12 +271,14 @@ impl Assistant {
         }));
     }
 
-    /// Shows thread `thread` from disk, to read and continue. Not while
-    /// an answer or a drafted write is under way.
-    pub fn open_thread(&mut self, thread: i64, cx: &Context<Self>) {
-        if self.answering.is_some() || self.writing.is_some() || self.thread == Some(thread) {
+    /// Shows thread `thread` from disk, to read and continue. An answer
+    /// being written is stopped and kept as far as it came; a drafted
+    /// write under way is waited for by staying.
+    pub fn open_thread(&mut self, thread: i64, cx: &mut Context<Self>) {
+        if self.writing.is_some() || self.thread == Some(thread) {
             return;
         }
+        self.leave(cx);
         let reading = cx
             .global::<Local>()
             .ask(move |store| store.thread(thread).ok());
@@ -278,6 +299,7 @@ impl Assistant {
         for turn in &kept {
             conversation.answered(&turn.question, &turn.answer);
         }
+        self.confirm = None;
         self.turns = kept
             .into_iter()
             .map(|turn| {
@@ -343,6 +365,10 @@ mod tests {
             began: std::time::Instant::now(),
             took: None,
             steps_open: false,
+            differs: None,
+            described: None,
+            told: None,
+            against: None,
             again: Again::default(),
         };
         let back = Turn::from_kept(7, turn.kept());

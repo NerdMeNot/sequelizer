@@ -27,6 +27,8 @@ pub enum Field {
     Code(Box<str>, Box<str>),
     Personal(Box<str>),
     Avoid(Box<str>),
+    /// Its other names.
+    Also(Box<str>),
     Watch(Watch),
     /// A join, by this table's column and the one it reaches.
     Join(Box<str>, Name, Box<str>),
@@ -43,7 +45,8 @@ impl Field {
             | Self::Time(c)
             | Self::Code(c, _)
             | Self::Personal(c)
-            | Self::Avoid(c) => Some(c),
+            | Self::Avoid(c)
+            | Self::Also(c) => Some(c),
             _ => None,
         }
     }
@@ -65,6 +68,7 @@ impl Field {
             Self::Code(c, v) => format!("code:{c}:{v}"),
             Self::Personal(c) => format!("personal:{c}"),
             Self::Avoid(c) => format!("avoid:{c}"),
+            Self::Also(c) => format!("also:{c}"),
             Self::Watch(w) => format!("watch:{}", w.line),
             Self::Join(c, to, to_c) => format!("join:{c}:{to}:{to_c}"),
         }
@@ -85,6 +89,7 @@ impl Field {
             Self::Code(c, v) => format!("{c}: code {v}"),
             Self::Personal(c) => format!("{c}: personal"),
             Self::Avoid(c) => format!("{c}: not to be read"),
+            Self::Also(c) => format!("{c}: also named"),
             Self::Watch(w) => format!("Watch out: {}", w.kind.words()),
             Self::Join(c, to, to_c) => format!("Join {c} = {to}.{to_c}"),
         }
@@ -164,6 +169,9 @@ fn column_atoms(column: &ColumnFacts, atoms: &mut Vec<Atom>) {
     if column.avoid {
         atoms.push((Field::Avoid(name.clone()), Value::Set));
     }
+    if !column.also.is_empty() {
+        atoms.push((Field::Also(name.clone()), Value::Names(column.also.clone())));
+    }
 }
 
 /// The facts as fields, in the order they are shown.
@@ -226,6 +234,7 @@ fn facts_of(atoms: Vec<Atom>) -> Facts {
             }
             (Field::Personal(_), Value::Set, Some(c)) => c.personal = true,
             (Field::Avoid(_), Value::Set, Some(c)) => c.avoid = true,
+            (Field::Also(_), Value::Names(names), Some(c)) => c.also = names,
             (Field::Watch(watch), Value::Set, _) => facts.watch.push(watch),
             (Field::Join(column, to, to_column), Value::Note(note), _) => facts.joins.push(Join {
                 column,
@@ -318,6 +327,34 @@ pub fn apply(before: &Facts, after: &Facts, kept: &[bool]) -> Facts {
         })
         .collect();
     facts_of(atoms)
+}
+
+/// `now` with the step from `was` to `then` taken back, a field at a
+/// time: a field the step changed goes back only while it still says what
+/// the step made it say, so nothing said since is lost.
+#[must_use]
+pub fn undone(now: &Facts, was: &Facts, then: &Facts) -> Facts {
+    let mut kept = atoms(now);
+    for (field, before, after) in paired(was, then) {
+        let at = kept.iter().position(|(f, _)| *f == field);
+        let says = at.and_then(|at| kept.get(at)).map(|(_, value)| value);
+        if before == after || says != after.as_ref() {
+            continue;
+        }
+        match (at, before) {
+            (Some(at), Some(value)) => {
+                if let Some(slot) = kept.get_mut(at) {
+                    slot.1 = value;
+                }
+            }
+            (Some(at), None) => {
+                kept.remove(at);
+            }
+            (None, Some(value)) => kept.push((field, value)),
+            (None, None) => {}
+        }
+    }
+    facts_of(kept)
 }
 
 #[cfg(test)]

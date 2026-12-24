@@ -17,9 +17,9 @@ use gpui::{
 };
 use sequelizer_store::SavedConnection;
 
+use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Target};
 use crate::frame::Frame;
-use crate::launcher::Ask;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::Shell;
@@ -35,9 +35,9 @@ pub enum Opening {
         label: Box<str>,
         saved: Option<SavedConnection>,
     },
-    /// Already connected, then saved: Home's box or its sheet. The
-    /// window opens on the database at first sight; `new` unless an edit
-    /// was saved, when it says what it was saved as.
+    /// Already connected, then saved, from the form. The window opens on
+    /// the database's own page; `new` unless an edit was saved, when it
+    /// says what it was saved as.
     Open {
         saved: SavedConnection,
         connection: Box<Connection>,
@@ -263,6 +263,15 @@ pub fn open_ids(cx: &App) -> Vec<i64> {
         .into_iter()
         .filter_map(|f| f.read(cx).ok().and_then(Frame::saved))
         .collect()
+}
+
+/// Every window's tabs written now: the app is quitting.
+pub fn keep_tabs(cx: &App) {
+    for frame in frames(cx) {
+        if let Some(shell) = frame.read(cx).ok().and_then(Frame::shell) {
+            shell.read(cx).keep_tabs(cx);
+        }
+    }
 }
 
 /// The connection `saved`'s window holds, when that window is open and

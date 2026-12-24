@@ -18,6 +18,8 @@ mod filters;
 mod finder;
 mod grouping;
 mod history;
+mod left_off;
+mod meaning;
 mod moving;
 mod object;
 mod overview;
@@ -29,6 +31,7 @@ mod sample;
 mod saved;
 mod table;
 mod txn;
+mod watch;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -45,20 +48,20 @@ use sequelizer_store::{Environment, SavedConnection, Scope};
 
 use crate::Cancel;
 use crate::assets::Icon;
+use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
-use crate::launcher::Ask;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette, size};
 use crate::windows::{self, Opening};
 use admin::{AdminEvent, AdminView};
 use arrived::{ArrivedEvent, ArrivedView};
+use assistant::converse::{ConverseEvent, ConverseView};
 use assistant::edit::{EditEvent, InlineEdit};
-use assistant::thread_view::{ThreadEvent, ThreadView};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use atlas::{AtlasEvent, AtlasView};
 use batch::{Batch, Queued};
@@ -67,6 +70,7 @@ use database::{DatabaseEvent, DatabaseView};
 use explorer::{Explorer, ExplorerEvent};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
+use meaning::{Meaning, MeaningEvent};
 use object::{ObjectEvent, ObjectView};
 use overview::{OverviewEvent, OverviewView};
 use peek::{Body, PeekEvent, PeekView, Plan};
@@ -105,7 +109,7 @@ actions!(
         EditWithAi,
         ShowAdmin,
         ShowHistory,
-        ShowChats,
+        ShowConverse,
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
@@ -177,7 +181,6 @@ pub(super) enum Side {
     Explorer,
     Saved,
     History,
-    Conversations,
 }
 
 /// The editor's share of the height above the results, at first and at
@@ -225,6 +228,9 @@ pub struct Shell {
     /// Admin, once opened: it keeps its connection and page while Work is
     /// shown, and reads only while it is drawn.
     admin: Option<AdminHold>,
+    /// What is known about the database, once its page was shown: a
+    /// description under way goes on with the page closed.
+    meaning: Option<MeaningHold>,
     /// The Atlas, once opened: it keeps its page while Work is shown.
     atlas: Option<AtlasHold>,
     saved_sql: Entity<SavedList>,
@@ -244,9 +250,15 @@ pub struct Shell {
     dragging: bool,
     /// The person's transaction on the window's connection.
     txn: Txn,
+    /// Its tabs, kept so it opens where it was left.
+    keeping: left_off::Keeping,
+    /// Whether something on the server needs a person.
+    watch: watch::Watch,
     /// The rail's History list: the connection's, not a tab's.
     history: Entity<HistoryList>,
     _history_events: Subscription,
+    /// Converse: the conversations as a page of their own.
+    converse: ConverseHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -310,6 +322,8 @@ pub(super) struct QueryTab {
     saved: Option<i64>,
     /// SQL carried here from another environment's window.
     arrived: Option<carried::Arrived>,
+    /// An object brought back with the window, read once looked at.
+    waiting: Option<left_off::Waiting>,
     _events: [Subscription; 4],
 }
 
@@ -437,8 +451,19 @@ struct AdminHold {
     _events: Subscription,
 }
 
+struct MeaningHold {
+    view: Entity<Meaning>,
+    _events: Subscription,
+}
+
 struct AtlasHold {
     view: Entity<AtlasView>,
+    _events: Subscription,
+}
+
+/// Converse's view and the shell's ear on it.
+struct ConverseHold {
+    view: Entity<ConverseView>,
     _events: Subscription,
 }
 
@@ -452,10 +477,9 @@ enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
     Overview(Entity<OverviewView>),
-    /// The database at first sight, once connected from Home.
+    /// The database's own page, what a saved connection opens on.
     Arrived(Entity<ArrivedView>),
     Database(Entity<DatabaseView>),
-    Thread(Entity<ThreadView>),
     /// The same table on two environments.
     Compare(Entity<compare::CompareView>),
 }
@@ -468,7 +492,6 @@ impl ObjectTab {
             Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Thread(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Compare(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
@@ -487,8 +510,6 @@ impl ObjectTab {
             Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
             Shown::Arrived(view) => view.update(cx, |view, cx| view.load(connection, cx)),
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
-            // The assistant follows the connection itself.
-            Shown::Thread(_) => {}
             Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
         }
     }
@@ -501,7 +522,6 @@ impl ObjectTab {
             | Shown::Overview(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
-            | Shown::Thread(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -513,7 +533,6 @@ impl ObjectTab {
             Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Arrived(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Database(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Thread(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
             Shown::Compare(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
@@ -527,14 +546,8 @@ impl ObjectTab {
             Shown::Overview(view) => view.clone().into(),
             Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
-            Shown::Thread(view) => view.clone().into(),
             Shown::Compare(view) => view.clone().into(),
         }
-    }
-
-    /// Whether the tab is the assistant's thread.
-    const fn is_thread(&self) -> bool {
-        matches!(self.view, Shown::Thread(_))
     }
 
     /// Whether the tab is the database's own screen.
@@ -551,7 +564,6 @@ impl ObjectTab {
             Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
             Shown::Overview(_) => (Icon::Overview, kinds.database),
             Shown::Arrived(_) | Shown::Database(_) => (Icon::Database, kinds.database),
-            Shown::Thread(_) => (Icon::Chat, palette.accent),
         }
     }
 
@@ -561,6 +573,11 @@ impl ObjectTab {
             Shown::Compare(view) => Some(view.read(cx).between()),
             _ => None,
         }
+    }
+
+    /// Whether the tab is the database's own page.
+    const fn is_arrived(&self) -> bool {
+        matches!(self.view, Shown::Arrived(_))
     }
 
     /// Whether the tab is the database's Overview.
@@ -576,7 +593,6 @@ impl ObjectTab {
             | Shown::Other(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
-            | Shown::Thread(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -725,6 +741,7 @@ impl Shell {
         let (peek, peek_events) = Self::peek_view(appearance, window, cx);
         let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
         let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
+        let converse = Self::converse_view(&assistant, &conversations, appearance, cx);
         let mut shell = Self {
             pending_table: None,
             pending_compare: None,
@@ -747,6 +764,7 @@ impl Shell {
             _peek_events: peek_events,
             history,
             _history_events: history_events,
+            converse,
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -758,7 +776,6 @@ impl Shell {
             side: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
                 Ok("saved") => Side::Saved,
                 Ok("history") => Side::History,
-                Ok("conversations") => Side::Conversations,
                 _ => Side::Explorer,
             },
             saved_sql,
@@ -789,20 +806,34 @@ impl Shell {
             list_open: true,
             surface: Surface::Work,
             admin: None,
+            meaning: None,
             atlas: None,
             dragging: false,
             txn: Txn::default(),
+            keeping: left_off::Keeping::default(),
+            watch: watch::Watch::default(),
         };
-        // Connected from Home: the database at first sight, the editor a
-        // ⌘T away. Otherwise the editor, as it was left.
-        match first_sight {
-            Some(new) => shell.open_arrived(new, window, cx),
-            None => shell.new_tab(sample::SAMPLE_SQL, window, cx),
-        }
+        shell.begin(first_sight.unwrap_or(false), window, cx);
         shell.place_assistant(cx);
         shell.load_siblings(cx);
         shell.asked = shell.ask_field(cx);
         shell
+    }
+
+    /// What the window opens with; `new`: saved just now.
+    fn begin(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_watch(window, cx);
+        // A saved connection opens on its database's own page, the editor
+        // a ⌘T away. One that isn't saved, and `SEQUELIZER_DEV_RUN`, which
+        // types into the first tab, open on the editor.
+        let typed = std::env::var_os("SEQUELIZER_DEV_RUN").is_some();
+        if self.saved.is_some() && !typed {
+            self.open_arrived(new, window, cx);
+            self.ask_left_off(window, cx);
+            cx.on_release(|kept, cx| kept.keep_tabs(cx)).detach();
+        } else {
+            self.new_tab(sample::SAMPLE_SQL, window, cx);
+        }
     }
 
     /// The connection the window opens on: connecting now, or already
@@ -879,6 +910,7 @@ impl Shell {
                 EditorEvent::Edited => {
                     shell.keep_if_preview(number, cx);
                     shell.refresh_tray(cx);
+                    shell.note_tabs(cx);
                 }
             },
         );
@@ -905,6 +937,7 @@ impl Shell {
             plan,
             saved: None,
             arrived: None,
+            waiting: None,
             _events: [run, finished, moved, confirm],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -924,6 +957,7 @@ impl Shell {
         self.surface = Surface::Work;
         self.active = index;
         self.refresh_tray(cx);
+        self.note_tabs(cx);
         cx.notify();
     }
 
@@ -934,6 +968,11 @@ impl Shell {
             return;
         }
         if self.tabs.len() == 1 {
+            // Closed on purpose: not brought back. (Staying after all, the
+            // next change keeps the tabs again.)
+            if matches!(self.keeping, left_off::Keeping::On { .. }) {
+                self.keeping = left_off::Keeping::Emptied;
+            }
             self.close_window(window, cx);
             return;
         }
@@ -1025,9 +1064,13 @@ impl Shell {
                             Self::opened(&connection, &label, saved, lists, cx);
                             shell.moving.since = Some(SystemTime::now());
                             // Open tables are read again from the new database.
-                            for tab in &shell.tabs {
+                            for tab in &mut shell.tabs {
                                 if let Some(object) = &tab.object {
                                     object.reload(&label, &connection, cx);
+                                    if object.is_arrived() {
+                                        // The tab's own copy of the name.
+                                        tab.title = Some(connection.database().to_owned().into());
+                                    }
                                 }
                             }
                             Link::Open {
@@ -1053,9 +1096,11 @@ impl Shell {
                             }
                         }
                     };
+                shell.watch_anew(cx);
                 shell.place_assistant(cx);
-                // The list shown reads this connection's conversations.
-                if shell.side == Side::Conversations && shell.list_open {
+                shell.place_meaning(cx);
+                // Converse, if shown, lists this connection's conversations.
+                if shell.converse_shown() {
                     shell.load_conversations(cx);
                 }
                 shell.dev_run("SEQUELIZER_DEV_RUN", cx);
@@ -1184,6 +1229,11 @@ impl Shell {
                             .view
                             .update(cx, |view, cx| view.set_catalog(Arc::clone(&catalog), cx));
                     }
+                    if let Some(meaning) = &shell.meaning {
+                        meaning
+                            .view
+                            .update(cx, |view, cx| view.set_catalog(Arc::clone(&catalog), cx));
+                    }
                     shell.dev_ask(cx);
                     // ⌘P, if open, can find columns now.
                     shell.finder.update(cx, Finder::refresh);
@@ -1246,6 +1296,7 @@ impl Shell {
             ExplorerEvent::Overview => self.open_overview(window, cx),
             ExplorerEvent::Environments(true) => self.open_atlas(window, cx),
             ExplorerEvent::Environments(false) => self.open_database(window, cx),
+            ExplorerEvent::Known(None) => self.show_page(window, cx),
             ExplorerEvent::Known(schema) => self.open_known(schema.as_deref(), window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
@@ -1281,16 +1332,10 @@ impl Shell {
         let Some(connection) = self.link.connection() else {
             return;
         };
-        let screen = has_screen(kind);
         // A kind with a screen opens even with no statement (a type).
-        let Some(sql) = connection
-            .open_sql(schema, name, kind)
-            .or_else(|| screen.then(String::new))
-        else {
+        if !has_screen(kind) && connection.open_sql(schema, name, kind).is_none() {
             return;
-        };
-        // The tab's own copy of the name, for its title.
-        let title = SharedString::from(name.to_owned());
+        }
         let reused = (!beside)
             .then(|| self.tabs.iter().position(|tab| tab.preview))
             .flatten();
@@ -1301,6 +1346,34 @@ impl Shell {
             self.new_tab("", window, cx);
             self.tabs.len().saturating_sub(1)
         };
+        self.fill_object(index, schema, name, kind, window, cx);
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.preview = !keep && !beside;
+        }
+    }
+
+    /// Shows object `schema.name` in the tab at `index`, reading it now.
+    fn fill_object(
+        &mut self,
+        index: usize,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = self.link.connection() else {
+            return;
+        };
+        let screen = has_screen(kind);
+        let Some(sql) = connection
+            .open_sql(schema, name, kind)
+            .or_else(|| screen.then(String::new))
+        else {
+            return;
+        };
+        // The tab's own copy of the name, for its title.
+        let title = SharedString::from(name.to_owned());
         let object = if kind == ObjectKind::Table {
             self.table_view(schema, name, index, window, cx)
         } else if screen {
@@ -1319,7 +1392,8 @@ impl Shell {
         tab.title = Some(title);
         self.explorer
             .update(cx, |explorer, cx| explorer.opened(schema, name, kind, cx));
-        tab.preview = !keep && !beside;
+        // A tab brought back that never opened no longer waits.
+        tab.waiting = None;
         tab.editor.update(cx, |editor, cx| {
             editor.replace_all(&sql, cx);
             if run {
@@ -1328,6 +1402,7 @@ impl Shell {
         });
         // The tab shows the object only now.
         self.refresh_tray(cx);
+        self.note_tabs(cx);
         cx.notify();
     }
 
@@ -1359,11 +1434,13 @@ impl Shell {
             confirm: self
                 .protected()
                 .then(|| SharedString::from(label.to_string())),
-            // The store's keys for the table's knowledge.
-            scope: self.knowledge_scope(label, connection.database()),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);
+            if let Some(hold) = &self.meaning {
+                // Entity handles are cheap references.
+                view.set_meaning(Entity::clone(&hold.view), cx);
+            }
             view.load(connection, cx);
             view
         });
@@ -1374,6 +1451,9 @@ impl Shell {
                 TableEvent::Refresh => {
                     if let Some(connection) = shell.link.connection() {
                         view.update(cx, |view, cx| view.load(connection, cx));
+                    }
+                    if let Some(meaning) = &shell.meaning {
+                        meaning.view.update(cx, Meaning::refresh);
                     }
                 }
                 TableEvent::ReadProfile => {
@@ -1396,15 +1476,12 @@ impl Shell {
                 TableEvent::Audit { what, outcome } => {
                     shell.audit(what, outcome, Surface::Work, cx);
                 }
-                TableEvent::DraftKnowledge(knowledge) => shell.draft_knowledge(knowledge, cx),
-                TableEvent::OpenInAtlas => {
-                    let (schema, name) = view.read(cx).names();
-                    let name = sequelizer_context::Name::new(schema, name);
-                    shell.open_atlas(window, cx);
-                    if let Some(atlas) = &shell.atlas {
-                        atlas
-                            .view
-                            .update(cx, |atlas, cx| atlas.open_table(&name, cx));
+                // Converse asks who answers while no model does.
+                TableEvent::ChooseModel => shell.open_converse(window, cx),
+                TableEvent::History => {
+                    shell.show_page(window, cx);
+                    if let Some(hold) = &shell.meaning {
+                        hold.view.update(cx, Meaning::open_past);
                     }
                 }
                 TableEvent::Import => {
@@ -1588,37 +1665,40 @@ impl Shell {
         cx.notify();
     }
 
-    /// The database at first sight (R6), as the window's first tab; `new`
-    /// says what it was saved as.
+    /// The database's own page, as the window's first tab; `new` says what
+    /// it was saved as. Still connecting, it is read once that is done, as
+    /// every open tab is.
     fn open_arrived(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Link::Open { connection, .. } = &self.link else {
-            return;
+        let label = match &self.link {
+            Link::Open { label, .. }
+            | Link::Connecting { label, .. }
+            | Link::Failed { label, .. } => {
+                // The page's own copy.
+                Box::clone(label)
+            }
         };
         let opened = arrived::Opened {
-            database: connection.database().into(),
-            server: format!(
-                "{} {}",
-                connection.capabilities().dialect.display_name(),
-                connection.version()
-            ),
-            host: self
-                .saved
-                .as_ref()
-                .map_or_else(Box::default, |s| Box::clone(&s.host)),
-            // The page's own copies, for its marks and its toast.
-            environment: self.environment.clone(),
+            label,
+            // The page's own copy, for what it was saved as.
             saved: self.saved.clone().map(|saved| (saved, new)),
             appearance: self.appearance,
         };
+        let connection = self.link.connection();
         let view = cx.new(|cx| {
             let mut view = ArrivedView::new(opened, cx);
-            view.load(connection, cx);
+            if let Some(connection) = connection {
+                view.load(connection, cx);
+            }
             view
         });
         let events = cx.subscribe_in(&view, window, |shell, _, event, window, cx| {
             shell.arrived(event, window, cx);
         });
-        let title = self.label();
+        // The database's name, until connected the connection's.
+        let title = connection.map_or_else(
+            || self.label(),
+            |connection| connection.database().to_owned().into(),
+        );
         self.new_tab("", window, cx);
         let Some(tab) = self.tabs.last_mut() else {
             return;
@@ -1631,35 +1711,44 @@ impl Shell {
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
+        self.place_meaning(cx);
         cx.notify();
+    }
+
+    /// The database's own page: its tab, or a new one once closed.
+    fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self
+            .tabs
+            .iter()
+            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_arrived));
+        match open {
+            Some(index) => self.show_tab(index, window, cx),
+            None => self.open_arrived(false, window, cx),
+        }
     }
 
     fn arrived(&mut self, event: &ArrivedEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ArrivedEvent::Ask => {
-                if self.dock != Dock::Assistant {
-                    self.toggle_assistant(window, cx);
-                }
+                self.assistant.update(cx, Assistant::forget);
+                self.open_converse(window, cx);
+                self.converse_afresh(window, cx);
             }
             ArrivedEvent::OpenTable { schema, name } => {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
-            ArrivedEvent::Browse { schema, name } => {
-                self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
-                if let Some(view) = self
-                    .active_tab()
-                    .and_then(|tab| tab.object.as_ref())
-                    .and_then(ObjectTab::table)
-                {
-                    view.update(cx, TableView::browse);
-                }
-            }
+            ArrivedEvent::NewQuery => self.new_tab("", window, cx),
+            ArrivedEvent::Refresh => self.reload_page(cx),
+            // Converse asks who answers while no model does.
+            ArrivedEvent::ChooseModel => self.open_converse(window, cx),
+            ArrivedEvent::Switch(database) => self.switch_database(database, cx),
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
                 let saved = SavedConnection::clone(saved);
                 self.environment = Some(saved.environment.clone());
                 self.saved = Some(saved);
                 self.place_assistant(cx);
+                self.place_meaning(cx);
                 self.load_siblings(cx);
                 cx.notify();
             }
@@ -1740,23 +1829,128 @@ impl Shell {
         cx.notify();
     }
 
+    /// Where what is known about the window's database is kept.
+    fn known_place(&self, label: &str, connection: &Connection) -> atlas::data::Place {
+        let scope = self.knowledge_scope(label, connection.database());
+        atlas::data::Place {
+            key: scope.key,
+            group: scope.group,
+            label: label.into(),
+            database: connection.database().into(),
+            environment: scope.environment,
+            login: connection.user().into(),
+            dialect: connection.capabilities().dialect,
+        }
+    }
+
+    /// The database's page read again, its meaning with it.
+    fn reload_page(&self, cx: &mut Context<Self>) {
+        if let (Some(connection), Some(page)) = (self.link.connection(), self.page()) {
+            page.update(cx, |page, cx| page.load(connection, cx));
+        }
+        if let Some(meaning) = &self.meaning {
+            meaning.view.update(cx, Meaning::refresh);
+        }
+    }
+
+    /// The database's own page, if its tab is open.
+    fn page(&self) -> Option<&Entity<ArrivedView>> {
+        self.tabs
+            .iter()
+            .find_map(|tab| match &tab.object.as_ref()?.view {
+                Shown::Arrived(view) => Some(view),
+                _ => None,
+            })
+    }
+
+    /// Asks this environment's statistics about `asked`, for `meaning`:
+    /// once a day at most, and no table row is read.
+    fn compare_meaning(
+        &self,
+        meaning: &Entity<Meaning>,
+        asked: &[(sequelizer_context::Name, Vec<Box<str>>)],
+        cx: &Context<Self>,
+    ) {
+        let Some(connection) = self.link.connection() else {
+            return;
+        };
+        // The connection's task owns the request; the store's, the names.
+        let asked = asked.to_vec();
+        let reading = connection.column_stats(asked.clone());
+        let meaning = meaning.downgrade();
+        cx.spawn(async move |_, cx| {
+            // Couldn't be read: what is known is used as it is.
+            let found = reading.await.ok();
+            meaning
+                .update(cx, |meaning, cx| meaning.compared(asked, found, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// What is known about the database the window is connected to, read
+    /// once for its page and its tables' Meaning tabs; another database
+    /// starts afresh.
+    fn place_meaning(&mut self, cx: &mut Context<Self>) {
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        let place = self.known_place(label, connection);
+        let kept = self
+            .meaning
+            .as_ref()
+            .filter(|hold| hold.view.read(cx).is_about(&place));
+        if let Some(hold) = kept {
+            // Its environment may have changed.
+            hold.view.update(cx, |view, cx| view.set_place(place, cx));
+        } else {
+            let catalog = self.explorer.read(cx).shared_catalog();
+            let assistant = self.assistant.downgrade();
+            let appearance = self.appearance;
+            let view = cx.new(|cx| Meaning::new(place, catalog, assistant, appearance, cx));
+            let events = cx.subscribe(&view, |shell, view, event, cx| {
+                if let MeaningEvent::Compare(asked) = event {
+                    shell.compare_meaning(&view, asked, cx);
+                }
+                if let MeaningEvent::Changed = event {
+                    shell
+                        .assistant
+                        .update(cx, |assistant, cx| assistant.refresh(cx));
+                    if let Some(atlas) = &shell.atlas {
+                        atlas.view.update(cx, |view, cx| view.load(cx));
+                    }
+                }
+            });
+            self.assistant
+                .update(cx, |assistant, cx| assistant.set_meaning(&view, cx));
+            self.meaning = Some(MeaningHold {
+                view,
+                _events: events,
+            });
+        }
+        let Some(hold) = &self.meaning else { return };
+        for tab in &self.tabs {
+            // Entity handles are cheap references.
+            let meaning = Entity::clone(&hold.view);
+            match tab.object.as_ref().map(|object| &object.view) {
+                Some(Shown::Arrived(page)) => {
+                    page.update(cx, |page, cx| page.set_meaning(meaning, cx));
+                }
+                Some(Shown::Table(table)) => {
+                    table.update(cx, |table, cx| table.set_meaning(meaning, cx));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The Atlas for this window's database.
     fn new_atlas(&self, window: &Window, cx: &mut Context<Self>) -> Option<AtlasHold> {
         let Link::Open { label, connection } = &self.link else {
             return None;
         };
-        let database = connection.database();
-        let scope = self.knowledge_scope(label, database);
-        let place = atlas::data::Place {
-            // Copies the view keeps: where its facts are and who it is.
-            key: scope.key.clone(),
-            group: scope.group,
-            label: Box::clone(label),
-            database: database.into(),
-            environment: scope.environment.clone(),
-            login: connection.user().into(),
-            dialect: connection.capabilities().dialect,
-        };
+        let scope = self.knowledge_scope(label, connection.database());
+        let place = self.known_place(label, connection);
         let catalog = self.explorer.read(cx).shared_catalog();
         let assistant = self.assistant.downgrade();
         let appearance = self.appearance;
@@ -1790,11 +1984,11 @@ impl Shell {
 
     /// Whether Work (the list and the tabs) is out of view.
     pub(super) fn off_work(&self) -> bool {
-        self.admin_shown() || self.atlas_shown()
+        self.admin_shown() || self.atlas_shown() || self.converse_shown()
     }
 
-    /// Drafts `knowledge`'s table with the assistant: a table's Fill in
-    /// with AI, in Work or the Atlas.
+    /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
+    /// with AI.
     fn draft_knowledge(
         &self,
         knowledge: &Entity<table::knowledge::KnowledgeView>,
@@ -1955,50 +2149,95 @@ impl Shell {
         }
     }
 
-    /// Shows the assistant's thread as a tab (its tab if open), in place of
-    /// the side panel.
-    fn open_thread_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dock = Dock::Hidden;
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_thread))
-        {
-            self.show_tab(index, window, cx);
+    /// Shows what is known where a conversation's button leads.
+    fn show_known(
+        &mut self,
+        place: &assistant::describe::Known,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use assistant::describe::Known;
+        if let Known::Table(name) = place {
+            let (schema, name) = (&name.schema, &name.table);
+            self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             return;
         }
-        let assistant = Entity::clone(&self.assistant);
-        let appearance = self.appearance;
-        let view = cx.new(|cx| ThreadView::new(assistant, appearance, window, cx));
-        let events = cx.subscribe_in(
-            &view,
-            window,
-            |shell, _, event: &ThreadEvent, window, cx| match event {
-                ThreadEvent::Back => {
-                    if let Some(index) = shell
-                        .tabs
-                        .iter()
-                        .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_thread))
-                    {
-                        shell.close_tab(index, window, cx);
-                    }
-                    shell.open_assistant(window, cx);
+        self.show_page(window, cx);
+        if let Some(hold) = &self.meaning {
+            hold.view.update(cx, |meaning, cx| {
+                if matches!(place, Known::History) {
+                    meaning.open_past(cx);
+                } else {
+                    meaning.close_past(cx);
                 }
-            },
-        );
-        self.new_tab("", window, cx);
-        let Some(tab) = self.tabs.last_mut() else {
-            return;
-        };
-        tab.object = Some(ObjectTab {
-            view: Shown::Thread(view),
-            _events: events,
-        });
-        tab.title = Some("Conversation".into());
-        if let Some(object) = &tab.object {
-            object.focus(window, cx);
+            });
         }
+    }
+
+    /// Opens `table` on its Meaning tab, asking about `line`, which
+    /// differs on this environment.
+    fn ask_differs(
+        &mut self,
+        table: &sequelizer_context::Name,
+        line: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (schema, name) = (&table.schema, &table.table);
+        self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+        let shown = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.object.as_ref());
+        if let Some(Shown::Table(view)) = shown.map(|object| &object.view) {
+            view.update(cx, |view, cx| view.ask_differs(line, cx));
+        }
+    }
+
+    /// Shows Converse in place of the list and the tabs: the conversation
+    /// as it was left, or a new one. The side panel gives way to it.
+    fn open_converse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock = Dock::Hidden;
+        self.surface = Surface::Converse;
+        self.load_conversations(cx);
+        self.refresh_tray(cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.refresh(cx));
+        self.converse
+            .view
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
+    }
+
+    /// Whether Converse is shown: the rail's section is lit.
+    pub(super) fn converse_shown(&self) -> bool {
+        self.surface == Surface::Converse
+    }
+
+    /// Converse, drawing the assistant and its conversations.
+    fn converse_view(
+        assistant: &Entity<Assistant>,
+        conversations: &Entity<ConversationList>,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> ConverseHold {
+        // Entity handles are cheap references.
+        let (assistant, conversations) = (assistant.clone(), conversations.clone());
+        let view = cx.new(|cx| ConverseView::new(assistant, conversations, appearance, cx));
+        let events = cx.subscribe(&view, |shell, _, event: &ConverseEvent, cx| match event {
+            ConverseEvent::Attached => shell.refresh_tray(cx),
+            ConverseEvent::Access(access) => {
+                if let Some(saved) = shell.saved.as_mut() {
+                    saved.ai_access = *access;
+                }
+            }
+        });
+        ConverseHold {
+            view,
+            _events: events,
+        }
     }
 
     /// The peek, shared by every tab, and the shell's subscription to it.
@@ -2141,16 +2380,24 @@ impl Shell {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
                 AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
-                AssistantEvent::Expand => shell.open_thread_tab(window, cx),
-                AssistantEvent::Kept => shell.conversations_changed(cx),
-                // The thread tab takes it; the panel's composer has it.
-                AssistantEvent::Edit(_) => {}
-                AssistantEvent::AllConversations => {
-                    if !(shell.side == Side::Conversations && shell.list_open) {
-                        shell.show_side(Side::Conversations, window, cx);
-                    }
+                AssistantEvent::Expand | AssistantEvent::AllConversations => {
+                    shell.open_converse(window, cx);
                 }
+                AssistantEvent::Settle(page) => {
+                    // The event's page, copied out for the change.
+                    let page = *page;
+                    shell.open_converse(window, cx);
+                    shell
+                        .converse
+                        .view
+                        .update(cx, |view, cx| view.settle(page, window, cx));
+                }
+                AssistantEvent::Kept => shell.conversations_changed(cx),
                 AssistantEvent::Go(going) => shell.go(going, window, cx),
+                AssistantEvent::Known(place) => shell.show_known(place, window, cx),
+                AssistantEvent::Differs(table, line) => {
+                    shell.ask_differs(table, line, window, cx);
+                }
                 AssistantEvent::Close => {
                     shell.dock = Dock::Hidden;
                     let active = shell.active;
@@ -2161,8 +2408,19 @@ impl Shell {
         (assistant, assistant_events)
     }
 
-    /// The Conversations list, and what its clicks do: a conversation
-    /// opens in the assistant; one forgotten while shown is left.
+    /// Another conversation is shown in Converse: nothing added to the last
+    /// one's question goes with it, and typing goes to its question box.
+    fn converse_afresh(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.converse.view.update(cx, ConverseView::clear);
+        self.converse
+            .view
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+    }
+
+    /// Converse's list, and what its clicks do: a conversation is shown;
+    /// one forgotten while shown is left.
     fn conversation_view(
         appearance: Appearance,
         window: &Window,
@@ -2175,12 +2433,14 @@ impl Shell {
             |shell, _, event: &ConversationEvent, window, cx| match event {
                 ConversationEvent::Open(id) => {
                     let id = *id;
-                    if shell.dock != Dock::Assistant {
-                        shell.open_assistant(window, cx);
-                    }
                     shell
                         .assistant
                         .update(cx, |assistant, cx| assistant.open_thread(id, cx));
+                    shell.converse_afresh(window, cx);
+                }
+                ConversationEvent::New => {
+                    shell.assistant.update(cx, Assistant::forget);
+                    shell.converse_afresh(window, cx);
                 }
                 ConversationEvent::Forgot(id) => {
                     let id = *id;
@@ -2201,7 +2461,7 @@ impl Shell {
     /// again, and marks the one the assistant shows.
     fn conversations_changed(&self, cx: &mut Context<Self>) {
         let shown = self.assistant.read(cx).thread();
-        let open = self.side == Side::Conversations && self.list_open;
+        let open = self.converse_shown();
         self.conversations.update(cx, |list, cx| {
             list.set_shown(shown, cx);
             if open {
@@ -2358,6 +2618,7 @@ impl Shell {
                         tab.title = Some(name.clone());
                         tab.preview = false;
                     }
+                    shell.note_tabs(cx);
                     cx.notify();
                 }
             },
@@ -3182,14 +3443,21 @@ impl Shell {
     /// Whether this workspace may close now, with the window or on its
     /// own. With a transaction open it asks first, and closes once the
     /// person agrees.
-    pub fn may_close(&self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn may_close(
+        &mut self,
+        closing: Closing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.txn.let_go || !self.txn.state().is_open() {
+            self.keep_last(cx);
             return true;
         }
-        let label = match &self.link {
-            Link::Open { label, .. } => label.to_string(),
-            _ => return true,
+        let Link::Open { label, .. } = &self.link else {
+            self.keep_last(cx);
+            return true;
         };
+        let label = label.to_string();
         let what = match closing {
             Closing::Window => "Closing the window",
             Closing::Connection => "Closing the connection",
@@ -3209,6 +3477,7 @@ impl Shell {
                 shell
                     .update_in(cx, |shell, window, cx| {
                         shell.txn.let_go = true;
+                        shell.keep_last(cx);
                         match closing {
                             Closing::Window => window.remove_window(),
                             Closing::Connection => cx.emit(PageEvent::Leave),
@@ -3223,7 +3492,7 @@ impl Shell {
 
     /// Closes this connection's workspace, asking first while a
     /// transaction is open.
-    fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_close(Closing::Connection, window, cx) {
             cx.emit(PageEvent::Leave);
         }
@@ -3396,6 +3665,9 @@ impl Shell {
                 sql: false,
             }];
         }
+        if self.converse_shown() {
+            return self.converse.view.read(cx).tray();
+        }
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
@@ -3411,9 +3683,12 @@ impl Shell {
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
                 Shown::Overview(_) => chip("Screen", "Database overview", false),
-                Shown::Arrived(_) => chip("Screen", "The database at first sight", false),
+                Shown::Arrived(_) => chip(
+                    "Screen",
+                    "The database's own page: its tables, most used first",
+                    false,
+                ),
                 Shown::Database(_) => chip("Screen", "The database's environments", false),
-                Shown::Thread(_) => chip("Screen", "A conversation with the assistant", false),
                 Shown::Compare(view) => chip(
                     "Screen",
                     &format!("Compare {}", view.read(cx).title()),
@@ -3446,15 +3721,16 @@ impl Shell {
 
     /// Gives the assistant what the active tab shows now, while it is open.
     fn refresh_tray(&self, cx: &mut Context<Self>) {
-        if self.dock == Dock::Assistant {
+        if self.dock == Dock::Assistant || self.converse_shown() {
             let tray = self.looking_at(cx);
+            let added = self.converse_shown();
             // An answer's SQL applies to the query tab in front, not in Admin.
             let target = self
                 .active_tab()
                 .filter(|tab| tab.object.is_none() && !self.off_work())
                 .map(|tab| tab.number);
             self.assistant.update(cx, |assistant, cx| {
-                assistant.set_tray(tray, cx);
+                assistant.set_tray(tray, added, cx);
                 assistant.set_target(target, cx);
             });
         }
@@ -3470,7 +3746,11 @@ impl Shell {
     }
 
     fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock == Dock::Assistant {
+        if self.converse_shown() {
+            // The same conversation, beside the work.
+            self.show_tab(self.active, window, cx);
+            self.open_assistant(window, cx);
+        } else if self.dock == Dock::Assistant {
             self.dock = Dock::Hidden;
             // Back to what was in front: Admin stays Admin.
             if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
@@ -3489,7 +3769,9 @@ impl Shell {
 
     /// Asks the assistant `question` about what the active tab shows.
     fn ask_assistant(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_assistant(window, cx);
+        if !self.converse_shown() {
+            self.open_assistant(window, cx);
+        }
         self.assistant
             .update(cx, |assistant, cx| assistant.ask(question, cx));
     }
@@ -3682,10 +3964,22 @@ impl Shell {
             self.dev_edit = Some(instruction);
             cx.notify();
         }
+        // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
+        // asked below is then composed or asked there.
+        if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() {
+            self.surface = Surface::Converse;
+            self.load_conversations(cx);
+            cx.notify();
+        }
+        let dock = if self.converse_shown() {
+            Dock::Hidden
+        } else {
+            Dock::Assistant
+        };
         // `SEQUELIZER_DEV_COMPOSE=<text>` types into the composer (`\n`
         // a new line), without asking.
         if let Ok(text) = std::env::var("SEQUELIZER_DEV_COMPOSE") {
-            self.dock = Dock::Assistant;
+            self.dock = dock;
             self.assistant.update(cx, |assistant, cx| {
                 assistant.compose(&text.replace("\\n", "\n"), cx);
             });
@@ -3696,7 +3990,7 @@ impl Shell {
         if self.assistant.read(cx).busy() {
             return;
         }
-        self.dock = Dock::Assistant;
+        self.dock = dock;
         self.refresh_tray(cx);
         // `first||second` asks second as a follow-up once first is answered.
         let (first, then) = question
@@ -3708,11 +4002,6 @@ impl Shell {
                 assistant.queue(then);
             }
         });
-        // `SEQUELIZER_DEV_THREAD=1` shows it in the thread tab.
-        if std::env::var_os("SEQUELIZER_DEV_THREAD").is_some() {
-            self.assistant
-                .update(cx, |_, cx| cx.emit(AssistantEvent::Expand));
-        }
     }
 
     fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
@@ -3741,6 +4030,11 @@ impl Shell {
                 .view
                 .update(cx, |v, cx| v.set_appearance(appearance, cx));
         }
+        if let Some(meaning) = &self.meaning {
+            meaning
+                .view
+                .update(cx, |v, cx| v.set_appearance(appearance, cx));
+        }
         if let Some(atlas) = &self.atlas {
             atlas
                 .view
@@ -3749,6 +4043,9 @@ impl Shell {
         self.history
             .update(cx, |h, cx| h.set_appearance(appearance, cx));
         self.conversations
+            .update(cx, |c, cx| c.set_appearance(appearance, cx));
+        self.converse
+            .view
             .update(cx, |c, cx| c.set_appearance(appearance, cx));
         self.preview
             .update(cx, |p, cx| p.set_appearance(appearance, cx));
@@ -3814,6 +4111,11 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .child(self.rail(palette, cx));
+        if self.converse_shown() {
+            // Entity handles are cheap references.
+            let view = self.converse.view.clone();
+            return row.child(div().flex_1().min_w_0().h_full().child(view));
+        }
         let atlas = self.atlas.as_ref().filter(|_| self.atlas_shown());
         let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
             // Admin takes the list's and the tabs' place, edged in the
@@ -3882,9 +4184,6 @@ impl Shell {
         }
         if side == Side::History && self.list_open {
             self.load_history(cx);
-        }
-        if side == Side::Conversations && self.list_open {
-            self.load_conversations(cx);
         }
         if !(self.side == Side::History && self.list_open) {
             self.preview.update(cx, HistoryPreview::close);
@@ -3980,8 +4279,13 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
                 shell.show_side(Side::History, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &ShowChats, window, cx| {
-                shell.show_side(Side::Conversations, window, cx);
+            .on_action(cx.listener(|shell, _: &ShowConverse, window, cx| {
+                // Again, it goes back to Work.
+                if shell.converse_shown() {
+                    shell.show_tab(shell.active, window, cx);
+                } else {
+                    shell.open_converse(window, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &NextEnvironment, _, cx| {
                 shell.step_environment(true, cx);
@@ -4007,6 +4311,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dev_edit_now(window, cx);
         self.open_pending_table(window, cx);
+        if self.has_waiting() {
+            cx.defer_in(window, Self::open_waiting);
+        }
         let palette = self.appearance.palette();
         let work = self.work_area(palette, cx);
         Self::moving_actions(div(), cx)

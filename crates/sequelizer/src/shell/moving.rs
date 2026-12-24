@@ -24,10 +24,10 @@ use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
 
 use super::{Link, Shell, dev_target};
 use crate::assets::Icon;
+use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Target};
 use crate::grid::ResultGrid;
 use crate::io::Io;
-use crate::launcher::Ask;
 use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS, TABS, TOOLBAR};
@@ -361,6 +361,7 @@ impl Shell {
             .child(self.card_facts(palette))
             .child(self.card_buttons(palette, cx))
             .child(card_others(others, palette))
+            .children(self.has_admin().then(|| self.watch_line(palette, cx)))
             .child(
                 div()
                     .px(px(S4))

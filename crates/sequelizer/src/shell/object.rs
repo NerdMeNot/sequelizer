@@ -92,6 +92,10 @@ impl Focusable for ObjectView {
 
 impl ObjectView {
     /// What kind of object it shows, for its tab's mark.
+    pub(super) fn names(&self) -> (&str, &str) {
+        (&self.schema, &self.name)
+    }
+
     pub(super) const fn kind(&self) -> ObjectKind {
         self.kind
     }

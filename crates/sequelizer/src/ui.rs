@@ -227,15 +227,6 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-/// A small uppercase heading over a group: "CONNECTIONS".
-pub fn caption(text: &str, palette: &Palette) -> Div {
-    div()
-        .caption()
-        .semibold()
-        .text_color(rgb(palette.muted))
-        .child(text.to_uppercase())
-}
-
 /// A coloured dot: a state at a glance, always beside words saying it.
 pub fn dot(color: u32, size: f32) -> Div {
     div()
@@ -388,6 +379,9 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
 ) -> Stateful<Div> {
     let muted = palette.muted;
     let strong = palette.work_text;
+    let id = id.into();
+    // Each choice's selector keeps the track's name.
+    let track = id.clone();
     div()
         .id(id)
         .flex()
@@ -401,10 +395,12 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
             choices
                 .into_iter()
                 .enumerate()
-                .map(|(at, (value, text, color))| {
+                .map(move |(at, (value, text, color))| {
                     let on = value == picked;
+                    let track = track.clone();
                     div()
                         .id(at)
+                        .debug_selector(move || format!("{track}-{at}"))
                         .h(px(26.))
                         .flex()
                         .items_center()

@@ -15,12 +15,14 @@
 
 mod again;
 mod ask;
+pub(super) mod controls;
+pub mod converse;
+pub mod describe;
 pub mod draft;
 pub mod edit;
 mod keep;
 mod setup;
 mod thread;
-pub mod thread_view;
 mod view;
 pub(in crate::shell) mod writes;
 
@@ -34,8 +36,9 @@ use gpui::{
     WeakEntity, Window,
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
-use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Reads, ToolSpec};
-use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Personal, Protection};
+use sequelizer_context::fits::{self, Choice, Difference};
+use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
+use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
 use sequelizer_pg::Limits;
 use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
@@ -50,6 +53,8 @@ use crate::local::Local;
 use crate::textarea::TextArea;
 use crate::theme::Appearance;
 use crate::windows;
+
+use super::meaning::fit::{self, Fitted, fitted};
 
 /// The most steps one answer may take: a look or two in the catalog, a
 /// few queries, and the answer. More means the model is going in circles.
@@ -76,17 +81,22 @@ pub enum AssistantEvent {
     AddSql(Box<str>),
     /// Hide the panel.
     Close,
-    /// Show the thread as a tab.
+    /// Show the conversation in Converse.
     Expand,
     /// Go where an answer's link leads: the person pressed its button.
     Go(Going),
     /// The conversation shown changed: one was reopened or started, or
     /// a turn was kept in it.
     Kept,
-    /// Show every conversation: the rail's list.
+    /// Show every conversation: Converse and its list.
     AllConversations,
-    /// The newest question, to be asked another way (empty: no longer).
-    Edit(Box<str>),
+    /// Put right what stopped an answer: a key, an address, a model.
+    Settle(Page),
+    /// Show what is known: the person pressed its button.
+    Known(describe::Known),
+    /// Ask about a line of this table that differs here: on its Meaning
+    /// tab.
+    Differs(Name, Box<str>),
 }
 
 /// A place an answer's link leads to, checked against this window: owned,
@@ -150,11 +160,18 @@ pub(super) struct Rules {
     /// What the AI may read: its reads are refused outside it, and the
     /// model is told only of the tables in it.
     scope: AiScope,
+    /// Its reads run without asking, where its access lets it run them.
+    unasked: bool,
     /// The month's limit set in Settings and the spend so far, if there
     /// is a limit.
     budget: Option<MonthLimit>,
     /// What people wrote about this database and its tables.
+    /// Less the lines that don't fit this environment.
     knowledge: Arc<[Written]>,
+    /// Those lines, while nobody has been asked about them.
+    differs: Arc<[(Name, Difference)]>,
+    /// What this server is to be asked before the lines are relied on.
+    wanted: Option<fit::Asked>,
 }
 
 /// The month's AI limit and what is spent of it.
@@ -180,17 +197,26 @@ impl MonthLimit {
 }
 
 impl Rules {
+    /// Who starts the queries it writes.
+    const fn running(&self) -> Running {
+        Running::of(self.access, self.unasked)
+    }
+
+    /// The AI's session may run reads here. Their rows go to the model
+    /// only where `reads` says so; the person sees them either way.
+    fn runs(&self) -> bool {
+        self.running() > Running::ByYou
+    }
+
     /// What the AI's reads may cost here, if it may run any: reads need
     /// both the access level and rows to be sent.
     fn reads(&self) -> Option<Reads> {
         let limits = Limits::default();
-        (matches!(self.access, AiAccess::Read | AiAccess::DraftWrites)
-            && self.privacy.sample_rows > 0)
-            .then(|| Reads {
-                rows: u32::from(self.privacy.sample_rows),
-                timeout_secs: limits.statement_timeout.as_secs(),
-                withholds_personal: self.privacy.personal != Personal::Sent,
-            })
+        (self.runs() && self.privacy.sample_rows > 0).then(|| Reads {
+            rows: u32::from(self.privacy.sample_rows),
+            timeout_secs: limits.statement_timeout.as_secs(),
+            withholds_personal: self.privacy.personal != Personal::Sent,
+        })
     }
 }
 
@@ -247,16 +273,18 @@ impl How {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Decision {
     Once,
-    /// This and every later timing in the thread.
+    /// This and every later one of its kind in the conversation.
     Thread,
     Deny,
 }
 
-/// A timing waiting for the person.
+/// A read or a timing waiting for the person.
 pub(super) struct Pending {
     /// The turn it belongs to.
     pub(super) turn: u64,
     pub(super) sql: Box<str>,
+    /// A read, or a run to time it.
+    pub(super) how: How,
     decide: tokio::sync::oneshot::Sender<Decision>,
 }
 
@@ -313,6 +341,15 @@ pub(super) struct Turn {
     took: Option<u64>,
     /// Its steps shown one by one, or as one line.
     steps_open: bool,
+    /// A line it would have used that doesn't fit this environment, said
+    /// once, under the first answer it touches.
+    differs: Option<Box<(Name, Difference)>>,
+    /// The description it asked for.
+    described: Option<describe::Describing>,
+    /// What it said is so, kept before it was answered.
+    told: Option<Box<describe::Told>>,
+    /// What it said that the rows speak against, not kept.
+    against: Option<Box<describe::Against>>,
     /// Its other versions, asked again or another way.
     again: again::Again,
     /// How much of `streaming` is drawn: it catches up with what arrived
@@ -376,9 +413,20 @@ impl Turn {
             began: Instant::now(),
             took: None,
             steps_open: false,
+            differs: None,
+            described: None,
+            told: None,
+            against: None,
             again: again::Again::default(),
         }
     }
+}
+
+/// What the person allowed for the rest of this conversation.
+#[derive(Debug, Clone, Copy, Default)]
+struct Allowed {
+    reads: bool,
+    timings: bool,
 }
 
 pub struct Assistant {
@@ -398,6 +446,10 @@ pub struct Assistant {
     /// The turn whose question the composer holds, to be asked another way.
     editing: Option<u64>,
     tray: Vec<Chip>,
+    /// The tray holds tables the person added to the question, in
+    /// Converse, not what a screen shows: a question for figures is about
+    /// them too.
+    added: bool,
     /// The query tab an answer's SQL is applied to: the one in front.
     target: Option<u32>,
     /// Labels of tray items the person took out; kept while the tray
@@ -412,6 +464,9 @@ pub struct Assistant {
     /// What became of "Keep this for next time?", by turn.
     kept: Vec<(u64, keep::Offer)>,
     answering: Option<Task<()>>,
+    /// The turn to answer again once it has ended: what it said was kept
+    /// while it was still being written to the thread.
+    again_after: Option<u64>,
     /// A drafted write being tried or run: one at a time. Kept when the
     /// panel is cleared, so the write ends and is audited.
     writing: Option<Task<()>>,
@@ -434,8 +489,7 @@ pub struct Assistant {
     recent_task: Option<Task<()>>,
     /// A timing waiting for the person; dropped, it counts as denied.
     pending: Option<Pending>,
-    /// The person allowed timings for the rest of this thread.
-    timing_allowed: bool,
+    allowed: Allowed,
     loading: Option<Task<()>>,
     /// Scrolls the questions to start from, before the first turn.
     scroll: gpui::ScrollHandle,
@@ -461,6 +515,8 @@ pub struct Assistant {
     meaning: Option<ask::Meaning>,
     /// "Choose a model to start", while no model answers questions.
     setup: Option<(Entity<setup::Setup>, Subscription)>,
+    /// The window's Meaning, and its run followed.
+    known: Option<(WeakEntity<super::meaning::Meaning>, Subscription)>,
     _events: Subscription,
 }
 
@@ -499,6 +555,7 @@ impl Assistant {
             listed_newest: None,
             editing: None,
             tray: Vec::new(),
+            added: false,
             target: None,
             removed: Vec::new(),
             rules: None,
@@ -508,6 +565,7 @@ impl Assistant {
             reader: None,
             kept: Vec::new(),
             answering: None,
+            again_after: None,
             writing: None,
             confirm: None,
             too_long: None,
@@ -517,7 +575,7 @@ impl Assistant {
             recent: Vec::new(),
             recent_task: None,
             pending: None,
-            timing_allowed: false,
+            allowed: Allowed::default(),
             loading: None,
             scroll: gpui::ScrollHandle::new(),
             list: Self::turn_list(cx),
@@ -530,6 +588,7 @@ impl Assistant {
             setup: None,
             asking_task: None,
             meaning: None,
+            known: None,
             _events: events,
         }
     }
@@ -540,6 +599,11 @@ impl Assistant {
             .update(cx, |field, cx| field.set_appearance(appearance, cx));
         if let Some((setup, _)) = &self.setup {
             setup.update(cx, |setup, cx| setup.set_appearance(appearance, cx));
+        }
+        for turn in &self.turns {
+            if let Some(asking) = turn.described.as_ref().and_then(|d| d.asking.as_ref()) {
+                asking.update(cx, |asking, cx| asking.set_appearance(appearance, cx));
+            }
         }
         cx.notify();
     }
@@ -604,8 +668,24 @@ impl Assistant {
     }
 
     /// Asks the question that was waiting, if nothing stands in its way now.
+    /// The newest turn is answered and kept: what waited for it goes on.
+    pub(super) fn ended(&mut self, cx: &mut Context<Self>) {
+        self.answering = None;
+        self.started = None;
+        cx.emit(AssistantEvent::Kept);
+        self.dev_write(cx);
+        self.dev_go(cx);
+        self.dev_apply(cx);
+        self.dev_again(cx);
+        if let Some(turn) = self.again_after.take() {
+            self.answer_again(turn, cx);
+        }
+        self.ask_queued(cx);
+        cx.notify();
+    }
+
     fn ask_queued(&mut self, cx: &mut Context<Self>) {
-        if self.answering.is_none()
+        if !self.busy()
             && !matches!(self.tables, Tables::Reading)
             && let Some(question) = self.queued.take()
         {
@@ -626,6 +706,53 @@ impl Assistant {
         cx.notify();
     }
 
+    /// Has the newest turn still being written, what it says so far kept:
+    /// for tests of leaving an answer half way.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn write_never(&mut self, cx: &mut Context<Self>) {
+        self.answering = Some(cx.spawn(async move |_, _| std::future::pending::<()>().await));
+        cx.notify();
+    }
+
+    /// Asks as an answer does whether a read may run, for tests: `None`
+    /// while it waits, then whether it may and whether a person was asked.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn may_read(
+        cx: &Context<Self>,
+    ) -> std::rc::Rc<std::cell::Cell<Option<(bool, bool)>>> {
+        let said = std::rc::Rc::new(std::cell::Cell::new(None));
+        let heard = std::rc::Rc::clone(&said);
+        cx.spawn(async move |this, cx| {
+            let may = permitted(&this, "SELECT 1", How::Read, cx).await;
+            heard.set(Some((may.is_ok(), !matches!(may, Ok(None)))));
+        })
+        .detach();
+        said
+    }
+
+    /// Sets what the AI may do here, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn set_running(&mut self, running: Running) {
+        if let Some(rules) = self.rules.as_mut() {
+            rules.access = running.access(AiAccess::Read);
+            rules.unasked = running == Running::Reads;
+        }
+    }
+
+    /// What is typed in the question box, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn composed(&self, cx: &gpui::App) -> String {
+        self.composer.read(cx).text().to_owned()
+    }
+
+    /// Runs the newest answer's query without end, as a slow one: for the
+    /// test of a question asked meanwhile.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn run_never(&mut self, cx: &mut Context<Self>) {
+        self.asking_task = Some(cx.spawn(async move |_, _| std::future::pending::<()>().await));
+        cx.notify();
+    }
+
     /// Shows `answer` as a finished turn's, with the AI allowed `access`
     /// here and no model: for tests of what an answer offers.
     #[cfg(all(test, feature = "server-tests"))]
@@ -640,8 +767,11 @@ impl Assistant {
             access,
             privacy: AiPrivacy::default_for(Protection::Personal),
             scope: AiScope::everything(),
+            unasked: false,
             budget: None,
             knowledge: Arc::default(),
+            differs: Arc::default(),
+            wanted: None,
         });
         self.asked += 1;
         let mut turn = Turn::new(self.asked, "Mark order 1 refunded");
@@ -690,12 +820,16 @@ impl Assistant {
     /// question starts a new conversation, as the one left may be half a
     /// step.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.end_describing(true, cx) {
+            return;
+        }
         if self.asking_task.take().is_some() {
             if let Some(asking) = self.asking_mut() {
                 asking.phase = ask::Phase::Failed;
                 asking.why = Some("Stopped.".into());
             }
             self.update_turn(cx, |turn| turn.state = State::Done);
+            self.ask_queued(cx);
             return;
         }
         if self.answering.take().is_none() {
@@ -748,7 +882,14 @@ impl Assistant {
         self.target
     }
 
-    pub fn set_tray(&mut self, tray: Vec<Chip>, cx: &mut Context<Self>) {
+    /// What goes with a question: what a screen shows, or (`added`) the
+    /// tables the person added to it.
+    pub fn set_tray(&mut self, tray: Vec<Chip>, added: bool, cx: &mut Context<Self>) {
+        if added {
+            // Each was asked for: none is left out for its label.
+            self.removed.clear();
+        }
+        self.added = added;
         if tray != self.tray {
             self.removed
                 .retain(|label| tray.iter().any(|chip| chip.label == *label));
@@ -757,19 +898,68 @@ impl Assistant {
         }
     }
 
-    /// Starts a new conversation: the turns go, and so does the AI's
-    /// connection, so a changed password is used from the next question.
-    pub fn forget(&mut self, cx: &mut Context<Self>) {
-        self.answering = None;
+    /// Questions to start a conversation from: about the tables added to
+    /// it, or this database's busiest table and its tables together.
+    pub(super) fn first_questions(&self) -> Vec<SharedString> {
+        let general = starters(&self.tray);
+        // An overview reads the table: offered only where the AI may.
+        let reads = self.rules.as_ref().is_some_and(Rules::runs);
+        let busiest = self
+            .catalog
+            .tables()
+            .iter()
+            .max_by_key(|table| (table.uses, table.row_estimate))
+            .filter(|_| reads && self.tray.is_empty());
+        busiest
+            .map(|table| format!("Give me an overview of {}", table.name.table).into())
+            .into_iter()
+            .chain(general)
+            .take(3)
+            .collect()
+    }
+
+    /// `question` as it is read for figures: about the tables added to it,
+    /// by name, so its words are matched on them.
+    pub(super) fn about(&self, question: &str) -> String {
+        let tables: Vec<&str> = self
+            .tray
+            .iter()
+            .filter(|chip| self.added && chip.label == "Table")
+            .map(|chip| &*chip.text)
+            .collect();
+        if tables.is_empty() {
+            question.to_owned()
+        } else {
+            format!("{question} (about {})", tables.join(", "))
+        }
+    }
+
+    /// Ends what is under way, to show another conversation: the answer
+    /// being written stops and is kept as far as it came, and a question
+    /// still waiting goes back to the question box.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(waiting) = self.queued.take() {
+            self.compose(&waiting, cx);
+        }
+        // A description goes on without the conversation.
+        self.end_describing(false, cx);
+        if self.busy() {
+            self.stop(cx);
+        }
         self.asking_task = None;
         self.session = None;
         self.meaning = None;
-        self.started = None;
-        self.queued = None;
+        self.editing = None;
+        self.pending = None;
+        self.allowed = Allowed::default();
+    }
+
+    /// Starts a new conversation: the turns go, and so does the AI's
+    /// connection, so a changed password is used from the next question.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
         self.confirm = None;
         self.thread = None;
-        self.pending = None;
-        self.timing_allowed = false;
         self.turns.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
@@ -784,16 +974,27 @@ impl Assistant {
         self.load_recent(cx);
     }
 
+    /// The person changed what it may do or who answers: what they allowed
+    /// before is asked again.
+    pub(super) fn rules_changed(&mut self, cx: &Context<Self>) {
+        self.allowed = Allowed::default();
+        self.refresh(cx);
+    }
+
     /// Reads this connection's rules and model, for the footer.
     pub fn refresh(&mut self, cx: &Context<Self>) {
         let Some(place) = &self.place else {
             return;
         };
-        let reading = read_rules(place, cx);
+        let reading = read_rules(place, Arc::clone(&self.whole), cx);
         self.loading = Some(cx.spawn(async move |this, cx| {
             let rules = reading.await;
             this.update(cx, |assistant, cx| {
                 assistant.rules = rules;
+                // What waits for Run follows the change too: its own copy.
+                if let (Some(session), Some(rules)) = (&mut assistant.session, &assistant.rules) {
+                    session.rules = rules.clone();
+                }
                 assistant.narrow();
                 assistant.loading = None;
                 assistant.follow_setup(cx);
@@ -918,10 +1119,8 @@ impl Assistant {
         if self.place.is_none() {
             return false;
         }
-        if self.answering.is_some()
-            || self.conversation.is_none()
-            || matches!(self.tables, Tables::Reading)
-        {
+        // A query running counts: what it finds is written to the newest turn.
+        if self.busy() || self.conversation.is_none() || matches!(self.tables, Tables::Reading) {
             self.queued = Some(question.into());
             cx.notify();
             return true;
@@ -938,12 +1137,22 @@ impl Assistant {
         let Some(place) = &self.place else {
             return;
         };
-        let reading = read_rules(place, cx);
+        let reading = read_rules(place, Arc::clone(&self.whole), cx);
         // Owned by the task, which outlives this call.
         let question: Box<str> = question.into();
+        let (place, catalog) = (place.clone(), Arc::clone(&self.whole));
+        let describe = self.asks_to_describe(&question);
         self.answering = Some(cx.spawn(async move |this, cx| {
-            let rules = reading.await;
-            answer(&this, rules, &question, cx).await;
+            let rules = compared(reading.await, &place, catalog, cx).await;
+            if let Some(what) = describe {
+                describe::describe(&this, rules, what, &question, cx).await;
+            } else {
+                let rules = describe::take_in(&this, rules, &question, cx).await;
+                if !describe::only_told(&this, cx) {
+                    answer(&this, rules, &question, cx).await;
+                }
+            }
+            this.update(cx, Self::note_differs).ok();
             // Kept before the next question can be asked, so its turn
             // joins the same thread.
             let keeping = this
@@ -953,18 +1162,7 @@ impl Assistant {
             if let Some(keeping) = keeping {
                 keeping.await;
             }
-            this.update(cx, |assistant, cx| {
-                assistant.answering = None;
-                assistant.started = None;
-                cx.emit(AssistantEvent::Kept);
-                assistant.dev_write(cx);
-                assistant.dev_go(cx);
-                assistant.dev_apply(cx);
-                assistant.dev_again(cx);
-                assistant.ask_queued(cx);
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, Self::ended).ok();
         }));
         self.started = Some((Instant::now(), Self::tick(cx)));
         // A new question is followed from its start.
@@ -1027,13 +1225,16 @@ impl Assistant {
         .detach();
     }
 
-    /// The person's answer to the timing waiting for them.
+    /// The person's answer to the query waiting for them.
     pub(super) fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
         let Some(pending) = self.pending.take() else {
             return;
         };
         if decision == Decision::Thread {
-            self.timing_allowed = true;
+            match pending.how {
+                How::Timed => self.allowed.timings = true,
+                How::Read | How::Plan => self.allowed.reads = true,
+            }
         }
         // The answer's task may have gone (the panel cleared); nothing waits then.
         pending.decide.send(decision).ok();
@@ -1051,6 +1252,42 @@ impl Assistant {
             change(turn);
         }
         cx.notify();
+    }
+
+    /// Says once, under the newest answer, that a line it would have used
+    /// doesn't fit here: the first its query touches.
+    fn note_differs(&mut self, cx: &mut Context<Self>) {
+        let (Some(rules), Some(place)) = (&self.rules, &self.place) else {
+            return;
+        };
+        let Some(turn) = self.turns.last().filter(|turn| turn.differs.is_none()) else {
+            return;
+        };
+        let asked = turn.ask.as_ref().and_then(|ask| ask.sql.as_deref());
+        let found = rules.differs.iter().find(|(name, difference)| {
+            [asked, Some(&*turn.answer)]
+                .into_iter()
+                .flatten()
+                .any(|sql| fits::touches(sql, name, difference))
+        });
+        let (Some(found), Some(here)) = (found, &place.environment) else {
+            return;
+        };
+        // The turn's own copy, and the store's job's.
+        let (found, (name, difference)) = (found.clone(), found.clone());
+        let (label, database) = place.knowledge.clone();
+        let here = here.id;
+        let catalog = Arc::clone(&self.whole);
+        cx.global::<Local>().send(move |store| {
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            // Not kept: it is only said again.
+            let line = (&name, &*difference.key);
+            fit::choose(store, (scope, here), &catalog, line, &Choice::Asked).ok();
+        });
+        self.update_turn(cx, |turn| turn.differs = Some(Box::new(found)));
     }
 
     /// The turns' list: anchored to its end, following new words there.
@@ -1151,6 +1388,12 @@ fn dev_access(protection: Protection) -> Option<AiAccess> {
         .and_then(|key| AiAccess::from_key(&key))
 }
 
+/// `SEQUELIZER_DEV_AI_UNASKED=1`: its reads run without asking on a
+/// `SEQUELIZER_DEV_PG` connection. Never on production.
+fn dev_unasked(protection: Protection) -> bool {
+    protection != Protection::Protected && std::env::var_os("SEQUELIZER_DEV_AI_UNASKED").is_some()
+}
+
 /// The trace's lines for the tables' texts that went with a question:
 /// each one's size, or that it is out of date.
 fn knew(knowledge: &[Known<'_>], used: &[sequelizer_context::Used]) -> Vec<Trace> {
@@ -1204,8 +1447,56 @@ pub(super) fn known(written: &[Written]) -> (Option<&str>, Vec<Known<'_>>) {
     (about, tables)
 }
 
+/// How long an answer waits for the server's statistics: behind a long
+/// statement of the person's, it goes on without them.
+const COMPARE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `rules`, once what is known has been compared with this environment:
+/// its statistics are asked for first where they weren't read yet, so an
+/// answer never uses a line that doesn't fit only because it came early.
+async fn compared(
+    rules: Option<Rules>,
+    place: &Place,
+    catalog: Arc<Catalog>,
+    cx: &AsyncApp,
+) -> Option<Rules> {
+    let asked = rules.as_ref().and_then(|rules| rules.wanted.as_deref());
+    let (Some(asked), Some(here)) = (asked, &place.environment) else {
+        return rules;
+    };
+    // The connection's task owns the request; the store's, the names.
+    let (here, asked) = (here.id, asked.to_vec());
+    let reading = place.connection.column_stats(asked.clone());
+    let reading = cx.update(|cx| {
+        cx.global::<Io>()
+            .spawn(async move { tokio::time::timeout(COMPARE_TIMEOUT, reading).await })
+    });
+    let Ok(Ok(Ok(found))) = reading.await else {
+        return rules;
+    };
+    let (label, database) = place.knowledge.clone();
+    let known = Arc::clone(&catalog);
+    let keeping = cx.update(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            fit::keep_stats(store, (scope, here), &known, &asked, found).ok()
+        })
+    });
+    if keeping.await.flatten().is_none() {
+        return rules;
+    }
+    cx.update(|cx| read_rules(place, catalog, cx)).await
+}
+
 /// Reads the rules for `place` from the store.
-fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rules>> + use<> {
+fn read_rules(
+    place: &Place,
+    catalog: Arc<Catalog>,
+    cx: &gpui::App,
+) -> impl Future<Output = Option<Rules>> + use<> {
     let protection = place.protection();
     let saved = place
         .saved
@@ -1213,13 +1504,27 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
         .map(|saved| (saved.id, saved.ai_access));
     // Owned by the store's job.
     let (label, database) = place.knowledge.clone();
+    // What fits is only asked of a saved connection's environment.
+    let environment = place.saved.as_ref().and_then(|_| place.environment.clone());
+    let group = place.saved.as_ref().map(|saved| saved.group.id);
     cx.global::<Local>().ask(move |store| {
-        let knowledge = store
-            .all_knowledge(Scope {
-                connection: &label,
-                database: &database,
-            })
-            .unwrap_or_default();
+        let scope = Scope {
+            connection: &label,
+            database: &database,
+        };
+        let all = || store.all_knowledge(scope).unwrap_or_default();
+        // One that can't be compared is used as it was written.
+        let Fitted {
+            written: knowledge,
+            unasked: differs,
+            wanted,
+        } = environment
+            .as_ref()
+            .and_then(|here| fitted(store, scope, (group, here), &catalog, all()).ok())
+            .unwrap_or_else(|| Fitted {
+                written: all(),
+                ..Fitted::default()
+            });
         let model = store.ai_job_model(JOB).ok().flatten();
         let providers = store.ai_providers().unwrap_or_default();
         let provider = model.as_deref().and_then(|model| {
@@ -1232,15 +1537,23 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             .ai_spend_since(since)
             .map_or(0., |spend| spend.total_usd());
         let (access, ai) = match saved {
+            // As it is kept now: it may have changed since the window opened.
             Some((id, access)) => (
-                access,
+                store
+                    .connections()
+                    .ok()
+                    .and_then(|all| all.iter().find(|c| c.id == id).map(|c| c.ai_access))
+                    .unwrap_or(access),
                 store
                     .connection_ai(id, protection)
                     .unwrap_or_else(|_| ConnectionAi::default_for(protection)),
             ),
             None => (
                 dev_access(protection).unwrap_or_else(|| AiAccess::default_for(protection)),
-                ConnectionAi::default_for(protection),
+                ConnectionAi {
+                    unasked: dev_unasked(protection),
+                    ..ConnectionAi::default_for(protection)
+                },
             ),
         };
         Rules {
@@ -1249,11 +1562,54 @@ fn read_rules(place: &Place, cx: &gpui::App) -> impl Future<Output = Option<Rule
             address: provider.and_then(|p| p.address),
             access,
             privacy: ai.privacy,
+            unasked: ai.unasked,
             scope: ai.scope,
             budget: limit.map(|limit| MonthLimit { limit, spent }),
             knowledge: knowledge.into(),
+            differs: differs.into(),
+            wanted,
         }
     })
+}
+
+/// What a read does with personal columns: `personal`, as AI privacy has
+/// it, for those commented `[pii]` and those marked in Sequelizer. The
+/// marks are read just before each read, so one made while an answer is
+/// written holds for its next read; where they can't be, nothing is read.
+async fn withheld(
+    this: &WeakEntity<Assistant>,
+    personal: Personal,
+    cx: &mut AsyncApp,
+) -> Result<(Personal, Marked), String> {
+    if personal == Personal::Sent {
+        return Ok((personal, Marked::default()));
+    }
+    let asking = this
+        .update(cx, |assistant, cx| {
+            let place = assistant.place.as_ref()?;
+            // Owned by the store's job.
+            let (label, database) = place.knowledge.clone();
+            let environment = place.saved.as_ref().and_then(|_| place.environment.clone());
+            let group = place.saved.as_ref().map(|saved| saved.group.id);
+            let catalog = Arc::clone(&assistant.whole);
+            Some(cx.global::<Local>().ask(move |store| {
+                let scope = Scope {
+                    connection: &label,
+                    database: &database,
+                };
+                let here = environment.as_ref().map(|here| (group, here));
+                fit::marked(store, scope, here, &catalog)
+            }))
+        })
+        .ok()
+        .flatten();
+    let marked = match asking {
+        Some(asking) => asking.await,
+        None => None,
+    };
+    marked
+        .unwrap_or_else(|| Err("the window closed before anything was read".to_owned()))
+        .map(|marked| (personal, marked))
 }
 
 /// Everything one answer needs from the view, taken once at its start.
@@ -1315,12 +1671,12 @@ pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
 /// A Settings button's words for `page`.
 pub(super) const fn settings_words(page: Page) -> &'static str {
     match page {
-        Page::Provider(_) => "Open the provider in Settings",
+        Page::Provider(_) => "Change its key or address",
         Page::Pick(_) => "Pick a model",
         Page::Access => "Open AI access",
         Page::Privacy => "Open AI privacy",
         Page::Environments => "Open Settings › Environments",
-        Page::Overview | Page::Add(_) => "Open Settings › AI",
+        Page::Overview | Page::Add(_) => "Choose who answers",
     }
 }
 
@@ -1366,6 +1722,7 @@ async fn answer(
         this.update(cx, |assistant, cx| {
             assistant.update_turn(cx, |turn| turn.state = ended);
             assistant.refresh(cx);
+            assistant.run_unasked(cx);
             assistant.dev_run_asked(cx);
         })
         .ok();
@@ -1768,25 +2125,7 @@ async fn run_tool(
                 "explain_analyze" => How::Timed,
                 _ => How::Read,
             };
-            let approved = if how == How::Timed {
-                let Some(approved) = wait_for_person(this, sql, cx).await else {
-                    set_state(this, cx, State::Working("Thinking…"));
-                    let trace = Trace::Ran {
-                        sql: sql.into(),
-                        said: NOT_ALLOWED.into(),
-                        ok: false,
-                        how,
-                    };
-                    this.update(cx, |assistant, cx| {
-                        assistant.update_turn(cx, |turn| turn.trace.push(trace));
-                    })
-                    .ok();
-                    return Err("The person did not allow running it to time it. Plan it with explain instead, which runs nothing.".to_owned());
-                };
-                Some(approved)
-            } else {
-                None
-            };
+            let approved = permitted(this, sql, how, cx).await?;
             set_state(
                 this,
                 cx,
@@ -1872,7 +2211,7 @@ async fn database_tool(
 ) -> Result<(String, String), String> {
     open_reader(this, cx).await?;
     let access = (asked.rules.access, &asked.rules.scope);
-    let personal = asked.rules.privacy.personal;
+    let personal = withheld(this, asked.rules.privacy.personal, cx).await?;
     let rows = asked.reads.map_or(0, |reads| reads.rows);
     let started = Instant::now();
     let result = if how == How::Read {
@@ -2002,25 +2341,84 @@ struct Approved {
     said: &'static str,
 }
 
-/// Asks the person whether the query may run to be timed, unless they
-/// allowed it for this thread already. `None` if they said no, or the
+/// Whether a query may run as things are set now (they may have been
+/// changed while this answer is written), asking the person where it
+/// must: who allowed it, if anybody was asked.
+async fn permitted(
+    this: &WeakEntity<Assistant>,
+    sql: &str,
+    how: How,
+    cx: &mut AsyncApp,
+) -> Result<Option<Approved>, String> {
+    let as_set = |cx: &AsyncApp| {
+        this.read_with(cx, |assistant, _| {
+            assistant
+                .rules
+                .as_ref()
+                .map_or((false, false), |now| (now.reads().is_some(), now.unasked))
+        })
+        .unwrap_or_default()
+    };
+    let off = "The person has just turned reading off here. Give them the SQL to run themselves.";
+    let (reads, unasked) = as_set(cx);
+    if !reads {
+        return Err(off.to_owned());
+    }
+    if how == How::Plan || (how == How::Read && unasked) {
+        return Ok(None);
+    }
+    if let Some(approved) = wait_for_person(this, sql, how, cx).await {
+        // Turned off while it waited: off wins.
+        return if as_set(cx).0 {
+            Ok(Some(approved))
+        } else {
+            Err(off.to_owned())
+        };
+    }
+    set_state(this, cx, State::Working("Thinking…"));
+    let trace = Trace::Ran {
+        sql: sql.into(),
+        said: NOT_ALLOWED.into(),
+        ok: false,
+        how,
+    };
+    this.update(cx, |assistant, cx| {
+        assistant.update_turn(cx, |turn| turn.trace.push(trace));
+    })
+    .ok();
+    Err(if how == How::Timed {
+        "The person did not allow running it to time it. Plan it with explain instead, which runs nothing."
+    } else {
+        "The person did not allow running it. Answer from what you know, or give them the SQL to run themselves."
+    }
+    .to_owned())
+}
+
+/// Asks the person whether the query may run, for its rows or to be
+/// timed, unless they allowed that for this conversation already. `None` if they said no, or the
 /// question went away (a new thread, the window closed).
 async fn wait_for_person(
     this: &WeakEntity<Assistant>,
     sql: &str,
+    how: How,
     cx: &mut AsyncApp,
 ) -> Option<Approved> {
     let (decide, decided) = tokio::sync::oneshot::channel();
     let asked = this
         .update(cx, |assistant, cx| {
             let by: Box<str> = assistant.place.as_ref()?.connection.user().into();
-            if assistant.timing_allowed {
+            let allowed = match how {
+                How::Timed => assistant.allowed.timings,
+                How::Read | How::Plan => assistant.allowed.reads,
+            };
+            if allowed {
                 return Some(Err(by));
             }
             let turn = assistant.turns.last()?.id;
             assistant.pending = Some(Pending {
                 turn,
                 sql: sql.into(),
+                how,
                 decide,
             });
             assistant.update_turn(cx, |turn| turn.state = State::Working("Waiting for you…"));
@@ -2211,8 +2609,11 @@ mod tests {
                 ..AiPrivacy::default_for(Protection::Personal)
             },
             scope: AiScope::everything(),
+            unasked: false,
             budget: None,
             knowledge: Arc::default(),
+            differs: Arc::default(),
+            wanted: None,
         };
         assert!(rules(AiAccess::Read, 50).reads().is_some());
         assert!(rules(AiAccess::DraftWrites, 50).reads().is_some());

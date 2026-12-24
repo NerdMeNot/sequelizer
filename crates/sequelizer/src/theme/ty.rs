@@ -89,6 +89,10 @@ pub trait Type: Styled + Sized {
     fn prose(self) -> Self {
         self.text_size(px(BODY)).line_height(px(LH_PROSE))
     }
+    /// The sentences a page opens with: a title's size, set for reading.
+    fn lead(self) -> Self {
+        self.text_size(px(TITLE)).line_height(px(LH_CODE))
+    }
     fn title(self) -> Self {
         self.text_size(px(TITLE))
             .line_height(px(LH_TITLE))

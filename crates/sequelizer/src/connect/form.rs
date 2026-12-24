@@ -1,0 +1,1338 @@
+//! A new connection, an edit of a saved one, or a copy of one: what the
+//! person types and picks, and what Connect and Test do with it. Drawn by
+//! `form_view.rs` and `save_as.rs`.
+//!
+//! The three ways in fill the same fields: a URL is read into them as it
+//! is typed, Host and port shows them, and SSH tunnel adds a bastion in
+//! front. Connect connects first and saves only once the server accepts
+//! it; a failure is taken again step by step in place, and nothing is
+//! saved. Passwords, passphrases and keys go from here to the IO thread
+//! and into the secrets only after the server accepts them. The store
+//! never sees one; it keeps the certificates.
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    SharedString, Subscription, Task, WeakEntity, Window,
+};
+use sequelizer_engine::{
+    AiAccess, ConnectProblem, Engine, Hue, Protection, Route, SshKey, TlsMode,
+};
+use sequelizer_store::{
+    ConnectionSettings, Environment, Joining, KeptFile, PasswordFrom, SavedConnection, TlsFiles,
+};
+
+use super::steps::{Check, CheckEvent, Who};
+use super::{files, guess};
+use crate::db::{self, Connection, Credentials, Password, Target, TlsCopies};
+use crate::field::{FieldEvent, TextField};
+use crate::io::Io;
+use crate::local::Local;
+use crate::theme::Appearance;
+use crate::windows;
+
+/// What the form tells the page.
+pub enum FormEvent {
+    /// Closed without saving.
+    Cancelled,
+    /// Connected, then saved: the connection is open. `new` unless an
+    /// edit was saved.
+    Opened {
+        saved: Box<SavedConnection>,
+        connection: Box<Connection>,
+        new: bool,
+    },
+    /// An environment was added: the page's list is out of date.
+    EnvironmentAdded,
+}
+
+/// The ways to say where the database is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Url,
+    Details,
+    Ssh,
+}
+
+/// The pickers of Save as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Environment,
+    Database,
+}
+
+/// How the bastion is signed in to.
+pub(super) enum Key {
+    /// ssh-agent, when no key was chosen.
+    Agent,
+    /// A key file read from where it is, as saved before keys were copied
+    /// in.
+    File(Box<str>),
+    /// A key copied into Sequelizer: its name, and its text when chosen
+    /// now (`None`: the one already kept).
+    Kept {
+        name: Box<str>,
+        text: Option<Box<str>>,
+    },
+}
+
+impl Key {
+    /// How `route` signs in; ssh-agent with no route.
+    fn of(route: Option<&Route>) -> Self {
+        match route.map(|r| &r.key) {
+            // The form keeps its own copy of the name.
+            Some(SshKey::File(path)) => Self::File(path.clone()),
+            Some(SshKey::Kept(name)) => Self::Kept {
+                name: name.clone(),
+                text: None,
+            },
+            Some(SshKey::Agent) | None => Self::Agent,
+        }
+    }
+}
+
+/// A client certificate, kept, and its key when chosen now (`None`: the
+/// one already kept).
+pub(super) struct Client {
+    pub(super) cert: KeptFile,
+    key: Option<Box<str>>,
+}
+
+/// What the person chose, rather than what follows from the names typed.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Chosen {
+    /// The encryption (or a URL's `sslmode` did); else it follows the
+    /// host: off on this Mac, verified elsewhere.
+    tls: bool,
+    /// The environment; else it follows the host's and database's names.
+    pub(super) environment: bool,
+}
+
+/// Files being read, off the UI thread.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reading {
+    files: usize,
+    /// Connect once they are in (`SEQUELIZER_DEV_PRESS`).
+    then_connect: bool,
+}
+
+/// The rows a file is chosen on, for what went wrong choosing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Row {
+    Ca,
+    Client,
+    Key,
+}
+
+/// A database already saved, for "which database is this a copy of".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    pub id: i64,
+    pub name: Box<str>,
+    /// Its environments and how many tables it has, in words.
+    pub detail: SharedString,
+}
+
+/// Where the form is.
+pub(super) enum State {
+    Idle,
+    Connecting {
+        who: Who,
+        _task: Task<()>,
+    },
+    /// Taken step by step, in place: a connect that failed, or Test.
+    Checked {
+        check: Entity<Check>,
+        /// Test was pressed, rather than Connect having failed.
+        test: bool,
+        _events: Subscription,
+        /// Redrawn as the steps come in: the password's field is marked
+        /// when that is what was turned down.
+        _follow: Subscription,
+    },
+    /// Connected, but it couldn't be saved.
+    NotSaved(Box<str>),
+    /// The form cannot be used as it is, and this says why.
+    Invalid(Box<str>),
+}
+
+pub struct Form {
+    pub(super) appearance: Appearance,
+    pub(super) engine: Engine,
+    /// Nothing is saved yet: the page has no list beside the form.
+    pub(super) first: bool,
+    /// Said over the form in place of its title: "Add an environment of
+    /// orders".
+    pub(super) heading: Option<SharedString>,
+    /// The names other saved connections have: a name is used once.
+    pub(super) taken: Vec<Box<str>>,
+    /// An engine on its way, picked: the form says so instead of asking.
+    pub(super) soon: Option<&'static str>,
+    /// The saved connection being edited, if any.
+    pub(super) editing: Option<SavedConnection>,
+    pub(super) tab: Tab,
+    pub(super) url: Entity<TextField>,
+    /// Why the URL typed can't be read.
+    pub(super) url_problem: Option<SharedString>,
+    pub(super) name: Entity<TextField>,
+    pub(super) host: Entity<TextField>,
+    pub(super) port: Entity<TextField>,
+    pub(super) database: Entity<TextField>,
+    pub(super) user: Entity<TextField>,
+    pub(super) password: Entity<TextField>,
+    /// Kept by Sequelizer once the server accepts it, or asked each time.
+    pub(super) password_from: PasswordFrom,
+    pub(super) tls: TlsMode,
+    /// What the person chose, rather than what follows from the names.
+    pub(super) chosen: Chosen,
+    /// The certificates' rows are shown.
+    pub(super) certificates: bool,
+    pub(super) ca: Option<KeptFile>,
+    pub(super) client: Option<Client>,
+    /// The bastion's host; empty: no tunnel.
+    pub(super) bastion: Entity<TextField>,
+    pub(super) bastion_port: Entity<TextField>,
+    pub(super) ssh_user: Entity<TextField>,
+    pub(super) key: Key,
+    /// The key's passphrase: typed, or empty for the one kept.
+    pub(super) ssh_passphrase: Entity<TextField>,
+    /// What went wrong choosing a file, and on which row.
+    pub(super) file_problem: Option<(Row, Box<str>)>,
+    /// The person's environments, in pipeline order, and the one picked.
+    pub(super) environments: Vec<Environment>,
+    pub(super) environment: Environment,
+    /// The databases saved so far.
+    pub(super) databases: Box<[Database]>,
+    /// The database it is another environment of; `None` makes a new one.
+    pub(super) group: Option<i64>,
+    /// A read replica of another connection in that database.
+    replica: bool,
+    /// The picker open over Save as.
+    pub(super) menu: Option<Menu>,
+    /// Find or add an environment.
+    pub(super) env_query: Entity<TextField>,
+    /// How careful a new environment is.
+    pub(super) new_kind: Protection,
+    /// The colour picked for an environment being added; `None`: the
+    /// first one free.
+    pub(super) new_hue: Option<Hue>,
+    /// Why the environment typed couldn't be added.
+    pub(super) env_problem: Option<SharedString>,
+    pub(super) state: State,
+    reading: Reading,
+    /// The form's scroll, brought to the steps when a try fails.
+    pub(super) scroll: gpui::ScrollHandle,
+    /// The fields' events, kept to stay subscribed.
+    _fields: Vec<Subscription>,
+}
+
+/// The settings as typed, owned so they can go to the store's thread.
+struct Typed {
+    name: Box<str>,
+    host: Box<str>,
+    port: u16,
+    database: Box<str>,
+    user: Box<str>,
+    tls: TlsMode,
+    environment: Environment,
+    ai_access: AiAccess,
+    route: Option<Route>,
+    group: Option<i64>,
+    replica: bool,
+    password: PasswordFrom,
+    files: TlsFiles,
+}
+
+impl Typed {
+    fn settings(&self, engine: Engine) -> ConnectionSettings<'_> {
+        ConnectionSettings {
+            name: &self.name,
+            engine,
+            host: &self.host,
+            port: self.port,
+            database: &self.database,
+            user: &self.user,
+            tls: self.tls,
+            environment: self.environment.id,
+            ai_access: self.ai_access,
+            route: self.route.as_ref(),
+            // A new database is named after the one it connects to.
+            joining: match self.group {
+                Some(id) => Joining::Group(id),
+                None => Joining::New(&self.database),
+            },
+            replica: self.replica,
+            password: &self.password,
+        }
+    }
+
+    /// Where to connect, with the files as chosen now; the bastion's
+    /// trusted keys are added just before connecting
+    /// (`windows::prepared`).
+    fn target(&self) -> Target {
+        // The target travels to the IO thread on its own.
+        let bytes = |file: &KeptFile| std::sync::Arc::from(&*file.pem);
+        Target {
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            database: self.database.clone(),
+            tls: self.tls.into(),
+            route: self.route.clone(),
+            trusted_hosts: Box::default(),
+            tls_files: TlsCopies {
+                saved: None,
+                ca: self.files.ca.as_ref().map(bytes),
+                client_cert: self.files.client_cert.as_ref().map(bytes),
+            },
+        }
+    }
+}
+
+impl EventEmitter<FormEvent> for Form {}
+
+impl Focusable for Form {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.tab {
+            Tab::Url => self.url.read(cx).focus_handle(cx),
+            Tab::Details => self.host.read(cx).focus_handle(cx),
+            Tab::Ssh => self.bastion.read(cx).focus_handle(cx),
+        }
+    }
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("editing", &self.editing.as_ref().map(|s| s.id))
+            .finish_non_exhaustive()
+    }
+}
+
+/// A field for plain text.
+fn plain(
+    text: &str,
+    placeholder: &'static str,
+    appearance: Appearance,
+    cx: &mut App,
+) -> Entity<TextField> {
+    cx.new(|cx| {
+        TextField::new(text, cx)
+            .with_placeholder(placeholder)
+            .with_appearance(appearance)
+    })
+}
+
+/// A field for a secret: dots; when editing, empty means the one kept.
+fn secret(appearance: Appearance, editing: bool, cx: &mut App) -> Entity<TextField> {
+    let hint = if editing { "Unchanged" } else { "" };
+    cx.new(|cx| {
+        TextField::new("", cx)
+            .secret()
+            .with_placeholder(hint)
+            .with_appearance(appearance)
+    })
+}
+
+/// The bastion's fields: its host, port and user, and the key's
+/// passphrase.
+fn tunnel_fields(
+    route: Option<&Route>,
+    editing: bool,
+    appearance: Appearance,
+    cx: &mut App,
+) -> (
+    Entity<TextField>,
+    Entity<TextField>,
+    Entity<TextField>,
+    Entity<TextField>,
+) {
+    let port = route.map_or_else(String::new, |r| r.port.to_string());
+    (
+        plain(route.map_or("", |r| &r.host), "", appearance, cx),
+        plain(&port, "22", appearance, cx),
+        plain(route.map_or("", |r| &r.user), "", appearance, cx),
+        secret(appearance, editing, cx),
+    )
+}
+
+impl Form {
+    /// A form for a new connection, or for editing `editing`.
+    pub fn new(
+        editing: Option<SavedConnection>,
+        environments: Vec<Environment>,
+        databases: Vec<Database>,
+        first: bool,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let engine = editing.as_ref().map_or(Engine::Postgres, |s| s.engine);
+        let saved = editing.as_ref();
+        let port = saved.map_or_else(String::new, |s| s.port.to_string());
+        let url = cx.new(|cx| {
+            TextField::new("", cx)
+                .mono()
+                .with_placeholder("postgres://user@host:5432/database")
+                .with_appearance(appearance)
+        });
+        let name = plain(saved.map_or("", |s| &s.name), "", appearance, cx);
+        let host = plain(saved.map_or("", |s| &s.host), "", appearance, cx);
+        let port = plain(&port, "5432", appearance, cx);
+        let database = plain(saved.map_or("", |s| &s.database), "", appearance, cx);
+        let user = plain(saved.map_or("", |s| &s.user), "", appearance, cx);
+        let password = secret(appearance, saved.is_some(), cx);
+        let route = saved.and_then(|s| s.route.as_ref());
+        let (bastion, bastion_port, ssh_user, ssh_passphrase) =
+            tunnel_fields(route, saved.is_some(), appearance, cx);
+        let key = Key::of(route);
+        let env_query = plain("", "Find or add an environment", appearance, cx);
+
+        let subscriptions = Self::listen(
+            [
+                &name,
+                &host,
+                &port,
+                &database,
+                &user,
+                &password,
+                &bastion,
+                &bastion_port,
+                &ssh_user,
+                &ssh_passphrase,
+            ],
+            &url,
+            &env_query,
+            cx,
+        );
+        if let Some(saved) = saved {
+            // Detached: it only fills the form, and does nothing once the
+            // form is gone.
+            Self::load_files(saved.id, cx).detach();
+        }
+        let reading = usize::from(saved.is_some());
+
+        let form = Self {
+            appearance,
+            engine,
+            first,
+            soon: None,
+            taken: Vec::new(),
+            heading: None,
+            tab: if saved.is_some() {
+                Tab::Details
+            } else {
+                Tab::Url
+            },
+            url,
+            url_problem: None,
+            password_from: saved.map_or(PasswordFrom::System, |s| s.password),
+            tls: saved.map_or_else(TlsMode::default, |s| s.tls),
+            chosen: Chosen {
+                tls: saved.is_some(),
+                environment: saved.is_some(),
+            },
+            certificates: false,
+            ca: None,
+            client: None,
+            // A new connection starts in the first shared environment
+            // until its names say otherwise.
+            environment: saved.map_or_else(
+                || guess::first_shared(&environments),
+                |s| s.environment.clone(),
+            ),
+            environments,
+            group: saved.map(|s| s.group.id),
+            replica: saved.is_some_and(|s| s.replica),
+            databases: databases.into(),
+            menu: None,
+            env_query,
+            new_kind: Protection::Shared,
+            new_hue: None,
+            env_problem: None,
+            key,
+            editing,
+            name,
+            host,
+            port,
+            database,
+            user,
+            password,
+            bastion,
+            bastion_port,
+            ssh_user,
+            ssh_passphrase,
+            file_problem: None,
+            state: State::Idle,
+            reading: Reading {
+                files: reading,
+                then_connect: false,
+            },
+            scroll: gpui::ScrollHandle::new(),
+            _fields: subscriptions,
+        };
+        form.name_follows(cx);
+        form
+    }
+
+    /// Hears the fields: anything typed makes the last result stale, a
+    /// URL is read into the others, and return connects.
+    fn listen(
+        plain: [&Entity<TextField>; 10],
+        url: &Entity<TextField>,
+        env_query: &Entity<TextField>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let typed = plain.into_iter().map(|field| {
+            cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => form.edited(cx),
+                FieldEvent::Submit => form.connect(cx),
+            })
+        });
+        let mut subscriptions: Vec<Subscription> = typed.collect();
+        subscriptions.push(
+            cx.subscribe(url, |form, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => form.url_typed(cx),
+                FieldEvent::Submit => form.connect(cx),
+            }),
+        );
+        subscriptions.push(cx.subscribe(
+            env_query,
+            |form, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => {
+                    form.env_problem = None;
+                    cx.notify();
+                }
+                FieldEvent::Submit => form.environment_submitted(cx),
+            },
+        ));
+        subscriptions
+    }
+
+    /// The files kept for saved connection `id`, read for the form.
+    fn load_files(id: i64, cx: &Context<Self>) -> Task<()> {
+        let reading = cx.global::<Local>().ask(move |store| store.tls_files(id));
+        cx.spawn(async move |form, cx| {
+            let Some(Ok(files)) = reading.await else {
+                form.update(cx, Form::read_one).ok();
+                return;
+            };
+            form.update(cx, |form, cx| {
+                // Unless the person chose others meanwhile.
+                if form.ca.is_none() {
+                    form.ca = files.ca;
+                }
+                if form.client.is_none() {
+                    form.client = files.client_cert.map(|cert| Client { cert, key: None });
+                }
+                form.certificates = form.ca.is_some() || form.client.is_some();
+                form.read_one(cx);
+            })
+            .ok();
+        })
+    }
+
+    /// `SEQUELIZER_DEV_OPEN`, `SEQUELIZER_DEV_ARRIVE` and
+    /// `SEQUELIZER_DEV_PRESS=connect`: types `url` into the URL field and
+    /// presses Connect once any files are read; `SEQUELIZER_DEV_SSH` and
+    /// `SEQUELIZER_DEV_TLS_CA` fill the tunnel and the CA file. For
+    /// development, never in normal use.
+    pub fn drive(&mut self, url: &str, connect: bool, cx: &mut Context<Self>) {
+        self.url.update(cx, |field, cx| field.set_text(url, cx));
+        // The field's change event arrives after this update; read now so
+        // Connect below sees the filled fields.
+        self.url_typed(cx);
+        // SEQUELIZER_DEV_SSH=user@host:port[:key file]: the tunnel, the
+        // URL's host being the database's as the bastion sees it.
+        if let Some((user, rest)) = std::env::var("SEQUELIZER_DEV_SSH")
+            .ok()
+            .as_deref()
+            .and_then(|spec| spec.split_once('@'))
+        {
+            let mut parts = rest.splitn(3, ':');
+            let (host, port, key) = (parts.next(), parts.next(), parts.next());
+            self.ssh_user.update(cx, |f, cx| f.set_text(user, cx));
+            self.bastion
+                .update(cx, |f, cx| f.set_text(host.unwrap_or_default(), cx));
+            self.bastion_port
+                .update(cx, |f, cx| f.set_text(port.unwrap_or("22"), cx));
+            if let Some(key) = key {
+                self.take_files(Row::Key, vec![PathBuf::from(key)], cx);
+            }
+            if let Ok(passphrase) = std::env::var("SEQUELIZER_DEV_SSH_PASSPHRASE") {
+                self.ssh_passphrase
+                    .update(cx, |f, cx| f.set_text(&passphrase, cx));
+            }
+        }
+        if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
+            self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
+        }
+        if connect {
+            if self.reading.files == 0 {
+                self.connect(cx);
+            } else {
+                self.reading.then_connect = true;
+            }
+        }
+    }
+
+    /// `SEQUELIZER_DEV_CONNECT=<tab>[,<menu>[:<name>]]`: that tab shown
+    /// and that picker open, with `name` typed in Find or add. For
+    /// screenshots, never in normal use.
+    pub fn show(&mut self, tab: Tab, menu: Option<(Menu, &str)>, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if let Some((menu, typed)) = menu {
+            self.menu = Some(menu);
+            self.env_query
+                .update(cx, |field, cx| field.set_text(typed, cx));
+        }
+        cx.notify();
+    }
+
+    /// Puts the cursor in the shown tab's first field.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_handle(cx).focus(window, cx);
+    }
+
+    fn every_field(&self) -> [&Entity<TextField>; 12] {
+        [
+            &self.url,
+            &self.name,
+            &self.host,
+            &self.port,
+            &self.database,
+            &self.user,
+            &self.password,
+            &self.bastion,
+            &self.bastion_port,
+            &self.ssh_user,
+            &self.ssh_passphrase,
+            &self.env_query,
+        ]
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        for field in self.every_field() {
+            field.update(cx, |f, cx| f.set_appearance(appearance, cx));
+        }
+        if let State::Checked { check, .. } = &self.state {
+            check.update(cx, |check, cx| check.set_appearance(appearance, cx));
+        }
+        cx.notify();
+    }
+
+    /// Anything typed makes the last result stale.
+    pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Idle | State::Connecting { .. }) {
+            self.state = State::Idle;
+        }
+        self.follow_defaults(cx);
+        cx.notify();
+    }
+
+    /// What follows from the fields until the person decides otherwise:
+    /// encryption off for a server on this Mac, verified elsewhere; the
+    /// environment its names suggest; and the name it will be saved
+    /// under, shown in the empty Name field.
+    fn follow_defaults(&mut self, cx: &mut Context<Self>) {
+        let host: Box<str> = self.host.read(cx).text().trim().into();
+        let database: Box<str> = self.database.read(cx).text().trim().into();
+        if !self.chosen.tls {
+            self.tls = if guess::on_this_mac(&host) {
+                TlsMode::Off
+            } else {
+                TlsMode::default()
+            };
+        }
+        if !self.chosen.environment
+            && let Some(guess) = guess::environment(&self.environments, &host, &database)
+            && guess.id != self.environment.id
+        {
+            // The form's pick, kept apart from the list it came from.
+            self.environment = guess.clone();
+        }
+        self.name_follows(cx);
+    }
+
+    /// The name it will be saved under, shown in the empty Name field.
+    fn name_follows(&self, cx: &mut Context<Self>) {
+        let placeholder = guess::free_name(
+            guess::default_name(
+                self.database.read(cx).text().trim(),
+                self.host.read(cx).text().trim(),
+            ),
+            &self.taken,
+        );
+        self.name.update(cx, |field, cx| {
+            field.set_placeholder(placeholder);
+            cx.notify();
+        });
+    }
+
+    /// The URL changed: read into the fields as far as it goes.
+    fn url_typed(&mut self, cx: &mut Context<Self>) {
+        // Copied: the fields below are updated while it is read.
+        let text: Box<str> = self.url.read(cx).text().trim().into();
+        self.url_problem = None;
+        if text.is_empty() {
+            return self.edited(cx);
+        }
+        let read = match db::read_address(self.engine, &text) {
+            Ok(read) => read,
+            Err(error) => {
+                self.url_problem = Some(format!("This can’t be read yet: {error}").into());
+                return self.edited(cx);
+            }
+        };
+        let fill = |field: &Entity<TextField>, value: &str, cx: &mut Context<Self>| {
+            field.update(cx, |f, cx| f.set_text(value, cx));
+        };
+        fill(&self.host, read.host.as_deref().unwrap_or_default(), cx);
+        fill(
+            &self.port,
+            &read.port.map_or_else(String::new, |port| port.to_string()),
+            cx,
+        );
+        // PostgreSQL's own default: the database named after the login.
+        let database = read.database.as_deref().or(read.user.as_deref());
+        fill(&self.database, database.unwrap_or_default(), cx);
+        fill(&self.user, read.user.as_deref().unwrap_or_default(), cx);
+        if let Some(password) = &read.password {
+            fill(&self.password, password, cx);
+        }
+        match read.tls {
+            Some(tls) => {
+                self.tls = tls;
+                self.chosen.tls = true;
+            }
+            None => self.chosen.tls = false,
+        }
+        self.edited(cx);
+    }
+
+    /// Whether there is something to connect to: where, what and as whom.
+    pub(super) fn filled(&self, cx: &App) -> bool {
+        [&self.host, &self.database, &self.user]
+            .into_iter()
+            .all(|field| !field.read(cx).text().trim().is_empty())
+    }
+
+    /// The form as settings, or why it cannot be used yet.
+    fn typed(&self, cx: &App) -> Result<Typed, Box<str>> {
+        let text = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
+        let (host, database, user) = (text(&self.host), text(&self.database), text(&self.user));
+        let missing: Vec<&str> = [("host", &host), ("database", &database), ("user", &user)]
+            .into_iter()
+            .filter(|(_, value)| value.is_empty())
+            .map(|(what, _)| what)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("Fill in the {}.", missing.join(", ")).into());
+        }
+        let port = guess::port(self.port.read(cx).text(), self.engine.default_port())?;
+        let name = text(&self.name);
+        let name: Box<str> = if name.is_empty() {
+            guess::free_name(guess::default_name(&database, &host), &self.taken).into()
+        } else if self.taken.contains(&name) {
+            return Err(format!(
+                "Another connection is already named “{name}”. Give this one a different name."
+            )
+            .into());
+        } else {
+            name
+        };
+        if self.tls == TlsMode::Off && (self.ca.is_some() || self.client.is_some()) {
+            return Err(
+                "Encryption is off, so the certificates chosen would go unused: pick Required or Verify the server, or remove them."
+                    .into(),
+            );
+        }
+        // Moving a connection to an environment of another kind starts its
+        // assistant access again from that kind's default.
+        let ai_access = self
+            .editing
+            .as_ref()
+            .filter(|saved| saved.environment.protection == self.environment.protection)
+            .map_or_else(
+                || AiAccess::default_for(self.environment.protection),
+                |saved| saved.ai_access,
+            );
+        Ok(Typed {
+            name,
+            host,
+            port,
+            database,
+            user,
+            tls: self.tls,
+            // Typed owns what it saves; the form keeps its pick.
+            environment: self.environment.clone(),
+            ai_access,
+            route: self.route(cx)?,
+            group: self.group,
+            replica: self.replica && self.group.is_some(),
+            password: self.password_from,
+            files: TlsFiles {
+                // Typed owns what it saves; the form keeps showing them.
+                ca: self.ca.clone(),
+                client_cert: self.client.as_ref().map(|c| c.cert.clone()),
+            },
+        })
+    }
+
+    /// Whether a bastion is typed: the connection goes through it.
+    pub(super) fn tunnelled(&self, cx: &App) -> bool {
+        !self.bastion.read(cx).text().trim().is_empty()
+    }
+
+    /// The bastion, when one is typed.
+    fn route(&self, cx: &App) -> Result<Option<Route>, Box<str>> {
+        if !self.tunnelled(cx) {
+            return Ok(None);
+        }
+        let host = self.bastion.read(cx).text().trim();
+        let port = guess::port(self.bastion_port.read(cx).text(), 22)?;
+        let user = self.ssh_user.read(cx).text().trim();
+        if user.is_empty() {
+            return Err("Fill in the SSH user, under SSH tunnel.".into());
+        }
+        let key = match &self.key {
+            Key::Agent => SshKey::Agent,
+            Key::File(path) => SshKey::File(path.clone()),
+            Key::Kept { name, .. } => SshKey::Kept(name.clone()),
+        };
+        Ok(Some(Route::new(host, user).with_port(port).with_key(key)))
+    }
+
+    /// Whether it edits a saved connection, rather than making one.
+    pub(super) const fn is_edit(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// The title over the form.
+    pub(super) const fn title(&self) -> &'static str {
+        match (&self.editing, self.first) {
+            (Some(_), _) => "Edit connection",
+            (None, true) => "Connect a database",
+            (None, false) => "New connection",
+        }
+    }
+
+    /// Turns an edit into a new connection with the same settings:
+    /// Duplicate. The password and keys stay with the original; a copy
+    /// asks for them.
+    pub fn make_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(original) = self.editing.take() else {
+            return;
+        };
+        self.name.update(cx, |f, cx| {
+            f.set_text(&format!("{} copy", original.name), cx);
+        });
+        for field in [&self.password, &self.ssh_passphrase] {
+            field.update(cx, |f, cx| {
+                f.set_placeholder("");
+                cx.notify();
+            });
+        }
+        if let Key::Kept { .. } = self.key {
+            self.key = Key::Agent;
+        }
+        // The client key stays with the original; the certificates are
+        // copied with the rest once they are read.
+        self.client = None;
+        cx.notify();
+    }
+
+    /// A copy, made into another environment of `database`: where it is
+    /// and what it is called are asked again, the login and the rest
+    /// stay, and it starts in environment `next` (the first the database
+    /// has none in) until another is picked.
+    pub fn make_environment(&mut self, next: Option<i64>, database: &str, cx: &mut Context<Self>) {
+        for field in [&self.name, &self.host, &self.url] {
+            field.update(cx, |f, cx| f.set_text("", cx));
+        }
+        if let Some(next) = next.and_then(|id| self.environments.iter().find(|e| e.id == id)) {
+            // The form's pick, kept apart from the list it came from.
+            self.environment = next.clone();
+            self.chosen.environment = true;
+        }
+        self.heading = Some(format!("Add an environment of {database}").into());
+        self.tab = Tab::Details;
+        self.edited(cx);
+    }
+
+    /// `SEQUELIZER_DEV_CONNECT=add:<host>`: the host typed into the form
+    /// Add environment opened. For screenshots, never in normal use.
+    pub fn drive_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.host.update(cx, |field, cx| field.set_text(host, cx));
+        self.edited(cx);
+    }
+
+    /// Opens the system's panel to choose the file (or files) for `row`.
+    pub(super) fn choose(row: Row, cx: &Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            // A client certificate and its key may be two files.
+            multiple: row == Row::Client,
+            prompt: Some("Copy in".into()),
+        });
+        cx.spawn(async move |form, cx| {
+            if let Ok(Ok(Some(paths))) = asked.await {
+                form.update(cx, |form, cx| form.take_files(row, paths, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the files chosen for `row` off the UI thread, checks them and
+    /// copies them in; what is wrong with them is said on the row.
+    fn take_files(&mut self, row: Row, paths: Vec<PathBuf>, cx: &Context<Self>) {
+        let reading = cx.background_spawn(async move {
+            paths
+                .iter()
+                .map(|path| files::read(path))
+                .collect::<Result<Vec<_>, String>>()
+        });
+        let task = cx.spawn(async move |form, cx| {
+            let read = reading.await;
+            form.update(cx, |form, cx| {
+                form.file_problem = None;
+                let taken = read.and_then(|files| form.take(row, files));
+                if let Err(why) = taken {
+                    form.file_problem = Some((row, why.into()));
+                }
+                form.edited(cx);
+                form.read_one(cx);
+            })
+            .ok();
+        });
+        // Detached: it only fills the form, and does nothing once the
+        // form is gone.
+        task.detach();
+        self.reading.files += 1;
+    }
+
+    /// A file has been read: Connect, if it waited for the files.
+    fn read_one(&mut self, cx: &mut Context<Self>) {
+        self.reading.files = self.reading.files.saturating_sub(1);
+        if self.reading.then_connect && self.reading.files == 0 {
+            self.reading.then_connect = false;
+            self.connect(cx);
+        }
+        cx.notify();
+    }
+
+    /// The files read for `row`, checked, in their place.
+    fn take(&mut self, row: Row, files: Vec<KeptFile>) -> Result<(), String> {
+        match row {
+            Row::Ca => {
+                let file = files.into_iter().next().ok_or("No file was chosen.")?;
+                self.ca = Some(files::ca(file)?);
+                // A CA file is for checking the server.
+                self.tls = TlsMode::Verify;
+                self.chosen.tls = true;
+                self.certificates = true;
+            }
+            Row::Client => {
+                let (cert, key) = files::client(&files)?;
+                self.client = Some(Client {
+                    cert,
+                    key: Some(key),
+                });
+                if self.tls == TlsMode::Off {
+                    self.tls = TlsMode::Require;
+                    self.chosen.tls = true;
+                }
+                self.certificates = true;
+            }
+            Row::Key => {
+                let file = files.into_iter().next().ok_or("No file was chosen.")?;
+                let text = std::str::from_utf8(&file.pem)
+                    .map_err(|_| format!("{} isn't a key file (text).", file.name))?;
+                let text = files::ssh_key(&file.name, text)?;
+                self.key = Key::Kept {
+                    name: file.name,
+                    text: Some(text),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Encryption, picked.
+    pub(super) fn pick_tls(&mut self, tls: TlsMode, cx: &mut Context<Self>) {
+        self.tls = tls;
+        self.chosen.tls = true;
+        self.edited(cx);
+    }
+
+    /// A file's Remove.
+    pub(super) fn remove_file(&mut self, row: Row, cx: &mut Context<Self>) {
+        match row {
+            Row::Ca => self.ca = None,
+            Row::Client => self.client = None,
+            Row::Key => self.key = Key::Agent,
+        }
+        self.file_problem = None;
+        self.edited(cx);
+    }
+
+    /// Opens or closes a picker of Save as.
+    pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        self.env_problem = None;
+        if self.menu == Some(Menu::Environment) {
+            self.env_query
+                .update(cx, |field, cx| field.set_text("", cx));
+            self.env_query.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The environment, picked.
+    pub(super) fn pick_environment(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(picked) = self.environments.iter().find(|e| e.id == id) {
+            // The form's pick, kept apart from the list it came from.
+            self.environment = picked.clone();
+            self.chosen.environment = true;
+        }
+        self.menu = None;
+        self.edited(cx);
+    }
+
+    /// What is typed in Find or add, and the environment of that very
+    /// name, if there is one.
+    pub(super) fn environment_typed<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> (&'a str, Option<&'a Environment>) {
+        let typed = self.env_query.read(cx).text().trim();
+        let exact = self
+            .environments
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(typed));
+        (typed, exact)
+    }
+
+    /// Return in Find or add: the environment of that name, or a new one.
+    fn environment_submitted(&mut self, cx: &mut Context<Self>) {
+        let (typed, exact) = self.environment_typed(cx);
+        match (typed.is_empty(), exact.map(|e| e.id)) {
+            (true, _) => {}
+            (false, Some(id)) => self.pick_environment(id, cx),
+            (false, None) => self.add_environment(cx),
+        }
+    }
+
+    /// The colour an environment being added gets: the one picked, or
+    /// until then the first no environment has.
+    pub(super) fn new_colour(&self) -> Hue {
+        self.new_hue.unwrap_or_else(|| {
+            let taken: Vec<Hue> = self.environments.iter().map(|e| e.hue).collect();
+            Hue::free(&taken)
+        })
+    }
+
+    /// Adds the environment typed, as careful as picked, and picks it.
+    pub(super) fn add_environment(&self, cx: &Context<Self>) {
+        // Owned: the name goes to the store's thread.
+        let name: Box<str> = self.environment_typed(cx).0.into();
+        let kind = self.new_kind;
+        let hue = self.new_colour();
+        let adding = cx.global::<Local>().ask(move |store| {
+            let added = store.add_environment(&name, kind, hue)?;
+            Ok::<_, sequelizer_store::Error>((added, store.environments()?))
+        });
+        cx.spawn(async move |form, cx| {
+            let answer = adding.await;
+            form.update(cx, |form, cx| {
+                match answer {
+                    Some(Ok((Ok(id), all))) => {
+                        form.environments = all;
+                        form.new_hue = None;
+                        form.pick_environment(id, cx);
+                        cx.emit(FormEvent::EnvironmentAdded);
+                    }
+                    Some(Ok((Err(problem), _))) => {
+                        form.env_problem = Some(format!("It wasn’t added: {problem}.").into());
+                    }
+                    Some(Err(error)) => {
+                        form.env_problem = Some(format!("It wasn’t added: {error}").into());
+                    }
+                    None => {
+                        form.env_problem =
+                            Some("Sequelizer’s own file isn’t available to add it to.".into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The database it is another environment of, picked; `None`: its own.
+    pub(super) fn pick_database(&mut self, group: Option<i64>, cx: &mut Context<Self>) {
+        self.group = group;
+        if group.is_none() {
+            self.replica = false;
+        }
+        self.menu = None;
+        self.edited(cx);
+    }
+
+    /// Connects with what is typed; saved only once the server accepts it,
+    /// and its secrets kept then. If it fails, taken again step by step
+    /// in place, and nothing saved.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Connecting { .. }) {
+            return;
+        }
+        let attempt = match self.attempt(cx) {
+            Ok(attempt) => attempt,
+            Err(why) => return self.invalid(why, cx),
+        };
+        let who = Who::of(&attempt.typed.target());
+        let task = cx.spawn(async move |form, cx| attempt.run(form, cx).await);
+        self.state = State::Connecting { who, _task: task };
+        self.menu = None;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Test: every step of connecting, in place; nothing is saved.
+    pub(super) fn test(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Connecting { .. }) {
+            return;
+        }
+        match self.attempt(cx) {
+            Ok(attempt) => {
+                let (target, credentials) = (attempt.typed.target(), attempt.credentials());
+                self.check(target, credentials, true, cx);
+            }
+            Err(why) => self.invalid(why, cx),
+        }
+    }
+
+    /// What Connect would try, as it is typed now.
+    fn attempt(&self, cx: &App) -> Result<Attempt, Box<str>> {
+        let typed = self.typed(cx)?;
+        // Copied once to reach the IO thread; dropped after saving.
+        let typed_in = |field: &Entity<TextField>| -> Option<Box<str>> {
+            let text = field.read(cx).text();
+            (!text.is_empty()).then(|| text.into())
+        };
+        Ok(Attempt {
+            engine: self.engine,
+            // The attempt's own copy: the form may be edited meanwhile.
+            editing: self.editing.clone(),
+            password: typed_in(&self.password),
+            passphrase: typed_in(&self.ssh_passphrase),
+            key_file: match &self.key {
+                Key::Kept {
+                    text: Some(text), ..
+                } => Some(text.clone()),
+                _ => None,
+            },
+            tls_key: self.client.as_ref().and_then(|c| c.key.clone()),
+            keep_password: typed.password == PasswordFrom::System,
+            typed,
+        })
+    }
+
+    /// Step by step, in place: after a connect that failed, or for Test.
+    fn check(
+        &mut self,
+        target: Target,
+        credentials: Credentials,
+        test: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let appearance = self.appearance;
+        let check = cx.new(|cx| Check::start(target, credentials, appearance, cx));
+        let events = cx.subscribe(&check, |form, _, event: &CheckEvent, cx| {
+            let CheckEvent::Trust {
+                host,
+                port,
+                fingerprint,
+            } = event;
+            // Copied into the job on the store's thread.
+            let (host, port, fingerprint) = (host.clone(), *port, fingerprint.clone());
+            cx.global::<Local>().send(move |store| {
+                // A key that couldn't be stored is asked about again.
+                store.trust_host_key(&host, port, &fingerprint).ok();
+            });
+            // The store's jobs run in order: the next try reads it.
+            let test = matches!(form.state, State::Checked { test: true, .. });
+            form.state = State::Idle;
+            if test {
+                form.test(cx);
+            } else {
+                form.connect(cx);
+            }
+        });
+        let follow = cx.observe(&check, |form, _, cx| {
+            form.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        self.state = State::Checked {
+            check,
+            test,
+            _events: events,
+            _follow: follow,
+        };
+        self.menu = None;
+        // The steps are under the fields: brought into view.
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// What stopped the last try, once its steps say.
+    pub(super) fn problem(&self, cx: &App) -> Option<ConnectProblem> {
+        match &self.state {
+            State::Checked { check, .. } => check.read(cx).problem(),
+            _ => None,
+        }
+    }
+
+    fn invalid(&mut self, why: Box<str>, cx: &mut Context<Self>) {
+        self.state = State::Invalid(why);
+        cx.notify();
+    }
+}
+
+/// One press of Connect, owned for the task that carries it out.
+struct Attempt {
+    typed: Typed,
+    engine: Engine,
+    editing: Option<SavedConnection>,
+    /// Typed or chosen now; the rest come from where they are kept.
+    password: Option<Box<str>>,
+    passphrase: Option<Box<str>>,
+    key_file: Option<Box<str>>,
+    tls_key: Option<Box<str>>,
+    /// Keep the password once accepted.
+    keep_password: bool,
+}
+
+impl Attempt {
+    /// The secrets to sign in with: what was typed or chosen now, else
+    /// those kept for the connection being edited. A copy for each try.
+    fn credentials(&self) -> Credentials {
+        let given = |secret: &Option<Box<str>>| {
+            secret
+                .as_deref()
+                .map(|secret| Password::Given(secret.into()))
+        };
+        let kept = self
+            .editing
+            .as_ref()
+            .map_or_else(|| Credentials::password(Password::None), Credentials::of);
+        Credentials {
+            password: given(&self.password).unwrap_or(kept.password),
+            passphrase: given(&self.passphrase).unwrap_or(kept.passphrase),
+            key_file: given(&self.key_file).unwrap_or(kept.key_file),
+            tls_key: given(&self.tls_key).unwrap_or(kept.tls_key),
+        }
+    }
+
+    /// Connects; if it fails, the steps say where. Saved only once
+    /// connected, with its certificates, and its secrets kept then.
+    async fn run(self, form: WeakEntity<Form>, cx: &mut AsyncApp) {
+        let ready = cx.update(|cx| windows::prepared(self.typed.target(), cx));
+        let target = ready.await;
+        // The target goes to the IO thread; the check may need it again.
+        let opening =
+            cx.update(|cx| Connection::open(cx.global::<Io>(), target.clone(), self.credentials()));
+        let Ok(connection) = opening.await else {
+            let credentials = self.credentials();
+            form.update(cx, |form, cx| form.check(target, credentials, false, cx))
+                .ok();
+            return;
+        };
+        let Self {
+            typed,
+            engine,
+            editing,
+            password,
+            passphrase,
+            key_file,
+            tls_key,
+            keep_password,
+        } = self;
+        let id = editing.as_ref().map(|saved| saved.id);
+        let new = id.is_none();
+        let client_certificate = typed.files.client_cert.is_some();
+        let saving = cx.update(|cx| {
+            cx.global::<Local>().ask(move |store| {
+                let id = store.save_connection(id, &typed.settings(engine))?;
+                store.set_tls_files(id, &typed.files)?;
+                // Read back: the store decides its database's id.
+                store
+                    .connections()?
+                    .into_iter()
+                    .find(|saved| saved.id == id)
+                    .ok_or_else(|| {
+                        sequelizer_store::Error::Unreadable("the connection just saved".into())
+                    })
+            })
+        });
+        let saved = match saving.await {
+            Some(Ok(saved)) => saved,
+            failed => {
+                let why: Box<str> = match failed {
+                    Some(Err(error)) => {
+                        format!("Connected, but it couldn't be saved: {error}").into()
+                    }
+                    _ => "Connected, but Sequelizer's own file isn't available to save it.".into(),
+                };
+                form.update(cx, |form, cx| {
+                    form.state = State::NotSaved(why);
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+        };
+        let keep = [
+            (
+                db::account_for(saved.id),
+                password.filter(|_| keep_password),
+            ),
+            (db::passphrase_account_for(saved.id), passphrase),
+            (db::key_file_account_for(saved.id), key_file),
+            (db::tls_key_account_for(saved.id), tls_key),
+        ];
+        for (account, secret) in keep {
+            let Some(secret) = secret else { continue };
+            let keeping = cx.update(|cx| db::keep_secret(cx.global::<Io>(), account, secret));
+            // Not kept: the window asks for it next time, and keeps it then.
+            keeping.await.ok();
+        }
+        if !new {
+            // An edit may leave secrets the connection no longer reads.
+            let unused = db::unused_accounts(&saved, client_certificate);
+            let forgetting = cx.update(|cx| db::forget_secrets(cx.global::<Io>(), unused));
+            // Not forgotten: unread, and gone with the connection when it is.
+            forgetting.await.ok();
+        }
+        form.update(cx, |form, cx| {
+            form.state = State::Idle;
+            cx.emit(FormEvent::Opened {
+                saved: Box::new(saved),
+                connection: Box::new(connection),
+                new,
+            });
+            cx.notify();
+        })
+        .ok();
+    }
+}

@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, Div, ElementId, IntoElement, ParentElement, SharedString, Styled,
-    WeakEntity, div, ease_out_quint, prelude::*, px, rgb,
+    Animation, AnimationExt as _, Context, Div, ElementId, IntoElement, ParentElement,
+    SharedString, Styled, WeakEntity, div, ease_out_quint, prelude::*, px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
 use sequelizer_context::ask::{Outcome, Part, Role, Source};
@@ -15,14 +15,15 @@ use sequelizer_context::ask::{Outcome, Part, Role, Source};
 mod overview;
 mod shape;
 
-use super::{Asking, Phase, Ran};
+use super::{Asking, Face, Guess, Phase, Ran, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
-use crate::shell::assistant::Assistant;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
+use crate::shell::assistant::describe::view::strip;
+use crate::shell::assistant::{Assistant, Turn};
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, icon, tip};
+use crate::ui::{Button, Kind, button_shadow, icon, tip};
 
 /// The query's lines shown before "Show all".
 const SQL_LINES: usize = 8;
@@ -31,7 +32,7 @@ const SQL_LINES: usize = 8;
 const ROWS: usize = 8;
 
 /// The columns shown; the rest are a query tab away.
-const COLUMNS: usize = 5;
+const COLUMNS: usize = 6;
 
 /// How long a card takes to come in.
 const ENTER: Duration = Duration::from_millis(240);
@@ -113,18 +114,31 @@ pub(in crate::shell::assistant) fn asking_view(
         .when(!asking.summary.is_empty(), |d| {
             d.child(markdown::view(&asking.summary, 0, palette))
         })
+        .children(
+            (newest && matches!(asking.phase, Phase::Ready | Phase::Done))
+                .then(|| guess(this, key, asking, palette))
+                .flatten(),
+        )
         .children(asking.overview.as_ref().map(|profiled| {
             enter(
                 ("ask-overview", key),
                 overview::overview_view(this, key, profiled, palette),
             )
         }))
-        .children(
-            asking
-                .ran
-                .as_ref()
-                .map(|ran| enter(("ask-rows", key), rows_card(this, index, ran, palette))),
-        )
+        .children(asking.ran.as_ref().map(|ran| {
+            let question = asked(&assistant.turns, index);
+            enter(
+                ("ask-rows", key),
+                answer_card(
+                    this,
+                    (index, question),
+                    (asking, ran),
+                    assistant.dialect(),
+                    palette,
+                    appearance,
+                ),
+            )
+        }))
         .children(asking.why.as_ref().map(|why| {
             div()
                 .flex()
@@ -135,6 +149,68 @@ pub(in crate::shell::assistant) fn asking_view(
                 .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
                 .child(div().flex_1().min_w_0().child(why.to_string()))
         }))
+}
+
+/// A word whose meaning was guessed, said beside the answer, to agree with
+/// or change: one line, one guess at a time. Once agreed with, what came
+/// of it stays in its place.
+fn guess(
+    this: &WeakEntity<Assistant>,
+    key: usize,
+    asking: &Asking,
+    palette: &Palette,
+) -> Option<Div> {
+    let Some((at, part, meaning)) = asking.reading.guessed() else {
+        let Guess::Agreed(agreed) = &asking.guess else {
+            return None;
+        };
+        return Some(strip(Icon::Check, agreed.to_string().into(), palette));
+    };
+    let why_shown = asking.guess == Guess::Why;
+    let said = if why_shown {
+        meaning.tip.to_string()
+    } else {
+        format!(
+            "I took “{}” as {}. That is a guess.",
+            part.words,
+            taken_as(meaning)
+        )
+    };
+    let press = |id: &'static str,
+                 label: &'static str,
+                 does: fn(&mut Assistant, usize, &mut Context<Assistant>)| {
+        let this = WeakEntity::clone(this);
+        (
+            Button::new((id, key), label),
+            move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                this.update(cx, |assistant, cx| does(assistant, at, cx))
+                    .ok();
+            },
+        )
+    };
+    let (why, on_why) = press(
+        "guess-why",
+        if why_shown { "Back" } else { "Why" },
+        |assistant, _, cx| assistant.show_why(cx),
+    );
+    let (no, on_no) = press("guess-no", "No…", Assistant::doubt);
+    let (yes, on_yes) = press("guess-yes", "That's right", Assistant::agree);
+    Some(
+        strip(Icon::Sparkle, said.into(), palette)
+            .child(why.kind(Kind::Quiet).render(palette).on_click(on_why))
+            .child(
+                no.render(palette)
+                    .debug_selector(|| "guess-no".to_owned())
+                    .on_click(on_no),
+            )
+            .child(
+                yes.kind(Kind::Primary)
+                    .icon(Icon::Check)
+                    .render(palette)
+                    .debug_selector(|| "guess-yes".to_owned())
+                    .on_click(on_yes),
+            ),
+    )
 }
 
 /// "Read as" and a chip a part: settled, suggested, to pick, or unknown.
@@ -560,7 +636,7 @@ fn permit(
     };
     let session = assistant.session.as_ref().filter(|_| newest);
     let on = session.map_or("", |s| &*s.on);
-    let may_run = session.is_some_and(super::Session::reads);
+    let may_run = session.is_some_and(super::Session::runs);
     let title = if !newest || on.is_empty() {
         "The query".to_owned()
     } else if may_run {
@@ -705,7 +781,8 @@ fn permit_actions(
             )
         })
         .child(
-            Button::new(("ask-open", index), "Open in a query tab")
+            Button::new(("ask-open", index), "Open in Query")
+                .icon(Icon::Code)
                 .kind(if newest && may_run {
                     Kind::Secondary
                 } else {
@@ -741,15 +818,142 @@ fn permit_actions(
         })
 }
 
-/// The rows: a few of them, in a small grid, and the ways on.
-fn rows_card(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Palette) -> Div {
-    let drawn = shape::shape_view(ran, palette);
-    // A figure or bars say all the rows do; a series keeps its rows.
-    let grid = !ran.rows.is_empty() && matches!(ran.shape, Shape::Rows | Shape::Series { .. });
+/// What the turn at `index` answers: its question, or, where it only
+/// says something is so, the question before it, answered again.
+pub(in crate::shell::assistant) fn asked(turns: &[Turn], index: usize) -> &str {
+    turns
+        .get(..=index)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .find(|turn| turn.told.is_none() && turn.against.is_none())
+        .or_else(|| turns.get(index))
+        .map_or("", |turn| &*turn.question)
+}
+
+/// An answer's name: what was measured by what, else the question.
+pub(in crate::shell::assistant) fn title_of(ran: Option<&Ran>, question: &str) -> String {
+    let by = |measure: &str, label: &str| {
+        let words = format!("{measure} by {label}").replace('_', " ");
+        let mut letters = words.chars();
+        letters.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(letters).collect()
+        })
+    };
+    match ran.map(|ran| &ran.shape) {
+        Some(Shape::Bars { label, measure, .. }) => by(measure, label),
+        Some(Shape::Series { time, measure, .. }) => by(measure, time),
+        Some(Shape::Figures(_) | Shape::Rows) | None => question
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(['?', '.', ' '])
+            .to_owned(),
+    }
+}
+
+/// An answer's mark: how its rows are drawn, or a query's.
+pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
+    match ran {
+        None => Icon::Code,
+        Some(ran) => match ran.shape {
+            Shape::Rows => Icon::Table,
+            Shape::Figures(_) | Shape::Bars { .. } | Shape::Series { .. } => Icon::Bars,
+        },
+    }
+}
+
+/// The answer as a live preview: its name, turned between its drawing,
+/// its rows and its query, over the ways on.
+fn answer_card(
+    this: &WeakEntity<Assistant>,
+    (index, question): (usize, &str),
+    (asking, ran): (&Asking, &Ran),
+    dialect: sequelizer_sql::Dialect,
+    palette: &Palette,
+    appearance: Appearance,
+) -> Div {
+    let (faces, shown) = asking.faces(ran);
+    let body = match shown {
+        Face::Chart => div().children(shape::shape_view(index, ran, palette, appearance)),
+        Face::Rows => div().children(rows_grid(ran, palette)),
+        Face::Sql => sql_lines(
+            this,
+            index,
+            asking.sql.as_deref().unwrap_or_default(),
+            (asking.sql_open, dialect),
+            palette,
+        ),
+    };
     card(palette)
-        .children(drawn)
-        .when(grid, |d| d.children(rows_grid(ran, palette)))
+        .child(
+            div()
+                .h(px(38.))
+                .pl(px(S3))
+                .pr(px(S1 + 2.))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(icon(mark_of(Some(ran)), ICON, palette.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .semibold()
+                        .child(title_of(Some(ran), question)),
+                )
+                .child(face_switch(this, index, (faces, shown), palette)),
+        )
+        .child(body)
         .child(rows_foot(this, index, ran, palette))
+}
+
+/// Chart, Rows, SQL: the one shown raised on the track.
+fn face_switch(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (faces, shown): (&'static [Face], Face),
+    palette: &Palette,
+) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .p(px(2.))
+        .rounded(px(RADIUS))
+        .bg(rgb(palette.input))
+        .children(faces.iter().enumerate().map(|(at, &face)| {
+            let this = WeakEntity::clone(this);
+            let on = face == shown;
+            let strong = palette.work_text;
+            let name = match face {
+                Face::Chart => "Chart",
+                Face::Rows => "Rows",
+                Face::Sql => "SQL",
+            };
+            div()
+                .id(("ask-face", index * 10 + at))
+                .debug_selector(move || format!("ask-face-{index}-{name}"))
+                .h(px(22.))
+                .px(px(S2 + 2.))
+                .flex()
+                .items_center()
+                .rounded(px(RADIUS_SMALL))
+                .small()
+                .cursor_pointer()
+                .when(on, |d| {
+                    d.bg(rgb(palette.work)).shadow(button_shadow(palette))
+                })
+                .when(!on, |d| {
+                    d.text_color(rgb(palette.muted))
+                        .hover(move |s| s.text_color(rgb(strong)))
+                })
+                .child(name)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |assistant, cx| assistant.turn_card(index, face, cx))
+                        .ok();
+                })
+        }))
 }
 
 /// The head and the first rows, numbers on the right.
@@ -820,10 +1024,7 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
         (n, true) => format!("First {n} rows"),
     };
     let wider = if ran.columns.len() > COLUMNS {
-        format!(
-            " · {} more columns in a query tab",
-            ran.columns.len() - COLUMNS
-        )
+        format!(" · {} more columns in Query", ran.columns.len() - COLUMNS)
     } else {
         String::new()
     };
@@ -834,26 +1035,16 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
     };
     let (open, copy) = (WeakEntity::clone(this), WeakEntity::clone(this));
     div()
-        .px(px(S3))
-        .h(px(32.))
+        .px(px(S2))
+        .h(px(40.))
         .flex()
         .items_center()
         .gap(px(S1))
         .border_t_1()
-        .border_color(rgb(palette.border))
+        .border_color(rgb(palette.line))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .caption()
-                .tabular()
-                .text_color(rgb(palette.muted))
-                .child(format!("{said} · {} ms{wider}{withheld}", ran.ms)),
-        )
-        .child(
-            Button::new(("ask-rows-open", index), "Open in a query tab")
-                .kind(Kind::Quiet)
+            Button::new(("ask-rows-open", index), "Open in Query")
+                .icon(Icon::Code)
                 .small()
                 .render(palette)
                 .on_click(move |_, _, cx| {
@@ -864,6 +1055,7 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
         .child(
             Button::new(("ask-rows-copy", index), "Copy")
                 .kind(Kind::Quiet)
+                .icon(Icon::Copy)
                 .small()
                 .render(palette)
                 .on_click(move |_, _, cx| {
@@ -871,6 +1063,17 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
                         assistant.read(cx).copy_asked(index, true, cx);
                     }
                 }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .caption()
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(format!("{said} · {} ms{wider}{withheld}", ran.ms)),
         )
 }
 
@@ -940,7 +1143,49 @@ fn short_number(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::short_number;
+    use super::{Shape, short_number, title_of};
+    use crate::shell::assistant::ask::{Asking, Face, Ran};
+
+    fn ran(shape: Shape) -> Ran {
+        Ran {
+            columns: Box::default(),
+            rows: Vec::new(),
+            more: false,
+            withheld: Box::default(),
+            ms: 1,
+            shape,
+            before: None,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_named_by_what_it_measures_or_by_its_question() {
+        let bars = ran(Shape::Bars {
+            label: "refund_reason".into(),
+            measure: "refunds".into(),
+            items: Vec::new(),
+        });
+        assert_eq!(title_of(Some(&bars), "Why?"), "Refunds by refund reason");
+        let rows = ran(Shape::Rows);
+        assert_eq!(
+            title_of(Some(&rows), "Which orders?\nToday"),
+            "Which orders"
+        );
+        assert_eq!(title_of(None, "Late orders."), "Late orders");
+    }
+
+    #[test]
+    fn a_card_opens_on_its_drawing_and_stays_where_it_was_turned() {
+        let figures = ran(Shape::Figures(Vec::new()));
+        let mut asking = Asking::new();
+        assert_eq!(asking.faces(&figures).1, Face::Chart);
+        asking.face = Some(Face::Sql);
+        assert_eq!(asking.faces(&figures).1, Face::Sql);
+        // Rows with no shape have no drawing to turn to.
+        asking.face = Some(Face::Chart);
+        let (faces, shown) = asking.faces(&ran(Shape::Rows));
+        assert_eq!((faces.len(), shown), (2, Face::Rows));
+    }
 
     #[test]
     fn decimals_lose_only_their_ending_zeros() {

@@ -1,0 +1,286 @@
+//! What follows from the names typed, until the person says otherwise:
+//! the environment a connection is put in, whether its server is on this
+//! Mac, the name it is saved under; and the words for a connection that
+//! failed. No IO.
+
+use sequelizer_engine::{ConnectProblem, Hue, Protection};
+use sequelizer_store::Environment;
+
+/// The environment a connection to `database` on `host` is put in: guessed
+/// from its names, the person's first of that kind (the one its names
+/// name, if any); else the first shared one.
+pub fn environment<'a>(
+    environments: &'a [Environment],
+    host: &str,
+    database: &str,
+) -> Option<&'a Environment> {
+    let first = |kind: Protection| environments.iter().find(|e| e.protection == kind);
+    let named = |kind: Protection| {
+        environments
+            .iter()
+            .filter(|e| e.protection == kind)
+            .find(|e| names(host, database, &e.name))
+    };
+    Protection::guess(host, database)
+        .and_then(|kind| named(kind).or_else(|| first(kind)))
+        .or_else(|| first(Protection::Shared))
+        .or_else(|| environments.iter().find(|e| !e.is_protected()))
+}
+
+/// The word in the host or the database's name that names `environment`,
+/// as teams shorten them: `db-stg` is staging, `prd` production.
+pub fn naming_word<'a>(host: &'a str, database: &'a str, environment: &str) -> Option<&'a str> {
+    const SHORT: [(&str, &str); 6] = [
+        ("stg", "staging"),
+        ("stage", "staging"),
+        ("prod", "production"),
+        ("prd", "production"),
+        ("dev", "development"),
+        ("test", "testing"),
+    ];
+    host.split(|c: char| !c.is_ascii_alphanumeric())
+        .chain(database.split(|c: char| !c.is_ascii_alphanumeric()))
+        .find(|word| {
+            word.eq_ignore_ascii_case(environment)
+                || SHORT.iter().any(|(short, long)| {
+                    word.eq_ignore_ascii_case(short) && environment.eq_ignore_ascii_case(long)
+                })
+        })
+}
+
+fn names(host: &str, database: &str, environment: &str) -> bool {
+    naming_word(host, database, environment).is_some()
+}
+
+/// Where a new connection starts before anything is typed: the first
+/// shared environment, else the first that isn't protected, else the
+/// first; an empty list (an unreadable store) gives a protected
+/// placeholder, the strictest.
+pub fn first_shared(environments: &[Environment]) -> Environment {
+    let found = environments
+        .iter()
+        .find(|e| e.protection == Protection::Shared)
+        .or_else(|| environments.iter().find(|e| !e.is_protected()))
+        .or_else(|| environments.first());
+    // The form keeps its own; the list stays the page's.
+    found.cloned().unwrap_or_else(|| Environment {
+        id: 0,
+        name: "production".into(),
+        protection: Protection::Protected,
+        hue: Hue::Red,
+    })
+}
+
+/// Whether `host` is this Mac: loopback, or a socket's directory.
+pub fn on_this_mac(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") || host.starts_with('/')
+}
+
+/// The name a connection is saved under when none is typed: its
+/// database, and the host when that isn't this Mac.
+pub fn default_name(database: &str, host: &str) -> String {
+    if database.is_empty() || host.is_empty() || on_this_mac(host) {
+        database.to_owned()
+    } else {
+        format!("{database} on {host}")
+    }
+}
+
+/// `name`, or the first of "`name` 2", "`name` 3"… that no saved
+/// connection in `taken` has: saved names are unique.
+pub fn free_name(name: String, taken: &[Box<str>]) -> String {
+    let is_taken = |candidate: &str| taken.iter().any(|t| &**t == candidate);
+    if !is_taken(&name) {
+        return name;
+    }
+    (2_u32..10_000)
+        .map(|n| format!("{name} {n}"))
+        .find(|candidate| !is_taken(candidate))
+        .unwrap_or(name)
+}
+
+/// A port as typed, or why it isn't one; empty is `default`.
+pub fn port(text: &str, default: u16) -> Result<u16, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(default);
+    }
+    text.parse()
+        .map_err(|_| format!("The port is a number from 1 to 65535, not {text:?}."))
+}
+
+/// What to say about a failed connect: a headline and what to try. The
+/// words hold for every engine.
+pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
+    match problem {
+        ConnectProblem::UnknownHost => (
+            "The host name wasn’t found".into(),
+            "Check how the host is spelled, or whether this Mac needs a VPN to see it.",
+        ),
+        ConnectProblem::Unreachable => (
+            "Nothing answered on that port".into(),
+            "The server may be stopped, or the host or port may be wrong, or a firewall refused the connection.",
+        ),
+        ConnectProblem::TimedOut => (
+            "No answer from the server".into(),
+            "Usually a firewall or security group between this Mac and the server; the server itself never saw the attempt.",
+        ),
+        ConnectProblem::Tls => (
+            "The secure connection failed".into(),
+            "The server’s certificate couldn’t be verified, or the server doesn’t offer TLS. Sequelizer never falls back to an unencrypted connection by itself. Choose a weaker setting under Encryption only on a network you trust.",
+        ),
+        ConnectProblem::PasswordNeeded => (
+            "This server needs a password".into(),
+            "Type it in the Password field.",
+        ),
+        ConnectProblem::PasswordRefused => (
+            "The password was turned down".into(),
+            "The server checked it and said no. If it was changed recently, type the new one.",
+        ),
+        ConnectProblem::NotAllowed => (
+            "The server doesn’t let this login in".into(),
+            "Its access rules have no entry for this address, user and database, or the login can’t sign in. Someone who administers the server can check.",
+        ),
+        ConnectProblem::NoSuchDatabase => (
+            "That database doesn’t exist".into(),
+            "The login worked. Check the database’s name.",
+        ),
+        ConnectProblem::TooOld(unsupported) => (
+            format!(
+                "{} {} isn’t supported",
+                unsupported.engine, unsupported.found
+            ),
+            "Sequelizer works with the versions still getting security fixes.",
+        ),
+        ConnectProblem::SshHostUnknown => (
+            "This bastion’s key isn’t known yet".into(),
+            "Sequelizer hasn’t met this SSH server before. Check the fingerprint with whoever runs the bastion, then trust it.",
+        ),
+        ConnectProblem::SshHostChanged => (
+            "The bastion’s key has changed".into(),
+            "It doesn’t match the key you trusted for this bastion. It may have been rebuilt, or something may be in the middle. Trust the new key only once whoever runs the bastion confirms its fingerprint.",
+        ),
+        ConnectProblem::SshRefused => (
+            "The bastion refused the key".into(),
+            "No key offered was accepted for this SSH user. Check the user, and that the key is in ssh-agent (ssh-add -l) or that the key file is the right one.",
+        ),
+        ConnectProblem::SshNoKeys => (
+            "No key to sign in to the bastion with".into(),
+            "ssh-agent has no keys, or the key file couldn’t be read. Choose the key file again, or add a key to ssh-agent with ssh-add.",
+        ),
+        ConnectProblem::SshPassphraseNeeded => (
+            "The key file needs its passphrase".into(),
+            "It is locked with one. Type it under SSH tunnel.",
+        ),
+        ConnectProblem::SshPassphraseRefused => (
+            "The passphrase doesn’t unlock the key file".into(),
+            "Check it and type it again. The key file itself was read.",
+        ),
+        ConnectProblem::SshTunnel => (
+            "The bastion couldn’t reach the database".into(),
+            "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
+        ),
+        ConnectProblem::Other => ("Couldn’t connect".into(), "The server’s message says why."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection, Unsupported, Version};
+    use sequelizer_store::Environment;
+
+    use super::*;
+
+    fn env(id: i64, name: &str, protection: Protection, hue: Hue) -> Environment {
+        Environment {
+            id,
+            name: name.into(),
+            protection,
+            hue,
+        }
+    }
+
+    #[test]
+    fn a_host_names_the_environment_as_teams_shorten_it() {
+        assert_eq!(
+            naming_word("db-stg.internal", "orders", "staging"),
+            Some("stg")
+        );
+        assert_eq!(naming_word("db.internal", "orders_uat", "UAT"), Some("uat"));
+        assert!(names("prd-1.internal", "orders", "production"));
+        assert!(!names("db-stg.internal", "orders", "development"));
+        // Inside another word it isn't one: "product" is not "prod".
+        assert!(!names("products.internal", "orders", "production"));
+    }
+
+    #[test]
+    fn a_connection_goes_to_the_environment_its_names_name() {
+        let all = [
+            env(1, "development", Protection::Personal, Hue::Green),
+            env(2, "staging", Protection::Shared, Hue::Amber),
+            env(3, "production", Protection::Protected, Hue::Red),
+        ];
+        let id = |host| environment(&all, host, "orders").map(|e| e.id);
+        assert_eq!(id("db.staging.internal"), Some(2));
+        assert_eq!(id("db.prod.internal"), Some(3));
+        // Nothing in the names: the first shared one.
+        assert_eq!(id("10.0.0.4"), Some(2));
+        assert_eq!(environment(&[], "db", "orders"), None);
+    }
+
+    #[test]
+    fn every_problem_has_words_and_an_old_server_names_its_version() {
+        let old = Unsupported {
+            engine: Engine::Postgres,
+            found: Version::new(13, 9),
+            oldest: Version::new(14, 0),
+        };
+        let (headline, _) = explain(ConnectProblem::TooOld(old));
+        assert_eq!(headline, "PostgreSQL 13.9 isn’t supported");
+        for problem in [
+            ConnectProblem::UnknownHost,
+            ConnectProblem::Unreachable,
+            ConnectProblem::TimedOut,
+            ConnectProblem::Tls,
+            ConnectProblem::PasswordNeeded,
+            ConnectProblem::PasswordRefused,
+            ConnectProblem::NotAllowed,
+            ConnectProblem::NoSuchDatabase,
+            ConnectProblem::Other,
+        ] {
+            let (headline, advice) = explain(problem);
+            assert!(!headline.is_empty() && !advice.is_empty(), "{problem:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_on_this_mac_is_named_after_its_database() {
+        for host in ["localhost", "127.0.0.1", "::1", "/tmp"] {
+            assert!(on_this_mac(host), "{host}");
+            assert_eq!(default_name("sqz_demo", host), "sqz_demo");
+        }
+        assert!(!on_this_mac("db.example.internal"));
+        assert!(!on_this_mac("127.0.0.2.example.com"));
+        assert_eq!(
+            default_name("orders", "db.example.internal"),
+            "orders on db.example.internal"
+        );
+        assert_eq!(default_name("", "db.example.internal"), "");
+    }
+
+    #[test]
+    fn a_port_is_a_number_or_the_default_when_empty() {
+        assert_eq!(port("", 5432), Ok(5432));
+        assert_eq!(port(" 6543 ", 5432), Ok(6543));
+        assert!(port("70000", 5432).is_err());
+        assert!(port("db", 22).is_err());
+    }
+
+    #[test]
+    fn a_default_name_never_repeats_a_saved_one() {
+        let taken: Vec<Box<str>> = vec!["postgres".into(), "postgres 2".into()];
+        assert_eq!(free_name("orders".to_owned(), &taken), "orders");
+        assert_eq!(free_name("postgres".to_owned(), &taken), "postgres 3");
+        assert_eq!(free_name("postgres".to_owned(), &[]), "postgres");
+    }
+}

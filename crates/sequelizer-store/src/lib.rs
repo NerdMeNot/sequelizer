@@ -16,9 +16,11 @@ mod atlas;
 mod catalog;
 mod connection_ai;
 mod environment;
+mod fits;
 mod group;
 mod health;
 mod knowledge;
+mod open_tabs;
 mod schema;
 mod threads;
 mod values;
@@ -30,6 +32,7 @@ pub use connection_ai::ConnectionAi;
 pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
+pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 pub use values::{KeptColumn, ValueWord};
 pub use verified::Verified;
@@ -655,6 +658,13 @@ impl Store {
         Ok(value.map(String::into_boxed_str))
     }
 
+    /// Forgets a setting, as if never set.
+    pub fn forget_setting(&self, key: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM setting WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO setting (key, value) VALUES (?1, ?2)
@@ -1196,6 +1206,7 @@ const fn surface_str(surface: Surface) -> &'static str {
         Surface::Work => "work",
         Surface::Admin => "admin",
         Surface::Atlas => "atlas",
+        Surface::Converse => "converse",
     }
 }
 
@@ -1204,6 +1215,7 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "work" => Ok(Surface::Work),
         "admin" => Ok(Surface::Admin),
         "atlas" => Ok(Surface::Atlas),
+        "converse" => Ok(Surface::Converse),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
     }
 }

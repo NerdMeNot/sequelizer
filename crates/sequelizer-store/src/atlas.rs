@@ -49,7 +49,8 @@ impl Store {
     pub fn ledger(&self, scope: Scope<'_>) -> Result<Ledger> {
         let mut ledger = Ledger::default();
         let mut marks = self.db.prepare(
-            "SELECT schema, tbl, field, source, by_who, at, evidence FROM atlas_mark
+            "SELECT schema, tbl, field, source, by_who, at, evidence, environment
+             FROM atlas_mark
              WHERE connection = ?1 AND database = ?2",
         )?;
         let rows = marks.query_map(params![scope.connection, scope.database], |r| {
@@ -61,10 +62,11 @@ impl Store {
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, Option<i64>>(7)?,
             ))
         })?;
         for row in rows {
-            let (schema, tbl, field, source, by, at, evidence) = row?;
+            let (schema, tbl, field, source, by, at, evidence, environment) = row?;
             // A source this build doesn't know (written by a newer one)
             // is left out rather than guessed.
             let Some(source) = Source::from_key(&source) else {
@@ -79,6 +81,7 @@ impl Store {
                     .filter(|l| !l.is_empty())
                     .map(Into::into)
                     .collect(),
+                environment,
             };
             ledger.mark_fact(name(&schema, &tbl), &field, mark);
         }
@@ -118,8 +121,9 @@ impl Store {
         {
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO atlas_mark
-                   (connection, database, schema, tbl, field, source, by_who, at, evidence)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                   (connection, database, schema, tbl, field, source, by_who, at, evidence,
+                    environment)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for (field, mark) in marks {
                 insert.execute(params![
@@ -132,6 +136,7 @@ impl Store {
                     mark.by.as_deref(),
                     seconds(mark.at),
                     mark.evidence.join("\n"),
+                    mark.environment,
                 ])?;
             }
         }

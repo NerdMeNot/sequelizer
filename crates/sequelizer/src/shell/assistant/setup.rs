@@ -1,8 +1,8 @@
-//! "Choose a model to start" (the Arriving boards' R7): the assistant
-//! panel while no model answers questions. A key pasted for a hosted
-//! provider, or the address of a model server on this Mac, checked with
-//! one 1-token request before anything is kept; nothing is sent, or
-//! looked for, until Check is pressed. Settings › AI does the rest.
+//! Who answers (the board "Talk to your database"): shown while no model answers
+//! questions, and in "Who answers" to add a provider or change one. A key
+//! pasted for a hosted provider, or the address of a model server on this
+//! Mac, checked with one 1-token request before anything is kept; nothing
+//! is sent, or looked for, until Check is pressed.
 
 use gpui::{
     Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -14,22 +14,40 @@ use crate::ai::{self, Key};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::settings::Page;
-use crate::theme::size::{RADIUS_LARGE, S1, S2, S3};
+use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind};
-use crate::windows;
 
 /// A model is set up: the panel reads its rules again.
 pub(in crate::shell) struct Ready;
 
-/// Which way the person picked.
+/// Who the person picked: one of the two best known, a server on this
+/// Mac, or one of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    Key,
+enum Who {
+    Known(&'static str),
     OnThisMac,
+    Others,
 }
+
+/// What it is shown for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    /// Nobody answers yet.
+    Start,
+    /// One more provider, in "Who answers".
+    Add,
+    /// One provider set up already: the others aren't offered.
+    Change,
+}
+
+const WHO: [Who; 4] = [
+    Who::Known("anthropic"),
+    Who::Known("openai"),
+    Who::OnThisMac,
+    Who::Others,
+];
 
 enum Checking {
     Idle,
@@ -39,7 +57,8 @@ enum Checking {
 
 pub(in crate::shell) struct Setup {
     appearance: Appearance,
-    way: Way,
+    who: Who,
+    aim: Aim,
     /// The hosted provider the key is for.
     vendor: &'static str,
     key: Entity<TextField>,
@@ -52,12 +71,16 @@ pub(in crate::shell) struct Setup {
 
 impl EventEmitter<Ready> for Setup {}
 
-/// Hosted providers offered here: the popular ones. Settings › AI has
-/// every one rig knows.
-fn hosted() -> impl Iterator<Item = &'static str> {
+/// Every other hosted provider that takes a key.
+fn others() -> impl Iterator<Item = &'static str> {
     sequelizer_ai::providers()
+        .filter(|provider| provider.needs_key())
         .map(sequelizer_ai::ProviderInfo::vendor)
-        .filter(|vendor| sequelizer_ai::group(vendor) == Group::Popular)
+        .filter(|vendor| {
+            matches!(sequelizer_ai::group(vendor), Group::Popular | Group::More)
+                && !WHO.contains(&Who::Known(vendor))
+                && ai::check_model_for(vendor, &[]).is_some()
+        })
 }
 
 /// Model servers on this Mac.
@@ -68,7 +91,7 @@ fn on_this_mac() -> impl Iterator<Item = &'static str> {
 }
 
 /// Where a server on this Mac usually listens, shown until one is typed.
-fn usual_address(vendor: &str) -> &'static str {
+pub(super) fn usual_address(vendor: &str) -> &'static str {
     if vendor == ai::LLAMACPP {
         "http://localhost:8080"
     } else {
@@ -78,7 +101,6 @@ fn usual_address(vendor: &str) -> &'static str {
 
 impl Setup {
     pub(in crate::shell) fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
-        let vendor = hosted().next().unwrap_or("anthropic");
         // Ollama first, as most people on a Mac have it.
         let local = on_this_mac()
             .find(|vendor| *vendor == "ollama")
@@ -92,7 +114,7 @@ impl Setup {
                 field
             })
         };
-        let key = field("Paste the provider's API key", true, cx);
+        let key = field("Paste a key", true, cx);
         let address = field(usual_address(local), false, cx);
         let events = [&key, &address].map(|field| {
             cx.subscribe(field, |setup, _, event: &FieldEvent, cx| match event {
@@ -107,13 +129,55 @@ impl Setup {
         });
         Self {
             appearance,
-            way: Way::Key,
-            vendor,
+            who: Who::Known("anthropic"),
+            aim: Aim::Start,
+            vendor: "anthropic",
             key,
             local,
             address,
             checking: Checking::Idle,
             _fields: events,
+        }
+    }
+
+    /// The same for one more provider.
+    pub(in crate::shell) fn another(appearance: Appearance, cx: &mut Context<Self>) -> Self {
+        Self {
+            aim: Aim::Add,
+            ..Self::new(appearance, cx)
+        }
+    }
+
+    /// The same for one provider set up already: its key pasted again, or
+    /// its server's `address` typed again.
+    pub(in crate::shell) fn change(
+        vendor: &'static str,
+        address: Option<&str>,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut setup = Self::new(appearance, cx);
+        setup.aim = Aim::Change;
+        if sequelizer_ai::group(vendor) == Group::OnThisMac {
+            setup.who = Who::OnThisMac;
+            setup.pick_local(vendor, cx);
+            if let Some(address) = address {
+                setup
+                    .address
+                    .update(cx, |field, cx| field.set_text(address, cx));
+            }
+        } else {
+            setup.who = Who::Known(vendor);
+            setup.vendor = vendor;
+        }
+        setup
+    }
+
+    /// The field to type in first.
+    pub(in crate::shell) const fn field(&self) -> &Entity<TextField> {
+        match self.who {
+            Who::OnThisMac => &self.address,
+            Who::Known(_) | Who::Others => &self.key,
         }
     }
 
@@ -136,15 +200,20 @@ impl Setup {
             return;
         };
         if given.starts_with("local") {
-            self.pick_way(Way::OnThisMac, cx);
+            self.pick(Who::OnThisMac, cx);
         }
         if given.ends_with('!') {
             self.check(cx);
         }
     }
 
-    fn pick_way(&mut self, way: Way, cx: &mut Context<Self>) {
-        self.way = way;
+    fn pick(&mut self, who: Who, cx: &mut Context<Self>) {
+        self.who = who;
+        match who {
+            Who::Known(vendor) => self.vendor = vendor,
+            Who::Others => self.vendor = others().next().unwrap_or(self.vendor),
+            Who::OnThisMac => {}
+        }
         self.checking = Checking::Idle;
         cx.notify();
     }
@@ -164,9 +233,9 @@ impl Setup {
         if matches!(self.checking, Checking::Running { .. }) {
             return;
         }
-        let task = match self.way {
-            Way::Key => self.check_key(cx),
-            Way::OnThisMac => Some(self.check_local(cx)),
+        let task = match self.who {
+            Who::Known(_) | Who::Others => self.check_key(cx),
+            Who::OnThisMac => Some(self.check_local(cx)),
         };
         if let Some(task) = task {
             self.checking = Checking::Running { _task: task };
@@ -305,38 +374,42 @@ impl Setup {
 
     // ---- Drawing ----
 
-    fn way_card(
-        &self,
-        way: Way,
-        title: &'static str,
-        body: Div,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let on = self.way == way;
+    /// Who may be picked, side by side, on as many lines as they need.
+    fn choices(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         div()
-            .id(title)
             .flex()
-            .flex_col()
+            .flex_wrap()
             .gap(px(S2))
-            .p(px(S3))
-            .rounded(px(RADIUS_LARGE))
-            .border_1()
-            .border_color(rgb(if on { palette.accent } else { palette.border }))
-            .bg(rgb(palette.work))
-            .when(!on, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |setup, _, _, cx| setup.pick_way(way, cx)))
-            })
-            .child(
+            .children(WHO.into_iter().enumerate().map(|(at, who)| {
+                let on = self.who == who;
+                let (name, needs) = match who {
+                    Who::Known(vendor) => {
+                        (sequelizer_ai::display_name(vendor), "With your API key")
+                    }
+                    Who::OnThisMac => ("On this Mac", "Ollama or llama.cpp"),
+                    Who::Others => ("Others…", "With their API key"),
+                };
+                let hover = palette.hover;
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .child(radio(on, palette))
-                    .child(div().semibold().child(title)),
-            )
-            .when(on, |d| d.child(div().pl(px(22.)).child(body)))
+                    .id(("setup-who", at))
+                    .debug_selector(move || format!("setup-who-{at}"))
+                    .flex_1()
+                    // Two lines of two in the dialog, one of four on the page.
+                    .min_w(px(if self.aim == Aim::Add { 200. } else { 132. }))
+                    .px(px(S3))
+                    .py(px(S2))
+                    .rounded(px(RADIUS_LARGE))
+                    .border_1()
+                    .border_color(rgb(if on { palette.accent } else { palette.border }))
+                    .bg(rgb(if on { palette.chip } else { palette.work }))
+                    .child(div().medium().child(name))
+                    .child(div().caption().text_color(rgb(palette.muted)).child(needs))
+                    .when(!on, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(hover)))
+                            .on_click(cx.listener(move |setup, _, _, cx| setup.pick(who, cx)))
+                    })
+            }))
     }
 
     /// Pills to pick one of `vendors`, `picked` marked.
@@ -375,46 +448,45 @@ impl Setup {
             }))
     }
 
-    /// What Check does, and Check.
-    fn check_row(
-        &self,
-        id: &'static str,
-        said: &'static str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    /// Check, and what it does.
+    fn check_row(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let running = matches!(self.checking, Checking::Running { .. });
+        let label = match self.aim {
+            _ if running => "Checking…",
+            Aim::Start => "Check and start",
+            Aim::Add => "Check and add",
+            Aim::Change => "Check and keep",
+        };
+        let said = if self.who == Who::OnThisMac {
+            "Nothing is looked for until you press it."
+        } else {
+            "Sends one tiny request to check the key."
+        };
         div()
             .flex()
             .items_center()
-            .gap(px(S2))
+            .gap(px(S3))
+            .child(
+                Button::new("setup-check", label)
+                    .kind(Kind::Primary)
+                    .disabled(running)
+                    .render(palette)
+                    .debug_selector(|| "setup-check".to_owned())
+                    .on_click(cx.listener(|setup, _, _, cx| setup.check(cx))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .caption()
+                    .small()
                     .text_color(rgb(palette.muted))
                     .child(said),
-            )
-            .child(
-                Button::new(id, if running { "Checking…" } else { "Check" })
-                    .kind(Kind::Primary)
-                    .small()
-                    .disabled(running)
-                    .render(palette)
-                    .on_click(cx.listener(|setup, _, _, cx| setup.check(cx))),
             )
     }
 
     fn outcome(&self, palette: &Palette) -> Option<Div> {
         match &self.checking {
-            Checking::Idle => None,
-            Checking::Running { .. } => Some(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child("Checking…"),
-            ),
+            Checking::Idle | Checking::Running { .. } => None,
             Checking::Failed(trouble) => Some(
                 div()
                     .flex()
@@ -439,104 +511,54 @@ impl Setup {
 impl Render for Setup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let key = div()
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .child(Self::vendor_pills(
-                hosted(),
-                self.vendor,
-                palette,
-                cx,
-                |setup, vendor, _| setup.vendor = vendor,
-            ))
-            // Entity handles are cheap references.
-            .child(self.key.clone())
-            .child(self.check_row(
-                "setup-check-key",
-                "Kept by Sequelizer · one 1-token request to check",
-                palette,
-                cx,
-            ));
-        let local = div()
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .child(Self::vendor_pills(
-                on_this_mac(),
-                self.local,
-                palette,
-                cx,
-                Self::pick_local,
-            ))
-            // Entity handles are cheap references.
-            .child(self.address.clone())
-            .child(self.check_row(
-                "setup-check-local",
-                "Type its address if it isn't the usual one; nothing is looked for until Check.",
-                palette,
-                cx,
-            ));
+        // Entity handles are cheap references.
+        let (label, field, pills) = match self.who {
+            Who::OnThisMac => (
+                "Its address, if not the usual one".to_owned(),
+                self.address.clone(),
+                (self.aim != Aim::Change).then(|| {
+                    Self::vendor_pills(on_this_mac(), self.local, palette, cx, Self::pick_local)
+                }),
+            ),
+            who => (
+                format!("{} API key", sequelizer_ai::display_name(self.vendor)),
+                self.key.clone(),
+                (who == Who::Others).then(|| {
+                    Self::vendor_pills(others(), self.vendor, palette, cx, |setup, vendor, _| {
+                        setup.vendor = vendor;
+                    })
+                }),
+            ),
+        };
         div()
             .flex()
             .flex_col()
-            .gap(px(S3))
+            .gap(px(S4))
+            .when(self.aim == Aim::Start, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S1))
+                        .child(div().headline().child("Talk to your database"))
+                        .child(div().text_color(rgb(palette.muted)).child(
+                            "Choose who answers. Your key stays on this Mac, and nothing is sent until you ask.",
+                        )),
+                )
+            })
+            .when(self.aim != Aim::Change, |d| {
+                d.child(self.choices(palette, cx))
+            })
+            .children(pills)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .child(div().headline().child("Choose a model to start"))
-                    .child(
-                        div()
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("Nothing is sent until you press Check."),
-                    ),
-            )
-            .child(self.way_card(Way::Key, "Paste an API key", key, palette, cx))
-            .child(self.way_card(
-                Way::OnThisMac,
-                "Use a model on this Mac",
-                local,
-                palette,
-                cx,
-            ))
-            .children(self.outcome(palette))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
                     .gap(px(S1))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(div().flex_1().min_w_0().child(
-                        "Settings › AI changes it later, and sets a model per job and a monthly limit.",
-                    ))
-                    .child(
-                        Button::new("setup-settings", "Open")
-                            .kind(Kind::Quiet)
-                            .small()
-                            .render(palette)
-                            .on_click(|_, _, cx| {
-                                cx.defer(|cx| windows::show_settings(Page::Overview, cx));
-                            }),
-                    ),
+                    .child(div().small().medium().child(label))
+                    .child(field),
             )
+            .children(self.outcome(palette))
+            .child(self.check_row(palette, cx))
     }
-}
-
-fn radio(on: bool, palette: &Palette) -> Div {
-    div()
-        .size(px(14.))
-        .flex_none()
-        .rounded(px(7.))
-        .border_1()
-        .border_color(rgb(if on { palette.accent } else { palette.strong }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |d| {
-            d.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(palette.accent)))
-        })
 }

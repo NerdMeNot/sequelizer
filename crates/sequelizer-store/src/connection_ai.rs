@@ -13,6 +13,8 @@ pub struct ConnectionAi {
     pub privacy: AiPrivacy,
     /// What the AI may read, within what the login can.
     pub scope: AiScope,
+    /// Its reads run without asking, where its access lets it run them.
+    pub unasked: bool,
 }
 
 impl ConnectionAi {
@@ -22,6 +24,7 @@ impl ConnectionAi {
         Self {
             privacy: AiPrivacy::default_for(protection),
             scope: AiScope::everything(),
+            unasked: false,
         }
     }
 }
@@ -32,7 +35,7 @@ impl Store {
         let row = self
             .db
             .query_row(
-                "SELECT query_text, sample_rows, personal, scope
+                "SELECT query_text, sample_rows, personal, scope, unasked
                  FROM connection_ai WHERE connection = ?1",
                 [id],
                 |row| {
@@ -41,11 +44,12 @@ impl Store {
                         row.get::<_, u16>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((query_text, sample_rows, personal, scope)) = row else {
+        let Some((query_text, sample_rows, personal, scope, unasked)) = row else {
             return Ok(ConnectionAi::default_for(protection));
         };
         Ok(ConnectionAi {
@@ -61,6 +65,7 @@ impl Store {
                     .map_err(|error| Error::Unreadable(format!("AI scope: {error}").into()))?,
                 None => AiScope::everything(),
             },
+            unasked,
         })
     }
 
@@ -94,6 +99,44 @@ impl Store {
         Ok(())
     }
 
+    /// Sets who starts the queries the AI writes on connection `id`: its
+    /// access level and whether its reads ask, together, and records the
+    /// change.
+    pub fn set_ai_running(
+        &mut self,
+        id: i64,
+        protection: Protection,
+        (access, unasked): (AiAccess, bool),
+        audit: &Audit<'_>,
+    ) -> Result<()> {
+        let privacy = AiPrivacy::default_for(protection);
+        let tx = self.db.transaction()?;
+        let changed = tx.execute(
+            "UPDATE saved_connection SET ai_access = ?2 WHERE id = ?1",
+            params![id, access.key()],
+        )?;
+        if changed == 0 {
+            return Err(Error::Unreadable(
+                format!("no saved connection {id}").into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (connection) DO UPDATE SET unasked = excluded.unasked",
+            params![
+                id,
+                privacy.query_text,
+                privacy.sample_rows,
+                privacy.personal.key(),
+                unasked
+            ],
+        )?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Sets connection `id`'s AI access, and records the change.
     pub fn set_ai_access(&mut self, id: i64, access: AiAccess, audit: &Audit<'_>) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -105,6 +148,13 @@ impl Store {
             return Err(Error::Unreadable(
                 format!("no saved connection {id}").into(),
             ));
+        }
+        // Raised again later, it asks first.
+        if access == AiAccess::SuggestOnly {
+            tx.execute(
+                "UPDATE connection_ai SET unasked = 0 WHERE connection = ?1",
+                [id],
+            )?;
         }
         insert_audit(&tx, audit)?;
         tx.commit()?;

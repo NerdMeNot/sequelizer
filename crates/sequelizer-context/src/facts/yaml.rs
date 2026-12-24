@@ -461,6 +461,9 @@ fn write_column(out: &mut String, column: &ColumnFacts) -> std::fmt::Result {
     if column.avoid {
         writeln!(out, "    avoid: yes")?;
     }
+    if !column.also.is_empty() {
+        writeln!(out, "    also_named: {}", names(&column.also))?;
+    }
     Ok(())
 }
 
@@ -509,6 +512,12 @@ pub fn write_database(facts: &DatabaseFacts) -> String {
 
 fn write_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
     writeln!(out, "{MARK}")?;
+    if !facts.about.is_empty() {
+        writeln!(out, "about:")?;
+        for line in &facts.about {
+            writeln!(out, "  - {}", quoted(line.as_str()))?;
+        }
+    }
     if let Some(time) = &facts.time {
         write_time(out, "", time)?;
     }

@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, SharedString};
+use sequelizer_engine::Engine;
 
 /// One icon file, compiled in under the path views name it by.
 macro_rules! icon {
@@ -38,10 +39,10 @@ const ICONS: &[(&str, &str)] = &[
     icon!("check.svg"),
     icon!("alert.svg"),
     icon!("bookmark.svg"),
+    icon!("scales.svg"),
     icon!("sparkle.svg"),
     icon!("wrench.svg"),
     icon!("history.svg"),
-    icon!("chats.svg"),
     icon!("trash.svg"),
     icon!("arrow-up.svg"),
     icon!("arrow-down.svg"),
@@ -57,7 +58,14 @@ const ICONS: &[(&str, &str)] = &[
     icon!("pencil-simple.svg"),
     icon!("arrow-clockwise.svg"),
     icon!("file.svg"),
+    icon!("chart-bar.svg"),
+    icon!("at.svg"),
+    icon!("dots-three.svg"),
 ];
+
+/// The engines' own logos, kept apart from the icons: they are not
+/// Phosphor's and no [`Icon`] names them (see [`engine_logo`]).
+const ENGINES: &[(&str, &str)] = &[icon!("engine-postgres.svg")];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +84,7 @@ pub enum Icon {
     Check,
     Alert,
     Bookmark,
+    Scales,
     Sparkle,
     /// Admin: the server itself.
     Wrench,
@@ -83,8 +92,6 @@ pub enum Icon {
     History,
     /// Delete one thing from a list.
     Trash,
-    /// The rail's Conversations with the assistant.
-    Chats,
     /// Send: the assistant's question goes.
     ArrowUp,
     ArrowDown,
@@ -105,6 +112,12 @@ pub enum Icon {
     Retry,
     /// A file chosen and copied into Sequelizer.
     File,
+    /// An answer drawn: a figure, a breakdown or a series.
+    Bars,
+    /// Something added to a question.
+    At,
+    /// What else can be done with this.
+    More,
 }
 
 impl Icon {
@@ -124,10 +137,10 @@ impl Icon {
             Self::Check => "icons/check.svg",
             Self::Alert => "icons/alert.svg",
             Self::Bookmark => "icons/bookmark.svg",
+            Self::Scales => "icons/scales.svg",
             Self::Sparkle => "icons/sparkle.svg",
             Self::Wrench => "icons/wrench.svg",
             Self::History => "icons/history.svg",
-            Self::Chats => "icons/chats.svg",
             Self::Trash => "icons/trash.svg",
             Self::ArrowUp => "icons/arrow-up.svg",
             Self::ArrowDown => "icons/arrow-down.svg",
@@ -143,6 +156,9 @@ impl Icon {
             Self::Edit => "icons/pencil-simple.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
             Self::File => "icons/file.svg",
+            Self::Bars => "icons/chart-bar.svg",
+            Self::At => "icons/at.svg",
+            Self::More => "icons/dots-three.svg",
         }
     }
 }
@@ -175,6 +191,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()
+            .chain(ENGINES)
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -182,10 +199,23 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(ENGINES)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::new_static(name))
             .collect())
     }
+}
+
+/// An engine's own logo, by the path a view draws it with, if one is
+/// bundled: `engine-<url scheme>.svg` (see `assets/icons/Engines.txt`).
+/// People know a database by its engine's logo (the person asked,
+/// 2026-12-22); these are the one exception to Phosphor.
+pub fn engine_logo(engine: Engine) -> Option<&'static str> {
+    ENGINES.iter().map(|(name, _)| *name).find(|name| {
+        name.strip_prefix("icons/engine-")
+            .and_then(|rest| rest.strip_suffix(".svg"))
+            == Some(engine.url_scheme())
+    })
 }
 
 #[cfg(test)]
@@ -209,11 +239,11 @@ mod tests {
             Icon::Check,
             Icon::Alert,
             Icon::Bookmark,
+            Icon::Scales,
             Icon::Sparkle,
             Icon::Wrench,
             Icon::History,
             Icon::Trash,
-            Icon::Chats,
             Icon::ArrowUp,
             Icon::ArrowDown,
             Icon::Copy,
@@ -228,6 +258,9 @@ mod tests {
             Icon::Edit,
             Icon::Retry,
             Icon::File,
+            Icon::Bars,
+            Icon::At,
+            Icon::More,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");
@@ -247,6 +280,18 @@ mod tests {
     fn the_fonts_are_truetype() {
         for bytes in FONTS {
             assert!(bytes.starts_with(&[0, 1, 0, 0]));
+        }
+    }
+
+    #[test]
+    fn every_engine_has_its_logo() {
+        for engine in Engine::ALL {
+            let path = engine_logo(engine).expect("a logo for every engine");
+            let bytes = Assets.load(path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap().trim_end();
+            assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "{path}");
+            // A mask, like the icons: drawn in white, coloured where used.
+            assert!(svg.contains(r#"fill="white""#), "{path}");
         }
     }
 }

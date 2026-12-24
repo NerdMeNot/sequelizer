@@ -14,6 +14,7 @@
 //! structure, not meaning: words in the question matched against names and
 //! comments, then one hop along foreign keys, then real usage as a tiebreak.
 
+pub mod against;
 pub mod ask;
 pub mod atlas;
 mod blocks;
@@ -29,12 +30,16 @@ mod changes;
 pub use changes::{Change, changes};
 pub mod drift;
 pub mod facts;
+pub mod fits;
+pub mod history;
 pub mod knowledge;
 mod likeness;
+pub mod meaning;
 pub use likeness::{Likeness, likeness};
 mod place;
 pub use place::{AdminPage, Place};
 mod rank;
+pub mod renamed;
 
 use std::fmt;
 

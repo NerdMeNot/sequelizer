@@ -25,6 +25,24 @@ pub enum Probe {
         to: Name,
         to_column: Box<str>,
     },
+    /// How many rows a rule on one column would leave out: those holding
+    /// one of `values`, or those not (`leaves_out` false); NULL is
+    /// neither. `sample` is the percentage of a large table read.
+    LeftOut {
+        column: Box<str>,
+        values: Vec<Box<str>>,
+        leaves_out: bool,
+        sample: Option<u8>,
+    },
+    /// How many different values some columns have together.
+    Repeats { columns: Vec<Box<str>> },
+    /// Of the rows where `column` holds `value`, how many have each of
+    /// `times` filled in.
+    Filled {
+        column: Box<str>,
+        value: Box<str>,
+        times: Vec<Box<str>>,
+    },
 }
 
 /// What a probe read.
@@ -44,6 +62,19 @@ pub enum Seen {
     Matches {
         checked: u64,
         missing: u64,
+    },
+    LeftOut {
+        rows: u64,
+        dropped: u64,
+    },
+    Repeats {
+        rows: u64,
+        distinct: u64,
+    },
+    /// In the order the times were asked for.
+    Filled {
+        rows: u64,
+        filled: Vec<u64>,
     },
 }
 
@@ -111,9 +142,14 @@ fn grouped(whole: &str) -> String {
     format!("{sign}{}", groups.join(","))
 }
 
+/// How many of something, thousands grouped.
+pub(crate) fn count(n: u64) -> String {
+    grouped(&n.to_string())
+}
+
 /// A number as people write it: whole numbers without a point, thousands
 /// grouped.
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         grouped(&format!("{value:.0}"))
     } else {

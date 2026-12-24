@@ -93,6 +93,18 @@ pub fn asks_overview<'c>(question: &str, catalog: &'c Catalog) -> Option<&'c Tab
     best.next().is_none().then_some(table)
 }
 
+/// The percentage of a large table that is read; `None` for all of one
+/// that isn't.
+pub(crate) fn sample(table: &Table) -> Option<u8> {
+    table
+        .row_estimate
+        .filter(|rows| *rows > SAMPLE_ABOVE)
+        .map(|rows| {
+            let share = SAMPLE_ABOVE.saturating_mul(100) / rows.max(1);
+            u8::try_from(share.clamp(1, 100)).unwrap_or(1)
+        })
+}
+
 /// What to read for a table's overview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan<'t> {
@@ -128,19 +140,12 @@ pub fn plan<'t>(table: &'t Table, facts: Option<&Facts>) -> Plan<'t> {
         .collect();
     groups.sort_by_key(|c| rank(c, GROUPS));
     groups.truncate(GROUPS_SHOWN);
-    let sample = table
-        .row_estimate
-        .filter(|rows| *rows > SAMPLE_ABOVE)
-        .map(|rows| {
-            let share = SAMPLE_ABOVE.saturating_mul(100) / rows.max(1);
-            u8::try_from(share.clamp(1, 100)).unwrap_or(1)
-        });
     Plan {
         table,
         time,
         groups,
         counted: usable,
-        sample,
+        sample: sample(table),
     }
 }
 

@@ -444,6 +444,11 @@ impl SqlEditor {
         self.editor.buffer().text().trim().is_empty()
     }
 
+    /// Where the newest cursor is, a byte offset in the text.
+    pub fn cursor_offset(&self) -> usize {
+        self.editor.newest().head
+    }
+
     /// Where the newest cursor is, the way people count: line and column
     /// from 1, the column in characters.
     pub fn cursor(&self) -> (usize, usize) {

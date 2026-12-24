@@ -6,12 +6,15 @@
 use sequelizer_context::Name;
 use sequelizer_context::atlas::{Probe, Seen};
 
-use crate::quote::quote_ident;
+use crate::quote::{quote_ident, quote_literal};
 
 /// Rows a range or values probe looks at, at most.
 const LOOKED_AT: u32 = 10_000;
 /// Values a join probe follows, at most.
 const FOLLOWED: u32 = 1_000;
+/// Rows looked at to tell whether values repeat, or what a code's rows
+/// have filled in, at most.
+const COUNTED: u32 = 100_000;
 /// Values listed, at most.
 const VALUES: u32 = 50;
 
@@ -50,6 +53,48 @@ pub fn probe_sql(table: &Name, probe: &Probe) -> String {
             quote_ident(column),
             quote_ident(column)
         ),
+        Probe::LeftOut {
+            column,
+            values,
+            leaves_out,
+            sample,
+        } => {
+            let sample = sample.map_or(String::new(), |p| format!(" TABLESAMPLE SYSTEM ({p})"));
+            // Quoted either way: PostgreSQL reads each as the column's type.
+            let values: Vec<String> = values.iter().map(|v| quote_literal(v)).collect();
+            format!(
+                "SELECT count(*) AS rows, \
+                 count(*) FILTER (WHERE ({}{} IN ({})) IS NOT TRUE) AS dropped \
+                 FROM {from}{sample}",
+                quote_ident(column),
+                if *leaves_out { " NOT" } else { "" },
+                values.join(", ")
+            )
+        }
+        Probe::Repeats { columns } => {
+            let columns: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+            let columns = columns.join(", ");
+            format!(
+                "SELECT count(*) AS rows, count(DISTINCT ROW({columns})) AS different \
+                 FROM (SELECT {columns} FROM {from} LIMIT {COUNTED}) s"
+            )
+        }
+        Probe::Filled {
+            column,
+            value,
+            times,
+        } => {
+            let times: Vec<String> = times.iter().map(|c| quote_ident(c)).collect();
+            let filled: Vec<String> = times.iter().map(|c| format!("count({c})")).collect();
+            format!(
+                "SELECT count(*) AS rows, {} \
+                 FROM (SELECT {} FROM {from} WHERE {} = {} LIMIT {COUNTED}) s",
+                filled.join(", "),
+                times.join(", "),
+                quote_ident(column),
+                quote_literal(value)
+            )
+        }
     }
 }
 
@@ -93,12 +138,75 @@ pub fn seen<R: AsRef<[Option<Box<str>>]>>(probe: &Probe, rows: &[R]) -> Option<S
                 missing: count(row.get(1))?,
             })
         }
+        Probe::LeftOut { .. } => {
+            let row = rows.first()?.as_ref();
+            Some(Seen::LeftOut {
+                rows: count(row.first())?,
+                dropped: count(row.get(1))?,
+            })
+        }
+        Probe::Repeats { .. } => {
+            let row = rows.first()?.as_ref();
+            Some(Seen::Repeats {
+                rows: count(row.first())?,
+                distinct: count(row.get(1))?,
+            })
+        }
+        Probe::Filled { times, .. } => {
+            let row = rows.first()?.as_ref();
+            let filled = (1..=times.len()).map(|at| count(row.get(at)));
+            Some(Seen::Filled {
+                rows: count(row.first())?,
+                filled: filled.collect::<Option<_>>()?,
+            })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_persons_words_are_checked_with_their_values_quoted() {
+        let table = Name::new("sales", "refunds");
+        let left_out = |leaves_out, sample| Probe::LeftOut {
+            column: "status".into(),
+            values: vec!["7".into(), "it's".into()],
+            leaves_out,
+            sample,
+        };
+        assert_eq!(
+            probe_sql(&table, &left_out(true, None)),
+            "SELECT count(*) AS rows, \
+             count(*) FILTER (WHERE (\"status\" NOT IN ('7', 'it''s')) IS NOT TRUE) AS dropped \
+             FROM \"sales\".\"refunds\""
+        );
+        assert!(
+            probe_sql(&table, &left_out(false, Some(3)))
+                .ends_with("FROM \"sales\".\"refunds\" TABLESAMPLE SYSTEM (3)")
+        );
+        let filled = Probe::Filled {
+            column: "status".into(),
+            value: "7".into(),
+            times: vec!["paid_at".into(), "sent_at".into()],
+        };
+        assert_eq!(
+            probe_sql(&table, &filled),
+            "SELECT count(*) AS rows, count(\"paid_at\"), count(\"sent_at\") \
+             FROM (SELECT \"paid_at\", \"sent_at\" FROM \"sales\".\"refunds\" \
+             WHERE \"status\" = '7' LIMIT 100000) s"
+        );
+        let cell = |s: &str| Some(Box::<str>::from(s));
+        assert_eq!(
+            seen(&filled, &[vec![cell("9"), cell("9"), cell("0")]]),
+            Some(Seen::Filled {
+                rows: 9,
+                filled: vec![9, 0]
+            })
+        );
+        assert_eq!(seen(&filled, &[vec![cell("9"), cell("9")]]), None);
+    }
 
     #[test]
     fn each_probe_is_one_bounded_statement_read_back_from_its_rows() {

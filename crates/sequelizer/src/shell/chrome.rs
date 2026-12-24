@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{
     Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, ShowAtlas,
-    Side, ToggleAssistant, ToggleList,
+    ShowConverse, Side, ToggleAssistant, ToggleList,
 };
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
@@ -219,6 +219,26 @@ impl Shell {
     /// What you do, never objects: SQL, Saved, and Admin where the engine
     /// has one. The switches for the appearance and the list sit at the
     /// foot. The assistant isn't a section: it opens from the title bar.
+    /// The rail's Converse: conversations about the database.
+    fn rail_converse(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        section(
+            "rail-converse",
+            Icon::Chat,
+            "Converse",
+            self.converse_shown(),
+            palette,
+        )
+        .debug_selector(|| "rail-converse".to_owned())
+        .tooltip(tip(
+            "Converse: ask about this database",
+            None,
+            self.appearance,
+        ))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(Box::new(ShowConverse), cx);
+        }))
+    }
+
     /// The rail's Atlas: what is understood about the database.
     fn rail_atlas(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         section(
@@ -235,6 +255,36 @@ impl Shell {
         ))
         .on_click(cx.listener(|_, _, window, cx| {
             window.dispatch_action(Box::new(ShowAtlas), cx);
+        }))
+    }
+
+    /// Admin, with a dot while something on the server needs a person.
+    fn rail_admin(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let trouble = self.trouble();
+        section(
+            "rail-admin",
+            Icon::Wrench,
+            "Admin",
+            self.admin_shown(),
+            palette,
+        )
+        .relative()
+        // Over the icon's corner: nothing moves as it comes.
+        .children(trouble.is_some().then(|| {
+            div()
+                .debug_selector(|| "rail-trouble".to_owned())
+                .absolute()
+                .top(px(S1))
+                .right(px(S2))
+                .child(dot(palette.amber, 8.))
+        }))
+        .tooltip(tip(
+            trouble.unwrap_or_else(|| "Admin: sessions, locks and the server itself".to_owned()),
+            Some("⇧⌘A"),
+            self.appearance,
+        ))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(Box::new(ShowAdmin), cx);
         }))
     }
 
@@ -273,25 +323,18 @@ impl Shell {
                     shell.show_side(Side::Explorer, window, cx);
                 })),
             )
+            .child(self.rail_converse(palette, cx))
             .child(self.rail_atlas(palette, cx))
             .children(
                 [
                     (Side::Saved, "rail-saved", Icon::Bookmark, "Saved"),
                     (Side::History, "rail-history", Icon::History, "History"),
-                    (
-                        Side::Conversations,
-                        "rail-conversations",
-                        Icon::Chats,
-                        "Chats",
-                    ),
                 ]
                 .map(|(side, id, which, label)| {
                     let (said, keys) = match side {
                         Side::Saved => ("Saved SQL", Some("⌘S saves")),
                         Side::History => ("History: every statement run here", None),
-                        Side::Conversations | Side::Explorer => {
-                            ("Conversations with the assistant", Some("⌘I asks"))
-                        }
+                        Side::Explorer => ("The database's objects", None),
                     };
                     section(id, which, label, work && self.side == side, palette)
                         .tooltip(tip(said, keys, self.appearance))
@@ -300,25 +343,7 @@ impl Shell {
                         }))
                 }),
             )
-            .when(self.has_admin(), |rail| {
-                rail.child(
-                    section(
-                        "rail-admin",
-                        Icon::Wrench,
-                        "Admin",
-                        self.admin_shown(),
-                        palette,
-                    )
-                    .tooltip(tip(
-                        "Admin: sessions, locks and the server itself",
-                        Some("⇧⌘A"),
-                        self.appearance,
-                    ))
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(ShowAdmin), cx);
-                    })),
-                )
-            })
+            .children(self.has_admin().then(|| self.rail_admin(palette, cx)))
             .child(div().flex_1())
             .child(
                 section("rail-look", look, look_label, false, palette)
@@ -348,7 +373,6 @@ impl Shell {
                 Side::Explorer => d.child(self.explorer.clone()),
                 Side::Saved => d.child(self.saved_sql.clone()),
                 Side::History => d.child(self.history.clone()),
-                Side::Conversations => d.child(self.conversations.clone()),
             })
     }
 
@@ -357,16 +381,8 @@ impl Shell {
         let Some(tab) = self.active_tab() else {
             return div().flex_1();
         };
-        if let Some(object) = &tab.object {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .relative()
-                .child(self.tab_strip(palette, cx))
-                .child(div().flex_1().min_h_0().w_full().child(object.element()))
-                .children(self.lost_banner(palette, cx));
+        if tab.waiting.is_some() || tab.object.is_some() {
+            return self.object_area(tab, palette, cx);
         }
         let accent = palette.focus;
         div()
@@ -442,6 +458,35 @@ impl Shell {
             )
             // Over the toolbar, which can't run anything meanwhile, so
             // nothing below it moves.
+            .children(self.lost_banner(palette, cx))
+    }
+
+    /// An object's tab: its view, or, not connected yet, how that goes.
+    fn object_area(&self, tab: &QueryTab, palette: &Palette, cx: &Context<Self>) -> Div {
+        // Neither the database's page nor a tab brought back has anything
+        // to say before then.
+        let unread = tab.waiting.is_some()
+            || tab
+                .object
+                .as_ref()
+                .is_some_and(super::ObjectTab::is_arrived);
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .relative()
+            .child(self.tab_strip(palette, cx))
+            .child(div().flex_1().min_h_0().w_full().map(|area| {
+                if unread && self.link.connection().is_none() {
+                    area.child(self.not_open(palette, cx))
+                } else if let Some(object) = &tab.object {
+                    area.child(object.element())
+                } else {
+                    // Read on the next frame.
+                    area.bg(rgb(palette.work))
+                }
+            }))
             .children(self.lost_banner(palette, cx))
     }
 
@@ -542,6 +587,27 @@ impl Shell {
 
     /// Run, or Cancel while running; then what Run will do, or why it
     /// can't.
+    /// Where the database's page will be: connecting, or why it couldn't,
+    /// with what to press.
+    fn not_open(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let (_, said) = self.connection_state(palette);
+        div()
+            .size_full()
+            .px(px(20.))
+            .py(px(S4))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(S3))
+            .bg(rgb(palette.code.current_line))
+            .text_color(rgb(palette.work_text))
+            .child(div().headline().child(self.label()))
+            .child(div().body().text_color(rgb(palette.muted)).child(said))
+            .when(matches!(self.link, Link::Failed { .. }), |d| {
+                d.child(self.connect_again(palette, cx))
+            })
+    }
+
     /// Not connected: Reconnect, or for a connection that asks for its
     /// password each time, the field to type it in and Connect.
     fn connect_again(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -1041,6 +1107,10 @@ impl Shell {
 fn tab_mark(tab: &QueryTab, palette: &Palette, cx: &gpui::App) -> gpui::AnyElement {
     if let Some(object) = &tab.object {
         let (which, ink) = object.mark(palette, cx);
+        return icon(which, ICON_SMALL, ink).into_any_element();
+    }
+    if let Some(waiting) = &tab.waiting {
+        let (which, ink) = super::kind_mark(waiting.kind, palette);
         return icon(which, ICON_SMALL, ink).into_any_element();
     }
     let running = tab.running.is_some();

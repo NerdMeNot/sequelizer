@@ -7,10 +7,12 @@
 //! here blocks. Cancelling goes around the queue, straight to the server.
 //! Dropping the last handle ends the task, which closes the connection.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use sequelizer_context::{Catalog, Column};
+use sequelizer_context::fits::Stats;
+use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::admin::{
     Access, Activity, Applies, Progress as WorkProgress, Setting, Signal, Upkeep, Work,
 };
@@ -23,6 +25,7 @@ use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::roles::{Reach, Roles, RowSecurity, Who};
+use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
     ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
@@ -300,6 +303,9 @@ impl TlsCopies {
 /// A statement's columns and its first rows.
 type Rows = (Box<[sequelizer_pg::ResultColumn]>, Page);
 
+/// How long a wait on a lock lasts before it is worth saying.
+const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
+
 enum Request {
     /// The secret the connection signed in with, for one opened like it.
     Secret {
@@ -340,6 +346,9 @@ enum Request {
     },
     Overview {
         reply: oneshot::Sender<Result<Overview, Error>>,
+    },
+    Trouble {
+        reply: oneshot::Sender<Result<Trouble, Error>>,
     },
     Arrival {
         reply: oneshot::Sender<Result<Arrival, Error>>,
@@ -418,6 +427,10 @@ enum Request {
         pid: i32,
         signal: Signal,
         reply: oneshot::Sender<Result<Signalled, Error>>,
+    },
+    ColumnStats {
+        asked: Vec<(Name, Vec<Box<str>>)>,
+        reply: oneshot::Sender<Result<BTreeMap<Name, Stats>, Error>>,
     },
     Profile {
         schema: Box<str>,
@@ -782,7 +795,7 @@ pub fn test(
     (checked, async move { task.await.map_err(|_| gone())? })
 }
 
-/// Reads what is typed in Home's one box: a URL, key=value, or an address.
+/// Reads what is typed as an address: a URL, key=value, or an address.
 pub fn read_address(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl, Error> {
     match engine {
         Engine::Postgres => sequelizer_pg::read_address(text),
@@ -1241,7 +1254,12 @@ impl Connection {
         self.request(|reply| Request::Overview { reply })
     }
 
-    /// The database at first sight: one round trip, catalog and
+    /// Whether something here needs a person: one row.
+    pub fn trouble(&self) -> impl Future<Output = Result<Trouble, Error>> + 'static {
+        self.request(|reply| Request::Trouble { reply })
+    }
+
+    /// What the database's own page shows: one round trip, catalog and
     /// statistics only.
     pub fn arrival(&self) -> impl Future<Output = Result<Arrival, Error>> + 'static {
         self.request(|reply| Request::Arrival { reply })
@@ -1419,6 +1437,15 @@ impl Connection {
             table,
             reply,
         })
+    }
+
+    /// What the statistics say of these tables' columns, to compare what
+    /// is known with what is here: one round trip, no table rows read.
+    pub fn column_stats(
+        &self,
+        asked: Vec<(Name, Vec<Box<str>>)>,
+    ) -> impl Future<Output = Result<BTreeMap<Name, Stats>, Error>> + 'static {
+        self.request(|reply| Request::ColumnStats { asked, reply })
     }
 
     /// What the explorer lists: every schema's objects with estimates,
@@ -1877,6 +1904,24 @@ async fn answer_admin(server: &mut Server, request: Request) {
     }
 }
 
+/// What a table's rows look like, from the server.
+async fn answer_statistics(server: &Server, request: Request) {
+    match request {
+        Request::ColumnStats { asked, reply } => {
+            reply.send(server.column_stats(&asked).await).ok();
+        }
+        Request::Profile {
+            schema,
+            table,
+            reply,
+        } => {
+            reply.send(server.profile(&schema, &table).await).ok();
+        }
+        // `answer` sends no other here.
+        _ => {}
+    }
+}
+
 async fn answer(server: &mut Server, request: Request) {
     match request {
         Request::Run {
@@ -1918,6 +1963,9 @@ async fn answer(server: &mut Server, request: Request) {
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
         }
+        Request::Trouble { reply } => {
+            reply.send(server.trouble(WAITED).await).ok();
+        }
         Request::Arrival { reply } => {
             reply.send(server.arrival().await).ok();
         }
@@ -1925,12 +1973,8 @@ async fn answer(server: &mut Server, request: Request) {
             reply.send(server.read_only_rows(&sql, count).await).ok();
         }
         request if request.is_admin() => answer_admin(server, request).await,
-        Request::Profile {
-            schema,
-            table,
-            reply,
-        } => {
-            reply.send(server.profile(&schema, &table).await).ok();
+        request @ (Request::ColumnStats { .. } | Request::Profile { .. }) => {
+            answer_statistics(server, request).await;
         }
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();

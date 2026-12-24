@@ -86,7 +86,8 @@ impl Edit {
     fn apply(self, store: &mut Store) -> sequelizer_store::Result<Option<EnvironmentProblem>> {
         let refused = match self {
             Self::Add(name) => {
-                let hue = free_hue(&store.environments()?, Protection::Shared);
+                let taken: Vec<Hue> = store.environments()?.iter().map(|e| e.hue).collect();
+                let hue = Hue::free(&taken);
                 store.add_environment(&name, Protection::Shared, hue)?.err()
             }
             Self::Change {
@@ -103,16 +104,6 @@ impl Edit {
         };
         Ok(refused)
     }
-}
-
-/// A colour of `protection`'s that no environment has yet, else its first.
-fn free_hue(environments: &[Environment], protection: Protection) -> Hue {
-    let hues = protection.hues();
-    hues.iter()
-        .copied()
-        .find(|hue| environments.iter().all(|e| e.hue != *hue))
-        .or_else(|| hues.first().copied())
-        .unwrap_or(Hue::Grey)
 }
 
 impl Settings {
@@ -188,7 +179,7 @@ impl Settings {
         self.change_environment(
             id,
             // The store's own: the name is sent back as it is.
-            |e| (e.name.clone(), to, e.hue.within(to)),
+            |e| (e.name.clone(), to, e.hue),
             cx,
         );
     }
@@ -209,7 +200,7 @@ impl Settings {
         self.change_environment(
             id,
             // The store's own: the name is sent back as it is.
-            |e| (e.name.clone(), to, e.hue.within(to)),
+            |e| (e.name.clone(), to, e.hue),
             cx,
         );
     }
@@ -565,18 +556,19 @@ fn pipeline(environments: &[Environment], palette: &Palette) -> Div {
         .child(div().flex().flex_wrap().items_center().gap(px(S2)).children(steps))
 }
 
-/// The colours `environment`'s kind may take; the one it has is ringed.
+/// Every colour, in two rows; the one `environment` has is ringed.
 fn swatches(environment: &Environment, palette: &Palette, cx: &Context<Settings>) -> Div {
     let id = environment.id;
     div()
+        .w(px(96.))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(6.))
-        .children(environment.protection.hues().iter().map(|&hue| {
+        .children(Hue::ALL.into_iter().map(|hue| {
             let on = hue == environment.hue;
             div()
                 .id(SharedString::from(format!("env-hue-{id}-{}", hue.key())))
-                .size(px(18.))
+                .size(px(16.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -588,7 +580,7 @@ fn swatches(environment: &Environment, palette: &Palette, cx: &Context<Settings>
                     gpui::transparent_black().into()
                 })
                 .cursor_pointer()
-                .child(dot(palette.hue(hue), 10.))
+                .child(dot(palette.hue(hue), 8.))
                 .on_click(cx.listener(move |settings, _, _, cx| {
                     settings.change_environment(
                         id,
@@ -669,7 +661,6 @@ fn kinds_card(palette: &Palette) -> Div {
             "Safety follows the kind, so renaming never loosens anything.",
         ))
         .children(Protection::ALL.map(|protection| {
-            let hue = protection.hues().first().copied().unwrap_or(Hue::Grey);
             div()
                 .flex()
                 .items_start()
@@ -681,9 +672,7 @@ fn kinds_card(palette: &Palette) -> Div {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
                         .semibold()
-                        .child(dot(palette.hue(hue), 7.))
                         .child(protection.display_name()),
                 )
                 .child(
@@ -694,34 +683,4 @@ fn kinds_card(palette: &Palette) -> Div {
                         .child(protection.describe()),
                 )
         }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn environment(id: i64, protection: Protection, hue: Hue) -> Environment {
-        Environment {
-            id,
-            name: format!("e{id}").into(),
-            protection,
-            hue,
-        }
-    }
-
-    #[test]
-    fn a_new_environment_takes_a_colour_nobody_has() {
-        let taken = [
-            environment(1, Protection::Shared, Hue::Amber),
-            environment(2, Protection::Shared, Hue::Blue),
-        ];
-        assert_eq!(free_hue(&taken, Protection::Shared), Hue::Purple);
-        let all = [
-            environment(1, Protection::Shared, Hue::Amber),
-            environment(2, Protection::Shared, Hue::Blue),
-            environment(3, Protection::Shared, Hue::Purple),
-        ];
-        assert_eq!(free_hue(&all, Protection::Shared), Hue::Amber);
-        assert_eq!(free_hue(&[], Protection::Protected), Hue::Red);
-    }
 }

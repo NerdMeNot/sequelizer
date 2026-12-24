@@ -2,6 +2,8 @@
 //! facts (names, types, keys, sizes) always go; everything else here is
 //! the person's choice, and starts strictest on production.
 
+use std::sync::Arc;
+
 use crate::Protection;
 
 /// How many rows of a table (or of `pg_stats`' common values) may be sent.
@@ -87,6 +89,34 @@ impl AiPrivacy {
             && ((self.query_text && !now.query_text)
                 || self.sample_rows > now.sample_rows
                 || self.personal > now.personal)
+    }
+}
+
+/// The columns people (or the AI, describing the database) marked personal
+/// in Sequelizer, which the database itself says nothing of: they are
+/// withheld as those commented `[pii]` are. Cloning is a pointer copy: it
+/// travels with each read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marked(Arc<[MarkedColumn]>);
+
+/// One marked column, by the names the database has for it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MarkedColumn {
+    pub schema: Box<str>,
+    pub table: Box<str>,
+    pub column: Box<str>,
+}
+
+impl Marked {
+    #[must_use]
+    pub fn columns(&self) -> &[MarkedColumn] {
+        &self.0
+    }
+}
+
+impl FromIterator<MarkedColumn> for Marked {
+    fn from_iter<I: IntoIterator<Item = MarkedColumn>>(columns: I) -> Self {
+        Self(columns.into_iter().collect())
     }
 }
 

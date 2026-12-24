@@ -12,8 +12,9 @@ pub const CARD_ROW: f32 = 36.;
 pub const CARD_HEAD: f32 = 32.;
 pub const STATUS: f32 = 26.;
 
-/// The section rail and the list beside it.
-pub const RAIL: f32 = 60.;
+/// The section rail, wide enough for the longest section's name on one
+/// line, and the list beside it.
+pub const RAIL: f32 = 72.;
 pub const LIST: f32 = 288.;
 
 /// A button or field's height, and the small kind in lists and bars.

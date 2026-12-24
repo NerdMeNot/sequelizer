@@ -224,6 +224,29 @@ impl Reading {
         true
     }
 
+    /// The first part whose meaning was guessed, and is still a guess.
+    #[must_use]
+    pub fn guessed(&self) -> Option<(usize, &Part, &Meaning)> {
+        self.parts
+            .iter()
+            .enumerate()
+            .find_map(|(at, part)| match &part.outcome {
+                Outcome::Assumed { meaning, .. } => Some((at, part, meaning)),
+                _ => None,
+            })
+    }
+
+    /// The person says the guess made for part `part` is right: it is one
+    /// no more. The part as it reads now, if it was a guess.
+    pub fn agree(&mut self, part: usize) -> Option<&Part> {
+        let part = self.parts.get_mut(part)?;
+        let Outcome::Assumed { meaning, .. } = &part.outcome else {
+            return None;
+        };
+        part.outcome = Outcome::One(meaning.clone());
+        Some(part)
+    }
+
     /// None of part `part`'s readings is it: the person's own words are
     /// asked for.
     pub fn unsure(&mut self, part: usize) {

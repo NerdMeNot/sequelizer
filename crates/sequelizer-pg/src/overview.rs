@@ -14,15 +14,17 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use sequelizer_engine::Distinct;
-use sequelizer_engine::arrival::{Arrival, Ranked, SchemaTables};
+use sequelizer_engine::arrival::{Arrival, Elsewhere, Listed};
 use sequelizer_engine::overview::{
     Blocker, Busy, Cache, DeadRows, Overview, Replica, SchemaSize, Sessions, Standby, TableSize,
     TopStatement, UnusedIndex, UnusedIndexes, XidAge,
 };
 use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
+use sequelizer_engine::trouble::Trouble;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Row, SimpleQueryMessage};
 
+use crate::quote::quote_ident;
 use crate::table::unsigned;
 use crate::{Error, Result, Server};
 
@@ -137,10 +139,25 @@ const SPACE: &str = concat!(
       ORDER BY 5 DESC, 2, 3 LIMIT 50)"
 );
 
-/// A database at first sight, in one statement: its size and counts
-/// (`h`), its largest tables (`l`) and busiest (`b`), a partitioned table
-/// as its partitions together, and its schemas with the most tables
-/// (`s`), with their comment and their three largest tables. A locked table's size is the catalog's, as in `SPACE`.
+/// Waits on a lock are read from `pg_locks`, which hides nothing from a
+/// plain login; whose they are from `pg_stat_activity`'s database.
+const TROUBLE: &str = "
+    SELECT pg_catalog.count(DISTINCT w.pid)::int8,
+           pg_catalog.max(w.waited)::int8,
+           (SELECT pg_catalog.sum(d.numbackends) FROM pg_catalog.pg_stat_database d)::int8,
+           pg_catalog.current_setting('max_connections')::int8
+    FROM (SELECT l.pid,
+                 EXTRACT(epoch FROM pg_catalog.clock_timestamp() - l.waitstart)::float8 AS waited
+          FROM pg_catalog.pg_locks l
+          JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+          WHERE NOT l.granted AND a.datname = pg_catalog.current_database()) w
+    WHERE w.waited > $1";
+
+/// The database at first sight: how many tables it has and how many of
+/// them this login may read, the first of them (`t` rows), and, with none
+/// at all, the server's other databases (`d` rows; their sizes are asked
+/// for only then). A table another session has locked is sized from the
+/// catalog, so the read never waits.
 const ARRIVAL: &str = concat!(
     "WITH ",
     locked!(),
@@ -151,36 +168,44 @@ const ARRIVAL: &str = concat!(
                                                      WHERE i.indrelid = c.oid))
                  THEN c.relpages::int8 * pg_catalog.current_setting('block_size')::int8
                  ELSE pg_catalog.pg_total_relation_size(c.oid) END AS bytes,
-               coalesce(st.seq_scan, 0) + coalesce(st.idx_scan, 0) AS reads
+               coalesce(st.seq_scan, 0) + coalesce(st.idx_scan, 0) AS reads,
+               c.reltuples::float8 AS tuples
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_catalog.pg_stat_all_tables st ON st.relid = c.oid
         WHERE c.relkind = 'r' AND ",
     users!("n"),
     "), roots AS MATERIALIZED (
-        SELECT rn.oid AS ns, rn.nspname::text AS s, r.relname::text AS t,
-               pg_catalog.sum(l.bytes)::int8 AS bytes, pg_catalog.sum(l.reads)::int8 AS reads
+        SELECT rn.nspname::text AS s, r.relname::text AS t,
+               pg_catalog.sum(l.bytes)::int8 AS bytes, pg_catalog.sum(l.reads)::int8 AS reads,
+               CASE WHEN pg_catalog.min(l.tuples) < 0 THEN NULL
+                 ELSE pg_catalog.sum(l.tuples) END::int8 AS tuples,
+               coalesce(pg_catalog.has_schema_privilege(rn.oid, 'USAGE')
+                 AND (pg_catalog.has_table_privilege(r.oid, 'SELECT')
+                   OR pg_catalog.has_any_column_privilege(r.oid, 'SELECT')), false) AS readable
         FROM leaf l
         JOIN pg_catalog.pg_class r ON r.oid = l.root
         JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
         WHERE r.relkind IN ('r', 'p')
-        GROUP BY rn.oid, rn.nspname, r.relname)
-     SELECT 'h', NULL::text, NULL::text,
+        GROUP BY rn.oid, rn.nspname, r.oid, r.relname)
+     SELECT 'h', current_user::text, NULL::text,
             pg_catalog.pg_database_size(pg_catalog.current_database())::int8,
             (SELECT pg_catalog.count(*) FROM roots)::int8,
-            (SELECT pg_catalog.count(DISTINCT ns) FROM roots)::int8,
-            (SELECT d.stats_reset FROM pg_catalog.pg_stat_database d
-             WHERE d.datname = pg_catalog.current_database()),
-            NULL::text[]
+            (SELECT pg_catalog.count(*) FROM roots WHERE readable)::int8,
+            NULL::bool,
+            (SELECT pg_catalog.array_agg(DISTINCT s ORDER BY s) FROM roots WHERE NOT readable)
      UNION ALL
-     (SELECT 'l', s, t, bytes, NULL, NULL, NULL, NULL FROM roots ORDER BY bytes DESC, s, t LIMIT 5)
+     (SELECT 't', s, t, bytes, tuples, reads, readable, NULL FROM roots
+      ORDER BY readable DESC, reads DESC, bytes DESC, s, t LIMIT 30)
      UNION ALL
-     (SELECT 'b', s, t, reads, NULL, NULL, NULL, NULL FROM roots WHERE reads > 0
-      ORDER BY reads DESC, s, t LIMIT 5)
-     UNION ALL
-     (SELECT 's', s, pg_catalog.obj_description(ns, 'pg_namespace'), pg_catalog.count(*)::int8,
-             NULL, NULL, NULL, (pg_catalog.array_agg(t ORDER BY bytes DESC, t))[1:3]
-      FROM roots GROUP BY ns, s ORDER BY 4 DESC, 2 LIMIT 5)"
+     (SELECT 'd', d.datname::text, NULL, pg_catalog.pg_database_size(d.oid)::int8,
+             NULL, NULL, NULL, NULL
+      FROM pg_catalog.pg_database d
+      WHERE (SELECT pg_catalog.count(*) FROM roots) = 0
+        AND d.datallowconn AND NOT d.datistemplate
+        AND d.datname <> pg_catalog.current_database()
+        AND pg_catalog.has_database_privilege(d.oid, 'CONNECT')
+      ORDER BY 4 DESC, 2 LIMIT 8)"
 );
 
 /// Client sessions on the server, those idle in a transaction (seen
@@ -423,6 +448,31 @@ impl Server {
         read_arrival(&rows)
     }
 
+    /// Whether something here needs a person: sessions that have waited on
+    /// a lock for `longer` than that, and how full the server is. One row,
+    /// of what any login may see.
+    pub async fn trouble(&self, longer: Duration) -> Result<Trouble> {
+        let rows = self
+            .guarded(async {
+                Ok(self
+                    .client
+                    .query_typed(TROUBLE, &[(&longer.as_secs_f64(), Type::FLOAT8)])
+                    .await?)
+            })
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(Trouble::default());
+        };
+        let figure =
+            |column| -> Result<u64> { Ok(unsigned(row.try_get(column)?).unwrap_or_default()) };
+        Ok(Trouble {
+            waiting: figure(0)?,
+            waited: figure(1)?,
+            connections: figure(2)?,
+            allowed: figure(3)?,
+        })
+    }
+
     /// The statement statistics in schema `schema` (already quoted). An
     /// error here is the extension's state, not the overview's failure.
     async fn statements(&self, schema: &str) -> Busy {
@@ -474,51 +524,54 @@ pub(crate) fn seconds(value: Option<f64>) -> Option<Duration> {
     value.and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 
-/// The comment PostgreSQL gives every database's public schema.
-const STOCK_PUBLIC: &str = "standard public schema";
-
 fn read_arrival(rows: &[Row]) -> Result<Arrival> {
     rows.iter()
         .try_fold(Arrival::default(), |mut arrival, row| {
-            let schema = || -> Result<Box<str>> { Ok(row.try_get::<_, String>(1)?.into()) };
-            let value = unsigned(row.try_get(3)?).unwrap_or(0);
-            let ranked = || -> Result<Ranked> {
-                Ok(Ranked {
-                    schema: schema()?,
-                    name: row.try_get::<_, String>(2)?.into(),
-                    value,
-                })
-            };
+            let name =
+                |column| -> Result<Box<str>> { Ok(row.try_get::<_, String>(column)?.into()) };
+            let bytes = unsigned(row.try_get(3)?).unwrap_or(0);
             match row.try_get::<_, &str>(0)? {
                 "h" => {
-                    arrival.bytes = value;
+                    arrival.bytes = bytes;
                     arrival.tables = unsigned(row.try_get(4)?).unwrap_or(0);
-                    arrival.schemas = unsigned(row.try_get(5)?).unwrap_or(0);
-                    arrival.stats_since = row.try_get(6)?;
+                    arrival.readable = unsigned(row.try_get(5)?).unwrap_or(0);
+                    let closed: Option<Vec<&str>> = row.try_get(7)?;
+                    let login = name(1)?;
+                    arrival.allow = closed.map(|schemas| allow_reading(&schemas, &login));
                 }
-                "l" => arrival.largest.push(ranked()?),
-                "b" => arrival.busiest.push(ranked()?),
-                _ => arrival.by_schema.push(SchemaTables {
-                    name: schema()?,
-                    tables: value,
-                    comment: row
-                        .try_get::<_, Option<&str>>(2)?
-                        .map(str::trim)
-                        // What every database's public schema says says nothing.
-                        .filter(|comment| {
-                            !comment.is_empty() && !comment.eq_ignore_ascii_case(STOCK_PUBLIC)
-                        })
-                        .map(Box::from),
-                    largest: row
-                        .try_get::<_, Option<Vec<String>>>(7)?
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(String::into_boxed_str)
-                        .collect(),
+                "t" => arrival.listed.push(Listed {
+                    schema: name(1)?,
+                    name: name(2)?,
+                    bytes,
+                    rows: unsigned(row.try_get(4)?),
+                    reads: unsigned(row.try_get(5)?).unwrap_or(0),
+                    readable: row.try_get::<_, Option<bool>>(6)?.unwrap_or(false),
+                }),
+                _ => arrival.elsewhere.push(Elsewhere {
+                    name: name(1)?,
+                    bytes,
                 }),
             }
             Ok(arrival)
         })
+}
+
+/// What an admin would run to let `login` read every table in `schemas`:
+/// reading only, and only what exists today.
+fn allow_reading(schemas: &[&str], login: &str) -> Box<str> {
+    let login = quote_ident(login);
+    schemas
+        .iter()
+        .map(|schema| {
+            let schema = quote_ident(schema);
+            format!(
+                "GRANT USAGE ON SCHEMA {schema} TO {login};\n\
+                 GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {login};"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into()
 }
 
 fn read_space(rows: &[Row]) -> Result<(Vec<SchemaSize>, Vec<TableSize>)> {

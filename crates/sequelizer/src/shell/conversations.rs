@@ -1,37 +1,41 @@
-//! The rail's Conversations: what was asked of the assistant on this
-//! connection and database, newest first, grouped by day, read from
-//! Sequelizer's own file. A click reopens the conversation in the
-//! assistant, to read and continue; the trash icon forgets it. A search
-//! narrows the list by its first question.
+//! Converse's conversations: what was asked on this connection and
+//! database, the pinned ones first, then by day, read from Sequelizer's
+//! own file. A click opens one, to read and continue; its menu renames
+//! it, pins it, writes it to a Markdown file or deletes it. A search
+//! narrows the list by name.
 
+use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, ListAlignment, ListState, ParentElement,
-    Render, SharedString, Styled, Subscription, Task, Window, div, list, prelude::*, px, rgb,
+    App, Context, Div, Entity, EventEmitter, Focusable as _, IntoElement, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled,
+    Subscription, Task, Window, anchored, deferred, div, list, prelude::*, px, rgb,
 };
-use sequelizer_store::{Scope, ThreadSummary};
+use sequelizer_store::{Scope, ThreadSummary, ThreadTurn};
 
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{S1, S3};
+use crate::theme::size::{RADIUS, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{Appearance, Palette};
-use crate::ui::icon_button;
+use crate::ui::{icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
 
 /// Conversations listed: enough to find one again from the last weeks.
 const LIMIT: u32 = 200;
-/// One conversation's height: its first question over how long and when.
-const ROW: f32 = 48.;
+/// One conversation's height: its name, and the room to the next.
+const ROW: f32 = 32.;
 /// A day, in seconds.
 const DAY: i64 = 86_400;
 
 /// What the list tells the shell.
 pub enum ConversationEvent {
-    /// Reopen this conversation in the assistant.
+    /// Show this conversation.
     Open(i64),
+    /// Start a new one.
+    New,
     /// This conversation was forgotten.
     Forgot(i64),
 }
@@ -58,6 +62,12 @@ pub struct ConversationList {
     lines: ListState,
     /// This Mac's offset from UTC in seconds, for the day headings.
     offset: i64,
+    /// The conversation whose menu is open, and where.
+    menu: Option<(i64, Point<Pixels>)>,
+    /// The conversation being renamed, in place.
+    naming: Option<(i64, Entity<TextField>, Subscription)>,
+    /// What became of writing one to a file, when it went wrong.
+    trouble: Option<SharedString>,
     _search_events: Subscription,
 }
 
@@ -99,6 +109,9 @@ impl ConversationList {
             items: Vec::new(),
             lines: ListState::new(0, ListAlignment::Top, px(ROW * 4.)),
             offset: 0,
+            menu: None,
+            naming: None,
+            trouble: None,
             _search_events: events,
         }
     }
@@ -108,6 +121,12 @@ impl ConversationList {
         self.search
             .update(cx, |s, cx| s.set_appearance(appearance, cx));
         cx.notify();
+    }
+
+    /// The day conversation `id` began, as the list heads it.
+    pub fn began(&self, id: i64) -> Option<String> {
+        let thread = self.threads.iter().find(|t| t.id == id)?;
+        Some(units::day_heading(self.day_of(thread), self.today()))
     }
 
     /// Marks the conversation the assistant shows.
@@ -165,31 +184,33 @@ impl ConversationList {
         self.words.iter().all(|word| title.contains(word.as_str()))
     }
 
-    /// Puts a heading before each day's first conversation, newest day
-    /// first, keeping those the search matches.
+    /// The day `thread` began, on this Mac's clock.
+    fn day_of(&self, thread: &ThreadSummary) -> i64 {
+        (seconds(thread.started_at) + self.offset).div_euclid(DAY)
+    }
+
+    fn today(&self) -> i64 {
+        (seconds(SystemTime::now()) + self.offset).div_euclid(DAY)
+    }
+
+    /// Puts a heading before the pinned ones and before each day's first
+    /// conversation, newest day first, keeping those the search matches.
     fn regroup(&mut self) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_secs()).ok())
-            .unwrap_or(0);
-        let today = (now + self.offset).div_euclid(DAY);
+        let today = self.today();
         let mut items = Vec::with_capacity(self.threads.len() + 8);
         let mut last = None;
         for (index, thread) in self.threads.iter().enumerate() {
             if !self.matches(thread) {
                 continue;
             }
-            let started = thread
-                .started_at
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_secs()).ok())
-                .unwrap_or(0);
-            let day = (started + self.offset).div_euclid(DAY);
-            if last != Some(day) {
-                items.push(Item::Day(units::day_heading(day, today).into()));
-                last = Some(day);
+            // `None` heads the pinned ones, whatever their day.
+            let group = (!thread.pinned).then(|| self.day_of(thread));
+            if last != Some(group) {
+                items.push(Item::Day(group.map_or_else(
+                    || "Pinned".into(),
+                    |day| units::day_heading(day, today).into(),
+                )));
+                last = Some(group);
             }
             items.push(Item::Thread(index));
         }
@@ -219,7 +240,116 @@ impl ConversationList {
         cx.notify();
     }
 
-    /// Line `line` of the list: a day's heading or a conversation.
+    /// Changes conversation `id` here, then in Sequelizer's file, and
+    /// reads the list again in its new order.
+    fn change(
+        &mut self,
+        write: impl FnOnce(&mut sequelizer_store::Store) + Send + 'static,
+        cx: &Context<Self>,
+    ) {
+        cx.global::<Local>().send(write);
+        self.reload(cx);
+    }
+
+    /// Pins conversation `id` to the top, or lets it go.
+    fn pin(&mut self, id: i64, pinned: bool, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.change(
+            move |store| {
+                // Left as it was, the list says so when it is read again.
+                store.pin_thread(id, pinned).ok();
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Opens conversation `id`'s name to be typed over, in its place.
+    fn rename(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(thread) = self.threads.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let appearance = self.appearance;
+        let field = cx.new(|cx| TextField::new(&thread.title, cx).with_appearance(appearance));
+        let events = cx.subscribe(&field, |list, _, event: &FieldEvent, cx| {
+            if matches!(event, FieldEvent::Submit) {
+                list.named(cx);
+            }
+        });
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        self.naming = Some((id, field, events));
+        cx.notify();
+    }
+
+    /// ↵ in the name's field: kept, unless it is blank.
+    fn named(&mut self, cx: &mut Context<Self>) {
+        let Some((id, field, _)) = self.naming.take() else {
+            return;
+        };
+        let title: Box<str> = field.read(cx).text().trim().into();
+        if !title.is_empty() {
+            if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
+                // Shown at once; the store's job keeps the other copy.
+                thread.title.clone_from(&title);
+            }
+            self.change(
+                move |store| {
+                    // A name not written comes back as it was.
+                    store.rename_thread(id, &title).ok();
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Writes conversation `id` to a Markdown file the person chooses.
+    fn save(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.trouble = None;
+        cx.notify();
+        let Some(thread) = self.threads.iter().find(|t| t.id == id) else {
+            return;
+        };
+        // The file's job owns its copy.
+        let title = thread.title.clone();
+        let asked = cx.prompt_for_new_path(&super::table::downloads(), Some(&file_name(&title)));
+        cx.spawn(async move |this, cx| {
+            let path = match asked.await {
+                Ok(Ok(Some(path))) => path,
+                // Cancelled.
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    this.update(cx, |list, cx| {
+                        list.trouble = Some(format!("The save panel failed: {error}").into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let Ok(writing) = this.update(cx, |_, cx| {
+                cx.global::<Local>().ask(move |store| {
+                    let turns = store.thread(id).map_err(|error| error.to_string())?;
+                    std::fs::write(path, markdown(&title, &turns))
+                        .map_err(|error| error.to_string())
+                })
+            }) else {
+                return;
+            };
+            if let Some(Err(error)) = writing.await {
+                this.update(cx, |list, cx| {
+                    list.trouble = Some(format!("The conversation wasn't written: {error}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Line `line` of the list: a heading or a conversation.
     fn line(&self, line: usize, view: &Entity<Self>) -> gpui::AnyElement {
         let palette = self.appearance.palette();
         match self.items.get(line) {
@@ -228,75 +358,209 @@ impl ConversationList {
                 .pt(px(S3))
                 .pb(px(S1))
                 .caption()
-                .semibold()
                 .text_color(rgb(palette.muted))
                 .child(heading.clone())
                 .into_any_element(),
-            Some(Item::Thread(index)) => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                self.threads.get(*index).map_or_else(
-                    || div().into_any_element(),
-                    |thread| {
-                        let shown = self.shown == Some(thread.id);
-                        row(thread, *index, shown, now, palette, view)
-                    },
-                )
-            }
+            Some(Item::Thread(index)) => match (self.threads.get(*index), &self.naming) {
+                (Some(thread), Some((id, field, _))) if thread.id == *id => {
+                    naming_row(field, view).into_any_element()
+                }
+                (Some(thread), _) => {
+                    let open = self.menu.is_some_and(|(id, _)| id == thread.id);
+                    let shown = self.shown == Some(thread.id);
+                    row(thread, *index, (shown, open), self.appearance, view)
+                }
+                (None, _) => div().into_any_element(),
+            },
             None => div().into_any_element(),
         }
     }
+
+    /// What can be done with the conversation whose menu is open.
+    fn menu(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (id, at) = self.menu?;
+        let pinned = self.threads.iter().find(|t| t.id == id)?.pinned;
+        let pin = if pinned { "Unpin" } else { "Pin to the top" };
+        let row = |name: &'static str, label: &'static str| {
+            menu_row(name, label, None, true, palette).debug_selector(move || name.to_owned())
+        };
+        Some(deferred(
+            anchored().position(at).snap_to_window().child(
+                menu_panel(palette)
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|list, _, _, cx| {
+                        list.menu = None;
+                        cx.notify();
+                    }))
+                    .child(row("conversation-rename", "Rename").on_click(
+                        cx.listener(move |list, _, window, cx| list.rename(id, window, cx)),
+                    ))
+                    .child(
+                        row("conversation-pin", pin)
+                            .on_click(cx.listener(move |list, _, _, cx| list.pin(id, !pinned, cx))),
+                    )
+                    .child(
+                        row("conversation-save", "Save as Markdown…")
+                            .on_click(cx.listener(move |list, _, _, cx| list.save(id, cx))),
+                    )
+                    .child(menu_rule(palette))
+                    .child(
+                        row("conversation-delete", "Delete")
+                            .text_color(rgb(palette.danger))
+                            .on_click(cx.listener(move |list, _, _, cx| {
+                                list.menu = None;
+                                list.forget(id, cx);
+                            })),
+                    ),
+            ),
+        ))
+    }
+
+    /// The search, and New beside it.
+    fn head(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .px(px(S2))
+            .pt(px(S3))
+            .pb(px(S1))
+            .flex()
+            .items_center()
+            .gap(px(S1))
+            // An entity handle is a cheap reference.
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
+            .child(
+                icon_button("conversation-new", Icon::Plus, palette.work_text, palette)
+                    .debug_selector(|| "conversation-new".to_owned())
+                    .tooltip(tip("New conversation", None, self.appearance))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::New))),
+            )
+    }
+
+    /// Why nothing is listed.
+    fn nothing(&self, palette: &Palette) -> Div {
+        let said = match (&self.scope, &self.loading) {
+            (_, Some(_)) => "",
+            (Some(_), None) if !self.words.is_empty() => "No conversation has every word of that.",
+            _ => "Conversations you have about this database will be listed here.",
+        };
+        div()
+            .px(px(S3))
+            .pt(px(S2))
+            .small()
+            .text_color(rgb(palette.muted))
+            .child(said)
+    }
 }
 
-/// How many questions, and when it started: "3 questions · 2 h ago".
-fn facts(thread: &ThreadSummary, now: u64) -> String {
-    let when = thread
-        .started_at
-        .duration_since(UNIX_EPOCH)
-        .map_or_else(|_| String::new(), |at| units::ago(now, at.as_secs()));
-    let questions = units::count(u64::from(thread.turns), "question", "questions");
-    format!("{questions} · {when}")
+fn seconds(at: SystemTime) -> i64 {
+    at.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0)
 }
 
-/// One conversation: its first question over its facts.
+/// A file's name from a conversation's: what every disk takes, not long.
+fn file_name(title: &str) -> String {
+    let plain: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .take(60)
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    if words.is_empty() {
+        "Conversation.md".to_owned()
+    } else {
+        format!("{}.md", words.join(" "))
+    }
+}
+
+/// A conversation as Markdown: its name, then each question over its
+/// answer, whose SQL is already fenced.
+fn markdown(title: &str, turns: &[ThreadTurn]) -> String {
+    turns.iter().fold(format!("# {title}\n"), |mut text, turn| {
+        // Writing to a string can't fail.
+        write!(
+            text,
+            "\n## {}\n\n{}\n",
+            turn.question.trim(),
+            turn.answer.trim()
+        )
+        .ok();
+        text
+    })
+}
+
+/// A conversation's name being typed: ↵ keeps it, esc or a click
+/// elsewhere leaves it as it was.
+fn naming_row(field: &Entity<TextField>, view: &Entity<ConversationList>) -> impl IntoElement {
+    // Handles on the view, for the ways out; cheap.
+    let (left, escaped) = (view.clone(), view.clone());
+    let leave = |view: &Entity<ConversationList>, cx: &mut App| {
+        view.update(cx, |list, cx| {
+            list.naming = None;
+            cx.notify();
+        });
+    };
+    div()
+        .h(px(ROW))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .on_mouse_down_out(move |_, _, cx| leave(&left, cx))
+        .capture_key_down(move |event, _, cx| {
+            if event.keystroke.key == "escape" {
+                leave(&escaped, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(div().flex_1().min_w_0().child(field.clone()))
+}
+
+/// One conversation: its name, and its menu under the pointer.
 fn row(
     thread: &ThreadSummary,
     index: usize,
-    shown: bool,
-    now: u64,
-    palette: &Palette,
+    (shown, menu_open): (bool, bool),
+    appearance: Appearance,
     view: &Entity<ConversationList>,
 ) -> gpui::AnyElement {
+    let palette = appearance.palette();
     let id = thread.id;
     // Handles on the view, for the clicks; cheap.
-    let (open, forget) = (view.clone(), view.clone());
+    let (open, right, more) = (view.clone(), view.clone(), view.clone());
+    let show_menu = move |view: &Entity<ConversationList>, at: Point<Pixels>, cx: &mut App| {
+        view.update(cx, |list, cx| {
+            list.menu = Some((id, at));
+            cx.notify();
+        });
+    };
     let group: SharedString = format!("conversation-{index}").into();
     div()
-        .id(index)
-        .debug_selector(move || format!("conversation-{index}"))
-        .group(group.clone())
         .h(px(ROW))
         .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .pl(px(S3))
-        .pr(px(S1))
-        .flex()
-        .items_center()
-        .gap(px(S1))
-        .cursor_pointer()
-        .when(shown, |d| d.bg(rgb(palette.chip)))
-        .when(!shown, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
+        .px(px(S2))
+        .py(px(1.))
         .child(
             div()
-                .flex_1()
+                .id(index)
+                .debug_selector(move || format!("conversation-{index}"))
+                .group(group.clone())
+                .size_full()
                 .min_w_0()
+                .overflow_hidden()
+                .pl(px(S2))
+                .pr(px(2.))
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap(px(S1))
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .when(shown, |d| d.bg(rgb(palette.chip)).medium())
+                .when(!shown, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
                 .child(
                     div()
-                        .small()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
                         .text_color(rgb(palette.tree_text))
                         // Drawn text owns its string.
@@ -304,112 +568,54 @@ fn row(
                 )
                 .child(
                     div()
-                        .caption()
-                        .tabular()
-                        .truncate()
-                        .text_color(rgb(palette.muted))
-                        .child(facts(thread, now)),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                // Shown on the row under the pointer, and the open one.
-                .when(!shown, |d| {
-                    d.invisible().group_hover(group, Styled::visible)
+                        .flex_none()
+                        // Its room is kept, so the name never moves.
+                        .when(!menu_open, |d| {
+                            d.invisible().group_hover(group, Styled::visible)
+                        })
+                        .child(
+                            icon_button(
+                                ("conversation-more", index),
+                                Icon::More,
+                                palette.muted,
+                                palette,
+                            )
+                            .on_click(move |event, _, cx: &mut App| {
+                                cx.stop_propagation();
+                                show_menu(&more, event.position(), cx);
+                            }),
+                        ),
+                )
+                .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
+                    show_menu(&right, event.position, cx);
                 })
-                .child(
-                    icon_button(
-                        ("forget-conversation", index),
-                        Icon::Trash,
-                        palette.muted,
-                        palette,
-                    )
-                    .on_click(move |_, _, cx: &mut App| {
-                        cx.stop_propagation();
-                        forget.update(cx, |list, cx| list.forget(id, cx));
-                    }),
-                ),
+                .on_click(move |_, _, cx: &mut App| {
+                    open.update(cx, |_, cx| cx.emit(ConversationEvent::Open(id)));
+                }),
         )
-        .on_click(move |_, _, cx: &mut App| {
-            open.update(cx, |list, cx| {
-                list.shown = Some(id);
-                cx.emit(ConversationEvent::Open(id));
-                cx.notify();
-            });
-        })
         .into_any_element()
 }
 
 impl Render for ConversationList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.appearance.palette();
-        let searching = !self.words.is_empty();
-        let base =
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .text_color(rgb(palette.tree_text))
-                .body()
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(S3))
-                        .pt(px(S3))
-                        .pb(px(crate::theme::size::S2))
-                        .flex()
-                        .justify_between()
-                        .caption()
-                        .child(
-                            div()
-                                .semibold()
-                                .text_color(rgb(palette.muted))
-                                .child("CONVERSATIONS"),
-                        )
-                        .when(!self.threads.is_empty(), |d| {
-                            d.child(div().tabular().text_color(rgb(palette.muted)).child(
-                                units::count(
-                                    u64::try_from(self.threads.len()).unwrap_or(u64::MAX),
-                                    "conversation",
-                                    "conversations",
-                                ),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(S3))
-                        .pb(px(crate::theme::size::S2))
-                        // An entity handle is a cheap reference.
-                        .child(self.search.clone()),
-                );
-        if self.items.is_empty() {
-            let (title, detail) = match (&self.scope, &self.loading) {
-                (None, _) => (
-                    "No connection",
-                    "Conversations are kept per connection and database.",
-                ),
-                (Some(_), Some(_)) => ("Reading…", ""),
-                (Some(_), None) if searching => (
-                    "Nothing matches",
-                    "Search looks for every word in a conversation's first question.",
-                ),
-                (Some(_), None) => (
-                    "No conversations yet",
-                    "What you ask the assistant (⌘I) is kept here, on this Mac only: the questions and answers, never the rows it saw.",
-                ),
-            };
-            return base.child(
+        let base = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(rgb(palette.tree_text))
+            .body()
+            .child(self.head(palette, cx))
+            .children(self.trouble.clone().map(|said| {
                 div()
                     .px(px(S3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(div().semibold().child(title))
-                    .child(div().small().text_color(rgb(palette.muted)).child(detail)),
-            );
+                    .py(px(S1))
+                    .caption()
+                    .text_color(rgb(palette.danger))
+                    .child(said)
+            }));
+        if self.items.is_empty() {
+            return base.child(self.nothing(palette));
         }
         let view = cx.entity();
         base.child(
@@ -418,6 +624,7 @@ impl Render for ConversationList {
             })
             .flex_1(),
         )
+        .children(self.menu(palette, cx))
     }
 }
 
@@ -428,7 +635,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use sequelizer_store::Scope;
 
-    use super::{ConversationList, Item};
+    use super::{ConversationList, Item, file_name, markdown};
     use crate::local::Local;
     use crate::theme::Appearance;
 
@@ -499,12 +706,55 @@ mod tests {
         search.update(cx, |field, cx| field.set_text("", cx));
         cx.run_until_parked();
 
+        // Pinned, the older one leads; named, it keeps its new name.
+        let older = list.read_with(cx, |l, _| l.threads[1].id);
+        list.update(cx, |list, cx| list.pin(older, true, cx));
+        settle(cx, |cx| list.read_with(cx, |l, _| l.threads[0].pinned));
+        list.read_with(cx, |l, _| {
+            assert!(matches!(&l.items[0], Item::Day(head) if head.as_ref() == "Pinned"));
+            assert!(matches!(&l.items[2], Item::Day(head) if head.as_ref() == "Today"));
+        });
+        list.update_in(cx, |list, window, cx| list.rename(older, window, cx));
+        let field = list.read_with(cx, |l, _| l.naming.as_ref().unwrap().1.clone());
+        field.update(cx, |field, cx| field.set_text(" Late orders ", cx));
+        list.update(cx, |list, cx| {
+            list.named(cx);
+            list.pin(older, false, cx);
+        });
+        settle(cx, |cx| list.read_with(cx, |l, _| !l.threads[0].pinned));
+        assert_eq!(
+            titles(&list, cx),
+            ["Who can read customers?", "Late orders"]
+        );
+
         // Forgotten, it is gone here and from the file.
         let id = list.read_with(cx, |l, _| l.threads[0].id);
         list.update(cx, |list, cx| list.forget(id, cx));
-        assert_eq!(titles(&list, cx), ["Which orders are late?"]);
+        assert_eq!(titles(&list, cx), ["Late orders"]);
         list.update(cx, |list, cx| list.reload(cx));
         settle(cx, |cx| list.read_with(cx, |l, _| l.loading.is_none()));
-        assert_eq!(titles(&list, cx), ["Which orders are late?"]);
+        assert_eq!(titles(&list, cx), ["Late orders"]);
+    }
+
+    #[test]
+    fn a_conversation_is_written_as_markdown_under_a_safe_name() {
+        let turn = sequelizer_store::ThreadTurn {
+            question: "How many?".into(),
+            steps: Vec::new(),
+            answer: "12.\n\n```sql\nSELECT 12\n```".into(),
+            model: "ollama/any".into(),
+            input_tokens: None,
+            output_tokens: None,
+            cost_usd: None,
+        };
+        assert_eq!(
+            markdown("Orders", &[turn]),
+            "# Orders\n\n## How many?\n\n12.\n\n```sql\nSELECT 12\n```\n"
+        );
+        assert_eq!(
+            file_name("Why/did: refunds jump?"),
+            "Why did refunds jump.md"
+        );
+        assert_eq!(file_name("../?"), "Conversation.md");
     }
 }

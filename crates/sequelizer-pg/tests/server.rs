@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use sequelizer_context::Name;
 use sequelizer_engine::{
-    AiAccess, AiScope, ConnectProblem, Level, ObjectKind, Personal, Step, Transaction, Version,
+    AiAccess, AiScope, ConnectProblem, Level, Marked, MarkedColumn, ObjectKind, Personal, Step,
+    Transaction, Version,
 };
 use sequelizer_pg::{AiSession, Cell, Error, Limits, Outcome, Refused, Server, Tls};
 
@@ -392,6 +393,102 @@ async fn every_way_round_is_refused(ai: &mut AiSession<'_>) {
             "{sql}: {refused:?}"
         );
     }
+}
+
+/// Columns with no `[pii]` comment, marked personal in Sequelizer: kept
+/// back as the commented ones are, wherever their values can turn up.
+#[tokio::test]
+async fn columns_marked_in_sequelizer_are_withheld_like_commented_ones() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_marked CASCADE;
+         CREATE SCHEMA sqz_marked;
+         CREATE TABLE sqz_marked.customers (id int PRIMARY KEY, \"Full name\" text, city text);
+         INSERT INTO sqz_marked.customers VALUES (1, 'Ada', 'Pune'), (2, 'Bo', 'Oslo');
+         CREATE VIEW sqz_marked.names AS SELECT id, \"Full name\" AS who FROM sqz_marked.customers;
+         CREATE MATERIALIZED VIEW sqz_marked.copied AS SELECT \"Full name\" AS who FROM sqz_marked.customers;
+         CREATE TABLE sqz_marked.people (id int, email text) PARTITION BY RANGE (id);
+         CREATE TABLE sqz_marked.people_a PARTITION OF sqz_marked.people FOR VALUES FROM (0) TO (10);
+         INSERT INTO sqz_marked.people VALUES (1, 'ada@x.com');",
+    )
+    .await
+    .unwrap();
+    let mark = |table: &str, column: &str| MarkedColumn {
+        schema: "sqz_marked".into(),
+        table: table.into(),
+        column: column.into(),
+    };
+    let marked: Marked = [
+        mark("customers", "Full name"),
+        mark("people", "email"),
+        // Gone from this server since it was marked: no harm.
+        mark("customers", "maiden_name"),
+        mark("nowhere", "email"),
+    ]
+    .into_iter()
+    .collect();
+    let mut server = server().await;
+    let all = "SELECT * FROM sqz_marked.customers ORDER BY id";
+
+    // Without the marks the server knows of nothing personal.
+    let mut plain = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+    let read = plain.read_as(all, Personal::Never).await.unwrap();
+    assert_eq!(read.columns.len(), 3);
+
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap()
+        .withholding(marked);
+    let never = ai.read_as(all, Personal::Never).await.unwrap();
+    assert_eq!(&*never.columns, [Box::from("id"), Box::from("city")]);
+    assert_eq!(&*never.withheld, [Box::from("customers.Full name")]);
+    let redacted = ai.read_as(all, Personal::Redacted).await.unwrap();
+    assert_eq!(redacted.rows[0][1].as_deref(), Some("<redacted>"));
+    let sent = ai.read_as(all, Personal::Sent).await.unwrap();
+    assert_eq!(sent.rows[0][1].as_deref(), Some("Ada"));
+
+    // Under another name, copied, and in the partition that holds it.
+    for sql in [
+        "SELECT who FROM sqz_marked.names",
+        "SELECT who FROM sqz_marked.copied",
+        "SELECT email FROM sqz_marked.people_a",
+    ] {
+        let read = ai.read_as(sql, Personal::Never).await.unwrap();
+        assert!(read.columns.is_empty(), "{sql}: {read:?}");
+    }
+    for sql in [
+        "SELECT lower(\"Full name\") FROM sqz_marked.customers",
+        "SELECT c::text FROM sqz_marked.customers c",
+        "SELECT lower(who) FROM sqz_marked.names",
+        "SELECT id FROM sqz_marked.customers WHERE \"Full name\" LIKE 'A%'",
+        "SELECT count(*) FROM sqz_marked.customers GROUP BY \"Full name\"",
+        "SELECT lower(email) FROM sqz_marked.people",
+        "SELECT most_common_vals::text FROM pg_stats WHERE schemaname = 'sqz_marked'",
+    ] {
+        let refused = ai.read_as(sql, Personal::Never).await;
+        assert!(
+            matches!(refused, Err(Error::Refused(_))),
+            "{sql}: {refused:?}"
+        );
+    }
+    let timed = ai
+        .explain_analyze(
+            "SELECT id FROM sqz_marked.customers WHERE \"Full name\" = 'Ada'",
+            Personal::Never,
+        )
+        .await;
+    assert!(matches!(timed, Err(Error::Refused(_))), "{timed:?}");
+    // What isn't marked reads as before.
+    let cities = ai
+        .read_as(
+            "SELECT city, count(*) FROM sqz_marked.customers GROUP BY city",
+            Personal::Never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cities.rows.len(), 2);
 }
 
 #[tokio::test]
@@ -4697,50 +4794,69 @@ async fn the_overview_and_a_profile_read_statistics_only() {
 }
 
 /// A database at first sight: one statement, a partitioned table as one,
-/// the busiest by scans, schemas with their comments.
+/// the most used first, and nothing to allow a login that reads it all.
 #[cfg(test)]
 async fn first_sight(server: &Server, db: &tokio_postgres::Client) {
     // Two scans of orders since the statistics began; the partitions none.
-    db.batch_execute(
-        "SELECT count(*) FROM shop.orders; SELECT count(*) FROM shop.orders;
-         COMMENT ON SCHEMA shop IS ' What the shop sells. '",
-    )
-    .await
-    .unwrap();
+    db.batch_execute("SELECT count(*) FROM shop.orders; SELECT count(*) FROM shop.orders")
+        .await
+        .unwrap();
     let arrival = server.arrival().await.unwrap();
     assert!(arrival.bytes > 0);
-    assert_eq!((arrival.tables, arrival.schemas), (2, 1));
-    let names: Vec<&str> = arrival.largest.iter().map(|t| &*t.name).collect();
+    assert_eq!((arrival.tables, arrival.readable), (2, 2));
+    let names: Vec<&str> = arrival.listed.iter().map(|t| &*t.name).collect();
     assert_eq!(names.len(), 2, "a partitioned table counts once: {names:?}");
     assert!(names.contains(&"orders") && names.contains(&"events"));
-    assert!(arrival.largest.iter().all(|t| t.value > 0));
-    // The statistics arrive a moment after the scans.
-    let orders = arrival.busiest.iter().find(|t| &*t.name == "orders");
-    assert!(orders.is_none_or(|t| t.value >= 1), "{:?}", arrival.busiest);
-    assert_eq!(arrival.by_schema.len(), 1);
-    assert_eq!(&*arrival.by_schema[0].name, "shop");
-    assert_eq!(arrival.by_schema[0].tables, 2);
-    assert_eq!(
-        arrival.by_schema[0].comment.as_deref(),
-        Some("What the shop sells.")
-    );
-    assert_eq!(arrival.by_schema[0].largest.len(), 2);
-    // The public schema's stock comment says nothing: its tables are named.
+    assert!(arrival.listed.iter().all(|t| t.bytes > 0 && t.readable));
+    // The statistics arrive a moment after the scans, so only their order
+    // is certain.
+    let reads: Vec<u64> = arrival.listed.iter().map(|t| t.reads).collect();
+    assert!(reads.is_sorted_by(|a, b| a >= b), "{reads:?}");
+    assert_eq!(arrival.allow, None);
+    assert_eq!(arrival.elsewhere, []);
+    // A table never analysed has no row count, rather than none.
     db.batch_execute("CREATE TABLE public.first_sight (id int)")
         .await
         .unwrap();
     let arrival = server.arrival().await.unwrap();
-    let public = arrival
-        .by_schema
-        .iter()
-        .find(|s| &*s.name == "public")
-        .unwrap();
-    assert_eq!(public.comment, None);
-    assert_eq!(&*public.largest, [Box::from("first_sight")]);
+    let new = arrival.listed.iter().find(|t| &*t.name == "first_sight");
+    assert_eq!(new.map(|t| t.rows), Some(None));
     db.batch_execute("DROP TABLE public.first_sight")
         .await
         .unwrap();
-    assert!(arrival.stats_since.is_some() || arrival.busiest.is_empty());
+}
+
+/// With no table, the server's other databases are named: the wrong one
+/// was probably opened.
+#[tokio::test]
+async fn a_database_with_no_tables_names_the_others() {
+    let admin = admin_of("postgres").await;
+    for sql in [
+        "DROP DATABASE IF EXISTS sqz_no_tables WITH (FORCE)",
+        "CREATE DATABASE sqz_no_tables",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+    let server = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "postgres", "sqz_no_tables")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let arrival = server.arrival().await.unwrap();
+    assert_eq!((arrival.tables, arrival.readable), (0, 0));
+    assert_eq!(arrival.listed, []);
+    assert_eq!(arrival.allow, None);
+    let others: Vec<&str> = arrival.elsewhere.iter().map(|d| &*d.name).collect();
+    assert!(others.contains(&"postgres"), "{others:?}");
+    assert!(!others.contains(&"sqz_no_tables") && !others.contains(&"template1"));
+    drop(server);
+    admin
+        .batch_execute("DROP DATABASE sqz_no_tables WITH (FORCE)")
+        .await
+        .unwrap();
 }
 
 /// Inside the person's transaction, the transaction survives it.
@@ -4777,6 +4893,23 @@ async fn a_limited_login_sees_less() {
     let profile = limited.profile("shop", "orders").await.unwrap();
     let names: Vec<&str> = profile.columns.iter().map(|c| &*c.name).collect();
     assert_eq!(names, ["status"]);
+    // One column of orders is enough to open it; events is named, last,
+    // with what would allow it.
+    let arrival = limited.arrival().await.unwrap();
+    assert_eq!((arrival.tables, arrival.readable), (2, 1));
+    let listed: Vec<(&str, bool)> = arrival
+        .listed
+        .iter()
+        .map(|t| (&*t.name, t.readable))
+        .collect();
+    assert_eq!(listed, [("orders", true), ("events", false)]);
+    assert_eq!(
+        arrival.allow.as_deref(),
+        Some(
+            "GRANT USAGE ON SCHEMA \"shop\" TO \"sqz_overview_ro\";\n\
+             GRANT SELECT ON ALL TABLES IN SCHEMA \"shop\" TO \"sqz_overview_ro\";"
+        )
+    );
 }
 
 /// A session others wait on shows in the overview, which never waits on
@@ -4784,6 +4917,9 @@ async fn a_limited_login_sees_less() {
 #[cfg(test)]
 async fn sees_who_blocks(server: &Server) {
     // A session others wait on.
+    let calm = server.trouble(Duration::ZERO).await.unwrap();
+    assert_eq!((calm.waiting, calm.waited), (0, 0));
+    assert!(calm.connections > 0 && calm.connections <= calm.allowed);
     let holder = admin_of("sqz_overview").await;
     holder
         .batch_execute("BEGIN; LOCK TABLE shop.orders IN ACCESS EXCLUSIVE MODE;")
@@ -4796,6 +4932,27 @@ async fn sees_who_blocks(server: &Server) {
             .await
             .ok();
     });
+    // A plain login sees that someone waits, though not who or on what.
+    let limited = Server::connect(
+        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_overview_ro", "sqz_overview")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off),
+    )
+    .await
+    .unwrap();
+    let mut waits = 0;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waits = limited.trouble(Duration::ZERO).await.unwrap().waiting;
+        if waits > 0 {
+            break;
+        }
+    }
+    assert_eq!(waits, 1);
+    // Not for long enough to be worth saying.
+    let brief = limited.trouble(Duration::from_mins(10)).await.unwrap();
+    assert_eq!(brief.waiting, 0);
     let mut seen = None;
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -6000,6 +6157,85 @@ async fn a_columns_values_are_listed_from_statistics_and_read_bounded() {
         .unwrap();
 }
 
+/// What a person says is held against the rows, as the AI's read-only
+/// session: how many a rule drops (NULL with them), whether values
+/// repeat, and the dates a code's rows have.
+#[tokio::test]
+async fn a_persons_words_are_held_against_the_rows() {
+    use sequelizer_context::atlas::{Probe, Seen};
+    use sequelizer_pg::atlas::{probe_sql, seen};
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_against CASCADE;
+         CREATE SCHEMA sqz_against;
+         CREATE TABLE sqz_against.refunds
+           (id int, order_id int, status smallint, reason text, paid_at timestamptz);
+         INSERT INTO sqz_against.refunds
+           SELECT g, g % 40, CASE WHEN g <= 90 THEN 7 ELSE 1 END,
+                  CASE WHEN g % 10 = 0 THEN NULL ELSE 'it''s late' END,
+                  CASE WHEN g <= 90 THEN now() END
+           FROM generate_series(1, 100) g;
+         ANALYZE sqz_against.refunds;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+    let left_out = |column: &str, value: &str, leaves_out, sample| Probe::LeftOut {
+        column: column.into(),
+        values: vec![value.into()],
+        leaves_out,
+        sample,
+    };
+    let dropped = |dropped| Seen::LeftOut { rows: 100, dropped };
+    for (probe, expected) in [
+        (left_out("status", "7", true, None), dropped(90)),
+        (left_out("status", "7", false, None), dropped(10)),
+        (left_out("reason", "it's late", false, None), dropped(10)),
+        (left_out("reason", "other", true, None), dropped(10)),
+        (left_out("status", "7", true, Some(100)), dropped(90)),
+        (
+            Probe::Repeats {
+                columns: vec!["order_id".into()],
+            },
+            Seen::Repeats {
+                rows: 100,
+                distinct: 40,
+            },
+        ),
+        (
+            Probe::Repeats {
+                columns: vec!["order_id".into(), "id".into()],
+            },
+            Seen::Repeats {
+                rows: 100,
+                distinct: 100,
+            },
+        ),
+        (
+            Probe::Filled {
+                column: "status".into(),
+                value: "7".into(),
+                times: vec!["paid_at".into()],
+            },
+            Seen::Filled {
+                rows: 90,
+                filled: vec![90],
+            },
+        ),
+    ] {
+        let sql = probe_sql(&Name::new("sqz_against", "refunds"), &probe);
+        let rows = ai.read(&sql).await.unwrap();
+        assert_eq!(seen(&probe, &rows.rows), Some(expected), "{sql}");
+    }
+    db.batch_execute("DROP SCHEMA sqz_against CASCADE")
+        .await
+        .unwrap();
+}
+
 /// The Atlas's probes run as the AI's read-only session and read back
 /// what each fact is checked against: a range with decimals, the codes a
 /// column holds, and values with no row to join.
@@ -6072,6 +6308,61 @@ async fn the_atlas_probes_read_ranges_codes_and_unmatched_joins() {
     );
     drop(ai);
     db.batch_execute("DROP SCHEMA sqz_atlas CASCADE")
+        .await
+        .unwrap();
+}
+
+/// The statistics compared between environments: a number's range, middle
+/// and decimals, the common values with their shares, how often a value
+/// repeats; nothing of a column never analysed, or that isn't there.
+#[tokio::test]
+async fn column_statistics_tell_cents_from_euros() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_fits CASCADE;
+         CREATE SCHEMA sqz_fits;
+         CREATE TABLE sqz_fits.refunds (id int, cents bigint, euros numeric(10,2), status int,
+             odd float8);
+         INSERT INTO sqz_fits.refunds
+         SELECT g, g * 100, g + 0.25, CASE WHEN g % 10 = 0 THEN 9 ELSE 1 END,
+                CASE WHEN g % 2 = 0 THEN 'NaN'::float8 WHEN g % 3 = 0 THEN 'Infinity' ELSE 2 END
+         FROM generate_series(1, 1000) g;
+         CREATE TABLE sqz_fits.fresh (id int);
+         ANALYZE sqz_fits.refunds;",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let refunds = Name::new("sqz_fits", "refunds");
+    let asked = vec![
+        (
+            refunds.clone(),
+            ["id", "cents", "euros", "status", "odd", "gone"]
+                .map(Box::from)
+                .to_vec(),
+        ),
+        (Name::new("sqz_fits", "fresh"), vec!["id".into()]),
+    ];
+    let all = server.column_stats(&asked).await.unwrap();
+    assert_eq!(all.len(), 1, "never analysed, it says nothing");
+    let stats = &all[&refunds];
+    assert_eq!(stats.len(), 5);
+    assert_eq!(stats["id"].distinct, Some(-1.0));
+    let cents = &stats["cents"];
+    assert_eq!(cents.decimals, Some(false));
+    assert_eq!((cents.low, cents.high), (Some(100.0), Some(100_000.0)));
+    let middle = cents.middle.unwrap();
+    assert!((40_000.0..60_000.0).contains(&middle), "{middle}");
+    assert_eq!(stats["euros"].decimals, Some(true));
+    let shares: Vec<String> = stats["status"]
+        .common
+        .iter()
+        .map(|(value, share)| format!("{value}: {share:.2}"))
+        .collect();
+    assert_eq!(shares, ["1: 0.90", "9: 0.10"]);
+    assert_eq!(stats["odd"].high, Some(2.0), "NaN and infinity left out");
+    assert!(server.column_stats(&[]).await.unwrap().is_empty());
+    db.batch_execute("DROP SCHEMA sqz_fits CASCADE")
         .await
         .unwrap();
 }

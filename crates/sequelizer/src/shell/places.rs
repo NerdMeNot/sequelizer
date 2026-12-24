@@ -12,7 +12,7 @@ use gpui::{
 use sequelizer_store::SavedConnection;
 
 use super::Shell;
-use crate::launcher::Ask;
+use crate::connect::Ask;
 use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2};
@@ -112,12 +112,12 @@ impl Shell {
             .children(databases)
             .child(menu_rule(palette))
             .child(
-                menu_row("places-all", "Home", Some("⇧⌘H"), true, palette).on_click(cx.listener(
-                    |shell, _, _, cx| {
+                menu_row("places-all", "Connections", Some("⇧⌘H"), true, palette).on_click(
+                    cx.listener(|shell, _, _, cx| {
                         shell.places.open = false;
                         Self::show_launcher(Ask::List, cx);
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
                 menu_row("places-new", "New connection…", None, true, palette).on_click(

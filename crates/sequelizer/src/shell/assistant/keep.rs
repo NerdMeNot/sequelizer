@@ -13,8 +13,8 @@ use gpui::{
     WeakEntity, div, px, rgb,
 };
 use sequelizer_context::facts::{self, Facts, Watch};
-use sequelizer_context::knowledge;
 use sequelizer_context::{Name, Table};
+use sequelizer_context::{knowledge, renamed};
 use sequelizer_store::{Scope, Write};
 
 use super::{Assistant, State, Trace, Turn};
@@ -125,7 +125,10 @@ impl Assistant {
                 facts::read_table(&before)
                     .ok()
                     .zip(Watch::from_words(&line, &table))
-                    .map(|(today, watch)| today.with_watch(watch).to_yaml())
+                    .map(|(today, watch)| {
+                        let said = renamed::here(&today, &table).with_watch(watch);
+                        renamed::kept(&today, &said).to_yaml()
+                    })
             } else {
                 Some(knowledge::with_line(&before, HEADING, &line))
             };
@@ -266,7 +269,9 @@ pub(super) fn keep_card(
 /// A finished follow-up of this session, in words: a question for figures
 /// asks something new, it corrects nothing.
 fn follow_up(index: usize, turn: &Turn) -> bool {
-    index > 0 && !turn.earlier && matches!(turn.state, State::Done) && turn.ask.is_none()
+    // What it said is so was kept already.
+    let kept = turn.told.is_some() || turn.against.is_some();
+    index > 0 && !kept && !turn.earlier && matches!(turn.state, State::Done) && turn.ask.is_none()
 }
 
 #[cfg(test)]

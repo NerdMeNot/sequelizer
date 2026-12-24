@@ -1,4 +1,4 @@
-//! A table's Knowledge tab: what people (and the AI, with their say)
+//! A table's facts in the Atlas: what people (and the AI, with their say)
 //! know about the table, as facts, which go with every question that
 //! needs it. Read them, fill them in on a form (never free text), tell the
 //! AI something for it to turn into facts, see each version field by field
@@ -20,8 +20,7 @@ use gpui::{
 };
 use sequelizer_context::facts::{self, Facts, FieldChange};
 use sequelizer_context::knowledge::{self, Diff, KNOWLEDGE_TOKENS, Line};
-use sequelizer_context::{Change, Column, Name, Table};
-use sequelizer_engine::TableDetails;
+use sequelizer_context::{Change, Name, Table};
 use sequelizer_engine::{AiAccess, Protection};
 use sequelizer_store::{
     ConnectionAi, Elsewhere, Environment, Knowledge, Proposal, Scope, Store, Write,
@@ -261,41 +260,6 @@ impl KnowledgeView {
         self.appearance = appearance;
         self.note
             .update(cx, |note, cx| note.set_appearance(appearance, cx));
-    }
-
-    /// The table's columns, from its details.
-    pub fn set_table(&mut self, details: &TableDetails, cx: &mut Context<Self>) {
-        let columns = details
-            .columns
-            .iter()
-            .map(|column| Column::new(&column.name, &column.type_name))
-            .collect();
-        let first = self.table.is_none();
-        self.table = Some(Table::new(self.name.clone(), columns));
-        if first {
-            self.dev_start(cx);
-        }
-        cx.notify();
-    }
-
-    /// Columns described, of the table's columns, once both are read.
-    pub fn known_columns(&self) -> Option<(usize, usize)> {
-        let table = self.table.as_ref()?;
-        self.ready()?;
-        // As the Atlas counts them: a column is known once described, or
-        // when answers need nothing of it (a key says what it is).
-        let total = table.columns.len();
-        let facts = self.facts();
-        let undescribed: Vec<&str> = facts.map_or_else(
-            || table.columns.iter().map(|c| &*c.name).collect(),
-            |f| f.undescribed(table),
-        );
-        let needed = sequelizer_context::atlas::needs(table, facts);
-        let unknown = undescribed
-            .iter()
-            .filter(|c| needed.iter().any(|n| n.needed.column() == Some(**c)))
-            .count();
-        Some((total.saturating_sub(unknown), total))
     }
 
     /// The table's columns, from a catalog: the Atlas's table page.
@@ -1488,36 +1452,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(view.read_with(cx, |v, _| v.form.is_some()));
-    }
-
-    /// Work's "Known: x of y columns" counts as the Atlas does: a key
-    /// needs nothing said of it, so it is known with nothing written.
-    #[gpui::test]
-    fn a_key_counts_as_known_as_the_atlas_counts_it(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
-        let name = Name::new("shop", "orders");
-        let scope = KnowledgeScope {
-            key: ("db".into(), "shop".into()),
-            group: None,
-            environment: None,
-            access: AiAccess::SuggestOnly,
-        };
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut view = KnowledgeView::new(scope, name.clone(), Appearance::default(), cx);
-            let table = Table::new(
-                name,
-                vec![Column::new("id", "bigint"), Column::new("status", "text")],
-            );
-            view.set_catalog_table(&table, cx);
-            view
-        });
-        let started = Instant::now();
-        while view.read_with(cx, |v, _| v.ready().is_none()) {
-            assert!(started.elapsed() < Duration::from_secs(10), "never read");
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(view.read_with(cx, |v, _| v.known_columns()), Some((1, 2)));
     }
 }

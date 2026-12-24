@@ -1,7 +1,7 @@
 //! Keeping personal columns out of what the AI reads.
 //!
-//! A personal column is one whose comment holds `[pii]`. When a connection
-//! does not send them, every AI read is checked against its own plan, as
+//! A personal column is one whose comment holds `[pii]`, or one marked
+//! personal in Sequelizer ([`Marked`]). When a connection does not send them, every AI read is checked against its own plan, as
 //! the server resolved it (`EXPLAIN (VERBOSE)`), and against the table
 //! column each result column came from (the server's row description):
 //!
@@ -25,12 +25,13 @@
 //! copied from one (`CREATE TABLE … AS`) can't be told apart; comment its
 //! columns too.
 
-use sequelizer_engine::Personal;
+use sequelizer_engine::{Marked, Personal};
 use tokio_postgres::Row;
 
 use crate::ai::{Refused, Rows};
 
-/// Every column commented `[pii]`, with its table's oid and its number,
+/// Every column commented `[pii]`, or named in the parameters (schemas,
+/// tables and columns, as [`Names`] holds them), with its table's oid and its number,
 /// and the same column of every partition and child table below it: a
 /// plan scans the partitions, never the commented parent. One catalog
 /// read; these catalogs are readable by every login.
@@ -54,6 +55,13 @@ FROM pg_catalog.pg_description d \
 JOIN pg_catalog.pg_attribute a ON a.attrelid = d.objoid AND a.attnum = d.objsubid \
 WHERE d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid > 0 \
 AND NOT a.attisdropped AND d.description ILIKE '%[pii]%' \
+UNION \
+SELECT a.attrelid, a.attname \
+FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[], $3::pg_catalog.text[]) AS m (nsp, rel, col) \
+JOIN pg_catalog.pg_namespace n ON n.nspname = m.nsp \
+JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = m.rel \
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = m.col \
+AND a.attnum > 0 AND NOT a.attisdropped \
 UNION \
 SELECT e.child, e.cname FROM pii JOIN edges e ON e.parent = pii.rel AND e.pname = pii.name) \
 SELECT n.nspname, c.relname, a.attname, a.attrelid, a.attnum \
@@ -86,6 +94,25 @@ pub(crate) fn functions(rows: &[Row]) -> Vec<(Box<str>, Box<str>)> {
             ))
         })
         .collect()
+}
+
+/// The marked columns' names, as [`COLUMNS`] takes them.
+#[derive(Debug)]
+pub(crate) struct Names<'m> {
+    pub schemas: Vec<&'m str>,
+    pub tables: Vec<&'m str>,
+    pub columns: Vec<&'m str>,
+}
+
+impl<'m> Names<'m> {
+    pub(crate) fn of(marked: &'m Marked) -> Self {
+        let all = marked.columns();
+        Self {
+            schemas: all.iter().map(|c| &*c.schema).collect(),
+            tables: all.iter().map(|c| &*c.table).collect(),
+            columns: all.iter().map(|c| &*c.column).collect(),
+        }
+    }
 }
 
 /// One personal column.

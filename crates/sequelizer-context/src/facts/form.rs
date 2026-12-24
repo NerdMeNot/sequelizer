@@ -24,6 +24,8 @@ pub struct ColumnForm {
     pub codes: String,
     pub personal: bool,
     pub avoid: bool,
+    /// Its other names, kept as they are.
+    pub also: Vec<Box<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -149,6 +151,7 @@ fn column_form(facts: Option<&ColumnFacts>, name: &str, type_name: &str) -> Colu
         codes: codes_text(&c.codes),
         personal: c.personal,
         avoid: c.avoid,
+        also: c.also.clone(),
     }
 }
 
@@ -456,6 +459,7 @@ impl Builder<'_> {
             codes,
             personal: c.personal,
             avoid: c.avoid,
+            also: c.also.clone(),
         }
     }
 
@@ -512,6 +516,8 @@ pub struct TermForm {
 /// The form for the database's own facts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DatabaseForm {
+    /// What the database is: not on the form, kept as it was.
+    pub about: Vec<Line>,
     pub time: String,
     pub reported: String,
     pub money: Option<Unit>,
@@ -582,6 +588,7 @@ impl DatabaseForm {
                     means: t.means.to_string(),
                 })
                 .collect(),
+            about: facts.about.clone(),
             year_starts: facts.year_starts,
             rules: facts.rules.iter().map(ToString::to_string).collect(),
         }
@@ -633,6 +640,8 @@ impl DatabaseForm {
         let rules = self.rules(&mut fail);
         if wrong.is_empty() {
             Ok(DatabaseFacts {
+                // Not on the form: kept as it was.
+                about: self.about.clone(),
                 time: stored.map(|stored| Time { stored, reported }),
                 money: self.money.map(|unit| (unit, currency)),
                 test_data,
@@ -898,6 +907,7 @@ mod tests {
     #[test]
     fn the_database_form_checks_its_fields() {
         let form = DatabaseForm {
+            about: Vec::new(),
             time: "UTC".into(),
             reported: "Europe/Berlin".into(),
             money: Some(Unit::Cents),

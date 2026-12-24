@@ -31,7 +31,7 @@ pub mod told;
 pub mod values;
 pub mod write;
 
-pub use carried::Carried;
+pub use carried::{Carried, about_query};
 pub use glance::{Glimpse, glance};
 pub use period::{Day, Period};
 pub use propose::{PROPOSE_RULES, Proposal, as_term, propose_request, read_proposals};
@@ -41,5 +41,5 @@ pub use split::{SPLIT_RULES, Split, read_split, split_request};
 pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use values::{Indexed, Values};
 pub use write::{
-    SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, redact, sql_of, write_request,
+    SUMMARY_RULES, Unfilled, WRITE_RULES, fill, fix_request, named, redact, sql_of, write_request,
 };

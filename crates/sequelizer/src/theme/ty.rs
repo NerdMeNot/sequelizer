@@ -33,6 +33,8 @@ pub const TITLE: f32 = 15.;
 pub const HEADING: f32 = 18.;
 /// A screen's one headline: "Connected in 290 ms", a connection's name.
 pub const HEADLINE: f32 = 22.;
+/// The one question a new conversation opens with.
+pub const GREETING: f32 = 27.;
 /// The SQL editor's text: the same size as data, so a value reads the
 /// same in the statement and in its result (the `UXComponents` board: "Data and SQL 12").
 pub const CODE: f32 = 12.;
@@ -53,6 +55,7 @@ pub const LH_HEADING: f32 = 24.;
 /// a table's description. Room between lines so a paragraph reads easily.
 pub const LH_PROSE: f32 = 20.;
 pub const LH_HEADLINE: f32 = 28.;
+pub const LH_GREETING: f32 = 34.;
 /// The editor's line: room between lines of code to find the cursor.
 pub const LH_CODE: f32 = 21.;
 /// A result row's height, its line centred in it: the boards' comfortable
@@ -110,6 +113,12 @@ pub trait Type: Styled + Sized {
     fn headline(self) -> Self {
         self.text_size(px(HEADLINE))
             .line_height(px(LH_HEADLINE))
+            .font_weight(SEMIBOLD)
+    }
+    /// Over an empty page that asks one thing.
+    fn greeting(self) -> Self {
+        self.text_size(px(GREETING))
+            .line_height(px(LH_GREETING))
             .font_weight(SEMIBOLD)
     }
     /// The interface's face, on a window's root and on what is drawn

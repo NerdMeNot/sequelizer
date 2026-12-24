@@ -117,7 +117,7 @@ pub(in crate::shell::assistant) fn asking_view(
                 this,
                 (index, question),
                 (asking, ran),
-                assistant.dialect(),
+                (assistant.dialect(), assistant.tile_at(index).is_some()),
                 palette,
             ),
         )

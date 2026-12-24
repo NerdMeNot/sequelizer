@@ -15,7 +15,7 @@ use gpui::{
 use sequelizer_store::{Scope, ThreadSummary, ThreadTurn};
 
 use crate::assets::Icon;
-use crate::field::{FieldEvent, TextField};
+use crate::field::{FieldEvent, HEIGHT, TextField};
 use crate::local::Local;
 use crate::theme::size::{RADIUS, S1, S2, S3};
 use crate::theme::ty::Type as _;
@@ -76,7 +76,11 @@ impl EventEmitter<ConversationEvent> for ConversationList {}
 
 impl ConversationList {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("", cx).with_placeholder("Search conversations"));
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Search conversations")
+        });
         let events = cx.subscribe(&search, |list, field, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => {
                 list.words = field
@@ -423,6 +427,10 @@ impl ConversationList {
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .child(
                 icon_button("conversation-new", Icon::Plus, palette.work_text, palette)
+                    .size(px(HEIGHT))
+                    .border_1()
+                    .border_color(rgb(palette.strong))
+                    .bg(rgb(palette.work))
                     .debug_selector(|| "conversation-new".to_owned())
                     .tooltip(tip("New conversation", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::New))),

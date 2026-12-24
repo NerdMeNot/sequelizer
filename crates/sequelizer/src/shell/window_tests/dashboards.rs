@@ -225,3 +225,89 @@ fn an_answer_goes_on_a_dashboard_and_leads_back(cx: &mut TestAppContext) {
     click("came-back", cx);
     assert!(shell.read_with(cx, |s, _| s.converse_shown()));
 }
+
+/// A tile found by name over the question box is what the next question is
+/// about: its SQL goes to the model, a card over the question leads to it,
+/// and the answer takes its place, or goes beside it.
+#[gpui::test]
+fn an_answer_about_a_tile_takes_its_place(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_dash_tile", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, ALL, "Every refund", cx);
+    click("question-put", cx);
+    click("put-on-new", cx);
+    cx.simulate_input("Returns");
+    read(&view, 1, cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+
+    click("rail-converse", cx);
+    click("converse-add", cx);
+    cx.simulate_input("on returns");
+    click("converse-found-0", cx);
+    assert!(cx.debug_bounds("detach-Every refund, on Returns").is_some());
+    asks(&shell, "How much sales?", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let settled = |cx: &mut VisualTestContext| {
+        until(cx, "the query", |cx| {
+            assistant.read_with(cx, |a, _| !a.busy())
+        });
+    };
+    settled(cx);
+    assert!(
+        sent.lock().unwrap().iter().any(|text| {
+            text.contains("the dashboard tile \u{201c}Every refund\u{201d}") && text.contains(ALL)
+        }),
+        "the model is told what the question is about"
+    );
+    assert!(
+        assistant.read_with(cx, |a, _| a.about_next().is_none()),
+        "it went with that question"
+    );
+    let first = assistant.read_with(cx, |a, _| a.asked_count());
+    assert_eq!(first, 1);
+    assistant.update(cx, crate::shell::assistant::Assistant::run_asked);
+    until(cx, "its foot", |cx| {
+        cx.debug_bounds("ask-instead-0").is_some()
+    });
+    settled(cx);
+    assert!(cx.debug_bounds("ask-put-0").is_none());
+
+    click("ask-instead-0", cx);
+    until(cx, "it to stand there", |cx| {
+        view.read_with(cx, |view, _| {
+            let board = &view.all()[0].board;
+            board.tiles.len() == 1 && board.questions() != [1]
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        shell.read_with(cx, |s, _| s.converse_shown()),
+        "still there"
+    );
+    assert!(cx.debug_bounds("ask-instead-0").is_none(), "it is on now");
+    assert_eq!(questions.read_with(cx, |view, _| view.all().len()), 2);
+
+    // The card over the question leads to the dashboard, which leads back.
+    click("about-open-1", cx);
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
+    click("came-back", cx);
+
+    // A follow-up is about the same tile.
+    asks(&shell, "How much sales is that?", cx);
+    settled(cx);
+    assistant.update(cx, crate::shell::assistant::Assistant::run_asked);
+    until(cx, "its foot", |cx| {
+        cx.debug_bounds("ask-beside-1").is_some()
+    });
+    settled(cx);
+    click("ask-beside-1", cx);
+    until(cx, "it to be beside", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 2)
+    });
+    let spots = view.read_with(cx, |view, _| view.all()[0].board.placed());
+    assert_eq!(spots[0].1.y, spots[1].1.y);
+}

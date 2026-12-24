@@ -157,17 +157,8 @@ impl Dashboards {
     /// Another question in a tile's place: its size and what the filters
     /// fill in stay, what was said of the old one goes.
     fn swap(&mut self, tile: u32, question: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.change(
-            |board| {
-                board.changing(tile, |shown| Shown {
-                    fills: shown.fills,
-                    hide_empty: shown.hide_empty,
-                    ..Shown::of(question)
-                })
-            },
-            None,
-            cx,
-        );
+        let chart = self.question(question, cx).map_or_default(|q| q.look.chart);
+        self.change(|board| board.instead(tile, question, chart), None, cx);
         self.open_tile(tile, window, cx);
         self.keep(
             |_, _| Ok(()),
@@ -441,7 +432,7 @@ impl Dashboards {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let sheet = self.sheet_of(open, shown, cx)?;
+        let sheet = self.sheet_of((&open.board, &open.values), shown, cx)?;
         let blanks: Vec<&Blank> = sheet.asks.blanks.iter().filter(|b| b.changes).collect();
         if blanks.is_empty() {
             return None;

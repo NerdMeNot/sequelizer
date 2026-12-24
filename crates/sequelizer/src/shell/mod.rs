@@ -73,6 +73,7 @@ use crate::theme::{self, Palette, size};
 use crate::windows::{self, Opening};
 use admin::{AdminEvent, AdminView};
 use arrived::{ArrivedEvent, ArrivedView};
+use assistant::about::{About, Origin};
 use assistant::converse::{ConverseEvent, ConverseView};
 use assistant::edit::{EditEvent, InlineEdit};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
@@ -779,13 +780,11 @@ impl Shell {
             Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
         let (peek, peek_events) = Self::peek_view(window, cx);
         let (assistant, assistant_events) = Self::assistant_view(window, cx);
-        let converse = Self::converse_view(&assistant, &conversations, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
         let questions = questions::window::QuestionsHold::new(window, cx);
-        assistant.update(cx, |assistant, _| {
-            assistant.read_through(&questions.reader());
-        });
         let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
+        let found_in = (&questions, &dashboards);
+        let converse = Self::converse_view(&assistant, &conversations, found_in, window, cx);
         let optimise = optimise::window::OptimiseHold::new(&questions, window, cx);
         let monitor = monitor::window::MonitorHold::new(&optimise, window, cx);
         let mut shell = Self {
@@ -2371,19 +2370,37 @@ impl Shell {
     fn converse_view(
         assistant: &Entity<Assistant>,
         conversations: &Entity<ConversationList>,
+        (questions, dashboards): (
+            &questions::window::QuestionsHold,
+            &dashboards::window::DashboardsHold,
+        ),
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> ConverseHold {
+        // What the person runs themselves goes through Questions' session.
+        assistant.update(cx, |assistant, _| {
+            assistant.read_through(&questions.reader());
+        });
         // Entity handles are cheap references.
         let (assistant, conversations) = (assistant.clone(), conversations.clone());
-        let view = cx.new(|cx| ConverseView::new(assistant, conversations, cx));
-        let events = cx.subscribe(&view, |shell, _, event: &ConverseEvent, cx| match event {
-            ConverseEvent::Attached => shell.refresh_tray(cx),
-            ConverseEvent::Access(access) => {
-                if let Some(saved) = shell.saved.as_mut() {
-                    saved.ai_access = *access;
-                }
-            }
-        });
+        let found_in = (questions.view.clone(), dashboards.view.clone());
+        let view = cx.new(|cx| ConverseView::new(assistant, conversations, found_in, cx));
+        let events =
+            cx.subscribe_in(
+                &view,
+                window,
+                |shell, _, event: &ConverseEvent, _, cx| match event {
+                    ConverseEvent::Attached => shell.refresh_tray(cx),
+                    ConverseEvent::Slow => {
+                        shell.monitor.view.update(cx, monitor::Monitor::say_slow);
+                    }
+                    ConverseEvent::Access(access) => {
+                        if let Some(saved) = shell.saved.as_mut() {
+                            saved.ai_access = *access;
+                        }
+                    }
+                },
+            );
         ConverseHold {
             view,
             _events: events,
@@ -2558,6 +2575,10 @@ impl Shell {
                     let id = *id;
                     shell.question_by_answer(id, window, cx);
                 }
+                AssistantEvent::Open(about) => shell.open_about(about, window, cx),
+                AssistantEvent::OnTile(turn, onto) => {
+                    shell.answer_on_tile(*turn, *onto, window, cx);
+                }
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand | AssistantEvent::AllConversations => {
                     shell.open_converse(window, cx);
@@ -2643,13 +2664,33 @@ impl Shell {
         let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
             return;
         };
-        let sql = sql_chip(tab.editor.read(cx).slice(0..TRAY_BYTES));
-        let title = tab.name();
+        let sql = tab.editor.read(cx).slice(0..TRAY_BYTES);
+        let about = About::new(tab.name(), Origin::Query, sql);
+        self.ask_about_this(about, window, cx);
+    }
+
+    /// A new conversation about a query, a question or a tile.
+    fn ask_about_this(
+        &mut self,
+        about: Option<About>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ask_about(None, window, cx);
-        if let Some(sql) = sql.filter(|_| self.converse_shown()) {
-            self.converse
-                .view
-                .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
+        if about.is_some() && self.converse_shown() {
+            self.assistant
+                .update(cx, |assistant, cx| assistant.set_about(about, cx));
+        }
+    }
+
+    /// Shows what a question was about, with the way back to it.
+    fn open_about(&mut self, about: &About, window: &mut Window, cx: &mut Context<Self>) {
+        match &about.from {
+            Origin::Tile(tile) => self.dashboard_of(tile, window, cx),
+            Origin::Question(id) => self.question_by_answer(*id, window, cx),
+            Origin::Query => self.opened_by_answer(None, window, cx, |shell, window, cx| {
+                shell.new_tab(&about.sql, window, cx);
+            }),
         }
     }
 
@@ -4325,6 +4366,7 @@ impl Shell {
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
             self.surface = Surface::Converse;
             self.load_conversations(cx);
+            self.refresh_tray(cx);
             cx.notify();
         }
         let dock = if self.converse_shown() {

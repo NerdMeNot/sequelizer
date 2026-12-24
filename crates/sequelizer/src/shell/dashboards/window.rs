@@ -8,10 +8,29 @@ use sequelizer_store::NewQuestion;
 
 use super::put::{PutEvent, PutSheet};
 use super::{Dashboards, DashboardsEvent};
+use crate::shell::assistant::about::{OnBoard, Onto};
 use crate::shell::finder::Finder;
 use crate::shell::questions::{KeptFrom, QuestionsEvent};
-use crate::shell::{Shell, came, sql_chip};
+use crate::shell::{Shell, came};
 use crate::theme::Palette;
+
+/// Where a question goes on the dashboards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell) enum Place {
+    New,
+    /// On this one: where it first fits, or by a tile that is there.
+    On {
+        board: i64,
+        by: Option<(u32, Onto)>,
+    },
+}
+
+impl From<Option<i64>> for Place {
+    /// None is a new one.
+    fn from(on: Option<i64>) -> Self {
+        on.map_or(Self::New, |board| Self::On { board, by: None })
+    }
+}
 
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct DashboardsHold {
@@ -120,16 +139,8 @@ impl Shell {
             }
             DashboardsEvent::Write => self.new_tab("", window, cx),
             DashboardsEvent::Ask(about) => {
-                self.ask_about(None, window, cx);
-                if let Some((title, sql)) = about
-                    && self.converse_shown()
-                    && let Some(sql) = sql_chip(sql)
-                {
-                    let title = title.clone(); // a cheap shared string
-                    self.converse
-                        .view
-                        .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
-                }
+                // The conversation's own: the menu may be pressed again.
+                self.ask_about_this(about.as_deref().cloned(), window, cx);
             }
             DashboardsEvent::Question(id, edit) => {
                 self.show_question(*id, window, cx);
@@ -166,8 +177,8 @@ impl Shell {
             shell.dashboards.sheet = None;
             if let PutEvent::Put { name, on } = event {
                 match kept {
-                    Some(id) => shell.put_question(id, *on, window, cx),
-                    None => shell.keep_and_put(turn, name, *on, cx),
+                    Some(id) => shell.put_question(id, &(*on).into(), window, cx),
+                    None => shell.keep_and_put(turn, name, (*on).into(), cx),
                 }
             }
             if shell.converse_shown() {
@@ -203,8 +214,43 @@ impl Shell {
         });
     }
 
-    /// Keeps the answer as a question called `name`, then puts it on.
-    fn keep_and_put(&self, turn: u64, name: &str, on: Option<i64>, cx: &mut Context<Self>) {
+    /// An answer about a tile goes on that tile's dashboard, in its place
+    /// or beside it, kept as a question on the way unless it is one.
+    pub(in crate::shell) fn answer_on_tile(
+        &mut self,
+        turn: u64,
+        onto: Onto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let assistant = self.assistant.read(cx);
+        let kept = assistant.question_of(turn);
+        let (Some(tile), Some((_, name, _))) = (assistant.tile_of(turn), assistant.to_keep(turn))
+        else {
+            return;
+        };
+        let (board, by) = (tile.board, Some((tile.tile, onto)));
+        // Deleted since: the person picks another.
+        if !self
+            .dashboards
+            .view
+            .read(cx)
+            .all()
+            .iter()
+            .any(|d| d.id == board)
+        {
+            self.put_answer(turn, window, cx);
+            return;
+        }
+        let place = Place::On { board, by };
+        match kept {
+            Some(id) => self.put_question(id, &place, window, cx),
+            None => self.keep_and_put(turn, &name, place, cx),
+        }
+    }
+
+    /// Keeps the answer as a question called `name`, then puts it there.
+    fn keep_and_put(&self, turn: u64, name: &str, on: Place, cx: &mut Context<Self>) {
         let assistant = self.assistant.read(cx);
         let thread = assistant.thread();
         let Some((sql, _, chart)) = assistant.to_keep(turn) else {
@@ -236,21 +282,21 @@ impl Shell {
         });
     }
 
-    /// Question `id` goes on dashboard `on`, or on a new one, which is then
-    /// shown to be named and arranged.
+    /// Question `id` goes on a dashboard; a new one is then shown to be
+    /// named and arranged.
     pub(in crate::shell) fn put_question(
         &mut self,
         id: i64,
-        on: Option<i64>,
+        on: &Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match on {
-            Some(on) => self
+        match *on {
+            Place::On { board, by } => self
                 .dashboards
                 .view
-                .update(cx, |view, cx| view.put_on(on, id, cx)),
-            None => self.new_dashboard(Some(id), window, cx),
+                .update(cx, |view, cx| view.put_on(board, id, by, cx)),
+            Place::New => self.new_dashboard(Some(id), window, cx),
         }
     }
 
@@ -266,6 +312,17 @@ impl Shell {
         let here = name.map(|name| format!("{name} is on it now."));
         self.dashboards.came = self.came_from(here.as_deref(), cx).map(|came| (id, came));
         self.show_dashboard(id, window, cx);
+    }
+
+    /// The dashboard of a tile a conversation is about, the same.
+    pub(in crate::shell) fn dashboard_of(
+        &mut self,
+        tile: &OnBoard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboards.came = self.came_from(None, cx).map(|came| (tile.board, came));
+        self.show_dashboard(tile.board, window, cx);
     }
 
     /// The bar over a dashboard an answer led to.

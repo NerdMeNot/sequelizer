@@ -14,6 +14,7 @@ use sequelizer_engine::question::Accepts;
 use super::side::Side;
 use super::{Dashboards, Open, Picking, Pop, TILES};
 use crate::field::{FieldEvent, TextField};
+use crate::shell::assistant::about::Onto;
 use crate::shell::questions::sheet::Value;
 use crate::shell::value::{ValuePicked, ValuePicker};
 use crate::units::index_of;
@@ -322,6 +323,22 @@ impl Dashboards {
         board.with(Shows::Question(Box::new(Shown::of(id))), chart)
     }
 
+    /// The same, by a tile that is there.
+    pub(super) fn with_by(
+        &self,
+        board: Board,
+        id: i64,
+        by: Option<(u32, Onto)>,
+        cx: &App,
+    ) -> Board {
+        let chart = self.question(id, cx).map_or_default(|q| q.look.chart);
+        match by {
+            Some((tile, Onto::Instead)) => board.instead(tile, id, chart),
+            Some((tile, Onto::Beside)) => board.beside(tile, id, chart),
+            None => self.with(board, id, cx),
+        }
+    }
+
     fn with_new(&self, board: Board, what: What, cx: &App) -> Board {
         match what {
             What::Question(id) => self.with(board, id, cx),
@@ -602,7 +619,7 @@ impl Dashboards {
             Some(id) => open
                 .board
                 .tile(id)
-                .and_then(|tile| self.sheet_of(open, tile.shown()?, cx))
+                .and_then(|tile| self.sheet_of((&open.board, &open.values), tile.shown()?, cx))
                 .and_then(|sheet| {
                     let blank = sheet.blank(name)?;
                     Some((blank.clone(), sheet.value(blank)))

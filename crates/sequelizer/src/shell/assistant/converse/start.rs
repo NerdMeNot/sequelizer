@@ -1,0 +1,208 @@
+//! The cards under a new conversation's question box: four ways to begin,
+//! each from something this database already has. What it lacks (nothing
+//! saved yet, no dashboard) gives its place to a question on the tables.
+
+use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, rgb};
+use sequelizer_context::Catalog;
+use sequelizer_engine::filter::Family;
+
+use super::super::AssistantEvent;
+use super::{ConverseEvent, ConverseView};
+use crate::assets::Icon;
+use crate::theme::Palette;
+use crate::theme::size::{ICON, RADIUS_LARGE, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::icon;
+use crate::units;
+
+/// How many are offered.
+const CARDS: usize = 4;
+
+/// What pressing a card does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Begins {
+    /// Asks this.
+    Ask(SharedString),
+    /// The question box is then about this saved question.
+    GoOn(i64),
+    /// Picks a tile of the dashboard with this name.
+    Tile(SharedString),
+    /// Puts what Monitor sees now in the question box.
+    Slow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Start {
+    mark: Icon,
+    title: SharedString,
+    detail: SharedString,
+    begins: Begins,
+}
+
+/// The busiest table, asked about as it is read most: how many a day,
+/// where its rows have a time.
+fn busiest(catalog: &Catalog) -> Option<Start> {
+    let table = catalog
+        .tables()
+        .iter()
+        .max_by_key(|table| (table.uses, table.row_estimate))?;
+    let named = table.name.table.replace('_', " ");
+    let timed = table
+        .columns
+        .iter()
+        .any(|column| Family::of(&column.type_name) == Family::Time);
+    let title = SharedString::from(if timed {
+        format!("How many {named} a day this month?")
+    } else {
+        format!("How many {named} are there?")
+    });
+    let most = if table.uses > 0 { "busiest" } else { "largest" };
+    Some(Start {
+        mark: Icon::Bars,
+        // Cheap shared strings.
+        begins: Begins::Ask(title.clone()),
+        title,
+        detail: format!(
+            "From {}.{}, your {most} table",
+            table.name.schema, table.name.table
+        )
+        .into(),
+    })
+}
+
+fn on_the_tables(question: SharedString) -> Start {
+    Start {
+        mark: Icon::Chat,
+        begins: Begins::Ask(question.clone()), // a cheap shared string
+        title: question,
+        detail: "From the tables here".into(),
+    }
+}
+
+impl ConverseView {
+    fn starts(&self, cx: &Context<Self>) -> Vec<Start> {
+        let assistant = self.assistant.read(cx);
+        let general = assistant.first_questions().into_iter().map(on_the_tables);
+        // Something is added already: what can be asked of that.
+        if !self.attached.is_empty() || assistant.about_next().is_some() {
+            return general
+                .map(|start| Start {
+                    detail: "About what you added".into(),
+                    ..start
+                })
+                .collect();
+        }
+        let questions = self.questions.read(cx).all().iter();
+        let newest = questions.max_by_key(|q| q.ran_at.unwrap_or(q.created_at));
+        let question = newest.map(|newest| Start {
+            mark: Icon::Question,
+            title: format!("Go on from \u{201c}{}\u{201d}", newest.name).into(),
+            detail: "A question you saved".into(),
+            begins: Begins::GoOn(newest.id),
+        });
+        let view = self.dashboards.read(cx);
+        let tile = view.tiles(cx).next().map(|(dashboard, ..)| {
+            let tiles = view.tiles(cx).filter(|(d, ..)| d.id == dashboard.id);
+            let tiles = u64::try_from(tiles.count()).unwrap_or(u64::MAX);
+            let name = SharedString::from(dashboard.board.name.to_string());
+            Start {
+                mark: Icon::Overview,
+                title: format!("Ask about a tile on {name}").into(),
+                detail: format!("Your dashboard, {}", units::count(tiles, "tile", "tiles")).into(),
+                begins: Begins::Tile(name),
+            }
+        });
+        let slow = assistant.place.is_some().then(|| Start {
+            mark: Icon::Pulse,
+            title: "What is slow right now?".into(),
+            detail: "From Monitor".into(),
+            begins: Begins::Slow,
+        });
+        let own: Vec<Start> = busiest(&assistant.catalog)
+            .into_iter()
+            .chain(question)
+            .chain(tile)
+            .chain(slow)
+            .collect();
+        let room = CARDS.saturating_sub(own.len());
+        own.into_iter().chain(general.take(room)).collect()
+    }
+
+    fn begin(&mut self, begins: &Begins, window: &mut Window, cx: &mut Context<Self>) {
+        match begins {
+            Begins::Ask(question) => self.assistant.update(cx, |_, cx| {
+                cx.emit(AssistantEvent::Ask(question.as_ref().into()));
+            }),
+            Begins::GoOn(id) => self.go_on_from(*id, window, cx),
+            Begins::Tile(on) => self.find(on, window, cx),
+            Begins::Slow => cx.emit(ConverseEvent::Slow),
+        }
+    }
+
+    /// Two and two, under the question box.
+    pub(super) fn starting(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let hover = palette.hover;
+        let cards: Vec<_> = self
+            .starts(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(at, start)| {
+                let begins = start.begins;
+                div()
+                    .id(("converse-starter", at))
+                    .debug_selector(move || format!("converse-starter-{at}"))
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(S3 + 2.))
+                    .py(px(S3))
+                    .flex()
+                    .items_start()
+                    .gap(px(S3))
+                    .rounded(px(RADIUS_LARGE))
+                    .border_1()
+                    .border_color(rgb(palette.line))
+                    .bg(rgb(palette.work))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover)))
+                    .child(
+                        div()
+                            .pt(px(2.))
+                            .child(icon(start.mark, ICON, palette.muted)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().medium().truncate().child(start.title))
+                            .child(
+                                div()
+                                    .small()
+                                    .truncate()
+                                    .text_color(rgb(palette.muted))
+                                    .child(start.detail),
+                            ),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.begin(&begins, window, cx);
+                    }))
+            })
+            .collect();
+        let gap = S2 + 2.;
+        let mut cards = cards.into_iter();
+        let pairs = std::iter::from_fn(|| {
+            let first = cards.next()?;
+            let second = cards.next();
+            let alone = second.is_none();
+            Some(
+                div()
+                    .flex()
+                    .gap(px(gap))
+                    .child(first)
+                    .children(second)
+                    // One alone keeps its half.
+                    .when(alone, |d| d.child(div().flex_1())),
+            )
+        });
+        div().flex().flex_col().gap(px(gap)).children(pairs)
+    }
+}

@@ -136,7 +136,9 @@ fn session_of(
             Arc::clone(&assistant.values),
         );
         let session = Session {
-            earlier: assistant.carried_before().into(),
+            earlier: assistant
+                .carried_before(asked.rules.privacy.query_text)
+                .into(),
             turn: assistant.turns.last()?.id,
             question: assistant.about(question).into(),
             gateway: Arc::clone(gateway),
@@ -304,6 +306,19 @@ async fn probe_found(
     .map(|rows| !rows.rows.is_empty())
 }
 
+/// What the model is sent to write the query.
+fn to_write(session: &Session, reading: &ask::Reading) -> String {
+    let ground = session.grounds.ground(&session.catalog);
+    // A value the question names may stand in the query it is about.
+    let earlier = ask::named(&session.earlier, &reading.values());
+    ask::write_request(
+        &session.question,
+        reading,
+        &ground,
+        (&session.engine, &earlier),
+    )
+}
+
 /// Writes the query from the settled reading, fills in its values and
 /// has the planner check it; a refused query goes back with the planner's
 /// words, at most [`RETRIES`] times. Ends waiting for Run.
@@ -318,13 +333,7 @@ pub(super) async fn write(
             let asking = assistant.asking_mut()?;
             asking.phase = Phase::Writing;
             asking.trail.extend(found(&asking.reading));
-            let ground = session.grounds.ground(&session.catalog);
-            let request = ask::write_request(
-                &session.question,
-                &asking.reading,
-                &ground,
-                (&session.engine, &session.earlier),
-            );
+            let request = to_write(session, &asking.reading);
             // The values travel with the task, to be filled in after the model answers.
             let values: Vec<Box<str>> =
                 asking.reading.values().into_iter().map(Box::from).collect();

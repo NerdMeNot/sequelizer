@@ -77,6 +77,22 @@ impl Carried<'_> {
     }
 }
 
+/// What the model is told of the query a question is about, called `said`
+/// ("the question “Late deliveries”"); its SQL only where query text may
+/// be sent.
+#[must_use]
+pub fn about_query(said: &str, sql: Option<&str>) -> String {
+    match sql.map(str::trim).filter(|sql| !sql.is_empty()) {
+        Some(sql) => format!(
+            "The person is asking about {said}. \
+             \u{201c}It\u{201d}, \u{201c}this\u{201d} and \u{201c}these\u{201d} are this query and its rows:\n```sql\n{sql}\n```\n"
+        ),
+        None => {
+            format!("The person is asking about {said}. Its SQL isn't sent from this connection.\n")
+        }
+    }
+}
+
 /// An answer's words cut to its gist: whole sentences up to
 /// [`SAID_CHARS`], else the first ones cut at a word.
 fn gist(said: &str) -> String {
@@ -142,6 +158,15 @@ mod tests {
         assert!(text.contains("status = :v1"));
         assert!(text.contains("€41,380"));
         assert_eq!(carried.line().as_deref(), Some("Sales · 1 Nov – 30 Nov"));
+    }
+
+    #[test]
+    fn a_query_asked_about_is_told_with_its_sql_only_where_allowed() {
+        let told = about_query("the tile “Reasons”", Some(" SELECT 1 "));
+        assert!(told.contains("the tile “Reasons”") && told.contains("```sql\nSELECT 1\n```"));
+        let withheld = about_query("the tile “Reasons”", None);
+        assert!(withheld.contains("isn't sent") && !withheld.contains("```"));
+        assert_eq!(about_query("it", Some("  ")), about_query("it", None));
     }
 
     #[test]

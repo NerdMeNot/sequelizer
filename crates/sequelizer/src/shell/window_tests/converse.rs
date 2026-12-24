@@ -192,3 +192,54 @@ fn a_kept_meaning_can_be_taken_back(cx: &mut TestAppContext) {
     until(cx, "it taken back", |cx| terms(cx) == 0);
     assert!(cx.debug_bounds("ask-undo").is_none());
 }
+
+/// A new conversation begins from what is here: the busiest table, a saved
+/// question gone on from, what Monitor sees.
+#[gpui::test]
+fn a_conversation_begins_from_what_is_here(cx: &mut TestAppContext) {
+    use sequelizer_engine::question::Asks;
+    use sequelizer_store::NewQuestion;
+
+    let (shell, sent, cx) = converse("sqz_window_converse_begins", AiAccess::Read, cx);
+    let (questions, assistant) = shell.read_with(cx, |s, _| {
+        (
+            Entity::clone(&s.questions.view),
+            Entity::clone(&s.assistant),
+        )
+    });
+    questions.update(cx, |view, cx| {
+        let new = NewQuestion {
+            name: "Late deliveries".into(),
+            asks: Asks {
+                sql: "SELECT id FROM sales.refunds WHERE status = 9".into(),
+                ..Asks::default()
+            },
+            ..NewQuestion::default()
+        };
+        view.save_new(new, |_, _, _| {}, cx);
+    });
+    until(cx, "the question", |cx| {
+        questions.read_with(cx, |view, _| view.all().len() == 1)
+    });
+    cx.run_until_parked();
+
+    // The table, the question, Monitor, and one on the tables.
+    assert!(cx.debug_bounds("converse-starter-3").is_some());
+    assert!(cx.debug_bounds("converse-starter-4").is_none());
+    click("converse-starter-1", cx);
+    until(cx, "what it is about", |cx| {
+        assistant.read_with(cx, |a, _| a.about_next().is_some())
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("detach-Late deliveries").is_some());
+    click("detach-Late deliveries", cx);
+    assert!(assistant.read_with(cx, |a, _| a.about_next().is_none()));
+
+    click("converse-starter-2", cx);
+    until(cx, "what Monitor sees", |cx| {
+        assistant.read_with(cx, |a, cx| {
+            a.composed(cx).starts_with("What is slow right now? ")
+        })
+    });
+    assert!(sent.lock().unwrap().is_empty(), "nothing went by itself");
+}

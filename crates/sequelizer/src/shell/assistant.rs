@@ -13,6 +13,7 @@
 //! IO thread (the model's steps, the reads) and to the store (setup, audit,
 //! spend). The conversation travels to the IO thread for each step and back.
 
+pub mod about;
 mod again;
 pub(super) mod ask;
 pub(super) mod controls;
@@ -28,6 +29,7 @@ mod view;
 pub(in crate::shell) mod writes;
 
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,6 +43,7 @@ use sequelizer_context::fits::{self, Choice, Difference};
 use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
 use sequelizer_pg::Limits;
+use sequelizer_sql::blanks;
 use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
 };
@@ -55,6 +58,7 @@ use crate::local::Local;
 use crate::textarea::TextArea;
 use crate::windows;
 
+use self::about::{About, Onto};
 use super::meaning::fit::{self, Fitted, fitted};
 use super::questions::reader::Reader;
 
@@ -87,6 +91,11 @@ pub enum AssistantEvent {
     Put(u64),
     /// Show the question an answer was kept as.
     Question(i64),
+    /// Show what a question was about, where it is from.
+    Open(Rc<About>),
+    /// Put the answer of the turn with this id on the dashboard its
+    /// conversation is about: in the tile's place, or beside it.
+    OnTile(u64, Onto),
     /// Add this SQL below what the query tab in front holds.
     AddSql(Box<str>),
     /// Hide the panel.
@@ -124,6 +133,9 @@ pub enum Going {
     },
     Admin(AdminPage),
 }
+
+/// A question waiting to be asked, and what it is about.
+type Queued = (Box<str>, Option<Rc<About>>);
 
 /// One item of the "Looking at" tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,6 +373,9 @@ pub(super) struct Turn {
     /// A line it would have used that doesn't fit this environment, said
     /// once, under the first answer it touches.
     differs: Option<Box<(Name, Difference)>>,
+    /// The query, question or tile it is about, when it was asked with
+    /// one.
+    about: Option<Rc<About>>,
     /// The description it asked for.
     described: Option<describe::Describing>,
     /// What it said is so, kept before it was answered.
@@ -431,6 +446,7 @@ impl Turn {
             took: None,
             steps_open: false,
             differs: None,
+            about: None,
             described: None,
             told: None,
             against: None,
@@ -456,7 +472,9 @@ pub struct Assistant {
     tables: Tables,
     /// A question asked while another was answered, or before the tables
     /// were read: asked as soon as it can be.
-    queued: Option<Box<str>>,
+    queued: Option<Queued>,
+    /// What the next question is about.
+    about: Option<Rc<About>>,
     /// The newest turn's id when the list was last kept in step.
     listed_newest: Option<u64>,
     /// The turn whose question the composer holds, to be asked another way.
@@ -566,6 +584,7 @@ impl Assistant {
             whole: Arc::default(),
             tables: Tables::Reading,
             queued: None,
+            about: None,
             listed_newest: None,
             editing: None,
             tray: Vec::new(),
@@ -668,7 +687,7 @@ impl Assistant {
     /// Asks `question` once the answer being written ends: for
     /// development, a follow-up asked unattended.
     pub fn queue(&mut self, question: &str) {
-        self.queued = Some(question.into());
+        self.queued = Some((question.into(), None));
     }
 
     /// Asks the question that was waiting, if nothing stands in its way now.
@@ -691,9 +710,9 @@ impl Assistant {
     fn ask_queued(&mut self, cx: &mut Context<Self>) {
         if !self.busy()
             && !matches!(self.tables, Tables::Reading)
-            && let Some(question) = self.queued.take()
+            && let Some((question, about)) = self.queued.take()
         {
-            self.ask(&question, cx);
+            self.ask_about(&question, about, cx);
         }
     }
 
@@ -721,11 +740,9 @@ impl Assistant {
     /// Asks as an answer does whether a read may run, for tests: `None`
     /// while it waits, then whether it may and whether a person was asked.
     #[cfg(all(test, feature = "server-tests"))]
-    pub(super) fn may_read(
-        cx: &Context<Self>,
-    ) -> std::rc::Rc<std::cell::Cell<Option<(bool, bool)>>> {
-        let said = std::rc::Rc::new(std::cell::Cell::new(None));
-        let heard = std::rc::Rc::clone(&said);
+    pub(super) fn may_read(cx: &Context<Self>) -> Rc<std::cell::Cell<Option<(bool, bool)>>> {
+        let said = Rc::new(std::cell::Cell::new(None));
+        let heard = Rc::clone(&said);
         cx.spawn(async move |this, cx| {
             let may = permitted(&this, "SELECT 1", How::Read, cx).await;
             heard.set(Some((may.is_ok(), !matches!(may, Ok(None)))));
@@ -806,7 +823,7 @@ impl Assistant {
 
     /// The question waiting to be asked, if any.
     pub(super) fn queued(&self) -> Option<&str> {
-        self.queued.as_deref()
+        self.queued.as_ref().map(|(question, _)| &**question)
     }
 
     /// Whether a question waits for the tables rather than an answer.
@@ -923,15 +940,22 @@ impl Assistant {
             .collect()
     }
 
-    /// `question` as it is read for figures: about the tables added to it,
-    /// by name, so its words are matched on them.
+    /// The newest turn's `question` as it is read for figures: about the
+    /// tables added to it, and those the query it is about reads, by name,
+    /// so its words are matched on them.
     pub(super) fn about(&self, question: &str) -> String {
-        let tables: Vec<&str> = self
-            .tray
-            .iter()
-            .filter(|chip| self.added && chip.label == "Table")
-            .map(|chip| &*chip.text)
-            .collect();
+        let added = self.tray.iter();
+        let added = added.filter(|chip| self.added && chip.label == "Table");
+        let query = self.turns.last().and_then(|turn| turn.about.as_ref());
+        let read = query.map_or_else(Vec::new, |about| {
+            blanks::reads(self.dialect(), &about.sql, &self.catalog, &["public"])
+        });
+        let mut tables: Vec<String> = added.map(|chip| chip.text.to_string()).collect();
+        for table in read.iter().map(|read| read.table.name.to_string()) {
+            if !tables.contains(&table) {
+                tables.push(table);
+            }
+        }
         if tables.is_empty() {
             question.to_owned()
         } else {
@@ -943,8 +967,10 @@ impl Assistant {
     /// being written stops and is kept as far as it came, and a question
     /// still waiting goes back to the question box.
     fn leave(&mut self, cx: &mut Context<Self>) {
-        if let Some(waiting) = self.queued.take() {
+        self.about = None;
+        if let Some((waiting, about)) = self.queued.take() {
             self.compose(&waiting, cx);
+            self.about = about;
         }
         // A description goes on without the conversation.
         self.end_describing(false, cx);
@@ -1170,17 +1196,31 @@ impl Assistant {
     /// ends or the tables are read: the newest question waits, replacing
     /// one that was waiting. `false` only without a connection.
     pub fn ask(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
+        // Only Converse shows what it is about, so only there does it go.
+        let about = self.about.take_if(|_| self.added);
+        self.ask_about(question, about, cx)
+    }
+
+    fn ask_about(
+        &mut self,
+        question: &str,
+        about: Option<Rc<About>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.place.is_none() {
             return false;
         }
         // A query running counts: what it finds is written to the newest turn.
         if self.busy() || self.conversation.is_none() || matches!(self.tables, Tables::Reading) {
-            self.queued = Some(question.into());
+            self.queued = Some((question.into(), about));
             cx.notify();
             return true;
         }
         self.asked += 1;
-        self.turns.push(Turn::new(self.asked, question));
+        self.turns.push(Turn {
+            about,
+            ..Turn::new(self.asked, question)
+        });
         self.editing = None;
         self.start(question, cx);
         true
@@ -1254,6 +1294,11 @@ impl Assistant {
             .filter(|chip| !self.removed.contains(&chip.label))
             .filter(|chip| !chip.sql || rules.privacy.query_text)
             .map(|chip| (chip.label, &*chip.text))
+            .chain(
+                self.about_at(self.turns.len().saturating_sub(1))
+                    .filter(|_| rules.privacy.query_text)
+                    .map(|about| ("SQL", &*about.sql)),
+            )
             .collect()
     }
 

@@ -708,17 +708,13 @@ pub(super) fn turn_view(
         .flex()
         .flex_col()
         .gap(px(S2 + 2.))
+        .children(
+            turn.about
+                .as_ref()
+                .map(|about| super::about::card(this, turn.id, about, palette)),
+        )
         .child(question_row(assistant, (index, turn), palette, wide))
-        .children(
-            turn.told
-                .as_deref()
-                .map(|told| told_view(this, turn.id, told, palette)),
-        )
-        .children(
-            turn.against
-                .as_deref()
-                .map(|against| against_view(this, turn.id, against, palette)),
-        )
+        .children(said_so(this, turn, palette))
         .children(
             turn.described
                 .as_ref()
@@ -910,6 +906,17 @@ fn question_row(
             .prose()
             .child(turn.question.to_string()),
     )
+}
+
+/// What came of a question that says something is so: kept, or held
+/// against the rows.
+fn said_so(this: &WeakEntity<Assistant>, turn: &Turn, palette: &Palette) -> Vec<Div> {
+    let told = turn.told.as_deref();
+    let against = turn.against.as_deref();
+    told.map(|told| told_view(this, turn.id, told, palette))
+        .into_iter()
+        .chain(against.map(|against| against_view(this, turn.id, against, palette)))
+        .collect()
 }
 
 /// The steps an answer took, in one line: while it works, the newest

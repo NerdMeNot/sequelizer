@@ -212,6 +212,21 @@ pub fn fill(sql: &str, values: &[&str]) -> Result<String, Unfilled> {
     Ok(out)
 }
 
+/// `text` with each value written as a literal replaced by its name: a
+/// query asked about may hold one the question names, and [`fill`] takes
+/// a value written out as a mistake.
+#[must_use]
+pub fn named(text: &str, values: &[&str]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| !value.is_empty())
+        .fold(text.to_owned(), |said, (at, value)| {
+            let literal = format!("'{}'", value.replace('\'', "''"));
+            said.replace(&literal, &format!(":v{}", at + 1))
+        })
+}
+
 /// What the model is sent when the planner refused its query.
 #[must_use]
 pub fn fix_request(sql: &str, error: &str) -> String {
@@ -263,6 +278,16 @@ No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_the_question_names_is_named_in_the_query_it_is_about() {
+        let sql =
+            "SELECT 1 WHERE reason = 'damaged' AND who = 'O''Neil' AND other = 'damaged goods'";
+        assert_eq!(
+            named(sql, &["damaged", "O'Neil", ""]),
+            "SELECT 1 WHERE reason = :v1 AND who = :v2 AND other = 'damaged goods'"
+        );
+    }
 
     #[test]
     fn values_are_filled_in_outside_quotes_and_comments() {

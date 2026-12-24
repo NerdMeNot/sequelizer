@@ -258,9 +258,36 @@ impl Monitor {
     /// The SQL from here ran: reads once, wherever the person is, to tell
     /// what came of it.
     pub(super) fn look_after(&mut self, cx: &mut Context<Self>) {
+        // Ending is asked of the session, which then takes a moment.
+        self.read_once(Some(SOON), |_, _| {}, cx);
+    }
+
+    /// Reads once and asks what is slow, with what was seen: for the
+    /// person to send or change.
+    pub(super) fn say_slow(&mut self, cx: &mut Context<Self>) {
+        self.read_once(
+            None,
+            |view, cx| {
+                let seen = view.now.as_deref().filter(|_| view.failed.is_none());
+                let asked = seen.map_or_else(|| now::SLOW.to_owned(), now::slow);
+                cx.emit(MonitorEvent::Ask(asked));
+            },
+            cx,
+        );
+    }
+
+    /// Reads once, wherever the person is, and lets go of the session
+    /// again if nothing keeps it.
+    fn read_once(
+        &mut self,
+        wait: Option<Duration>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.after = Some(cx.spawn(async move |view, cx| {
-            // Ending is asked of the session, which then takes a moment.
-            cx.background_executor().timer(SOON).await;
+            if let Some(wait) = wait {
+                cx.background_executor().timer(wait).await;
+            }
             let Ok(reader) = view.read_with(cx, |view, _| view.reader.downgrade()) else {
                 return;
             };
@@ -271,6 +298,7 @@ impl Monitor {
                 if view.live.is_none() {
                     view.reader.update(cx, |reader, _| reader.close());
                 }
+                then(view, cx);
             })
             // The window closed meanwhile.
             .ok();

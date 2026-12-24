@@ -10,6 +10,7 @@ use sequelizer_context::ask::shape::Shape;
 use super::figures::figures;
 use crate::assets::Icon;
 use crate::charts;
+use crate::shell::assistant::about::Onto;
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
 use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
@@ -277,7 +278,7 @@ pub(super) fn answer(
     this: &WeakEntity<Assistant>,
     (index, question): (usize, &str),
     (asking, ran): (&Asking, &Ran),
-    dialect: sequelizer_sql::Dialect,
+    (dialect, on_tile): (sequelizer_sql::Dialect, bool),
     palette: &Palette,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
@@ -317,7 +318,11 @@ pub(super) fn answer(
         )
         .child(body)
         .children(withheld)
-        .child(answer_foot(this, index, (asking, ran, shown), palette))
+        .child(if on_tile && asking.board.is_none() {
+            tile_foot(this, index, (ran, shown), palette)
+        } else {
+            answer_foot(this, index, (asking, ran, shown), palette)
+        })
 }
 
 /// The rows drawn: one figure large, or the chart that suits them.
@@ -429,6 +434,69 @@ fn put_button(
         })
 }
 
+/// The ways on from an answer about a dashboard's tile: onto the
+/// dashboard, in its place or beside it.
+fn tile_foot(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (ran, shown): (&Ran, Face),
+    palette: &Palette,
+) -> Div {
+    let onto = |label: &'static str, mark: Icon, onto: Onto| {
+        let this = WeakEntity::clone(this);
+        let kind = if onto == Onto::Instead {
+            Kind::Primary
+        } else {
+            Kind::Secondary
+        };
+        Button::new((label, index), label)
+            .icon(mark)
+            .kind(kind)
+            .render(palette)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |assistant, cx| {
+                    if let Some(turn) = assistant.turns.get(index).map(|turn| turn.id) {
+                        cx.emit(AssistantEvent::OnTile(turn, onto));
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+            })
+    };
+    foot(palette)
+        .child(
+            onto("Replace the tile", Icon::Overview, Onto::Instead)
+                .debug_selector(move || format!("ask-instead-{index}")),
+        )
+        .child(
+            onto("Add beside it", Icon::Plus, Onto::Beside)
+                .debug_selector(move || format!("ask-beside-{index}")),
+        )
+        .child(open_button(this, index, palette))
+        .child(took_said(ran, shown, palette))
+}
+
+fn open_button(this: &WeakEntity<Assistant>, index: usize, palette: &Palette) -> impl IntoElement {
+    let this = WeakEntity::clone(this);
+    Button::new(("ask-rows-open", index), "Open in Query")
+        .icon(Icon::Code)
+        .render(palette)
+        .on_click(move |_, _, cx| {
+            this.update(cx, |assistant, cx| assistant.open_asked(index, cx))
+                // The window closed meanwhile.
+                .ok();
+        })
+}
+
+/// How long it took and what it holds; that it was slow, before anything.
+fn took_said(ran: &Ran, shown: Face, palette: &Palette) -> Div {
+    if ran.slow() && shown != Face::Rows {
+        beside(format!("Slow: {}", took(ran.ms)), palette.warning)
+    } else {
+        beside(held(ran, shown), palette.muted)
+    }
+}
+
 /// The ways on from an answer, and in a few words what it holds and how
 /// long it took.
 fn answer_foot(
@@ -437,19 +505,10 @@ fn answer_foot(
     (asking, ran, shown): (&Asking, &Ran, Face),
     palette: &Palette,
 ) -> Div {
-    let (open, keep) = (WeakEntity::clone(this), WeakEntity::clone(this));
+    let keep = WeakEntity::clone(this);
     let kept = asking.kept.as_ref().map(|(id, _)| *id);
     foot(palette)
-        .child(
-            Button::new(("ask-rows-open", index), "Open in Query")
-                .icon(Icon::Code)
-                .render(palette)
-                .on_click(move |_, _, cx| {
-                    open.update(cx, |assistant, cx| assistant.open_asked(index, cx))
-                        // The window closed meanwhile.
-                        .ok();
-                }),
-        )
+        .child(open_button(this, index, palette))
         .child(
             save_button(("ask-keep", index), kept)
                 .render(palette)
@@ -475,11 +534,7 @@ fn answer_foot(
             kept,
             palette,
         ))
-        .child(if ran.slow() && shown != Face::Rows {
-            beside(format!("Slow: {}", took(ran.ms)), palette.warning)
-        } else {
-            beside(held(ran, shown), palette.muted)
-        })
+        .child(took_said(ran, shown, palette))
 }
 
 fn took(ms: u64) -> String {

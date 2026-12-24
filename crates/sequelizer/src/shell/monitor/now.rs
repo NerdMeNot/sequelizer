@@ -541,6 +541,26 @@ fn as_u64(n: usize) -> u64 {
 /// A question about the server, for the person to send or change: figures
 /// only, never what a session runs.
 fn about(now: &Now) -> String {
+    format!(
+        "{} Is anything wrong, and what should I look at first?",
+        facts(now)
+    )
+}
+
+/// What a conversation's first question about the server starts with.
+pub(super) const SLOW: &str = "What is slow right now?";
+
+/// What is slow, asked with what Monitor sees: the wait that holds the
+/// most up, or how the server stands.
+pub(super) fn slow(now: &Now) -> String {
+    let seen = now
+        .stuck()
+        .first()
+        .map_or_else(|| facts(now), |chain| why(now, chain));
+    format!("{SLOW} {seen}")
+}
+
+fn facts(now: &Now) -> String {
     let activity = &now.activity;
     let longest = now.longest().map_or_else(String::new, |(session, long)| {
         format!(
@@ -550,8 +570,7 @@ fn about(now: &Now) -> String {
         )
     });
     format!(
-        "This server has {} of {} connections in use, {} waiting on a lock{longest}. \
-         Is anything wrong, and what should I look at first?",
+        "This server has {} of {} connections in use, {} waiting on a lock{longest}.",
         activity.total,
         activity.max,
         count(as_u64(activity.waiting()), "session", "sessions"),

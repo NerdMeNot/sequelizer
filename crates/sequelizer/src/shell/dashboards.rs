@@ -30,8 +30,9 @@ use sequelizer_engine::question::{Accepts, Asks};
 use sequelizer_store::{Dashboard, Question, Scope};
 
 use self::edit::Edit;
+use super::assistant::about::{About, OnBoard, Onto, Origin};
 use super::questions::reader::Reader;
-use super::questions::sheet::{Missing, Sheet, Value, Values};
+use super::questions::sheet::{Missing, Sheet, Value, Values, value_said};
 use super::questions::{Answered, Questions, answer_of, today};
 use super::value::ValuePicker;
 use crate::ai_switch;
@@ -83,8 +84,8 @@ pub(super) enum DashboardsEvent {
     Listed,
     /// This SQL in a query tab, called so.
     OpenQuery { sql: String, title: SharedString },
-    /// A new conversation, about this tile's SQL where there is one.
-    Ask(Option<(SharedString, String)>),
+    /// A new conversation, about this tile where there is one.
+    Ask(Option<Box<About>>),
     /// A question's own page; `true` to change it there.
     Question(i64, bool),
     /// An empty query tab, to write one in.
@@ -440,12 +441,20 @@ impl Dashboards {
         .detach();
     }
 
-    /// Puts question `question` on dashboard `id`, where it first fits.
-    pub(super) fn put_on(&mut self, id: i64, question: i64, cx: &mut Context<Self>) {
+    /// Puts question `question` on dashboard `id`: where it first fits, or
+    /// in the place of a tile there, or beside it.
+    pub(super) fn put_on(
+        &mut self,
+        id: i64,
+        question: i64,
+        by: Option<(u32, Onto)>,
+        cx: &mut Context<Self>,
+    ) {
         // One being changed takes it as one more change: Done keeps it.
         if self.editing() && self.shown() == Some(id) {
             let Some(open) = &self.open else { return };
-            let next = self.with(open.board.clone(), question, cx); // the one before is Undo's
+            // The one before is Undo's.
+            let next = self.with_by(open.board.clone(), question, by, cx);
             self.change(|_| next, None, cx);
             self.questions_listed(cx);
             return;
@@ -454,7 +463,7 @@ impl Dashboards {
             return;
         };
         // The store's own copy.
-        let board = self.with(kept.board.clone(), question, cx);
+        let board = self.with_by(kept.board.clone(), question, by, cx);
         self.keep(
             move |store, _| store.save_dashboard(id, &board),
             |view, done, _| {
@@ -539,23 +548,28 @@ impl Dashboards {
     }
 
     /// The question of a tile with every filter's value in its place.
-    fn sheet_of(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Sheet> {
+    fn sheet_of(
+        &self,
+        (board, values): (&Board, &Values),
+        shown: &Shown,
+        cx: &App,
+    ) -> Option<Sheet> {
         // The sheet's own copy: the values are the tile's.
         let asks = self.asks_of(shown.question)?.clone();
         let mut sheet = Sheet::new(asks, self.look_of(shown, cx));
-        for (blank, values) in &shown.values {
+        for (blank, own) in &shown.values {
             let Some(known) = sheet.blank(blank) else {
                 continue; // the question lost that filter
             };
-            let value = match values.as_slice() {
+            let value = match own.as_slice() {
                 [] => Value::Any,
                 [one] if known.accepts != Accepts::List => Value::One(one.clone()),
                 many => Value::Many(many.to_vec()),
             };
             sheet.set_value(blank, value);
         }
-        for filter in &open.board.filters {
-            let value = open.values.of(filter);
+        for filter in &board.filters {
+            let value = values.of(filter);
             // Left empty, each tile keeps to its own.
             if value == Value::Any {
                 continue;
@@ -578,7 +592,7 @@ impl Dashboards {
 
     /// What a tile asks just now.
     fn asked_by(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Result<Asked, Missing>> {
-        let sheet = self.sheet_of(open, shown, cx)?;
+        let sheet = self.sheet_of((&open.board, &open.values), shown, cx)?;
         let source = &self.source;
         let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
         Some(sheet.sql(source.dialect, today()).map(|sql| {
@@ -589,6 +603,53 @@ impl Dashboards {
                 .flatten();
             (sql, before)
         }))
+    }
+
+    /// The questions on every dashboard: which, the tile, and its name.
+    pub(super) fn tiles<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = (&'a Dashboard, u32, String)> {
+        self.list.iter().flat_map(move |dashboard| {
+            let tiles = dashboard.board.tiles.iter();
+            tiles
+                .filter_map(move |tile| Some((dashboard, tile.id, self.name_of(tile.shown()?, cx))))
+        })
+    }
+
+    /// Tile `tile` of dashboard `id` for a conversation: as it is on the
+    /// page, if it is open, else as it starts.
+    pub(super) fn about(&self, id: i64, tile: u32, cx: &App) -> Option<About> {
+        let kept = self.list.iter().find(|d| d.id == id);
+        let starts = Values::default();
+        let open = self.open.as_ref().filter(|open| open.id == Some(id));
+        let (board, values) = match open {
+            Some(open) => (&open.board, &open.values),
+            None => (&kept?.board, &starts),
+        };
+        let shown = board.tile(tile)?.shown()?;
+        let sheet = self.sheet_of((board, values), shown, cx)?;
+        let since = sheet
+            .asks
+            .blanks
+            .iter()
+            .filter(|blank| blank.accepts == Accepts::Date)
+            .find_map(|blank| {
+                let value = sheet.value(blank);
+                let said = value_said(blank, &value, today());
+                (!value.all().is_empty()).then(|| format!("{} {said}", blank.called.to_lowercase()))
+            });
+        // A filter that still needs a value leaves its name in the SQL.
+        let sql = sheet
+            .sql(self.source.dialect, today())
+            .unwrap_or_else(|_| sheet.asks.sql.to_string());
+        let origin = Origin::Tile(OnBoard {
+            board: id,
+            tile,
+            on: board.name.to_string().into(),
+            since: since.map(Into::into),
+        });
+        About::new(self.name_of(shown, cx), origin, &sql)
     }
 
     /// Reads what was put on the open dashboard from elsewhere; what was

@@ -15,7 +15,7 @@ use super::reader::{self, Reader};
 use super::save::{Found, QuestionSheet, QuestionSheetEvent};
 use super::{KeptFrom, Questions, QuestionsEvent};
 use crate::shell::table::TableView;
-use crate::shell::{Link, ObjectTab, Shell, came, sql_chip};
+use crate::shell::{Link, ObjectTab, Shell, came};
 use crate::theme::Palette;
 
 /// The section, and what it holds while other sections are shown.
@@ -129,16 +129,8 @@ impl Shell {
                 cx.notify();
             }
             QuestionsEvent::Ask(about) => {
-                self.ask_about(None, window, cx);
-                if let Some((title, sql)) = about
-                    && self.converse_shown()
-                    && let Some(sql) = sql_chip(sql)
-                {
-                    let title = title.clone(); // a cheap shared string
-                    self.converse
-                        .view
-                        .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
-                }
+                // The conversation's own: the event goes once all heard it.
+                self.ask_about_this(about.as_deref().cloned(), window, cx);
             }
             QuestionsEvent::Thread(id) => {
                 self.show_conversation(*id, window, cx);
@@ -156,13 +148,13 @@ impl Shell {
                 let sheet = cx.new(|cx| QuestionSheet::tell(question, folders, window, cx));
                 self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
             }
-            QuestionsEvent::Put(id, on) => self.put_question(*id, *on, window, cx),
+            QuestionsEvent::Put(id, on) => self.put_question(*id, &(*on).into(), window, cx),
             QuestionsEvent::Dashboard(id) => self.show_dashboard(*id, window, cx),
             QuestionsEvent::Listed => self.questions_listed(cx),
             QuestionsEvent::Kept(id, folder, from) => {
                 self.question_kept(*id, folder, from, cx);
                 if let KeptFrom::Put { on, .. } = from {
-                    self.put_question(*id, *on, window, cx);
+                    self.put_question(*id, on, window, cx);
                 }
             }
         }

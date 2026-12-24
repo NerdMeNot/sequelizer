@@ -4,14 +4,19 @@
 //! own ways on; what it made is listed at the right. Before the first
 //! question it is that question, large, or who answers when no model does.
 //!
-//! It draws the panel's own `Assistant`: asking here asks there. Tables
-//! are added to a question by name, and only those go with it: what is
-//! open in Work isn't looked at from here.
+//! It draws the panel's own `Assistant`: asking here asks there. A table,
+//! a saved question or a dashboard's tile is added to a question by name
+//! (`converse/add.rs`), and only those go with it: what is open in Work
+//! isn't looked at from here. `converse/start.rs` is the four cards a new
+//! conversation begins from.
+
+mod add;
+mod start;
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
     IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Render, SharedString,
-    Stateful, Styled, Subscription, Window, anchored, deferred, div, prelude::*, px, rgb,
+    Stateful, Styled, Subscription, Task, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
 
@@ -19,18 +24,20 @@ use super::ask::view::{asked, mark_of, title_of};
 use super::ask::{Asking, Phase};
 use sequelizer_engine::AiAccess;
 
+use self::add::Finding;
 use super::controls::{Controls, ControlsEvent};
 use super::describe::Ended;
 use super::view::{composer_frame, turn_view};
-use super::{Assistant, AssistantEvent, Chip, Turn};
+use super::{Assistant, Chip, Turn};
 use crate::assets::Icon;
-use crate::field::{FieldEvent, TextField};
 use crate::settings::Page;
 use crate::shell::conversations::ConversationList;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::shell::dashboards::Dashboards;
+use crate::shell::questions::Questions;
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, icon, menu_panel, tip};
+use crate::ui::{Button, Kind, icon, tip};
 use crate::units;
 
 /// The conversations' list.
@@ -42,9 +49,7 @@ const MADE_FROM: f32 = 1_120.;
 /// query, narrow enough that a line of prose reads in one sweep.
 const READING: f32 = 760.;
 /// The column a new conversation starts in.
-const STARTING: f32 = 640.;
-/// Tables listed while one is looked for.
-const FOUND: usize = 8;
+const STARTING: f32 = 698.;
 /// Tables a question may take with it: more says nothing the catalog
 /// doesn't.
 const ATTACHED: usize = 6;
@@ -52,14 +57,10 @@ const ATTACHED: usize = 6;
 pub enum ConverseEvent {
     /// The tables added to the question changed.
     Attached,
+    /// What Monitor sees now belongs in the question box.
+    Slow,
     /// What the AI may do on this saved connection, as it is kept now.
     Access(AiAccess),
-}
-
-/// Looking for a table to add.
-struct Finding {
-    field: Entity<TextField>,
-    _events: Subscription,
 }
 
 pub struct ConverseView {
@@ -76,10 +77,14 @@ pub struct ConverseView {
     newest: Option<u64>,
     /// The tables added to the next question, `schema.table`.
     attached: Vec<Box<str>>,
-    /// The query it is about, by its tab's name, when Ask about it on a
-    /// query tab began it.
-    query: Option<(SharedString, Chip)>,
     finding: Option<Finding>,
+    /// A saved question being read, to be what the next is about.
+    adding: Option<Task<()>>,
+    /// Where questions and tiles are found.
+    questions: Entity<Questions>,
+    dashboards: Entity<Dashboards>,
+    /// The turn picked under Made; none is the newest there.
+    made_at: Option<usize>,
     /// The model, what it may do here, and who answers.
     controls: Entity<Controls>,
     /// The controls closed: typing goes back to the question box when
@@ -87,6 +92,8 @@ pub struct ConverseView {
     refocus: bool,
     /// `SEQUELIZER_DEV_CONTROLS`, until it is opened.
     dev_controls: Option<String>,
+    /// `SEQUELIZER_DEV_ADD`, the same.
+    dev_add: Option<String>,
     _controls: Subscription,
     _assistant: Subscription,
 }
@@ -124,9 +131,10 @@ struct Made {
 }
 
 impl ConverseView {
-    pub fn new(
+    pub(in crate::shell) fn new(
         assistant: Entity<Assistant>,
         conversations: Entity<ConversationList>,
+        (questions, dashboards): (Entity<Questions>, Entity<Dashboards>),
         cx: &mut Context<Self>,
     ) -> Self {
         let observed = cx.observe(&assistant, |_, _, cx| cx.notify());
@@ -162,11 +170,15 @@ impl ConverseView {
             first: None,
             newest: None,
             attached: Vec::new(),
-            query: None,
             finding: None,
+            adding: None,
+            questions,
+            dashboards,
+            made_at: None,
             controls,
             refocus: false,
             dev_controls: std::env::var("SEQUELIZER_DEV_CONTROLS").ok(),
+            dev_add: std::env::var("SEQUELIZER_DEV_ADD").ok(),
             _controls: changes,
             _assistant: observed,
         }
@@ -215,8 +227,7 @@ impl ConverseView {
             .update(cx, |controls, cx| controls.toggle(place.as_ref(), cx));
     }
 
-    /// What goes with the question asked here: the query it is about and
-    /// the tables added to it.
+    /// What goes with every question asked here: the tables added.
     pub fn tray(&self) -> Vec<Chip> {
         self.attached
             .iter()
@@ -226,55 +237,18 @@ impl ConverseView {
                 text: table.clone(),
                 sql: false,
             })
-            // The assistant's own copy.
-            .chain(self.query.as_ref().map(|(_, sql)| sql.clone()))
             .collect()
     }
 
-    /// Nothing goes with the next question: a conversation was left.
+    /// No table goes with the next question: a conversation was left.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.finding = None;
-        if !self.attached.is_empty() || self.query.is_some() {
+        self.adding = None;
+        self.made_at = None;
+        if !self.attached.is_empty() {
             self.attached.clear();
-            self.query = None;
             cx.emit(ConverseEvent::Attached);
         }
-        cx.notify();
-    }
-
-    /// Adds a table to the question being written.
-    pub(in crate::shell) fn attach(
-        &mut self,
-        table: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finding = None;
-        if self.attached.len() < ATTACHED && !self.attached.iter().any(|t| **t == *table) {
-            self.attached.push(table.into());
-            cx.emit(ConverseEvent::Attached);
-        }
-        self.focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    /// The next question is about this query, called `name` in its tab.
-    pub(in crate::shell) fn attach_query(
-        &mut self,
-        name: SharedString,
-        sql: Chip,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.query = Some((name, sql));
-        cx.emit(ConverseEvent::Attached);
-        self.focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn detach_query(&mut self, cx: &mut Context<Self>) {
-        self.query = None;
-        cx.emit(ConverseEvent::Attached);
         cx.notify();
     }
 
@@ -284,55 +258,11 @@ impl ConverseView {
         cx.notify();
     }
 
-    /// Opens the box a table is looked for in, or closes it.
-    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finding.take().is_some() {
-            self.focus_handle(cx).focus(window, cx);
-            cx.notify();
-            return;
-        }
-        let field = cx.new(|cx| TextField::new("", cx).with_placeholder("Find a table"));
-        let events = cx.subscribe_in(&field, window, |view, _, event, window, cx| match event {
-            FieldEvent::Changed => cx.notify(),
-            // ↵ adds the first one listed.
-            FieldEvent::Submit => {
-                if let Some(first) = view.found(cx).first() {
-                    view.attach(first, window, cx);
-                }
-            }
-        });
-        field.read(cx).focus_handle(cx).focus(window, cx);
-        self.finding = Some(Finding {
-            field,
-            _events: events,
-        });
-        cx.notify();
-    }
-
-    /// The first tables whose names hold what is typed, those not added
-    /// yet.
-    fn found(&self, cx: &Context<Self>) -> Vec<Box<str>> {
-        let Some(finding) = &self.finding else {
-            return Vec::new();
-        };
-        let typed = finding.field.read(cx).text().trim().to_lowercase();
-        self.assistant
-            .read(cx)
-            .catalog
-            .tables()
-            .iter()
-            .map(|table| format!("{}.{}", table.name.schema, table.name.table))
-            .filter(|name| name.to_lowercase().contains(&typed))
-            .filter(|name| !self.attached.iter().any(|t| **t == **name))
-            .take(FOUND)
-            .map(String::into_boxed_str)
-            .collect()
-    }
-
     /// Back to the newest words, following them again.
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.list.set_follow_mode(FollowMode::Tail);
         self.following = true;
+        self.made_at = None;
         cx.notify();
     }
 
@@ -340,6 +270,7 @@ impl ConverseView {
     fn show_turn(&mut self, turn: usize, cx: &mut Context<Self>) {
         self.list.set_follow_mode(FollowMode::Normal);
         self.following = false;
+        self.made_at = Some(turn);
         self.list.scroll_to(ListOffset {
             item_ix: turn,
             offset_in_item: px(0.),
@@ -400,30 +331,35 @@ impl ConverseView {
             attached(Icon::Table, palette.kinds.table, table.to_string(), palette)
                 .on_click(cx.listener(move |view, _, _, cx| view.detach(&gone, cx)))
         });
-        let query = self.query.as_ref().map(|(name, _)| {
-            attached(Icon::Code, palette.muted, name.to_string(), palette)
-                .on_click(cx.listener(|view, _, _, cx| view.detach_query(cx)))
+        let assistant = self.assistant.read(cx);
+        let about = assistant.about_next().map(|about| {
+            let said = add::said(about).to_string();
+            attached(about.mark(), palette.muted, said, palette).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.assistant
+                        .update(cx, |assistant, cx| assistant.set_about(None, cx));
+                },
+            ))
         });
-        let chips = (!self.attached.is_empty() || query.is_some()).then(|| {
+        let chips = (!self.attached.is_empty() || about.is_some()).then(|| {
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(S1))
-                .children(query)
+                .children(about)
                 .children(tables)
         });
-        let assistant = self.assistant.read(cx);
         let focused = assistant.focus_handle(cx).is_focused(window);
         let add = div()
             .relative()
             .child(
-                Button::new("converse-add", "Add a table")
+                Button::new("converse-add", "Add a table, question or tile")
                     .kind(Kind::Quiet)
                     .icon(Icon::At)
                     .small()
                     .render(palette)
                     .debug_selector(|| "converse-add".to_owned())
-                    .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.find("", window, cx))),
             )
             .children(self.finder(palette, cx));
         let foot = div()
@@ -447,7 +383,14 @@ impl ConverseView {
                     .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
             )
             .children(self.panel(cx));
+        // An entity handle is a cheap reference.
         let input = assistant.composer.clone();
+        let asks = if assistant.turns.is_empty() {
+            "Ask in your own words"
+        } else {
+            "Ask a follow-up"
+        };
+        input.update(cx, |field, cx| field.set_placeholder(asks, cx));
         let send = self
             .assistant
             .update(cx, |assistant, cx| assistant.send(palette, cx));
@@ -470,68 +413,6 @@ impl ConverseView {
                     .child(div().pb(px(S1)).child(self.controls.clone())),
             ))
         })
-    }
-
-    /// The tables that may be added, over the button that asked.
-    fn finder(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let finding = self.finding.as_ref()?;
-        let found = self.found(cx);
-        let none = found.is_empty();
-        let hover = palette.hover;
-        let rows = found.into_iter().enumerate().map(|(at, table)| {
-            let label = SharedString::from(table.to_string());
-            div()
-                .id(("converse-found", at))
-                .debug_selector(move || format!("converse-found-{at}"))
-                .h(px(28.))
-                .px(px(S2))
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .rounded(px(RADIUS))
-                .cursor_pointer()
-                // The first is what ↵ adds.
-                .when(at == 0, |d| d.bg(rgb(palette.chip)))
-                .hover(move |s| s.bg(rgb(hover)))
-                .child(icon(Icon::Table, ICON_SMALL, palette.kinds.table))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .on_click(cx.listener(move |view, _, window, cx| view.attach(&table, window, cx)))
-        });
-        let field = finding.field.clone();
-        Some(deferred(
-            anchored()
-                .anchor(gpui::Anchor::BottomLeft)
-                .snap_to_window()
-                .child(
-                    menu_panel(palette)
-                        .occlude()
-                        .w(px(300.))
-                        .mb(px(S1))
-                        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                            view.finding = None;
-                            cx.notify();
-                        }))
-                        .capture_key_down(cx.listener(
-                            |view, event: &gpui::KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "escape" {
-                                    view.find(window, cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        ))
-                        .child(div().p(px(S1)).child(field))
-                        .children(rows)
-                        .when(none, |d| {
-                            d.child(
-                                div()
-                                    .p(px(S2))
-                                    .small()
-                                    .text_color(rgb(palette.muted))
-                                    .child("No other table has that in its name."),
-                            )
-                        }),
-                ),
-        ))
     }
 
     /// Before the first question: it, large, and a few to start from; or
@@ -563,41 +444,14 @@ impl ConverseView {
             || "Connect to a database to ask about it.".to_owned(),
             |place| format!("What do you want to know about {}?", place.database),
         );
-        let starters = assistant.first_questions();
-        let cards = starters.into_iter().enumerate().map(|(at, question)| {
-            let asked = question.clone();
-            let hover = palette.hover;
-            div()
-                .id(("converse-starter", at))
-                .debug_selector(move || format!("converse-starter-{at}"))
-                .px(px(S3))
-                .py(px(S2 + 2.))
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .rounded(px(RADIUS_LARGE))
-                .border_1()
-                .border_color(rgb(palette.line))
-                .bg(rgb(palette.work))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover)))
-                .child(icon(Icon::Chat, ICON, palette.muted))
-                .child(div().flex_1().min_w_0().child(question))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.assistant.update(cx, |_, cx| {
-                        cx.emit(AssistantEvent::Ask(asked.as_ref().into()));
-                    });
-                }))
-        });
-        let cards = div().flex().flex_col().gap(px(S2)).children(cards);
         page(
             column(STARTING)
                 .flex()
                 .flex_col()
                 .gap(px(S4))
-                .child(div().headline().child(title))
+                .child(div().greeting().child(title))
                 .child(self.composer(window, cx))
-                .child(cards),
+                .child(self.starting(palette, cx)),
         )
     }
 
@@ -637,6 +491,7 @@ impl ConverseView {
         let made = made(&self.assistant.read(cx).turns);
         let none = made.is_empty();
         let hover = palette.hover;
+        let on = self.made_at.or_else(|| made.last().map(|one| one.turn));
         let rows = made.into_iter().enumerate().map(|(at, one)| {
             let turn = one.turn;
             div()
@@ -648,7 +503,8 @@ impl ConverseView {
                 .gap(px(S2))
                 .rounded(px(RADIUS))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover)))
+                .when(on == Some(turn), |d| d.bg(rgb(palette.code.menu_selected)))
+                .when(on != Some(turn), |d| d.hover(move |s| s.bg(rgb(hover))))
                 .child(div().pt(px(1.)).child(icon(one.mark, ICON, palette.muted)))
                 .child(
                     div()
@@ -839,6 +695,7 @@ impl Render for ConverseView {
                 .into_any_element()
         };
         self.dev_controls(window, cx);
+        self.dev_add(window, cx);
         if std::mem::take(&mut self.refocus) {
             self.focus_handle(cx).focus(window, cx);
         }
@@ -854,7 +711,12 @@ impl Render for ConverseView {
             .relative()
             .size_full()
             .flex()
-            .bg(rgb(palette.work))
+            // Before the first question the box and the cards stand on it.
+            .bg(rgb(if rows == 0 {
+                palette.page
+            } else {
+                palette.work
+            }))
             .text_color(rgb(palette.work_text))
             .body()
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {

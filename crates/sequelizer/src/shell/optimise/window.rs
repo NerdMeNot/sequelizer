@@ -15,7 +15,8 @@ use super::check::{CheckEvent, CheckView};
 use super::{ForQuery, Optimise, OptimiseEvent};
 use crate::assets::Icon;
 use crate::local::Local;
-use crate::shell::{Panel, QueryTab, Shell, came, sql_chip};
+use crate::shell::assistant::about::{About, Origin};
+use crate::shell::{Panel, QueryTab, Shell, came};
 use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -163,15 +164,8 @@ impl Shell {
                 self.open_from_optimise(ForQuery::clone(opened), window, cx);
             }
             OptimiseEvent::Ask(title, sql) => {
-                self.ask_about(None, window, cx);
-                if self.converse_shown()
-                    && let Some(sql) = sql_chip(sql)
-                {
-                    let title = title.clone(); // a cheap shared string
-                    self.converse
-                        .view
-                        .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
-                }
+                // A cheap shared string.
+                self.ask_about_this(About::new(title.clone(), Origin::Query, sql), window, cx);
             }
             OptimiseEvent::Tried { on, sql, outcome } => match on {
                 Some(on) => {

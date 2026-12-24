@@ -52,7 +52,7 @@ actions!(
 );
 
 const CONTEXT: &str = "TextField";
-const HEIGHT: f32 = 32.0;
+pub const HEIGHT: f32 = 32.0;
 /// A field's icon, beside text of the body size.
 const ICON_FIELD: f32 = 14.;
 const PAD: f32 = 10.0;

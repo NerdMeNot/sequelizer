@@ -87,6 +87,7 @@ impl Assistant {
         self.asked += 1;
         let mut turn = Turn::new(self.asked, &question);
         turn.again.kept_as = old.again.kept_as;
+        turn.about.clone_from(&old.about); // a cheap reference
         let mut others = std::mem::take(&mut old.again.others);
         // An attempt that failed or stopped before any answer isn't a
         // version worth going back to.

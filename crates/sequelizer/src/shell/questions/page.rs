@@ -16,6 +16,7 @@ use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
 use crate::charts;
+use crate::shell::assistant::about::{About, Origin};
 use crate::shell::dashboards::put::{board_row, new_row, tiles};
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6};
@@ -734,7 +735,11 @@ impl Questions {
     }
 
     fn ask_about(&self, cx: &mut Context<Self>) {
-        cx.emit(QuestionsEvent::Ask(self.filled()));
+        let origin = self.shown().map_or(Origin::Query, Origin::Question);
+        let about = self
+            .filled()
+            .and_then(|(name, sql)| About::new(name, origin, &sql));
+        cx.emit(QuestionsEvent::Ask(about.map(Box::new)));
     }
 
     pub(super) fn keep_extras(&mut self, cx: &mut Context<Self>) {

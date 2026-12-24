@@ -349,7 +349,10 @@ impl Dashboards {
         let question = shown.question;
         let sql = self.asked_by(open, shown, cx)?.ok().map(|(sql, _)| sql);
         let called = SharedString::from(self.name_of(shown, cx));
-        let about = sql.clone().map(|sql| (called.clone(), sql)); // each press its own
+        let about = open
+            .id
+            .and_then(|id| self.about(id, tile, cx))
+            .map(Box::new);
         Some(
             menu_panel(palette)
                 .occlude()

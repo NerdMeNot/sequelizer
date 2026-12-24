@@ -2935,14 +2935,17 @@ fn a_querys_rows_are_exported_whole_and_it_can_be_asked_about(cx: &mut TestAppCo
 
     // Asked about, its SQL goes along until it is taken off.
     click("ask-about-query", cx);
-    let tray =
-        |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.converse.view.read(cx).tray());
-    let sent = tray(cx);
-    assert!(sent.len() == 1 && sent[0].sql && sent[0].text.starts_with("SELECT n, repeat"));
+    let about = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let about = s.assistant.read(cx).about_next();
+            about.map(|about| about.sql.to_string())
+        })
+    };
+    assert!(about(cx).unwrap().starts_with("SELECT n, repeat"));
     let name = shell.read_with(cx, |s, _| s.active_tab().unwrap().name());
     assert_eq!(name, "Query 4");
     click("detach-Query 4", cx);
-    assert_eq!(tray(cx).len(), 0);
+    assert_eq!(about(cx), None);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

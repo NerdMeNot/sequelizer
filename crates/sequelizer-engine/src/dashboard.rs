@@ -187,6 +187,48 @@ impl Board {
         self
     }
 
+    /// With question `question` in the place of tile `id`'s, answering the
+    /// same filters; where that tile is gone, in the first place it fits.
+    #[must_use]
+    pub fn instead(self, id: u32, question: i64, chart: Chart) -> Self {
+        if self.tile(id).and_then(Tile::shown).is_none() {
+            return self.with(Shows::Question(Box::new(Shown::of(question))), chart);
+        }
+        self.changing(id, |shown| Shown {
+            fills: shown.fills,
+            hide_empty: shown.hide_empty,
+            ..Shown::of(question)
+        })
+    }
+
+    /// With question `question` next to tile `id`: at its right, else at
+    /// its left, else under it. What is in the way moves down.
+    #[must_use]
+    pub fn beside(mut self, id: u32, question: i64, chart: Chart) -> Self {
+        let shows = Shows::Question(Box::new(Shown::of(question)));
+        let Some(by) = self.tile(id).map(|tile| tile.spot) else {
+            return self.with(shows, chart);
+        };
+        let (w, h) = starts_at(&shows, chart);
+        let right = by.x + by.w;
+        let spot = if right + w <= grid::COLUMNS {
+            Spot::new(right, by.y, w, h)
+        } else if let Some(left) = by.x.checked_sub(w) {
+            Spot::new(left, by.y, w, h)
+        } else {
+            Spot::new(by.x.min(grid::COLUMNS - w), by.foot(), w, h)
+        };
+        let new = self.next_id();
+        let there = self.placed();
+        self.tiles.push(Tile {
+            id: new,
+            spot,
+            shows,
+        });
+        let placed = grid::place(&there, new, spot);
+        self.arranged(&placed)
+    }
+
     /// Without tile `id`; the space closes up.
     #[must_use]
     pub fn without(mut self, id: u32) -> Self {

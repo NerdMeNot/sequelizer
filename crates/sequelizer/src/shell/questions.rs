@@ -36,7 +36,9 @@ use sequelizer_store::{NewQuestion, Question, Scope, Version};
 
 use self::reader::{MOST, Reader};
 use self::sheet::{Missing, Sheet};
+use super::assistant::about::{About, Origin};
 use super::dashboards::Dashboards;
+use super::dashboards::window::Place;
 use super::meaning::Meaning;
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -63,8 +65,8 @@ pub fn bind_keys(cx: &mut App) {
 pub(super) enum QuestionsEvent {
     /// This SQL in a query tab, called so.
     OpenQuery { sql: String, title: SharedString },
-    /// A new conversation, about this question's SQL where there is one.
-    Ask(Option<(SharedString, String)>),
+    /// A new conversation, about this question where there is one.
+    Ask(Option<Box<About>>),
     /// The conversation a question came from.
     Thread(i64),
     /// Name this and keep it.
@@ -93,8 +95,8 @@ pub(super) enum KeptFrom {
     Table(WeakEntity<super::table::TableView>),
     /// The answer of the turn with this id.
     Answer(u64),
-    /// The same, on its way onto dashboard `on`, or a new one.
-    Put { turn: u64, on: Option<i64> },
+    /// The same, on its way onto a dashboard.
+    Put { turn: u64, on: Place },
 }
 
 /// Which questions are listed.
@@ -331,6 +333,30 @@ impl Questions {
     /// Every question of this database, by name.
     pub(super) fn all(&self) -> &[Question] {
         &self.list
+    }
+
+    /// Question `id` for a conversation, its filters as they start: read
+    /// from the store.
+    pub(super) fn about(
+        &self,
+        id: i64,
+        cx: &App,
+    ) -> Option<impl Future<Output = Option<About>> + use<>> {
+        let question = self.list.iter().find(|q| q.id == id)?;
+        // The job's own copies.
+        let (name, look) = (question.name.to_string(), question.look.clone());
+        let dialect = self.source.dialect;
+        let asking = cx
+            .global::<Local>()
+            .ask(move |store| store.question_asks(id).ok().flatten());
+        Some(async move {
+            let sheet = Sheet::new(asking.await.flatten()?, look);
+            // A filter that still needs a value leaves its name in the SQL.
+            let sql = sheet
+                .sql(dialect, today())
+                .unwrap_or_else(|_| sheet.asks.sql.to_string());
+            About::new(name, Origin::Question(id), &sql)
+        })
     }
 
     /// The kept question on its page.

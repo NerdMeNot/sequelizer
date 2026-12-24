@@ -137,6 +137,13 @@ impl TextArea {
         }
     }
 
+    pub fn set_placeholder(&mut self, placeholder: &'static str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != placeholder {
+            self.placeholder = placeholder.into();
+            cx.notify();
+        }
+    }
+
     pub fn with_placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         Self {
             placeholder: placeholder.into(),

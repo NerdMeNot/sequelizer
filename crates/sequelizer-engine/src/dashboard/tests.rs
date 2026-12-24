@@ -199,3 +199,57 @@ fn a_filter_taken_off_leaves_nothing_said_of_it() {
     assert_eq!(without.filters, []);
     assert_eq!(without.tiles[0].shown().unwrap().fills, []);
 }
+
+/// A board of one question a tile, where `spots` has them.
+fn board(spots: &[Spot]) -> Board {
+    Board {
+        tiles: (1_u32..)
+            .zip(spots)
+            .map(|(id, spot)| Tile {
+                id,
+                spot: *spot,
+                shows: Shows::Question(Box::new(Shown::of(i64::from(id)))),
+            })
+            .collect(),
+        ..Board::default()
+    }
+}
+
+#[test]
+fn a_question_goes_beside_a_tile_and_nothing_overlaps() {
+    let half = Spot::new(0, 0, 6, 5);
+    let right = board(&[half]).beside(1, 9, Chart::Bars);
+    assert_eq!(at(&right.placed(), 2), Spot::new(6, 0, 6, 5));
+
+    let left = board(&[Spot::new(6, 0, 6, 5)]).beside(1, 9, Chart::Bars);
+    assert_eq!(at(&left.placed(), 2), Spot::new(0, 0, 6, 5));
+
+    let across = board(&[Spot::new(0, 0, 12, 4), Spot::new(0, 4, 6, 5)]);
+    let under = across.beside(1, 9, Chart::Bars);
+    assert_eq!(at(&under.placed(), 3), Spot::new(0, 4, 6, 5));
+    assert_eq!(at(&under.placed(), 2), Spot::new(0, 9, 6, 5), "it moved");
+
+    // The tile was taken off meanwhile: it still goes on.
+    let gone = board(&[half]).beside(7, 9, Chart::Bars);
+    assert_eq!(gone.questions(), [1, 9]);
+    for board in [right, left, under, gone] {
+        sound(&board.placed());
+    }
+}
+
+#[test]
+fn a_question_takes_a_tiles_place_with_its_filters() {
+    let mut one = board(&[Spot::new(3, 0, 6, 5)]);
+    one = one.changing(1, |shown| Shown {
+        name: Some("Its own name".into()),
+        ..shown.filling("since", Some("from_day"))
+    });
+    let fills = one.tile(1).unwrap().shown().unwrap().fills.clone();
+    let next = one.instead(1, 9, Chart::Bars);
+    let tile = next.tile(1).unwrap();
+    assert_eq!(tile.spot, Spot::new(3, 0, 6, 5));
+    let shown = tile.shown().unwrap();
+    assert_eq!((shown.question, shown.name.as_deref()), (9, None));
+    assert_eq!(shown.fills, fills);
+    assert_eq!(next.instead(7, 4, Chart::Bars).questions(), [4, 9]);
+}

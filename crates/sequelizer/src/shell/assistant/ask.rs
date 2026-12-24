@@ -1054,12 +1054,15 @@ impl Assistant {
         }
     }
 
-    /// What the newest question is told of the turn before it.
-    pub(super) fn carried_before(&self) -> String {
-        self.turns
-            .len()
-            .checked_sub(2)
-            .map_or_else(String::new, |before| self.carried(before).0)
+    /// What the newest question is told of the turn before it, and of the
+    /// query it was asked about.
+    pub(super) fn carried_before(&self, query_text: bool) -> String {
+        let before = self.turns.len().checked_sub(2);
+        let mut told = before.map_or_else(String::new, |before| self.carried(before).0);
+        if let Some(about) = self.turns.last().and_then(|turn| turn.about.as_ref()) {
+            told.push_str(&about.told(query_text));
+        }
+        told
     }
 
     /// What a follow-up to turn `index` is told, and the line the person

@@ -36,6 +36,8 @@ pub enum ConversationEvent {
     Open(i64),
     /// Start a new one.
     New,
+    /// They were read (again).
+    Read,
     /// This conversation was forgotten.
     Forgot(i64),
 }
@@ -110,6 +112,11 @@ impl ConversationList {
         }
     }
 
+    /// Every conversation, newest first after the pinned.
+    pub fn threads(&self) -> &[ThreadSummary] {
+        &self.threads
+    }
+
     /// The day conversation `id` began, as the list heads it.
     pub fn began(&self, id: i64) -> Option<String> {
         let thread = self.threads.iter().find(|t| t.id == id)?;
@@ -157,6 +164,7 @@ impl ConversationList {
                 list.offset = offset;
                 list.loading = None;
                 list.regroup();
+                cx.emit(ConversationEvent::Read);
                 cx.notify();
             })
             // The window closed meanwhile.

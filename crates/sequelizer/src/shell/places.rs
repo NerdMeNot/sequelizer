@@ -6,8 +6,8 @@
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
-    prelude::FluentBuilder as _, px, relative, rgb,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use sequelizer_store::SavedConnection;
 
@@ -16,9 +16,9 @@ use crate::assets::Icon;
 use crate::connect::{Ask, engine_mark};
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2};
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
-use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_row, menu_rule, tip};
+use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_rule, tip};
 use crate::windows;
 
 /// The menu's width.
@@ -160,11 +160,10 @@ impl Shell {
             })
             .when(several, |d| {
                 d.child(
-                    menu_row(
-                        "compare-environments",
+                    foot(
+                        "places-compare",
+                        Icon::Scales,
                         "Compare environments",
-                        None,
-                        true,
                         palette,
                     )
                     .on_click(cx.listener(|shell, _, window, cx| {
@@ -174,20 +173,20 @@ impl Shell {
                 )
             })
             .child(
-                menu_row("places-all", "All connections", Some("⇧⌘H"), true, palette)
-                    .debug_selector(|| "places-all".to_owned())
+                foot("places-all", Icon::Database, "All connections", palette)
+                    .child(div().caption().text_color(rgb(palette.muted)).child("⇧⌘H"))
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.places.open = false;
                         Self::show_launcher(Ask::List, cx);
                     })),
             )
             .child(
-                menu_row("places-new", "New connection…", None, true, palette).on_click(
-                    cx.listener(|shell, _, _, cx| {
+                foot("places-new", Icon::Plus, "New connection…", palette).on_click(cx.listener(
+                    |shell, _, _, cx| {
                         shell.places.open = false;
                         Self::show_launcher(Ask::New(None), cx);
-                    }),
-                ),
+                    },
+                )),
             );
         div()
             .absolute()
@@ -198,6 +197,25 @@ impl Shell {
             .child(deferred(anchored().child(panel)).with_priority(1))
             .into_any_element()
     }
+}
+
+/// A line under the databases: its mark and what it does, as tall as an
+/// environment's.
+fn foot(id: &'static str, mark: Icon, does: &'static str, palette: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(px(32.))
+        .flex_none()
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover)))
+        .child(icon(mark, ICON, palette.muted))
+        .child(div().flex_1().child(does))
 }
 
 /// One database: its name, then a row for each of its environments.

@@ -1,6 +1,10 @@
 //! ⌘P, "go to anything": one box that searches every schema's objects,
 //! every table's columns and every view's definition, and opens what is
 //! picked. With nothing typed it lists the pinned and the recently opened.
+//! The list is flat: each line says at its right what it is. Conversations,
+//! saved SQL, open tabs, other connections and tables on this database's
+//! other environments are found too; asking what was typed (⌘↵) and a new
+//! query are always at its foot.
 //!
 //! ⌘K is the same box for doing things: the window's commands with their
 //! keys, statements run lately (searched in history as typing pauses),
@@ -11,34 +15,35 @@
 //! no round trip. Only view definitions are asked of the server, once
 //! typing pauses, at most twenty.
 
-use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString, Styled, StyledText,
-    Subscription, Task, Window, actions, div, prelude::*, px, rgb,
+    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
+    Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Catalog;
+use sequelizer_context::fits::sentence;
 use sequelizer_engine::search::{self, Hit};
 use sequelizer_engine::{Listing, ObjectKind};
 use sequelizer_store::{HistoryEntry, Pin, SavedConnection, Scope};
 
+use super::conversations::ConversationList;
 use super::explorer::Explorer;
 use super::kind_mark;
-use super::saved::{SavedList, first_line};
+use super::saved::SavedList;
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shortcuts;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{ICON, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{icon, keys_chip, popover_shadow};
+use crate::ui::{icon, popover_shadow};
 use crate::units;
 
-actions!(finder, [Up, Down, Pick, PickBeside, Close]);
+actions!(finder, [Up, Down, Pick, PickBeside, AskIt, Close]);
 
 const CONTEXT: &str = "Finder";
 
@@ -51,7 +56,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Up, typing),
         KeyBinding::new("down", Down, typing),
         KeyBinding::new("enter", Pick, typing),
-        KeyBinding::new("cmd-enter", PickBeside, typing),
+        KeyBinding::new("shift-enter", PickBeside, typing),
+        KeyBinding::new("cmd-enter", AskIt, typing),
         KeyBinding::new("escape", Close, typing),
         KeyBinding::new("escape", Close, list),
     ]);
@@ -67,7 +73,9 @@ const SEARCHED: usize = 200;
 const PAUSE: Duration = Duration::from_millis(250);
 /// View definitions are searched for at least this many characters.
 const MENTION_FROM: usize = 3;
-const ROW: f32 = 26.;
+/// The box, and as tall as it grows.
+const WIDTH: f32 = 620.;
+const TALLEST: f32 = 480.;
 /// Statements from history ⌘K lists.
 const RECALLED: usize = 5;
 /// Objects ⌘K lists: it is for doing, ⌘P for finding.
@@ -76,6 +84,8 @@ const OBJECTS: usize = 5;
 const SAVED: usize = 5;
 /// Saved connections ⌘P lists at most.
 const PLACES: usize = 4;
+/// Conversations ⌘O lists at most.
+const TALKS: usize = 4;
 /// Open tabs ⌘O lists at most.
 const TABS: usize = 4;
 /// Tables on each other environment ⌘P lists at most.
@@ -123,6 +133,10 @@ pub(super) enum FinderEvent {
     Recall(Box<str>),
     /// Ask the assistant this (or open it, when nothing was typed).
     Ask(Box<str>),
+    /// Open this conversation.
+    OpenTalk(i64),
+    /// A blank query tab.
+    NewQuery,
     /// Open (or bring forward) this saved connection's window.
     GoTo(i64),
     /// Show tab `number` in the window `window` (by its id).
@@ -177,7 +191,6 @@ struct Elsewhere {
 /// One line of the results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Line {
-    Caption(SharedString),
     Note(SharedString),
     /// An object, by its index in the listing.
     Object(usize),
@@ -190,8 +203,14 @@ pub(super) enum Line {
     Command(usize),
     /// A statement from history, by its index in what was recalled.
     Recall(usize),
-    /// Ask the assistant what was typed.
+    /// A view that isn't named so, but mentions what was typed.
+    Mention(usize),
+    /// A conversation, by its index in the list of them.
+    Talk(usize),
+    /// Ask what was typed.
     Ask,
+    /// A blank query.
+    NewQuery,
     /// Saved SQL, by its index in the Saved list.
     Saved(usize),
     /// A saved connection, by its index in the places.
@@ -204,18 +223,12 @@ pub(super) enum Line {
 
 impl Line {
     const fn pickable(&self) -> bool {
-        matches!(
-            self,
-            Self::Object(_)
-                | Self::Column { .. }
-                | Self::Command(_)
-                | Self::Recall(_)
-                | Self::Saved(_)
-                | Self::Place(_)
-                | Self::Elsewhere(_)
-                | Self::Tab(_)
-                | Self::Ask
-        )
+        !matches!(self, Self::Note(_))
+    }
+
+    /// Always at the foot of the box, whatever is listed over it.
+    const fn at_foot(&self) -> bool {
+        matches!(self, Self::Ask | Self::NewQuery)
     }
 }
 
@@ -247,8 +260,13 @@ pub(super) struct Finder {
     explorer: Entity<Explorer>,
     /// Saved SQL, searched by name; set once the shell has made the list.
     saved: Option<Entity<SavedList>>,
+    /// The conversations, searched by what began them, the same.
+    talks: Option<Entity<ConversationList>>,
     lines: Vec<Line>,
     selected: Option<usize>,
+    /// The person moved to the selected line: what is found later in the
+    /// background leaves it selected.
+    moved: bool,
     mentions: Mentions,
     /// The pending search of view definitions; replacing it drops it.
     searching: Option<Task<()>>,
@@ -274,11 +292,10 @@ impl Focusable for Finder {
 
 impl Finder {
     pub(super) fn new(explorer: Entity<Explorer>, window: &Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| {
-            TextField::new("", cx).with_placeholder("Go to a table, view, function, column…")
-        });
+        let field = cx.new(|cx| TextField::new("", cx).frameless());
         let events = cx.subscribe_in(&field, window, |finder, _, event, _, cx| match event {
             FieldEvent::Changed => {
+                finder.moved = false;
                 finder.refresh(cx);
                 cx.emit(FinderEvent::Typed);
             }
@@ -294,8 +311,10 @@ impl Finder {
             field,
             explorer,
             saved: None,
+            talks: None,
             lines: Vec::new(),
             selected: None,
+            moved: false,
             mentions: Mentions::default(),
             searching: None,
             places: Vec::new(),
@@ -317,6 +336,7 @@ impl Finder {
         cx: &mut Context<Self>,
     ) {
         self.mode = mode;
+        self.moved = false;
         self.asks = asks;
         self.mentions = Mentions::default();
         self.searching = None;
@@ -343,8 +363,8 @@ impl Finder {
                 .collect(),
         };
         let placeholder = match mode {
-            Mode::Go => "Go to a table, view, column, or another connection…",
-            Mode::Commands => "Run a command, find a statement you ran, open an object…",
+            Mode::Go => "Go to anything",
+            Mode::Commands => "Do anything, or find what you ran",
         };
         self.field.update(cx, |field, cx| {
             field.set_placeholder(placeholder);
@@ -482,6 +502,11 @@ impl Finder {
         self.saved = Some(list);
     }
 
+    /// Searches these conversations too.
+    pub(super) fn search_talks(&mut self, list: Entity<ConversationList>) {
+        self.talks = Some(list);
+    }
+
     fn query(&self, cx: &App) -> String {
         // The finder's own copy: the field changes as the person types.
         self.field.read(cx).text().trim().to_owned()
@@ -509,17 +534,24 @@ impl Finder {
                 let saved = self.saved.as_ref().map_or_else(Vec::new, |saved| {
                     let names: Vec<&str> =
                         saved.read(cx).entries().iter().map(|s| &*s.name).collect();
-                    saved_lines(&names, &query)
+                    named_lines(&names, &query, SAVED, Line::Saved)
                 });
                 let elsewhere = if self.elsewhere.query == query {
-                    elsewhere_lines(self.elsewhere.found.len())
+                    self.elsewhere.found.len()
                 } else {
-                    Vec::new()
+                    0
                 };
+                let talks = self.talks.as_ref().filter(|_| self.asks);
+                let talks = talks.map_or_else(Vec::new, |talks| {
+                    let titles: Vec<&str> =
+                        talks.read(cx).threads().iter().map(|t| &*t.title).collect();
+                    named_lines(&titles, &query, TALKS, Line::Talk)
+                });
                 let more: Vec<Line> = saved
                     .into_iter()
+                    .chain(talks)
                     .chain(place_lines(&self.places, &query))
-                    .chain(elsewhere)
+                    .chain((0..elsewhere).map(Line::Elsewhere))
                     .chain(tab_lines(&self.tabs, &query))
                     .collect();
                 // "Nothing matches" is said only when nothing does.
@@ -528,7 +560,12 @@ impl Finder {
                 } else {
                     Vec::new()
                 };
-                here.into_iter().chain(more).collect()
+                let ask = self.asks.then_some(Line::Ask);
+                here.into_iter()
+                    .chain(more)
+                    .chain(ask)
+                    .chain([Line::NewQuery])
+                    .collect()
             }
             Mode::Commands => {
                 let labels: Vec<&str> = self.commands.iter().map(|c| c.label).collect();
@@ -540,9 +577,14 @@ impl Finder {
                 command_lines(&labels, recalled, explorer.listing(), &query, self.asks)
             }
         };
-        self.selected = lines.iter().position(Line::pickable);
+        let kept = self
+            .selected
+            .filter(|_| self.moved)
+            .and_then(|at| self.lines.get(at))
+            .and_then(|line| lines.iter().position(|l| l == line));
+        self.selected = kept.or_else(|| lines.iter().position(Line::pickable));
         self.lines = lines;
-        self.scroll.scroll_to_item(0);
+        self.scroll.scroll_to_item(kept.unwrap_or(0));
         cx.notify();
     }
 
@@ -649,8 +691,25 @@ impl Finder {
         };
         if let Some(next) = next {
             self.selected = Some(*next);
+            self.moved = true;
             self.scroll.scroll_to_item(*next);
             cx.notify();
+        }
+    }
+
+    /// The keys that ask from anywhere in the list. None in ⌘K, where
+    /// ⌘↵ is listed as the keys that run the statement.
+    const fn ask_keys(&self) -> &'static str {
+        match self.mode {
+            Mode::Go => "⌘↵",
+            Mode::Commands => "",
+        }
+    }
+
+    /// Asks what is typed, whatever is selected.
+    fn ask(&self, cx: &mut Context<Self>) {
+        if self.asks && self.mode == Mode::Go {
+            cx.emit(FinderEvent::Ask(self.query(cx).into()));
         }
     }
 
@@ -662,6 +721,17 @@ impl Finder {
         match line {
             Line::Command(index) => return cx.emit(FinderEvent::Command(*index)),
             Line::Ask => return cx.emit(FinderEvent::Ask(self.query(cx).into())),
+            Line::NewQuery => return cx.emit(FinderEvent::NewQuery),
+            Line::Talk(index) => {
+                let id = self
+                    .talks
+                    .as_ref()
+                    .and_then(|list| Some(list.read(cx).threads().get(*index)?.id));
+                if let Some(id) = id {
+                    cx.emit(FinderEvent::OpenTalk(id));
+                }
+                return;
+            }
             Line::Recall(index) => {
                 if let Some(entry) = self.recalled.entries.get(*index) {
                     // The tab's own copy of the statement.
@@ -730,6 +800,116 @@ impl Finder {
 
     // ---- Drawing ----
 
+    /// What line `index` shows: its mark, its words, and at the right
+    /// what it is. `None` for one whose list has changed since.
+    fn said(
+        &self,
+        line: &Line,
+        query: &str,
+        palette: &Palette,
+        cx: &App,
+    ) -> Option<(Icon, String, SharedString)> {
+        let explorer = self.explorer.read(cx);
+        let (listing, catalog) = (explorer.listing(), explorer.catalog());
+        let object = |at: usize| {
+            let object = listing.objects().get(at)?;
+            let schema = listing.schema_at(object.schema)?;
+            let (mark, _) = kind_mark(object.kind, palette);
+            let name = format!("{}.{}", schema.name, object.name);
+            Some((mark, name, object.kind))
+        };
+        // Drawn text owns its words, so each line's are copied here: a
+        // screenful at most.
+        Some(match line {
+            Line::Note(text) => (Icon::Search, String::new(), text.clone()),
+            Line::Object(at) => {
+                let (mark, name, kind) = object(*at)?;
+                (mark, name, sentence(kind.singular()).into())
+            }
+            Line::Mention(at) => {
+                let (mark, name, _) = object(*at)?;
+                (mark, name, "Mentions it".into())
+            }
+            Line::Column { table, column } => {
+                let table = catalog?.tables().get(*table)?;
+                let column = &table.columns.get(*column)?.name;
+                let name = format!("{}.{}.{column}", table.name.schema, table.name.table);
+                (Icon::Table, name, "Column".into())
+            }
+            Line::Command(at) => {
+                let command = self.commands.get(*at)?;
+                let keys = command.keys.clone().unwrap_or_default();
+                (Icon::Play, command.label.to_owned(), keys)
+            }
+            Line::Recall(at) => {
+                let entry = self.recalled.entries.get(*at)?;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let ran = u64::try_from(entry.ran_at).unwrap_or(0);
+                let when = units::ago(now, ran).into();
+                (Icon::History, one_line(&entry.sql), when)
+            }
+            Line::Saved(at) => {
+                let saved = self.saved.as_ref()?.read(cx);
+                let name = saved.entries().get(*at)?.name.to_string();
+                (Icon::Bookmark, name, "Saved SQL".into())
+            }
+            Line::Talk(at) => {
+                let talks = self.talks.as_ref()?.read(cx);
+                let title = talks.threads().get(*at)?.title.to_string();
+                (Icon::Chat, title, "Conversation".into())
+            }
+            Line::Place(at) => {
+                let place = self.places.get(*at)?;
+                let saved = &place.saved;
+                let does = match (place.here, place.window) {
+                    (true, _) => "This window",
+                    (false, true) => "Shows its window",
+                    (false, false) => "Opens its window",
+                };
+                let name = format!("{} on {}", saved.name, saved.environment.name);
+                (Icon::Database, name, does.into())
+            }
+            Line::Elsewhere(at) => {
+                let (place, schema, table) = self.elsewhere.found.get(*at)?;
+                let place = self.places.get(*place)?;
+                let name = format!("{schema}.{table} on {}", place.saved.environment.name);
+                let does = if place.window {
+                    "Shows its window"
+                } else {
+                    "Opens its window"
+                };
+                (Icon::Table, name, does.into())
+            }
+            Line::Tab(at) => {
+                let tab = self.tabs.get(*at)?;
+                let whose = if tab.here {
+                    "Open tab".into()
+                } else {
+                    format!("Open in {}", tab.place).into()
+                };
+                // A tab nobody named is known by its first line.
+                let name = if tab.line.is_empty() {
+                    tab.title.to_string()
+                } else {
+                    format!("{} · {}", tab.title, tab.line)
+                };
+                (Icon::Code, name, whose)
+            }
+            Line::Ask => {
+                let words = if query.is_empty() {
+                    "Ask a question".to_owned()
+                } else {
+                    format!("Ask “{query}”")
+                };
+                (Icon::Chat, words, self.ask_keys().into())
+            }
+            Line::NewQuery => (Icon::Code, "New query".to_owned(), "⌘T".into()),
+        })
+    }
+
+    /// Line `index`: one height for all of them.
     fn line(
         &self,
         index: usize,
@@ -738,379 +918,48 @@ impl Finder {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let explorer = self.explorer.read(cx);
-        let (listing, catalog) = (explorer.listing(), explorer.catalog());
-        match line {
-            Line::Caption(text) => div()
-                .h(px(ROW))
-                .px(px(S3))
-                .pt(px(S2))
-                .flex()
-                .items_center()
-                .caption()
-                .semibold()
-                .text_color(rgb(palette.muted))
-                .child(text.clone())
-                .into_any_element(),
-            Line::Note(text) => div()
-                .px(px(S3))
-                .py(px(S2))
-                .body()
-                .text_color(rgb(palette.muted))
-                .child(text.clone())
-                .into_any_element(),
-            Line::Object(at) => {
-                let Some(object) = listing.objects().get(*at) else {
-                    return div().into_any_element();
-                };
-                let schema = listing.schema_at(object.schema).map_or("", |s| &*s.name);
-                let detail = match (object.rows, &object.detail) {
-                    (Some(rows), _) => units::approx_rows(rows),
-                    (None, Some(detail)) => detail.to_string(),
-                    (None, None) => String::new(),
-                };
-                let (which, _) = kind_mark(object.kind, palette);
-                let (_, name_query) = search::split(query);
-                self.row(
-                    index,
-                    icon(which, ICON, palette.muted),
-                    &[schema],
-                    &object.name,
-                    name_query,
-                    detail,
-                    palette,
-                    cx,
-                )
-            }
-            Line::Command(_) | Line::Recall(_) | Line::Ask => {
-                self.command_line(index, line, query, palette, cx)
-            }
-            Line::Saved(at) => {
-                let Some(saved) = self
-                    .saved
-                    .as_ref()
-                    .and_then(|list| list.read(cx).entries().get(*at))
-                else {
-                    return div().into_any_element();
-                };
-                let found = search::matched(&saved.name, query);
-                self.plain_row(index, &saved.name, &found, false, palette, cx)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .small()
-                            .mono()
-                            .text_color(rgb(palette.muted))
-                            .child(first_line(&saved.sql)),
-                    )
-                    .into_any_element()
-            }
-            Line::Place(at) => self.place_line(index, *at, query, palette, cx),
-            Line::Elsewhere(at) => self.elsewhere_line(index, *at, query, palette, cx),
-            Line::Tab(at) => self.tab_line(index, *at, query, palette, cx),
-            Line::Column { table, column } => {
-                let Some((found, column)) = catalog.and_then(|c| {
-                    let table = c.tables().get(*table)?;
-                    Some((table, table.columns.get(*column)?))
-                }) else {
-                    return div().into_any_element();
-                };
-                let (_, name_query) = search::split(query);
-                self.row(
-                    index,
-                    icon(Icon::Table, ICON, palette.muted),
-                    &[&found.name.schema, &found.name.table],
-                    &column.name,
-                    name_query,
-                    column.type_name.to_string(),
-                    palette,
-                    cx,
-                )
-            }
-        }
-    }
-
-    /// A saved connection: its name, environment, and what picking does.
-    fn place_line(
-        &self,
-        index: usize,
-        at: usize,
-        query: &str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(place) = self.places.get(at) else {
+        let Some((mark, words, right)) = self.said(line, query, palette, cx) else {
             return div().into_any_element();
         };
-        let saved = &place.saved;
-        let found = search::matched(&saved.name, query);
-        let does = match (place.here, place.window) {
-            (true, _) => "this window",
-            (false, true) => "shows its window",
-            (false, false) => "opens a window",
-        };
-        self.plain_row(index, &saved.name, &found, false, palette, cx)
-            .child(
-                div()
-                    .flex_none()
-                    .small()
-                    .text_color(rgb(palette.hue(saved.environment.hue)))
-                    .child(saved.environment.name.to_string()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(does),
-            )
-            .into_any_element()
-    }
-
-    /// An open query tab: its title, its first line, and where it is.
-    fn tab_line(
-        &self,
-        index: usize,
-        at: usize,
-        query: &str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(tab) = self.tabs.get(at) else {
-            return div().into_any_element();
-        };
-        let found = search::matched(&tab.title, query);
-        let place = if tab.here {
-            "this window".to_owned()
-        } else {
-            format!("in {}'s window", tab.place)
-        };
-        self.plain_row(index, &tab.title, &found, false, palette, cx)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .small()
-                    .mono()
-                    .text_color(rgb(palette.muted))
-                    .child(tab.line.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(place),
-            )
-            .into_any_element()
-    }
-
-    /// A table on another environment, and whose window it opens in.
-    fn elsewhere_line(
-        &self,
-        index: usize,
-        at: usize,
-        query: &str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some((place, schema, table)) = self
-            .elsewhere
-            .found
-            .get(at)
-            .and_then(|(p, s, t)| Some((self.places.get(*p)?, s, t)))
-        else {
-            return div().into_any_element();
-        };
-        let environment = &place.saved.environment.name;
-        let (_, name_query) = search::split(query);
-        self.row(
-            index,
-            icon(Icon::Table, ICON, palette.hue(place.saved.environment.hue)),
-            &[environment, schema],
-            table,
-            name_query,
-            format!("in {environment}'s window"),
-            palette,
-            cx,
-        )
-    }
-
-    /// One of ⌘K's own lines: a command, a statement from history, or
-    /// asking the assistant.
-    fn command_line(
-        &self,
-        index: usize,
-        line: &Line,
-        query: &str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        match line {
-            Line::Command(at) => {
-                let Some(command) = self.commands.get(*at) else {
-                    return div().into_any_element();
-                };
-                let found = search::matched(command.label, query);
-                self.plain_row(index, command.label, &found, false, palette, cx)
-                    .children(
-                        command
-                            .keys
-                            .clone()
-                            .map(|keys| keys_chip(keys, palette, false)),
-                    )
-                    .into_any_element()
-            }
-            Line::Recall(at) => {
-                let Some(entry) = self.recalled.entries.get(*at) else {
-                    return div().into_any_element();
-                };
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let ran = u64::try_from(entry.ran_at).unwrap_or(0);
-                self.plain_row(index, &one_line(&entry.sql), &[], true, palette, cx)
-                    .child(
-                        div()
-                            .flex_none()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(units::ago(now, ran)),
-                    )
-                    .into_any_element()
-            }
-            Line::Ask => {
-                let text = if query.is_empty() {
-                    "Ask the assistant".to_owned()
-                } else {
-                    format!("Ask the assistant: “{query}”")
-                };
-                self.plain_row(index, &text, &[], false, palette, cx)
-                    .child(icon(Icon::Sparkle, ICON_SMALL, palette.accent))
-                    .into_any_element()
-            }
-            _ => div().into_any_element(),
-        }
-    }
-
-    /// A pickable line of ⌘K's: its text, in code type for a statement,
-    /// with what matched picked out. The caller adds what goes on the
-    /// right.
-    fn plain_row(
-        &self,
-        index: usize,
-        text: &str,
-        found: &[Range<usize>],
-        code: bool,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let accent = HighlightStyle {
-            color: Some(rgb(palette.accent).into()),
-            ..HighlightStyle::default()
-        };
-        let highlights: Vec<(Range<usize>, HighlightStyle)> =
-            found.iter().map(|range| (range.clone(), accent)).collect();
-        let selected = self.selected == Some(index);
-        div()
-            .id(("finder-line", index))
-            .debug_selector(move || format!("finder-{index}"))
-            .h(px(ROW))
-            .mx(px(S1))
+        let row = div()
+            .h(px(LIST_ROW + S1))
+            .flex_none()
             .px(px(S2))
             .flex()
             .items_center()
             .gap(px(S2))
-            .rounded(px(RADIUS_SMALL))
-            .cursor_pointer()
-            .when(selected, |d| d.bg(rgb(palette.chip)))
-            .hover(|d| d.bg(rgb(palette.hover)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(code, Type::mono)
-                    .text_color(rgb(palette.work_text))
-                    // Drawn text owns its string.
-                    .child(StyledText::new(text.to_owned()).with_highlights(highlights)),
-            )
-            .on_click(cx.listener(move |finder, _, _, cx| finder.pick_line(index, cx)))
-    }
-
-    /// A pickable line: its mark, where it is (faded) and its name with
-    /// what matched picked out, and a fact on the right.
-    #[expect(clippy::too_many_arguments, reason = "one line's parts")]
-    fn row(
-        &self,
-        index: usize,
-        mark: gpui::Svg,
-        places: &[&str],
-        name: &str,
-        query: &str,
-        detail: String,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let prefix = places.iter().fold(String::new(), |mut prefix, place| {
-            prefix.push_str(place);
-            prefix.push('.');
-            prefix
-        });
-        let text = format!("{prefix}{name}");
-        let faded = HighlightStyle {
-            color: Some(rgb(palette.muted).into()),
-            ..HighlightStyle::default()
-        };
-        let found = HighlightStyle {
-            color: Some(rgb(palette.accent).into()),
-            underline: None,
-            ..HighlightStyle::default()
-        };
-        let highlights: Vec<(Range<usize>, HighlightStyle)> = (!prefix.is_empty())
-            .then_some((0..prefix.len(), faded))
-            .into_iter()
-            .chain(
-                search::matched(name, query)
-                    .into_iter()
-                    .map(|range| (range.start + prefix.len()..range.end + prefix.len(), found)),
-            )
-            .collect();
+            .rounded(px(RADIUS));
+        if !line.pickable() {
+            return row
+                .text_color(rgb(palette.muted))
+                .child(right)
+                .into_any_element();
+        }
         let selected = self.selected == Some(index);
-        div()
-            .id(("finder-line", index))
+        // A command is known by its words; a mark on each would say
+        // nothing.
+        let marked = !matches!(line, Line::Command(_));
+        row.id(("finder-line", index))
             .debug_selector(move || format!("finder-{index}"))
-            .h(px(ROW))
-            .mx(px(S1))
-            .px(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .rounded(px(RADIUS_SMALL))
             .cursor_pointer()
             .when(selected, |d| d.bg(rgb(palette.chip)))
-            .hover(|d| d.bg(rgb(palette.hover)))
-            .child(mark)
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(palette.hover))))
+            .when(marked, |d| d.child(icon(mark, ICON, palette.muted)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .mono()
-                    .text_color(rgb(palette.work_text))
-                    .child(StyledText::new(text).with_highlights(highlights)),
+                    .when(matches!(line, Line::Recall(_)), Type::mono)
+                    .child(words),
             )
             .child(
                 div()
                     .flex_none()
-                    .mono()
-                    .caption()
+                    .small()
                     .tabular()
                     .text_color(rgb(palette.muted))
-                    .child(detail),
+                    .child(right),
             )
             .on_click(cx.listener(move |finder, _, _, cx| finder.pick_line(index, cx)))
             .into_any_element()
@@ -1121,12 +970,15 @@ impl Render for Finder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let query = self.query(cx);
-        let lines: Vec<AnyElement> = self
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| self.line(index, line, &query, palette, cx))
-            .collect();
+        let draw = |foot: bool| -> Vec<AnyElement> {
+            self.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.at_foot() == foot)
+                .map(|(index, line)| self.line(index, line, &query, palette, cx))
+                .collect()
+        };
+        let (lines, foot) = (draw(false), draw(true));
         div()
             .id("finder")
             .key_context(CONTEXT)
@@ -1135,10 +987,12 @@ impl Render for Finder {
             .on_action(cx.listener(|finder, _: &Down, _, cx| finder.step(true, cx)))
             .on_action(cx.listener(|finder, _: &Pick, _, cx| finder.pick(false, cx)))
             .on_action(cx.listener(|finder, _: &PickBeside, _, cx| finder.pick(true, cx)))
+            .on_action(cx.listener(|finder, _: &AskIt, _, cx| finder.ask(cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(FinderEvent::Closed)))
             .occlude()
-            .w(px(600.))
-            .max_h(px(460.))
+            .w(px(WIDTH))
+            .max_h(px(TALLEST))
+            .p(px(S2))
             .flex()
             .flex_col()
             .rounded(px(RADIUS_LARGE))
@@ -1147,37 +1001,41 @@ impl Render for Finder {
             .bg(rgb(palette.work))
             .shadow(popover_shadow(palette))
             .text_color(rgb(palette.work_text))
+            .body()
             .child(
                 div()
-                    .p(px(S3))
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(self.field.clone()),
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .px(px(S2))
+                    .pt(px(S1))
+                    .pb(px(S2 + S1))
+                    .child(icon(Icon::Search, ICON, palette.muted))
+                    // An entity handle is a cheap reference.
+                    .child(div().flex_1().min_w_0().child(self.field.clone())),
             )
-            .child(
-                div()
-                    .id("finder-lines")
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .py(px(S1))
-                    .children(lines),
-            )
-            .child(
-                div()
-                    .px(px(S4))
-                    .py(px(S2))
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(match self.mode {
-                        Mode::Go => "↵ opens · ⌘↵ opens beside · schema.name narrows · esc closes",
-                        Mode::Commands => "↵ does it · a statement opens in a new tab · esc closes",
-                    }),
-            )
+            .when(!lines.is_empty(), |d| {
+                d.child(rule(palette)).child(
+                    div()
+                        .id("finder-lines")
+                        .track_scroll(&self.scroll)
+                        .flex_initial()
+                        .mb(px(S1))
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .children(lines),
+                )
+            })
+            .when(!foot.is_empty(), |d| d.child(rule(palette)).children(foot))
     }
+}
+
+/// The hairline between the box's parts.
+fn rule(palette: &Palette) -> gpui::Div {
+    div().flex_none().h(px(1.)).mb(px(S1)).bg(rgb(palette.line))
 }
 
 // ---- What the results are ----
@@ -1189,7 +1047,7 @@ fn target<'a>(
     line: &Line,
 ) -> Option<(&'a str, &'a str, ObjectKind)> {
     match line {
-        Line::Object(at) => {
+        Line::Object(at) | Line::Mention(at) => {
             let object = listing.objects().get(*at)?;
             let schema = listing.schema_at(object.schema)?;
             Some((&schema.name, &object.name, object.kind))
@@ -1198,11 +1056,12 @@ fn target<'a>(
             let table = catalog?.tables().get(*table)?;
             Some((&table.name.schema, &table.name.table, ObjectKind::Table))
         }
-        Line::Caption(_)
-        | Line::Note(_)
+        Line::Note(_)
         | Line::Command(_)
         | Line::Recall(_)
         | Line::Ask
+        | Line::NewQuery
+        | Line::Talk(_)
         | Line::Saved(_)
         | Line::Place(_)
         | Line::Elsewhere(_)
@@ -1249,7 +1108,6 @@ fn command_lines(
     };
     let mut lines = Vec::new();
     if !commands.is_empty() {
-        lines.push(Line::Caption("Commands".into()));
         lines.extend(
             commands
                 .iter()
@@ -1271,22 +1129,12 @@ fn command_lines(
         }
     }
     if recalled > 0 {
-        lines.push(Line::Caption(
-            if query.is_empty() {
-                "Ran lately"
-            } else {
-                "Ran before"
-            }
-            .into(),
-        ));
         lines.extend((0..recalled).map(Line::Recall));
     }
     if !objects.is_empty() {
-        lines.push(Line::Caption("Objects".into()));
         lines.extend(objects.into_iter().map(Line::Object));
     }
     if asks {
-        lines.push(Line::Caption("Assistant".into()));
         lines.push(Line::Ask);
     }
     lines
@@ -1308,24 +1156,25 @@ fn one_line(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The lines for `query`: with nothing typed, the pinned and recent;
-/// otherwise matches grouped by kind, the group with the best match
-/// first, then columns, then views whose definitions mention it.
-/// Saved SQL whose name matches what is typed, best first, after the
-/// objects: a few, since ⌘P is mostly for objects.
-fn saved_lines(names: &[&str], query: &str) -> Vec<Line> {
+/// Those of `names` that match what is typed, best first and `most` at
+/// most, each as the line `line` makes of its index.
+fn named_lines(
+    names: &[&str],
+    query: &str,
+    most: usize,
+    line: impl Fn(usize) -> Line,
+) -> Vec<Line> {
+    if query.is_empty() {
+        return Vec::new();
+    }
     let mut found: Vec<(u32, usize)> = names
         .iter()
         .enumerate()
         .filter_map(|(at, name)| Some((search::score(name, query)?, at)))
         .collect();
-    if found.is_empty() {
-        return Vec::new();
-    }
-    found.sort_by_key(|(score, at)| (*score, *at));
-    std::iter::once(Line::Caption("Saved SQL".into()))
-        .chain(found.into_iter().take(SAVED).map(|(_, at)| Line::Saved(at)))
-        .collect()
+    found.sort_unstable();
+    let best = found.into_iter().take(most);
+    best.map(|(_, at)| line(at)).collect()
 }
 
 /// Saved connections whose name or environment matches what is typed,
@@ -1340,18 +1189,9 @@ fn place_lines(places: &[Place], query: &str) -> Vec<Line> {
             Some((score, at))
         })
         .collect();
-    if found.is_empty() {
-        return Vec::new();
-    }
-    found.sort_by_key(|(score, at)| (*score, *at));
-    std::iter::once(Line::Caption("Connections".into()))
-        .chain(
-            found
-                .into_iter()
-                .take(PLACES)
-                .map(|(_, at)| Line::Place(at)),
-        )
-        .collect()
+    found.sort_unstable();
+    let best = found.into_iter().take(PLACES);
+    best.map(|(_, at)| Line::Place(at)).collect()
 }
 
 /// Open query tabs whose title or first line matches what is typed, best
@@ -1371,25 +1211,14 @@ fn tab_lines(tabs: &[OpenTab], query: &str) -> Vec<Line> {
             Some((score, !tab.here, at))
         })
         .collect();
-    if found.is_empty() {
-        return Vec::new();
-    }
     found.sort_unstable();
-    std::iter::once(Line::Caption("Open tabs".into()))
-        .chain(found.into_iter().take(TABS).map(|(.., at)| Line::Tab(at)))
-        .collect()
+    let best = found.into_iter().take(TABS);
+    best.map(|(.., at)| Line::Tab(at)).collect()
 }
 
-/// The tables found on other environments, `count` of them.
-fn elsewhere_lines(count: usize) -> Vec<Line> {
-    if count == 0 {
-        return Vec::new();
-    }
-    std::iter::once(Line::Caption("On other environments".into()))
-        .chain((0..count).map(Line::Elsewhere))
-        .collect()
-}
-
+/// The lines for `query`: with nothing typed, the pinned and recent;
+/// otherwise matches grouped by kind, the group with the best match
+/// first, then columns, then views whose definitions mention it.
 fn results(
     listing: &Listing,
     catalog: Option<&Catalog>,
@@ -1418,19 +1247,17 @@ fn results(
     let mut lines = Vec::new();
     let mut columns_shown = false;
     let push_columns = |lines: &mut Vec<Line>| {
-        lines.push(Line::Caption("Columns".into()));
         lines.extend(columns.iter().map(|(_, table, column)| Line::Column {
             table: *table,
             column: *column,
         }));
     };
-    for (best, kind, list) in &groups {
+    for (best, _, list) in &groups {
         if !columns_shown && column_best.is_some_and(|c| c < *best) {
             push_columns(&mut lines);
             columns_shown = true;
         }
         let more = list.len().saturating_sub(PER_KIND);
-        lines.push(Line::Caption(kind.plural().into()));
         lines.extend(list.iter().take(PER_KIND).map(|hit| Line::Object(hit.at)));
         if more > 0 {
             lines.push(Line::Note(
@@ -1452,28 +1279,17 @@ fn results(
             _ => None,
         })
         .collect();
-    let mentioned: Vec<Line> = mentions
-        .iter()
-        .filter(|at| !shown.contains(at))
-        .map(|at| Line::Object(*at))
-        .collect();
-    if !mentioned.is_empty() {
-        lines.push(Line::Caption(
-            format!("Views that mention “{query}”").into(),
-        ));
-        lines.extend(mentioned);
-    }
+    let mentioned = mentions.iter().filter(|at| !shown.contains(at));
+    lines.extend(mentioned.map(|at| Line::Mention(*at)));
     if lines.is_empty() {
-        lines.push(Line::Caption(format!("Nothing matches “{query}”").into()));
-        match listing.closest(search::split(query).1) {
-            Some(at) => {
-                lines.push(Line::Note("The closest name:".into()));
-                lines.push(Line::Object(at));
-            }
-            None => lines.push(Line::Note(
-                "Every schema, column and view definition was searched.".into(),
-            )),
-        }
+        let closest = listing.closest(search::split(query).1);
+        let words = if closest.is_some() {
+            format!("Nothing matches “{query}”. The closest name:")
+        } else {
+            format!("Nothing matches “{query}”")
+        };
+        lines.push(Line::Note(words.into()));
+        lines.extend(closest.map(Line::Object));
     }
     lines
 }
@@ -1532,21 +1348,7 @@ fn starting(listing: &Listing, pins: &[Pin], recent: &[Pin]) -> Vec<Line> {
         .filter_map(|r| listing.position(&r.schema, &r.name, r.kind))
         .filter(|at| !pinned.contains(at))
         .collect();
-    let mut lines = Vec::new();
-    if !pinned.is_empty() {
-        lines.push(Line::Caption("Pinned".into()));
-        lines.extend(pinned.into_iter().map(Line::Object));
-    }
-    if !lately.is_empty() {
-        lines.push(Line::Caption("Opened lately".into()));
-        lines.extend(lately.into_iter().map(Line::Object));
-    }
-    if lines.is_empty() {
-        lines.push(Line::Note(
-            "Type a name. Every schema is searched, with its columns and view definitions.".into(),
-        ));
-    }
-    lines
+    pinned.into_iter().chain(lately).map(Line::Object).collect()
 }
 
 #[cfg(test)]

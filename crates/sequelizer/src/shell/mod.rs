@@ -737,7 +737,9 @@ impl Shell {
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (changed, explorer, explorer_events) = Self::explorer_view(window, cx);
         let (saved_sql, saved_events) = Self::saved_view(window, cx);
-        let (finder, finder_events) = Self::finder_view(&explorer, &saved_sql, window, cx);
+        let (conversations, conversation_events) = Self::conversation_view(window, cx);
+        let searched = (&explorer, &saved_sql, &conversations);
+        let (finder, finder_events) = Self::finder_view(searched, window, cx);
         let unsaved_target = match &opening {
             Opening::Connect {
                 target,
@@ -750,7 +752,6 @@ impl Shell {
         let (link, saved, first_sight) =
             Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
         let (peek, peek_events) = Self::peek_view(window, cx);
-        let (conversations, conversation_events) = Self::conversation_view(window, cx);
         let (assistant, assistant_events) = Self::assistant_view(window, cx);
         let converse = Self::converse_view(&assistant, &conversations, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
@@ -2336,114 +2337,141 @@ impl Shell {
 
     /// ⌘P and ⌘K, and what picking in them does.
     fn finder_view(
-        explorer: &Entity<Explorer>,
-        saved_sql: &Entity<SavedList>,
+        (explorer, saved_sql, conversations): (
+            &Entity<Explorer>,
+            &Entity<SavedList>,
+            &Entity<ConversationList>,
+        ),
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Entity<Finder>, Subscription) {
         let finder = cx.new(|cx| {
             let mut finder = Finder::new(explorer.clone(), window, cx);
-            // An entity handle is a cheap reference.
+            // Entity handles are cheap references.
             finder.search_saved(saved_sql.clone());
+            finder.search_talks(conversations.clone());
             finder
         });
         let finder_events = cx.subscribe_in(
             &finder,
             window,
-            |shell, finder, event: &FinderEvent, window, cx| match event {
-                FinderEvent::Open {
-                    schema,
-                    name,
-                    kind,
-                    beside,
-                } => {
-                    shell.finding = false;
-                    shell.open_object(schema, name, *kind, *beside, *beside, window, cx);
-                }
-                FinderEvent::Typed => {
-                    if let Link::Open {
-                        label, connection, ..
-                    } = &shell.link
-                    {
-                        let scope = Scope {
-                            connection: label,
-                            database: connection.database(),
-                        };
-                        finder.update(cx, |finder, cx| {
-                            finder.search_mentions(connection, cx);
-                            finder.search_elsewhere(cx);
-                            finder.recall(scope, cx);
-                        });
-                    }
-                }
-                FinderEvent::GoTo(id) => {
-                    shell.finding = false;
-                    let here = shell.saved.as_ref().is_some_and(|s| s.id == *id);
-                    // The other window keeps its own copy of the settings.
-                    let other = finder.read(cx).place(*id).cloned();
-                    match other {
-                        Some(other) if !here => {
-                            cx.defer(move |cx| windows::open_saved(other, None, cx));
-                        }
-                        _ => {
-                            let active = shell.active;
-                            shell.show_tab(active, window, cx);
-                        }
-                    }
-                }
-                FinderEvent::GoToTab { window: at, number } => {
-                    shell.finding = false;
-                    if *at == window.window_handle().window_id().as_u64() {
-                        shell.show_tab_number(*number, window, cx);
-                    } else {
-                        let (at, number) = (*at, *number);
-                        cx.defer(move |cx| windows::show_tab(at, number, cx));
-                    }
-                    cx.notify();
-                }
-                FinderEvent::GoToTable { id, schema, name } => {
-                    shell.finding = false;
-                    // The other window keeps its own copies.
-                    let other = finder.read(cx).place(*id).cloned();
-                    let table = (schema.clone(), name.clone());
-                    if let Some(other) = other {
-                        cx.defer(move |cx| windows::open_saved_table(other, table, cx));
-                    }
-                }
-                FinderEvent::Command(index) => {
-                    shell.finding = false;
-                    let active = shell.active;
-                    // The command acts where focus lands: the tab's editor.
-                    shell.show_tab(active, window, cx);
-                    if let Some(action) = finder.read(cx).command(*index) {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    }
-                }
-                FinderEvent::OpenSaved(id) => {
-                    shell.finding = false;
-                    let list = shell.saved_sql.clone();
-                    shell.open_saved(*id, &list, window, cx);
-                }
-                FinderEvent::Recall(sql) => {
-                    shell.finding = false;
-                    shell.new_tab(sql, window, cx);
-                }
-                FinderEvent::Ask(question) => {
-                    shell.finding = false;
-                    if question.is_empty() {
-                        shell.open_assistant(window, cx);
-                    } else {
-                        shell.ask_assistant(question, window, cx);
-                    }
-                }
-                FinderEvent::Closed => {
-                    shell.finding = false;
-                    let active = shell.active;
-                    shell.show_tab(active, window, cx);
-                }
+            |shell, finder, event: &FinderEvent, window, cx| {
+                shell.found(finder, event, window, cx);
             },
         );
         (finder, finder_events)
+    }
+
+    /// Something was typed or picked in ⌘P or ⌘K.
+    fn found(
+        &mut self,
+        finder: &Entity<Finder>,
+        event: &FinderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FinderEvent::Open {
+                schema,
+                name,
+                kind,
+                beside,
+            } => {
+                self.finding = false;
+                self.open_object(schema, name, *kind, *beside, *beside, window, cx);
+            }
+            FinderEvent::Typed => {
+                if let Link::Open {
+                    label, connection, ..
+                } = &self.link
+                {
+                    let scope = Scope {
+                        connection: label,
+                        database: connection.database(),
+                    };
+                    finder.update(cx, |finder, cx| {
+                        finder.search_mentions(connection, cx);
+                        finder.search_elsewhere(cx);
+                        finder.recall(scope, cx);
+                    });
+                }
+            }
+            FinderEvent::GoTo(id) => {
+                self.finding = false;
+                let here = self.saved.as_ref().is_some_and(|s| s.id == *id);
+                // The other window keeps its own copy of the settings.
+                let other = finder.read(cx).place(*id).cloned();
+                match other {
+                    Some(other) if !here => {
+                        cx.defer(move |cx| windows::open_saved(other, None, cx));
+                    }
+                    _ => {
+                        let active = self.active;
+                        self.show_tab(active, window, cx);
+                    }
+                }
+            }
+            FinderEvent::GoToTab { window: at, number } => {
+                self.finding = false;
+                if *at == window.window_handle().window_id().as_u64() {
+                    self.show_tab_number(*number, window, cx);
+                } else {
+                    let (at, number) = (*at, *number);
+                    cx.defer(move |cx| windows::show_tab(at, number, cx));
+                }
+                cx.notify();
+            }
+            FinderEvent::GoToTable { id, schema, name } => {
+                self.finding = false;
+                // The other window keeps its own copies.
+                let other = finder.read(cx).place(*id).cloned();
+                let table = (schema.clone(), name.clone());
+                if let Some(other) = other {
+                    cx.defer(move |cx| windows::open_saved_table(other, table, cx));
+                }
+            }
+            FinderEvent::Command(index) => {
+                self.finding = false;
+                let active = self.active;
+                // The command acts where focus lands: the tab's editor.
+                self.show_tab(active, window, cx);
+                if let Some(action) = finder.read(cx).command(*index) {
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }
+            }
+            FinderEvent::OpenSaved(id) => {
+                self.finding = false;
+                let list = self.saved_sql.clone();
+                self.open_saved(*id, &list, window, cx);
+            }
+            FinderEvent::Recall(sql) => {
+                self.finding = false;
+                self.new_tab(sql, window, cx);
+            }
+            FinderEvent::Ask(question) => {
+                self.finding = false;
+                self.ask_about(None, window, cx);
+                if !question.is_empty() {
+                    self.ask_assistant(question, window, cx);
+                }
+            }
+            FinderEvent::OpenTalk(id) => {
+                self.finding = false;
+                self.open_converse(window, cx);
+                self.assistant
+                    .update(cx, |assistant, cx| assistant.open_thread(*id, cx));
+                self.converse_afresh(window, cx);
+            }
+            FinderEvent::NewQuery => {
+                self.finding = false;
+                self.new_tab("", window, cx);
+            }
+            FinderEvent::Closed => {
+                self.finding = false;
+                let active = self.active;
+                self.show_tab(active, window, cx);
+            }
+        }
     }
 
     /// The assistant's panel, and what its events do.
@@ -2586,6 +2614,11 @@ impl Shell {
                         .update(cx, |assistant, cx| assistant.open_thread(id, cx));
                     shell.converse_afresh(window, cx);
                 }
+                // Go to anything finds them by name.
+                ConversationEvent::Read if shell.finding => {
+                    shell.finder.update(cx, Finder::refresh);
+                }
+                ConversationEvent::Read => {}
                 ConversationEvent::New => {
                     shell.assistant.update(cx, Assistant::forget);
                     shell.converse_afresh(window, cx);
@@ -3030,6 +3063,9 @@ impl Shell {
         });
         if mode == Mode::Go {
             self.read_places(cx);
+            if ai {
+                self.load_conversations(cx);
+            }
             let here = window.window_handle().window_id().as_u64();
             let tabs = self
                 .open_tabs(here, true, cx)
@@ -4208,6 +4244,7 @@ impl Shell {
                         .flex()
                         .justify_center()
                         .items_start()
+                        .bg(gpui::rgba(palette.shadow))
                         .occlude()
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.finding = false;
@@ -4229,6 +4266,7 @@ impl Shell {
                         .flex()
                         .justify_center()
                         .items_start()
+                        .bg(gpui::rgba(palette.shadow))
                         .occlude()
                         // An entity handle is a cheap reference.
                         .child(sheet.clone()),

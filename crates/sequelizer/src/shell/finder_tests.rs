@@ -10,8 +10,8 @@ use sequelizer_engine::{Listing, Object, ObjectKind, Schema};
 use sequelizer_store::{Actor, HistoryEntry, Pin};
 
 use super::{
-    Finder, FinderEvent, Line, Mode, OpenTab, Place, command_lines, distinct, elsewhere_lines,
-    one_line, place_lines, results, saved_lines, tab_lines,
+    Finder, FinderEvent, Line, Mode, OpenTab, Place, command_lines, distinct, named_lines,
+    one_line, place_lines, results, tab_lines,
 };
 use crate::shell::changed::Changed;
 use crate::shell::explorer::Explorer;
@@ -69,9 +69,8 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
     lines
         .iter()
         .map(|line| match line {
-            Line::Caption(text) => format!("# {text}"),
             Line::Note(text) => format!("({text})"),
-            Line::Object(at) => {
+            Line::Object(at) | Line::Mention(at) => {
                 let object = &listing.objects()[*at];
                 let schema = &listing.schema_at(object.schema).unwrap().name;
                 format!("{schema}.{}", object.name)
@@ -86,6 +85,8 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
             Line::Command(at) => format!("> {at}"),
             Line::Recall(at) => format!("recall {at}"),
             Line::Ask => "ask".to_owned(),
+            Line::NewQuery => "new query".to_owned(),
+            Line::Talk(at) => format!("talk {at}"),
             Line::Saved(at) => format!("saved {at}"),
             Line::Place(at) => format!("place {at}"),
             Line::Elsewhere(at) => format!("elsewhere {at}"),
@@ -119,13 +120,10 @@ fn with_nothing_typed_it_lists_the_pinned_then_the_recently_opened() {
     let lines = results(&listing, Some(&catalog), &pins, &recents, "", &[]);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        ["# Pinned", "shop.orders", "# Opened lately", "shop.weekly"]
+        ["shop.orders", "shop.weekly"]
     );
     let lines = results(&listing, Some(&catalog), &[], &[], "", &[]);
-    assert_eq!(
-        read(&listing, &catalog, &lines),
-        ["(Type a name. Every schema is searched, with its columns and view definitions.)"]
-    );
+    assert_eq!(read(&listing, &catalog, &lines), [] as [&str; 0]);
 }
 
 #[test]
@@ -149,7 +147,6 @@ fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
-            "# Tables",
             "shop.orders",
             "shop.order_part_0",
             "shop.order_part_1",
@@ -157,9 +154,7 @@ fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
             "shop.order_part_3",
             "shop.order_part_4",
             "(and 4 more: type more of the name)",
-            "# Views",
             "shop.order_summary",
-            "# Views that mention “order”",
             "shop.weekly",
         ]
     );
@@ -169,7 +164,6 @@ fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
-            "# Columns",
             "shop.customers.id",
             "shop.orders.id",
             "shop.orders.customer_id",
@@ -179,12 +173,7 @@ fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
     let lines = results(&listing, Some(&catalog), &[], &[], "customer", &[]);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        [
-            "# Tables",
-            "shop.customers",
-            "# Columns",
-            "shop.orders.customer_id"
-        ]
+        ["shop.customers", "shop.orders.customer_id"]
     );
 }
 
@@ -192,15 +181,9 @@ fn matches_are_grouped_by_kind_best_group_first_with_columns_and_mentions() {
 fn a_dot_narrows_objects_by_schema_and_columns_by_table() {
     let (listing, catalog) = (listing(), catalog());
     let lines = results(&listing, Some(&catalog), &[], &[], "customers.id", &[]);
-    assert_eq!(
-        read(&listing, &catalog, &lines),
-        ["# Columns", "shop.customers.id"]
-    );
+    assert_eq!(read(&listing, &catalog, &lines), ["shop.customers.id"]);
     let lines = results(&listing, Some(&catalog), &[], &[], "bill.inv", &[]);
-    assert_eq!(
-        read(&listing, &catalog, &lines),
-        ["# Tables", "billing.invoices"]
-    );
+    assert_eq!(read(&listing, &catalog, &lines), ["billing.invoices"]);
 }
 
 #[test]
@@ -210,18 +193,14 @@ fn nothing_found_offers_the_closest_name() {
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
-            "# Nothing matches “invoxes”",
-            "(The closest name:)",
+            "(Nothing matches “invoxes”. The closest name:)",
             "billing.invoices"
         ]
     );
     let lines = results(&listing, None, &[], &[], "zzzzzz", &[]);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        [
-            "# Nothing matches “zzzzzz”",
-            "(Every schema, column and view definition was searched.)"
-        ]
+        ["(Nothing matches “zzzzzz”)"]
     );
 }
 
@@ -276,7 +255,7 @@ fn typing_then_return_opens_the_best_match_and_the_arrows_move(cx: &mut TestAppC
     cx.simulate_input("orders");
     cx.simulate_keystrokes("enter");
     // Down moves to the next match; up comes back.
-    cx.simulate_keystrokes("down cmd-enter");
+    cx.simulate_keystrokes("down shift-enter");
     cx.simulate_keystrokes("up enter escape");
     let events = events.read_with(cx, |events, _| events.clone());
     let picked: Vec<&FinderEvent> = events
@@ -311,9 +290,9 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
-    assert_eq!(lines.first(), Some(&Line::Caption("Opened lately".into())));
+    assert!(matches!(lines.first(), Some(Line::Object(_))));
     let bounds = cx
-        .debug_bounds("finder-1")
+        .debug_bounds("finder-0")
         .expect("the recent line is drawn");
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     let events = events.read_with(cx, |events, _| events.clone());
@@ -347,7 +326,6 @@ fn commands_with_nothing_typed_list_the_most_used_then_what_ran() {
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
-            "# Commands",
             "> 0",
             "> 1",
             "> 2",
@@ -355,9 +333,7 @@ fn commands_with_nothing_typed_list_the_most_used_then_what_ran() {
             "> 4",
             "> 5",
             "(Type to find 2 more commands)",
-            "# Ran lately",
             "recall 0",
-            "# Assistant",
             "ask"
         ]
     );
@@ -369,7 +345,7 @@ fn where_ai_is_off_nothing_offers_to_ask() {
     let lines = command_lines(&LABELS, 0, &listing, "", false);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        ["# Commands", "> 0", "> 1", "> 2", "> 3"]
+        ["> 0", "> 1", "> 2", "> 3"]
     );
     let its = crate::shortcuts::commands()
         .into_iter()
@@ -384,18 +360,7 @@ fn commands_with_nothing_typed_list_every_command_then_asking() {
     let lines = command_lines(&LABELS, 2, &listing, "", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        [
-            "# Commands",
-            "> 0",
-            "> 1",
-            "> 2",
-            "> 3",
-            "# Ran lately",
-            "recall 0",
-            "recall 1",
-            "# Assistant",
-            "ask"
-        ]
+        ["> 0", "> 1", "> 2", "> 3", "recall 0", "recall 1", "ask"]
     );
 }
 
@@ -403,22 +368,11 @@ fn commands_with_nothing_typed_list_every_command_then_asking() {
 fn commands_typed_match_by_name_best_first_then_objects() {
     let (listing, catalog) = (listing(), catalog());
     let lines = command_lines(&LABELS, 0, &listing, "tab", true);
-    assert_eq!(
-        read(&listing, &catalog, &lines),
-        ["# Commands", "> 2", "> 3", "# Assistant", "ask"]
-    );
+    assert_eq!(read(&listing, &catalog, &lines), ["> 2", "> 3", "ask"]);
     let lines = command_lines(&LABELS, 1, &listing, "orders", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
-        [
-            "# Ran before",
-            "recall 0",
-            "# Objects",
-            "shop.orders",
-            "shop.order_summary",
-            "# Assistant",
-            "ask"
-        ]
+        ["recall 0", "shop.orders", "shop.order_summary", "ask"]
     );
 }
 
@@ -491,8 +445,7 @@ fn commands_are_matched_as_typed_and_picked_by_index(cx: &mut TestAppContext) {
 #[test]
 fn saved_sql_is_found_by_name_best_first() {
     let names = ["refunds without reason", "stuck orders", "orders by day"];
-    let lines = saved_lines(&names, "orders");
-    assert!(matches!(lines.first(), Some(Line::Caption(c)) if c.as_ref() == "Saved SQL"));
+    let lines = named_lines(&names, "orders", 5, Line::Saved);
     let found: Vec<usize> = lines
         .iter()
         .filter_map(|l| match l {
@@ -502,8 +455,8 @@ fn saved_sql_is_found_by_name_best_first() {
         .collect();
     // A name starting with it before one with it as a word.
     assert_eq!(found, [2, 1]);
-    assert_eq!(saved_lines(&names, "").len(), 0);
-    assert_eq!(saved_lines(&names, "zzz").len(), 0);
+    assert_eq!(named_lines(&names, "", 5, Line::Saved).len(), 0);
+    assert_eq!(named_lines(&names, "zzz", 5, Line::Saved).len(), 0);
 }
 
 fn place(id: i64, name: &str, environment: &str) -> Place {
@@ -547,30 +500,12 @@ fn go_to_anything_lists_connections_by_name_then_by_environment() {
     // By name first ("production reports"), then by environment.
     assert_eq!(
         place_lines(&places, "production"),
-        [
-            Line::Caption("Connections".into()),
-            Line::Place(3),
-            Line::Place(1),
-            Line::Place(2),
-        ]
+        [Line::Place(3), Line::Place(1), Line::Place(2),]
     );
-    assert_eq!(
-        place_lines(&places, "bill"),
-        [Line::Caption("Connections".into()), Line::Place(2)]
-    );
+    assert_eq!(place_lines(&places, "bill"), [Line::Place(2)]);
     // Nothing typed, or nothing matching: no connections listed.
     assert_eq!(place_lines(&places, ""), []);
     assert_eq!(place_lines(&places, "zzz"), []);
-    // Tables found on other environments come under their own caption.
-    assert_eq!(elsewhere_lines(0), []);
-    assert_eq!(
-        elsewhere_lines(2),
-        [
-            Line::Caption("On other environments".into()),
-            Line::Elsewhere(0),
-            Line::Elsewhere(1),
-        ]
-    );
 }
 
 #[test]
@@ -595,16 +530,53 @@ fn go_to_anything_lists_open_tabs_by_title_then_their_sql() {
         tab(4, false, "Query 4", "SELECT 1"),
     ];
     // By title first, then by SQL; this window's before others' at a tie.
-    assert_eq!(
-        tab_lines(&tabs, "invoices"),
-        [
-            Line::Caption("Open tabs".into()),
-            Line::Tab(0),
-            Line::Tab(1),
-        ]
-    );
+    assert_eq!(tab_lines(&tabs, "invoices"), [Line::Tab(0), Line::Tab(1),]);
     // Anywhere in its SQL, after those.
-    assert_eq!(tab_lines(&tabs, "Customers").len(), 4);
+    assert_eq!(tab_lines(&tabs, "Customers").len(), 3);
     assert_eq!(tab_lines(&tabs, ""), []);
     assert_eq!(tab_lines(&tabs, "zzz"), []);
+}
+
+/// Asking what was typed is one press from anywhere in the list, and a
+/// new query is always the last line.
+#[gpui::test]
+fn asking_and_a_new_query_are_always_at_the_foot(cx: &mut TestAppContext) {
+    let (finder, events, cx) = bench(cx);
+    cx.simulate_input("orders");
+    let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
+    assert_eq!(lines[lines.len() - 2..], [Line::Ask, Line::NewQuery]);
+    cx.simulate_keystrokes("cmd-enter");
+    cx.update(|window, cx| {
+        finder.update(cx, |finder, cx| {
+            finder.open("", Mode::Go, false, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
+    assert_eq!(lines, [Line::NewQuery], "AI is off");
+    cx.simulate_keystrokes("cmd-enter enter");
+    let events = events.read_with(cx, |events, _| events.clone());
+    let picked: Vec<&FinderEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, FinderEvent::Typed))
+        .collect();
+    assert_eq!(
+        picked,
+        [&FinderEvent::Ask("orders".into()), &FinderEvent::NewQuery]
+    );
+}
+
+/// What a search finds later never moves a choice already made.
+#[gpui::test]
+fn what_is_found_later_leaves_the_chosen_line_chosen(cx: &mut TestAppContext) {
+    let (finder, _, cx) = bench(cx);
+    cx.simulate_input("order");
+    cx.simulate_keystrokes("down down");
+    let chosen = |finder: &Finder| finder.lines[finder.selected.unwrap()].clone();
+    let before = finder.read_with(cx, |finder, _| chosen(finder));
+    finder.update(cx, Finder::refresh);
+    assert_eq!(finder.read_with(cx, |finder, _| chosen(finder)), before);
+    // Typing again starts from the best match.
+    cx.simulate_input("s");
+    assert_eq!(finder.read_with(cx, |finder, _| finder.selected), Some(0));
 }

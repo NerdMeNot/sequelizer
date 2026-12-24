@@ -264,20 +264,6 @@ fn row(
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(SavedEvent::Open(id))))
 }
 
-/// A statement's first line that says something, for a row.
-pub fn first_line(sql: &str) -> String {
-    let line = sql
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    if sql.trim().lines().nth(1).is_some() {
-        format!("{line} …")
-    } else {
-        line.to_owned()
-    }
-}
-
 impl Render for SavedList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
@@ -439,7 +425,7 @@ impl Render for SaveSheet {
 mod tests {
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 
-    use super::{SaveSheet, SavedEvent, SavedList, SheetEvent, first_line};
+    use super::{SaveSheet, SavedEvent, SavedList, SheetEvent};
     use crate::local::Local;
 
     /// What the list said, as words.
@@ -602,12 +588,5 @@ mod tests {
             events.read_with(cx, |e, _| e.clone()),
             ["save 7 stuck orders", "closed"]
         );
-    }
-
-    #[test]
-    fn a_row_shows_the_first_line_that_says_something() {
-        assert_eq!(first_line("\n  SELECT 1\n"), "SELECT 1");
-        assert_eq!(first_line("-- stuck\nSELECT *\nFROM t"), "-- stuck …");
-        assert_eq!(first_line(""), "");
     }
 }

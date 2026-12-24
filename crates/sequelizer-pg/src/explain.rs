@@ -16,6 +16,8 @@ use tokio_postgres::SimpleQueryMessage;
 
 use crate::{Error, Result, Server};
 
+mod plain;
+
 /// Inside the person's transaction, an explain is undone to this.
 const SAVEPOINT_BEGIN: &str = "SAVEPOINT sequelizer_explain";
 const SAVEPOINT_END: &str =
@@ -157,12 +159,45 @@ pub fn read(document: &str, kind: PlanKind) -> Result<Plan> {
         }
     }
     plan.writes = builders.iter().any(|b| b.operation.is_some());
-    plan.steps = builders.into_iter().map(Builder::finish).collect();
+    let joined: Vec<Option<Box<str>>> = (0..builders.len())
+        .map(|at| brings_in(&builders, at))
+        .collect();
+    plan.steps = builders
+        .into_iter()
+        .zip(joined)
+        .map(|(builder, joined)| builder.finish(joined.as_deref()))
+        .collect();
     share_out_workers(&mut plan.steps);
     if plan.steps.is_empty() {
         return Err(unreadable());
     }
     Ok(plan)
+}
+
+/// The table a join at `at` brings to the rows it has: what its second
+/// input reads, where that is one thing.
+fn brings_in(builders: &[Builder], at: usize) -> Option<Box<str>> {
+    let join = builders.get(at).filter(|b| {
+        matches!(
+            b.node_type.as_deref(),
+            Some("Hash Join" | "Merge Join" | "Nested Loop")
+        )
+    })?;
+    let under = || {
+        builders
+            .iter()
+            .skip(at + 1)
+            .take_while(|b| b.depth > join.depth)
+    };
+    let second = under()
+        .enumerate()
+        .filter(|(_, b)| b.depth == join.depth + 1)
+        .nth(1)
+        .map(|(i, _)| i)?;
+    let mut read = under().skip(second).filter_map(Builder::reads);
+    let only = read.next()?;
+    // The name is kept with the join's step.
+    read.next().is_none().then(|| only.into())
 }
 
 /// Steps under a parallel gather ran in its workers and its leader at
@@ -375,6 +410,15 @@ impl Builder {
         }
     }
 
+    /// One of [`DETAILS`], where the step has it.
+    fn detail(&self, name: &str) -> Option<&str> {
+        DETAILS
+            .iter()
+            .zip(&self.details)
+            .find(|(detail, _)| **detail == name)
+            .and_then(|(_, value)| value.as_deref())
+    }
+
     /// What the step works on: `using orders_pkey on orders o`.
     fn target(&self) -> Option<Box<str>> {
         let on = self
@@ -393,7 +437,8 @@ impl Builder {
         }
     }
 
-    fn finish(self) -> Step {
+    fn finish(self, joined: Option<&str>) -> Step {
+        let plain = self.plain(joined);
         let operation = self.operation().into();
         let target = self.target();
         let details = self
@@ -437,6 +482,7 @@ impl Builder {
         };
         Step {
             depth: self.depth,
+            plain,
             operation,
             target,
             details,
@@ -547,6 +593,49 @@ mod tests {
         // Never ran (no actual fields): no actual numbers.
         assert_eq!(plan.steps[5].actual, None);
         assert_eq!(plan.worst(), Some(2));
+    }
+
+    #[test]
+    fn steps_are_said_in_plain_words_and_a_join_by_what_it_brings_in() {
+        let plan = read(
+            r#"[{"Plan": {"Node Type": "Sort", "Sort Key": ["(count(*)) DESC"],
+              "Sort Method": "external merge", "Total Cost": 9, "Plan Rows": 9, "Plans": [
+              {"Node Type": "Aggregate", "Strategy": "Hashed", "Group Key": ["c.country"],
+               "Total Cost": 8, "Plan Rows": 9, "Plans": [
+              {"Node Type": "Hash Join", "Join Type": "Inner", "Hash Cond": "(o.customer_id = c.id)",
+               "Total Cost": 7, "Plan Rows": 9, "Plans": [
+              {"Node Type": "Seq Scan", "Relation Name": "orders", "Alias": "o",
+               "Filter": "(o.status = 'paid'::text)", "Total Cost": 5, "Plan Rows": 9},
+              {"Node Type": "Hash", "Total Cost": 1, "Plan Rows": 9, "Plans": [
+              {"Node Type": "Index Scan", "Relation Name": "customers", "Alias": "c",
+               "Index Name": "customers_pkey", "Index Cond": "(c.id > 5)",
+               "Total Cost": 1, "Plan Rows": 9}]}]}]}]}}]"#,
+            PlanKind::Estimated,
+        )
+        .unwrap();
+        let said: Vec<(&str, Option<&str>)> = plan
+            .steps
+            .iter()
+            .map(|step| (&*step.plain.does, step.plain.how.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "Sort",
+                    Some("by count(*), highest first, too big for memory so on disk")
+                ),
+                ("Group", Some("by c.country")),
+                ("Join customers", Some("where o.customer_id = c.id")),
+                ("Read orders", Some("every row, keeping o.status = 'paid'")),
+                ("Make a lookup", None),
+                (
+                    "Read customers",
+                    Some("by index customers_pkey, where c.id > 5")
+                ),
+            ]
+        );
+        assert_eq!(plan.headline(), "Most of it would be reading orders");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use sequelizer_context::{Catalog, Table};
+use sequelizer_context::{Catalog, Name, Table};
 
 use crate::Dialect;
 use crate::dialect::{Rules, rules};
@@ -28,6 +28,9 @@ pub struct Completion {
     pub kind: CompletionKind,
     pub detail: Option<Box<str>>,
     pub insert: Box<str>,
+    /// The catalog's table, for one that is a table, so what else is known
+    /// of it can be shown.
+    pub table: Option<Name>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -306,6 +309,7 @@ impl Builder {
                 label,
                 kind: CompletionKind::Keyword,
                 detail: None,
+                table: None,
             }
         });
     }
@@ -490,6 +494,7 @@ impl<'a> Scope<'_, 'a> {
                 kind: CompletionKind::Table,
                 detail: Some("CTE".into()),
                 insert: self.rules().quote_name(&cte.name).into(),
+                table: None,
             });
         }
         let related: Vec<&Table> = if joining { self.related() } else { Vec::new() };
@@ -514,6 +519,8 @@ impl<'a> Scope<'_, 'a> {
                     kind: CompletionKind::Table,
                     detail: table.comment.clone(),
                     insert: insert.into(),
+                    // The choice outlives the catalog it came from.
+                    table: Some(table.name.clone()),
                 }
             });
             if schemas.last() != Some(&&*table.name.schema) {
@@ -527,6 +534,7 @@ impl<'a> Scope<'_, 'a> {
                 kind: CompletionKind::Schema,
                 detail: Some("schema".into()),
                 insert: format!("{}.", self.rules().quote_name(schema)).into(),
+                table: None,
             });
         }
         out.keywords(self.rules().phrases.table_modifiers, W_KEYWORD - 10);
@@ -604,6 +612,7 @@ impl<'a> Scope<'_, 'a> {
                             kind: CompletionKind::Join,
                             detail: Some("join on foreign key".into()),
                             insert: format!("{insert} {quoted_alias} ON {}", condition.1).into(),
+                            table: None,
                         }
                     });
                 }
@@ -637,6 +646,7 @@ impl<'a> Scope<'_, 'a> {
                     kind: CompletionKind::Join,
                     detail: Some("foreign key".into()),
                     insert: insert.into(),
+                    table: None,
                 });
             }
         }
@@ -666,6 +676,7 @@ impl<'a> Scope<'_, 'a> {
                     kind: CompletionKind::Alias,
                     detail: r.table.as_deref().filter(|t| *t != handle).map(Into::into),
                     insert: self.rules().quote_name(handle).into(),
+                    table: None,
                 });
             }
         }
@@ -684,6 +695,7 @@ impl<'a> Scope<'_, 'a> {
                 } else {
                     format!("{name}(").into()
                 },
+                table: None,
             });
         }
         out.keywords(phrases, W_KEYWORD);
@@ -735,6 +747,7 @@ impl<'a> Scope<'_, 'a> {
                 kind: CompletionKind::Column,
                 detail: c.type_name.map(Into::into),
                 insert: self.rules().quote_name(&c.name).into(),
+                table: None,
             });
         }
         if via == Via::Update {
@@ -772,6 +785,8 @@ impl<'a> Scope<'_, 'a> {
                             kind: CompletionKind::Table,
                             detail: t.comment.clone(),
                             insert: self.rules().quote_name(&t.name.table).into(),
+                            // The choice outlives the catalog it came from.
+                            table: Some(t.name.clone()),
                         });
                     }
                     return;
@@ -814,6 +829,7 @@ fn column(rules: &Rules, c: &ColumnInfo<'_>, qualifier: Option<&str>) -> Complet
         kind: CompletionKind::Column,
         detail: c.type_name.map(Into::into),
         insert: insert.into(),
+        table: None,
     }
 }
 
@@ -824,6 +840,7 @@ fn column_of(rules: &Rules, c: &sequelizer_context::Column) -> Completion {
         kind: CompletionKind::Column,
         detail: Some(c.type_name.clone()),
         insert: quote_name(&c.name).into(),
+        table: None,
     }
 }
 

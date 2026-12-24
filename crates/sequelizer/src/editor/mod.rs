@@ -20,7 +20,7 @@ use gpui::{
     Pixels, Point, ScrollEvent, ShapedLine, UTF16Selection, Window, actions, div, point,
     prelude::*, px,
 };
-use sequelizer_context::Catalog;
+use sequelizer_context::{Catalog, Name};
 use sequelizer_editor::{Editor, Motion, Selection};
 use sequelizer_sql::Dialect;
 
@@ -219,7 +219,13 @@ pub struct SqlEditor {
     rows: Rows,
     /// Words shown faintly on the cursor's line while it is empty.
     hint: Option<gpui::SharedString>,
+    /// Asks the window what a table is known to hold, for the menu. Asked
+    /// each time, so what is known has one home.
+    means: Option<Means>,
 }
+
+/// What a table is known to hold, in a few words, if anything is known.
+pub type Means = Box<dyn Fn(&Name, &App) -> Option<gpui::SharedString>>;
 
 /// What the editor knows of the connection it writes for. The dialect comes
 /// from the connection's `Capabilities`, never from naming an engine.
@@ -272,6 +278,7 @@ impl SqlEditor {
             room: None,
             rows: Rows::default(),
             hint: None,
+            means: None,
         }
     }
 
@@ -279,6 +286,11 @@ impl SqlEditor {
     pub fn set_hint(&mut self, hint: Option<&'static str>, cx: &mut Context<Self>) {
         self.hint = hint.map(Into::into);
         cx.notify();
+    }
+
+    /// Shows what each table holds beside its name as it is offered.
+    pub fn set_means(&mut self, means: Means) {
+        self.means = Some(means);
     }
 
     /// An editor that shows `text` and can't change it, as the DDL tab's.
@@ -532,6 +544,14 @@ impl SqlEditor {
             &path,
             open_anyway,
         );
+    }
+
+    /// Types `text` at the cursor and offers what could follow: for
+    /// `SEQUELIZER_DEV_SUGGEST`.
+    pub fn dev_suggest(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.editor.paste(text, false);
+        self.changed(cx);
+        self.refresh_menu(true);
     }
 
     fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
@@ -869,7 +889,10 @@ impl Render for SqlEditor {
             .menu
             .as_ref()
             .zip(self.layout.as_ref())
-            .and_then(|(menu, layout)| Some(menu.render(self.menu_anchor(layout)?, palette)));
+            .and_then(|(menu, layout)| {
+                let means = |name: &Name| self.means.as_ref()?(name, cx);
+                Some(menu.render(self.menu_anchor(layout)?, means, palette))
+            });
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

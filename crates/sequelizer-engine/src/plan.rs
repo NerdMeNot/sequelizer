@@ -23,12 +23,24 @@ pub enum PlanKind {
     Generic,
 }
 
+/// A step in plain words, as the driver says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plain {
+    /// "Read orders".
+    pub does: Box<str>,
+    /// The same, to finish a sentence: "reading orders".
+    pub doing: Box<str>,
+    /// "by status", "every row".
+    pub how: Option<Box<str>>,
+}
+
 /// One step of a plan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     /// How deep in the tree: the root is 0.
     pub depth: usize,
-    /// What it does: "Seq Scan", "Hash Join".
+    pub plain: Plain,
+    /// What it does, in the engine's words: "Seq Scan", "Hash Join".
     pub operation: Box<str>,
     /// What it works on: `on order_items i`, `using orders_pkey on orders o`.
     pub target: Option<Box<str>>,
@@ -140,7 +152,31 @@ impl Effect {
 /// A step's row estimate is "off" past this factor either way.
 const MISJUDGED: f64 = 10.0;
 
+/// A step taking more than this share of the whole is most of it, and
+/// past the second, all of it.
+const MOST: f64 = 0.5;
+const ALL: f64 = 0.95;
+
 impl Plan {
+    /// Where the time goes (or would, for a plan that wasn't run), said in
+    /// a sentence.
+    #[must_use]
+    pub fn headline(&self) -> String {
+        let is = match self.kind {
+            PlanKind::Analyzed => "is",
+            PlanKind::Estimated | PlanKind::Generic => "would be",
+        };
+        let worst = self.worst().and_then(|at| {
+            let share = *self.shares().get(at)?;
+            Some((share, &self.steps.get(at)?.plain.doing))
+        });
+        match worst {
+            Some((share, doing)) if share > ALL => format!("Nearly all of it {is} {doing}"),
+            Some((share, doing)) if share > MOST => format!("Most of it {is} {doing}"),
+            _ => "No one step takes most of it".to_owned(),
+        }
+    }
+
     /// The rows the whole plan expects, and its cost: none without steps. A write's top step
     /// returns no rows: the rows it changes are its input's.
     #[must_use]
@@ -263,11 +299,16 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Actual, Plan, PlanKind, Step};
+    use super::{Actual, Plain, Plan, PlanKind, Step};
 
     fn step(depth: usize, operation: &str, cost: f64, actual: Option<(f64, f64, f64)>) -> Step {
         Step {
             depth,
+            plain: Plain {
+                does: operation.into(),
+                doing: format!("the {operation}").into(),
+                how: None,
+            },
             operation: operation.into(),
             target: None,
             details: Vec::new(),
@@ -316,6 +357,20 @@ mod tests {
         assert!((join - (2839.9 - 2641.1 - 0.09)).abs() < 1e-6);
         assert_eq!(plan.worst(), Some(2));
         assert!(plan.shares()[2] > 0.9);
+    }
+
+    #[test]
+    fn the_headline_says_where_the_time_goes() {
+        let mut plan = slow();
+        assert_eq!(plan.headline(), "Most of it is the Seq Scan");
+        plan.kind = PlanKind::Estimated;
+        plan.steps[2].cost = 98.99;
+        plan.steps[3].cost = 0.0;
+        plan.steps[4].cost = 0.0;
+        assert_eq!(plan.headline(), "Nearly all of it would be the Seq Scan");
+        plan.steps[2].cost = 40.0;
+        plan.steps[1].cost = 60.0;
+        assert_eq!(plan.headline(), "No one step takes most of it");
     }
 
     #[test]

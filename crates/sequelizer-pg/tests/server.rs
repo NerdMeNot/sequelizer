@@ -2365,6 +2365,81 @@ async fn listing_survives_objects_dropped_while_it_reads() {
     );
 }
 
+/// A query's rows read again to be exported: whole where the grid's were
+/// cut, all of them, with the open result and the person's transaction as
+/// they were, and nothing written.
+#[tokio::test]
+async fn rows_are_read_whole_and_leave_the_session_as_it_was() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP TABLE IF EXISTS sqz_whole; CREATE TABLE sqz_whole (n int, doc text);
+         INSERT INTO sqz_whole SELECT g, repeat('é', 10000) FROM generate_series(1, 700) g;
+         DROP SEQUENCE IF EXISTS sqz_whole_seq; CREATE SEQUENCE sqz_whole_seq;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let sql = "SELECT n, doc FROM sqz_whole ORDER BY n -- all;";
+    let read = async |server: &mut Server, sql: &str| {
+        let (parts, mut heard) = tokio::sync::mpsc::channel(1);
+        let listening = tokio::spawn(async move {
+            let mut lengths = Vec::new();
+            while let Some(part) = heard.recv().await {
+                let part: sequelizer_pg::whole::WholeRows = part;
+                lengths.extend(part.rows().map(|row| row[1].map(|doc| doc.chars().count())));
+            }
+            lengths
+        });
+        let total = server.read_whole(sql, &parts).await;
+        drop(parts);
+        (total, listening.await.unwrap())
+    };
+
+    // Outside any transaction.
+    let (total, lengths) = read(&mut server, sql).await;
+    assert_eq!(total.unwrap(), 700);
+    assert_eq!(lengths, vec![Some(10_000); 700]);
+
+    // With a result open, whose rows can still be paged after.
+    assert!(matches!(
+        server.run(sql, 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+    let (total, _) = read(&mut server, sql).await;
+    assert_eq!(total.unwrap(), 700);
+    assert_eq!(server.fetch(690, 10, 2).await.unwrap().rows(), 10);
+
+    // In the person's transaction, which sees its own change, goes on and
+    // may still write.
+    server.run("BEGIN", 10).await.unwrap();
+    server
+        .run("INSERT INTO sqz_whole VALUES (701, 'mine')", 10)
+        .await
+        .unwrap();
+    let (total, _) = read(&mut server, sql).await;
+    assert_eq!(total.unwrap(), 701);
+    // A query that would change something is refused, and ends nothing.
+    let (refused, _) = read(&mut server, "SELECT 1, nextval('sqz_whole_seq')::text").await;
+    assert!(refused.is_err());
+    let (refused, _) = read(&mut server, "DELETE FROM sqz_whole").await;
+    assert!(refused.is_err());
+    server
+        .run("INSERT INTO sqz_whole VALUES (702, 'mine')", 10)
+        .await
+        .unwrap();
+    server.run("COMMIT", 10).await.unwrap();
+
+    // Nobody listening: it stops early, and the session is usable.
+    let (parts, heard) = tokio::sync::mpsc::channel(1);
+    drop(heard);
+    assert!(server.read_whole(sql, &parts).await.unwrap() < 702);
+    let (total, _) = read(&mut server, sql).await;
+    assert_eq!(total.unwrap(), 702);
+    db.batch_execute("DROP TABLE sqz_whole; DROP SEQUENCE sqz_whole_seq;")
+        .await
+        .unwrap();
+}
+
 /// Functions coming and going with the types they take, all the while the
 /// listing is read inside a person's transaction: it never fails, so the
 /// transaction is never ended by it.
@@ -6429,4 +6504,39 @@ async fn column_statistics_tell_cents_from_euros() {
     db.batch_execute("DROP SCHEMA sqz_fits CASCADE")
         .await
         .unwrap();
+}
+
+/// A login refused is told apart from a wrong statement, and who owns
+/// what it may not touch can be asked, in an open transaction too.
+#[tokio::test]
+async fn who_owns_what_a_login_may_not_touch_can_be_asked() {
+    let mut setup = server().await;
+    for sql in [
+        "DROP TABLE IF EXISTS public.sqz_owned",
+        "CREATE TABLE public.sqz_owned (id int)",
+        "BEGIN",
+        "SET LOCAL ROLE pg_monitor",
+    ] {
+        setup.run(sql, 1).await.unwrap();
+    }
+    let error = setup
+        .run("COMMENT ON TABLE public.sqz_owned IS 'x'", 1)
+        .await
+        .unwrap_err();
+    assert!(error.not_allowed());
+    assert_eq!(error.not_allowed_on(), Some("sqz_owned"));
+    setup.run("ROLLBACK", 1).await.unwrap();
+    let error = setup.run("SELECT nothing", 1).await.unwrap_err();
+    assert!(!error.not_allowed() && error.not_allowed_on().is_none());
+
+    setup.run("BEGIN", 1).await.unwrap();
+    setup.run("SET LOCAL ROLE pg_monitor", 1).await.unwrap();
+    let found = setup.owner_of("sqz_owned").await.unwrap();
+    assert_eq!(&*found.acting, "pg_monitor");
+    assert!(found.owner.is_some_and(|owner| *owner != *"pg_monitor"));
+    let nowhere = setup.owner_of("sqz_nowhere").await.unwrap();
+    assert_eq!(nowhere.owner, None);
+    setup.run("SELECT 1", 1).await.unwrap();
+    setup.run("ROLLBACK", 1).await.unwrap();
+    setup.run("DROP TABLE public.sqz_owned", 1).await.unwrap();
 }

@@ -1,6 +1,6 @@
 //! SQL carried to another environment's window: the boards' M3.
 //!
-//! ⌃⌘↓ and ⌃⌘↑ (or the toolbar's "Same query on") open the next or the
+//! ⌃⌘↓ and ⌃⌘↑ open the next or the
 //! previous environment of this database, in pipeline order, in its own
 //! window, with the tab's SQL in a new tab there, unrun. That tab says
 //! where it came from. On a protected environment its first run waits for
@@ -10,8 +10,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    AppContext as _, Context, Div, Entity, Focusable as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 
@@ -19,9 +19,9 @@ use super::{QueryTab, Shell};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS, S1, S2, S3};
+use crate::theme::size::{ICON, S1, S2};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, dot, icon, keys_chip};
+use crate::ui::{Button, Kind, icon};
 
 /// Where a tab's SQL came from, and what its first run waits for.
 pub(super) struct Arrived {
@@ -258,64 +258,5 @@ impl Shell {
         {
             guard.field.read(cx).focus_handle(cx).focus(window, cx);
         }
-    }
-
-    /// The toolbar's "Same query on": this database's environments, the
-    /// one here marked, each pressed to carry the tab's SQL there.
-    pub(super) fn same_query_on(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let siblings = &self.siblings;
-        if siblings.len() < 2 {
-            return None;
-        }
-        let here = self.saved.as_ref().map(|s| s.id);
-        let pills = siblings.iter().map(|member| {
-            let id = member.id;
-            let on = Some(id) == here;
-            let color = palette.hue(member.environment.hue);
-            let name = if member.replica {
-                format!("{} replica", member.environment.name)
-            } else {
-                member.environment.name.to_string()
-            };
-            div()
-                .id(("same-query-on", u64::try_from(id).unwrap_or_default()))
-                .h(px(22.))
-                .px(px(S2))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(RADIUS))
-                .border_1()
-                .caption()
-                .when(on, |d| {
-                    d.border_color(rgb(color)).text_color(rgb(color)).semibold()
-                })
-                .when(!on, |d| {
-                    d.border_color(rgb(palette.border))
-                        .text_color(rgb(palette.muted))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(palette.hover_side)))
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.switch_to(id, cx)))
-                })
-                .child(dot(color, 6.))
-                .child(name)
-        });
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S1))
-                .child(
-                    div()
-                        .mr(px(S1))
-                        .caption()
-                        .text_color(rgb(palette.muted))
-                        .child("Same query on"),
-                )
-                .children(pills)
-                .child(div().ml(px(S1)).child(keys_chip("⌃⌘↑", palette, false)))
-                .child(keys_chip("⌃⌘↓", palette, false))
-                .pr(px(S3)),
-        )
     }
 }

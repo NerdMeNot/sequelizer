@@ -3,11 +3,13 @@
 //! around them; and the plain card for the few things that need one.
 
 use gpui::{
-    AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb,
+    AnyElement, Div, Entity, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+    rgb,
 };
 
+use crate::field::TextField;
 use crate::theme::Palette;
-use crate::theme::size::{FLAT_ROW, RADIUS_LARGE, S2, S6};
+use crate::theme::size::{FLAT_ROW, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 
 /// A white card on the tab's ground.
@@ -203,4 +205,52 @@ pub(in crate::shell) fn nothing(
                 .child(words),
         )
         .into_any_element()
+}
+
+/// A row of the list beside the rail, to be filled from the left: every
+/// section's list draws its things on these.
+pub(super) fn list_row(palette: &Palette) -> Div {
+    div()
+        .w_full()
+        .h(px(LIST_ROW))
+        .flex_none()
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .rounded(px(RADIUS))
+        .text_color(rgb(palette.tree_text))
+}
+
+/// The search over a list, and a heading above some of its rows.
+pub(super) fn list_search(search: &Entity<TextField>) -> Div {
+    div()
+        .flex_none()
+        .px(px(S2))
+        .pt(px(S1))
+        .pb(px(S2))
+        // An entity handle is a cheap reference.
+        .child(search.clone())
+}
+
+pub(super) fn list_heading(words: impl Into<SharedString>, palette: &Palette) -> Div {
+    div()
+        .px(px(S2))
+        .pt(px(S3))
+        .pb(px(S1))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(words.into())
+}
+
+/// A list with nothing in it: what it is for, in a sentence or two.
+pub(super) fn list_empty(title: &'static str, detail: &'static str, palette: &Palette) -> Div {
+    div()
+        .px(px(S4))
+        .pt(px(S2))
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .child(div().medium().child(title))
+        .child(div().small().text_color(rgb(palette.muted)).child(detail))
 }

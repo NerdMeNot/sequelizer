@@ -109,7 +109,7 @@ pub(in crate::shell) fn downloads() -> PathBuf {
 }
 
 /// `~/…` for a path under the home folder.
-fn shown(path: &Path) -> String {
+pub(in crate::shell) fn shown(path: &Path) -> String {
     std::env::var_os("HOME")
         .and_then(|home| path.strip_prefix(home).ok())
         .map_or_else(

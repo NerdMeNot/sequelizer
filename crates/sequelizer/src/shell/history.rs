@@ -14,6 +14,7 @@ use gpui::{
 };
 use sequelizer_store::{Actor, HistoryEntry, Scope};
 
+use super::flat::{list_empty, list_heading, list_search};
 use crate::assets::Icon;
 use crate::editor::{Source, SqlEditor};
 use crate::field::{FieldEvent, TextField};
@@ -92,7 +93,11 @@ impl EventEmitter<HistoryEvent> for HistoryList {}
 
 impl HistoryList {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("", cx).with_placeholder("Search history"));
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Search history")
+        });
         let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => list.reload(cx),
             // ↵ in the search shows the first match.
@@ -272,27 +277,15 @@ impl HistoryList {
     /// Line `line` of the list: a day's heading or an entry.
     fn line(&self, line: usize, view: &Entity<Self>, palette: &Palette) -> gpui::AnyElement {
         match self.items.get(line) {
-            Some(Item::Day(heading)) => div()
-                .px(px(S3))
-                .pt(px(S3))
-                .pb(px(S1))
-                .caption()
-                .semibold()
-                .text_color(rgb(palette.muted))
-                .child(heading.clone())
-                .into_any_element(),
-            Some(Item::Entry(index)) => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                self.entries.get(*index).map_or_else(
-                    || div().into_any_element(),
-                    |entry| {
-                        let picked = self.picked == Some(entry.id);
-                        row(entry, *index, picked, now, palette, view)
-                    },
-                )
-            }
+            // A shared string: a cheap reference.
+            Some(Item::Day(heading)) => list_heading(heading.clone(), palette).into_any_element(),
+            Some(Item::Entry(index)) => self.entries.get(*index).map_or_else(
+                || div().into_any_element(),
+                |entry| {
+                    let picked = self.picked == Some(entry.id);
+                    row(entry, *index, picked, self.offset, palette, view)
+                },
+            ),
             None => div().into_any_element(),
         }
     }
@@ -316,6 +309,35 @@ fn facts(entry: &HistoryEntry, now: u64) -> (String, bool) {
     (format!("{when} · {took} · {ended}{by}"), failed)
 }
 
+/// The same in a row of the list, under its day: "14:02 · 112 ms", or
+/// "11:15 · 3 rows" for a change, or "17:18 · failed". `offset` is this
+/// Mac's from UTC.
+fn brief(entry: &HistoryEntry, offset: i64) -> (String, bool) {
+    let minutes = (entry.ran_at + offset).rem_euclid(DAY) / 60;
+    let reads = first_code_line(&entry.sql)
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| {
+            ["select", "with", "table", "values", "show", "explain"]
+                .iter()
+                .any(|read| word.eq_ignore_ascii_case(read))
+        });
+    let (ended, failed) = match (&entry.error, entry.rows) {
+        (Some(_), _) => ("failed".to_owned(), true),
+        (None, Some(rows)) if !reads => (units::count(rows, "row", "rows"), false),
+        (None, _) => {
+            let took = std::time::Duration::from_millis(u64::from(entry.duration_ms));
+            (units::duration(took), false)
+        }
+    };
+    let by = match entry.actor {
+        Actor::Person => "",
+        Actor::Ai => " · by the assistant",
+    };
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    (format!("{hour:02}:{minute:02} · {ended}{by}"), failed)
+}
+
 /// The first line that is code, not a comment, for a row; a statement
 /// that is all comment shows its first line.
 pub fn first_code_line(sql: &str) -> String {
@@ -334,11 +356,11 @@ fn row(
     entry: &HistoryEntry,
     index: usize,
     picked: bool,
-    now: u64,
+    offset: i64,
     palette: &Palette,
     view: &Entity<HistoryList>,
 ) -> gpui::AnyElement {
-    let (facts, failed) = facts(entry, now);
+    let (facts, failed) = brief(entry, offset);
     let id = entry.id;
     // Handles on the view, for the clicks; cheap.
     let (open, forget) = (view.clone(), view.clone());
@@ -351,13 +373,14 @@ fn row(
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .pl(px(S3))
+        .pl(px(S2))
         .pr(px(S1))
+        .rounded(px(RADIUS))
         .flex()
         .items_center()
         .gap(px(S1))
         .cursor_pointer()
-        .when(picked, |d| d.bg(rgb(palette.chip)))
+        .when(picked, |d| d.bg(rgb(palette.selection)))
         .when(!picked, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
         .child(
             div()
@@ -423,36 +446,7 @@ impl Render for HistoryList {
             .flex_col()
             .text_color(rgb(palette.tree_text))
             .body()
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(S3))
-                    .pt(px(S3))
-                    .pb(px(S2))
-                    .flex()
-                    .justify_between()
-                    .caption()
-                    .child(
-                        div()
-                            .semibold()
-                            .text_color(rgb(palette.muted))
-                            .child("HISTORY"),
-                    )
-                    .children(self.total.map(|total| {
-                        div()
-                            .tabular()
-                            .text_color(rgb(palette.muted))
-                            .child(units::count(total, "statement", "statements"))
-                    })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(S3))
-                    .pb(px(S2))
-                    // An entity handle is a cheap reference.
-                    .child(self.search.clone()),
-            );
+            .child(list_search(&self.search));
         if self.entries.is_empty() {
             let (title, detail) = match (&self.scope, &self.loading) {
                 (None, _) => (
@@ -469,22 +463,15 @@ impl Render for HistoryList {
                     "Every statement you run is kept here, on this Mac only.",
                 ),
             };
-            return base.child(
-                div()
-                    .px(px(S3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(div().semibold().child(title))
-                    .child(div().small().text_color(rgb(palette.muted)).child(detail)),
-            );
+            return base.child(list_empty(title, detail, palette));
         }
         let view = cx.entity();
         base.child(
             list(self.lines.clone(), move |line, _, cx| {
                 view.read(cx).line(line, &view, theme::palette(cx))
             })
-            .flex_1(),
+            .flex_1()
+            .mx(px(S2)),
         )
     }
 }
@@ -703,9 +690,9 @@ impl Render for HistoryPreview {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
-    use sequelizer_store::{Actor, Ran, Scope};
+    use sequelizer_store::{Actor, HistoryEntry, Ran, Scope};
 
-    use super::{HistoryList, Item, first_code_line};
+    use super::{HistoryList, Item, brief, first_code_line};
     use crate::local::Local;
 
     use crate::units::ago;
@@ -790,6 +777,28 @@ mod tests {
         assert_eq!(ago(now, now - 3 * 86_400), "3 days ago");
         // A clock that moved back reads as now, not as the future.
         assert_eq!(ago(now, now + 50), "just now");
+    }
+
+    #[test]
+    fn a_row_says_when_and_what_matters_about_it() {
+        let ran = |sql: &str, rows, error: Option<&str>| HistoryEntry {
+            id: 1,
+            sql: sql.into(),
+            actor: Actor::Person,
+            ran_at: 14 * 3_600 + 2 * 60,
+            duration_ms: 112,
+            rows,
+            error: error.map(Into::into),
+        };
+        let said = |entry, offset| brief(&entry, offset).0;
+        assert_eq!(said(ran("SELECT 1", Some(9), None), 0), "14:02 · 112 ms");
+        let update = "-- tidy\nUPDATE t SET a = 1";
+        assert_eq!(said(ran(update, Some(3), None), 3_600), "15:02 · 3 rows");
+        // East of Greenwich, past midnight.
+        assert_eq!(
+            said(ran("nope", None, Some("no")), 36_000),
+            "00:02 · failed"
+        );
     }
 
     #[test]

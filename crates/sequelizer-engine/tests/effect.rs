@@ -1,10 +1,11 @@
 //! What a change to a statement does to its plan.
 
-use sequelizer_engine::plan::{Effect, Plan, PlanKind, Step};
+use sequelizer_engine::plan::{Effect, Plain, Plan, PlanKind, Step};
 
 fn step(depth: usize, operation: &str, cost: f64, rows: f64) -> Step {
     Step {
         depth,
+        plain: Plain::default(),
         operation: operation.into(),
         target: None,
         details: Vec::new(),

@@ -44,6 +44,7 @@ mod tls;
 pub mod upkeep;
 mod url;
 pub mod values;
+pub mod whole;
 
 use std::fmt;
 use std::sync::Arc;
@@ -61,6 +62,22 @@ pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
 pub use tls::{ClientCert, TlsFiles};
 pub use url::{ParsedUrl, parse_url, read_address};
+
+/// "must be owner of table refunds" is about `refunds`.
+fn named(message: &str) -> Option<&str> {
+    let object = message
+        .strip_prefix("must be owner of ")
+        .or_else(|| message.strip_prefix("permission denied for "))?;
+    [
+        "table ",
+        "view ",
+        "materialized view ",
+        "sequence ",
+        "relation ",
+    ]
+    .into_iter()
+    .find_map(|kind| object.strip_prefix(kind))
+}
 
 /// What can go wrong talking to PostgreSQL.
 #[derive(Debug, thiserror::Error)]
@@ -113,6 +130,27 @@ impl Error {
             Self::Postgres(error) => error.code().map(tokio_postgres::error::SqlState::code),
             _ => None,
         }
+    }
+
+    /// The login may not do what was asked.
+    #[must_use]
+    pub fn not_allowed(&self) -> bool {
+        self.sql_state() == Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code())
+    }
+
+    /// The table (or view, or sequence) the login may not touch, when the
+    /// server names one: its message is all it says it in, so a server
+    /// that speaks another language names none.
+    #[must_use]
+    pub fn not_allowed_on(&self) -> Option<&str> {
+        let Self::Postgres(error) = self else {
+            return None;
+        };
+        let message = error
+            .as_db_error()
+            .filter(|_| self.not_allowed())?
+            .message();
+        named(message)
     }
 
     /// The server's hint for fixing the problem, when it gave one

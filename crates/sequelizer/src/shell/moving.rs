@@ -30,7 +30,7 @@ use crate::grid::ResultGrid;
 use crate::io::Io;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS, TABS, TOOLBAR};
+use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, badge, dot, icon, keys_chip, popover_shadow};
 use crate::units;
@@ -290,11 +290,6 @@ impl Shell {
         };
         Some(
             div()
-                .absolute()
-                .top(px(TABS))
-                .left_0()
-                .right_0()
-                .h(px(TOOLBAR))
                 .flex()
                 .items_center()
                 .gap(px(S2))

@@ -1556,6 +1556,13 @@ fn the_ai_describes_a_whole_database_and_asks_only_what_it_cant_know(cx: &mut Te
     );
     let files = kept(&shell, &Name::new("import", "files"), cx).0;
     assert!(files.is_empty());
+    // The completion list says what a table holds.
+    let row = facts.row.as_ref().unwrap().to_string();
+    until(cx, "what a row is, beside the table's name", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.means(&refunds, cx).is_some_and(|means| *means == *row)
+        })
+    });
     {
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 3, "two tables and the whole");
@@ -2548,7 +2555,7 @@ fn turn_ai(shell: &Entity<Shell>, on: bool, cx: &mut VisualTestContext) {
 /// the conversation is where it was.
 #[gpui::test]
 fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
-    const ITS: [&str; 2] = ["rail-converse", "edit-with-ai"];
+    const ITS: [&str; 2] = ["rail-converse", "ask-about-query"];
     let (shell, sent, cx) = shop_converse("sqz_window_ai_off", cx);
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     asks(&shell, "Which refunds look odd?", cx);
@@ -2845,4 +2852,119 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
     });
     // Gone back once: the bar has said what it had to.
     assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
+}
+
+/// A query's rows leave the app whole: a few as they are held, many or
+/// long ones read again from the server, as a file that takes its place
+/// only once complete; and the query goes along when it is asked about.
+#[gpui::test]
+fn a_querys_rows_are_exported_whole_and_it_can_be_asked_about(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_export", cx);
+    let runs = |sql: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.show_tab(s.active, window, cx);
+                s.new_tab(sql, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        click("run", cx);
+        until(cx, "its rows", |cx| {
+            shell.read_with(cx, |s, cx| {
+                s.active_tab().is_some_and(|tab| {
+                    tab.running.is_none() && tab.shown().read(cx).columns().is_some()
+                })
+            })
+        });
+        cx.run_until_parked();
+    };
+    let folder = std::env::temp_dir().join(format!("sqz-export-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let saved = |name: &str, cx: &mut VisualTestContext| {
+        let place = folder.join(name);
+        let export = shell.read_with(cx, |s, _| Entity::clone(&s.exporting.as_ref().unwrap().0));
+        export.update(cx, |export, cx| export.write(place.clone(), cx));
+        until(cx, "the file", |cx| {
+            export.read_with(cx, |export, _| export.is_settled())
+        });
+        export.read_with(cx, |export, _| assert_eq!(export.failed(), None));
+        std::fs::read(place).unwrap()
+    };
+
+    // A new tab has nothing under it but where the rows will be.
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab("", window, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("export-open").is_none());
+
+    // Two rows, held whole.
+    runs("SELECT n, 'a, b' AS words FROM generate_series(1, 2) n", cx);
+    click("export-open", cx);
+    let text = String::from_utf8(saved("few.csv", cx)).unwrap();
+    assert_eq!(text, "n,words\n1,\"a, b\"\n2,\"a, b\"\n");
+    click("export-cancel", cx);
+    assert!(shell.read_with(cx, |s, _| s.exporting.is_none()));
+
+    // Long values, cut in the grid, and more rows than a page.
+    runs(
+        "SELECT n, repeat('x', 5000) AS doc FROM generate_series(1, 900) n",
+        cx,
+    );
+    click("export-open", cx);
+    let text = String::from_utf8(saved("many.csv", cx)).unwrap();
+    assert_eq!(text.lines().count(), 901);
+    assert_eq!(text.lines().last().unwrap().len(), "900,".len() + 5_000);
+    click("export-xlsx", cx);
+    let book = saved("many.xlsx", cx);
+    assert!(book.starts_with(b"PK") && book.len() > 900 * 5_000);
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+    assert_eq!(left.len(), 3, "nothing unfinished is left: {left:?}");
+    click("export-cancel", cx);
+
+    // Asked about, its SQL goes along until it is taken off.
+    click("ask-about-query", cx);
+    let tray =
+        |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.converse.view.read(cx).tray());
+    let sent = tray(cx);
+    assert!(sent.len() == 1 && sent[0].sql && sent[0].text.starts_with("SELECT n, repeat"));
+    let name = shell.read_with(cx, |s, _| s.active_tab().unwrap().name());
+    assert_eq!(name, "Query 4");
+    click("detach-Query 4", cx);
+    assert_eq!(tray(cx).len(), 0);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A statement the login may not run says who it is, whose the table is,
+/// and hands over the SQL for them.
+#[gpui::test]
+fn a_statement_not_allowed_says_who_could_run_it(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_refused", cx);
+    let sql = "GRANT USAGE ON SCHEMA sales TO pg_monitor; SET ROLE pg_monitor;
+        COMMENT ON TABLE sales.refunds IS 'x'";
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.show_tab(s.active, window, cx);
+            s.new_tab(sql, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let editor = Entity::clone(&s.active_tab().unwrap().editor);
+            editor.update(cx, |editor, cx| editor.run_all(cx));
+            window.refresh();
+        });
+    });
+    until(cx, "the refusal", |cx| {
+        cx.debug_bounds("not-allowed").is_some()
+    });
+    let grid = shell.read_with(cx, |s, _| Entity::clone(s.active_tab().unwrap().shown()));
+    until(cx, "whose it is", |cx| {
+        grid.read_with(cx, |grid, _| grid.owner().is_some())
+    });
+    click("copy-refused", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("COMMENT ON TABLE sales.refunds IS 'x'")
+    );
 }

@@ -16,6 +16,7 @@ mod compare;
 mod conversations;
 mod database;
 mod explorer;
+mod export_rows;
 mod filters;
 mod finder;
 mod flat;
@@ -30,6 +31,7 @@ mod peek;
 mod places;
 mod plan;
 mod profile;
+mod run_bar;
 mod sample;
 mod saved;
 mod sections;
@@ -74,6 +76,7 @@ use changed::{Changed, ChangedView, Look, Said};
 use conversations::{ConversationEvent, ConversationList};
 use database::{DatabaseEvent, DatabaseView};
 use explorer::{Explorer, ExplorerEvent};
+use export_rows::{Closed, ExportRows};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
 use meaning::{Meaning, MeaningEvent};
@@ -161,6 +164,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
     saved::bind_keys(cx);
+    export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
     table::knowledge::bind_keys(cx);
@@ -186,7 +190,7 @@ type Lists<'a> = (
 
 /// The editor's share of the height above the results, at first and at
 /// most and least.
-const SPLIT: f32 = 0.5;
+const SPLIT: f32 = 0.36;
 const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 
 /// The root view: the connection, the saved list, the query tabs, and how
@@ -240,6 +244,8 @@ pub struct Shell {
     atlas: Option<AtlasHold>,
     saved_sql: Entity<SavedList>,
     _saved_events: Subscription,
+    /// Export, for a query's rows, while open.
+    exporting: Option<(Entity<ExportRows>, Subscription)>,
     /// The box naming SQL being saved, while open.
     sheet: Option<(Entity<SaveSheet>, Subscription)>,
     /// ⌘P, shown over the window while `finding`.
@@ -352,6 +358,14 @@ impl QueryTab {
     }
 
     /// Every result the tab holds.
+    /// What the tab is called: its own name, or its number.
+    fn name(&self) -> SharedString {
+        // A shared string: a cheap reference.
+        self.title
+            .clone()
+            .unwrap_or_else(|| format!("Query {}", self.number).into())
+    }
+
     fn grids(&self) -> impl Iterator<Item = &Entity<ResultGrid>> {
         std::iter::once(&self.results).chain(self.more.iter().map(|(grid, _)| grid))
     }
@@ -449,6 +463,7 @@ fn watch_grid(
                 shell.ask_assistant("Explain this error", window, cx);
             }
             ResultEvent::FixError(words) => shell.fix_error(words, window, cx),
+            ResultEvent::OtherConnection => windows::show_launcher(Ask::List, cx),
             ResultEvent::Peek {
                 row,
                 column,
@@ -720,15 +735,7 @@ impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let changed = cx.new(|_| Changed::default());
-        // The list reads what the window's page of changes does.
-        let shared = Entity::clone(&changed);
-        let explorer = cx.new(|cx| Explorer::new(shared, window, cx));
-        let explorer_events = cx.subscribe_in(
-            &explorer,
-            window,
-            |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
-        );
+        let (changed, explorer, explorer_events) = Self::explorer_view(window, cx);
         let (saved_sql, saved_events) = Self::saved_view(window, cx);
         let (finder, finder_events) = Self::finder_view(&explorer, &saved_sql, window, cx);
         let unsaved_target = match &opening {
@@ -784,6 +791,7 @@ impl Shell {
             },
             saved_sql,
             _saved_events: saved_events,
+            exporting: None,
             sheet: None,
             finder,
             finding: false,
@@ -824,6 +832,23 @@ impl Shell {
         shell.load_siblings(cx);
         shell.asked = shell.ask_field(cx);
         shell
+    }
+
+    /// The list of what the database holds, and what changed in it since it
+    /// was read last, which the list and the page of changes both read.
+    fn explorer_view(
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Changed>, Entity<Explorer>, Subscription) {
+        let changed = cx.new(|_| Changed::default());
+        let shared = Entity::clone(&changed);
+        let explorer = cx.new(|cx| Explorer::new(shared, window, cx));
+        let events = cx.subscribe_in(
+            &explorer,
+            window,
+            |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
+        );
+        (changed, explorer, events)
     }
 
     /// What the window opens with; `new`: saved just now.
@@ -894,8 +919,12 @@ impl Shell {
         // Each editor holds the source; the catalog in it is shared.
         let source = self.source.clone();
         let ai = self.ai_on(cx);
+        let window_of = cx.weak_entity();
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::new(text, cx);
+            editor.set_means(Box::new(move |table, cx| {
+                window_of.upgrade()?.read(cx).means(table, cx)
+            }));
             editor.set_hint(ai.then_some(AI_HINT), cx);
             editor.set_source(source, cx);
             editor
@@ -1271,6 +1300,15 @@ impl Shell {
                         let source = shell.source.clone();
                         tab.editor
                             .update(cx, |editor, cx| editor.set_source(source, cx));
+                        // `SEQUELIZER_DEV_SUGGEST=<text>` types it into a
+                        // blank query, its completion list open.
+                        if let Ok(text) = std::env::var("SEQUELIZER_DEV_SUGGEST")
+                            && tab.object.is_none()
+                            && tab.editor.read(cx).slice(0..1).is_empty()
+                        {
+                            tab.editor
+                                .update(cx, |editor, cx| editor.dev_suggest(&text, cx));
+                        }
                     }
                 })
                 .ok();
@@ -1914,6 +1952,14 @@ impl Shell {
         .detach();
     }
 
+    /// What one row of `table` is, where anyone has said.
+    fn means(&self, table: &sequelizer_context::Name, cx: &App) -> Option<SharedString> {
+        let meaning = self.meaning.as_ref()?.view.read(cx);
+        let row = meaning.facts_of(table)?.row.as_ref()?;
+        // Drawn text owns its words.
+        Some(row.to_string().into())
+    }
+
     /// What is known about the database the window is connected to, read
     /// once for its page and its tables' Meaning tabs; another database
     /// starts afresh.
@@ -2474,6 +2520,43 @@ impl Shell {
         }
     }
 
+    /// Export pressed over a query's rows: asks how and where.
+    fn export_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
+            return;
+        };
+        if tab.running.is_some() || tab.shown().read(cx).columns().is_none() {
+            return;
+        }
+        let title = tab.name();
+        // The dialog's own handles.
+        let results = tab.shown().clone();
+        let connection = self.link.connection().cloned();
+        let export = cx.new(|cx| ExportRows::new(results, &title, connection, window, cx));
+        let events = cx.subscribe_in(&export, window, |shell, _, _: &Closed, window, cx| {
+            shell.exporting = None;
+            let active = shell.active;
+            shell.show_tab(active, window, cx);
+        });
+        self.exporting = Some((export, events));
+        cx.notify();
+    }
+
+    /// A new conversation about the query tab in front, its SQL with it.
+    fn ask_about_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
+            return;
+        };
+        let sql = sql_chip(tab.editor.read(cx).slice(0..TRAY_BYTES));
+        let title = tab.name();
+        self.ask_about(None, window, cx);
+        if let Some(sql) = sql.filter(|_| self.converse_shown()) {
+            self.converse
+                .view
+                .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
+        }
+    }
+
     /// Another conversation is shown in Converse: nothing added to the last
     /// one's question goes with it, and typing goes to its question box.
     fn converse_afresh(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2592,11 +2675,7 @@ impl Shell {
         let target = self
             .active_tab()
             .filter(|tab| tab.object.is_none())
-            .map(|tab| {
-                tab.title
-                    .clone()
-                    .unwrap_or_else(|| SharedString::from(format!("Query {}", tab.number)))
-            });
+            .map(QueryTab::name);
         self.preview.update(cx, |card, cx| {
             card.show(entry, target, cx);
             card.focus_handle(cx).focus(window, cx);
@@ -2647,7 +2726,7 @@ impl Shell {
 
     /// The Saved list, and what its clicks do.
     fn saved_view(window: &Window, cx: &mut Context<Self>) -> (Entity<SavedList>, Subscription) {
-        let list = cx.new(|_| SavedList::new());
+        let list = cx.new(SavedList::new);
         let events = cx.subscribe_in(
             &list,
             window,
@@ -2993,10 +3072,7 @@ impl Shell {
                     window,
                     here,
                     number: tab.number,
-                    title: tab
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| format!("Query {}", tab.number).into()),
+                    title: tab.name(),
                     // The finder's own copy of the line, cut to what shows.
                     line: line.chars().take(120).collect::<String>().into(),
                     text: cut.to_lowercase().into(),
@@ -3589,6 +3665,10 @@ impl Shell {
     /// second tab runs this one on the same connection, which releases the
     /// first tab's rows. For development, never in normal use.
     fn dev_second_tab(&mut self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // `SEQUELIZER_DEV_EXPORT=1`: Export, once the rows are in.
+        if std::env::var_os("SEQUELIZER_DEV_EXPORT").is_some() && self.exporting.is_none() {
+            self.export_rows(window, cx);
+        }
         let first_succeeded = number == 1
             && self.tabs.len() == 1
             && self
@@ -3761,18 +3841,9 @@ impl Shell {
                 ),
             }];
         }
-        // The head of the text only: the tray is for a query, not a whole
-        // migration script, and this runs on every edit while it is open.
-        let sql = tab.editor.read(cx).slice(0..16_384);
-        let sql = sql.trim();
-        let mut chips = Vec::new();
-        if !sql.is_empty() {
-            let end = sql
-                .char_indices()
-                .nth(4_000)
-                .map_or(sql.len(), |(at, _)| at);
-            chips.push(chip("SQL", sql.get(..end).unwrap_or(sql), true));
-        }
+        let mut chips: Vec<Chip> = sql_chip(tab.editor.read(cx).slice(0..TRAY_BYTES))
+            .into_iter()
+            .collect();
         if let Some(message) = tab.shown().read(cx).error_message() {
             chips.push(chip("Error", message, false));
         }
@@ -4147,6 +4218,8 @@ impl Shell {
                         .child(self.finder.clone()),
                 )
             })
+            // An entity handle is a cheap reference.
+            .children(self.exporting.as_ref().map(|(export, _)| export.clone()))
             .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
                 d.child(
                     div()
@@ -4270,14 +4343,35 @@ impl Shell {
             return;
         }
         // Everything above and below the editor and results.
-        let top = size::TITLE_BAR + size::TABS + size::TOOLBAR;
-        let bottom = f32::from(window.viewport_size().height) - size::STATUS;
+        let came = self.active_tab().is_some_and(|tab| tab.came.is_some()) && self.ai_on(cx);
+        let top = size::TITLE_BAR + size::TABS + if came { size::TOOLBAR } else { 0. };
+        let bottom = f32::from(window.viewport_size().height) - size::STATUS - size::RUN_BAR;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
         tab.split = split_at(f32::from(event.position.y), top, bottom);
         cx.notify();
     }
+}
+
+/// How much of a query tab the assistant's tray looks at: it is for a
+/// query, not a whole migration script, and it is read on every edit while
+/// it is open.
+const TRAY_BYTES: usize = 16_384;
+
+/// A query tab's SQL for the assistant, cut to what a question takes with
+/// it; `None` for a blank one.
+fn sql_chip(text: &str) -> Option<Chip> {
+    let sql = text.trim();
+    let end = sql
+        .char_indices()
+        .nth(4_000)
+        .map_or(sql.len(), |(at, _)| at);
+    (!sql.is_empty()).then(|| Chip {
+        label: "SQL",
+        text: sql.get(..end).unwrap_or(sql).into(),
+        sql: true,
+    })
 }
 
 /// Notes the saved connection `id` was opened, and on what version, so the

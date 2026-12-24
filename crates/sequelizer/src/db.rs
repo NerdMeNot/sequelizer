@@ -30,12 +30,14 @@ use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
     ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
 };
-pub use sequelizer_pg::Wrote;
+use sequelizer_pg::Wrote;
 pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::import::{
     Imported, Progress, Rejected, Report, may_hold, type_for, words_for,
 };
+pub use sequelizer_pg::roles::Owner;
 use sequelizer_pg::roles::RolePlan;
+use sequelizer_pg::whole::WholeRows;
 
 /// The batches a reader thread sends, as the driver takes them.
 struct Queue(mpsc::Receiver<crate::delimited::Batch>);
@@ -355,6 +357,15 @@ enum Request {
     },
     Arrival {
         reply: oneshot::Sender<Result<Arrival, Error>>,
+    },
+    OwnerOf {
+        name: Box<str>,
+        reply: oneshot::Sender<Result<Owner, Error>>,
+    },
+    ReadWhole {
+        sql: Box<str>,
+        parts: mpsc::Sender<WholeRows>,
+        reply: oneshot::Sender<Result<u64, Error>>,
     },
     ReadOnlyRows {
         sql: Box<str>,
@@ -1287,6 +1298,31 @@ impl Connection {
         self.request(move |reply| Request::ReadOnlyRows { sql, count, reply })
     }
 
+    /// Whose the table named `name` is, and who the session acts as: who to
+    /// ask when this login may not touch it.
+    pub fn owner_of(&self, name: &str) -> impl Future<Output = Result<Owner, Error>> + 'static {
+        // The request's own copy: it outlives this borrow.
+        let name: Box<str> = name.into();
+        self.request(move |reply| Request::OwnerOf { name, reply })
+    }
+
+    /// Reads a query's rows again with every value whole, to take them out
+    /// of the app: the parts as they come (at most one waits to be taken),
+    /// and then how many rows there were. Dropping the parts ends it.
+    pub fn read_whole(
+        &self,
+        sql: &str,
+    ) -> (
+        mpsc::Receiver<WholeRows>,
+        impl Future<Output = Result<u64, Error>> + 'static,
+    ) {
+        let (parts, heard) = mpsc::channel(1);
+        // The request's own copy: it outlives this borrow.
+        let sql: Box<str> = sql.into();
+        let read = self.request(move |reply| Request::ReadWhole { sql, parts, reply });
+        (heard, read)
+    }
+
     /// The sessions on the database and what they wait on: one round
     /// trip, statistics only.
     pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
@@ -2088,6 +2124,12 @@ async fn answer_table(server: &mut Server, request: Request) {
             reply
                 .send(import(server, &plan, file, commit, &progress).await)
                 .ok();
+        }
+        Request::OwnerOf { name, reply } => {
+            reply.send(server.owner_of(&name).await).ok();
+        }
+        Request::ReadWhole { sql, parts, reply } => {
+            reply.send(server.read_whole(&sql, &parts).await).ok();
         }
         Request::ExportPart {
             table,

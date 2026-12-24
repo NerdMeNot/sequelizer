@@ -46,12 +46,14 @@ pub mod overview;
 pub mod plan;
 pub mod profile;
 pub mod roles;
+pub mod rows_file;
 pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
     TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 mod table;
+pub mod xlsx;
 pub use table::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
     Dependency, Distinct, Fires, Grant, Index, IndexKind, Maintained, Policy, Privileges,

@@ -50,6 +50,9 @@ const ICONS: &[(&str, &str)] = &[
     icon!("arrow-up.svg"),
     icon!("arrow-down.svg"),
     icon!("copy.svg"),
+    icon!("tree-structure.svg"),
+    icon!("arrow-square-out.svg"),
+    icon!("download-simple.svg"),
     icon!("table.svg"),
     icon!("eye.svg"),
     icon!("stack.svg"),
@@ -104,6 +107,11 @@ pub enum Icon {
     ArrowDown,
     /// Copy what it sits beside.
     Copy,
+    /// A statement\'s plan, step by step.
+    Steps,
+    /// Rows taken out of the app.
+    Out,
+    Download,
     /// Tabs, by what they show: a table, a view, a materialized view (a
     /// view kept), a function, a sequence, a type, the Overview, and a
     /// conversation with the assistant.
@@ -162,6 +170,9 @@ impl Icon {
             Self::ArrowUp => "icons/arrow-up.svg",
             Self::ArrowDown => "icons/arrow-down.svg",
             Self::Copy => "icons/copy.svg",
+            Self::Steps => "icons/tree-structure.svg",
+            Self::Out => "icons/arrow-square-out.svg",
+            Self::Download => "icons/download-simple.svg",
             Self::Table => "icons/table.svg",
             Self::View => "icons/eye.svg",
             Self::Stack => "icons/stack.svg",
@@ -281,6 +292,9 @@ mod tests {
             Icon::Edit,
             Icon::Retry,
             Icon::Back,
+            Icon::Steps,
+            Icon::Out,
+            Icon::Download,
             Icon::File,
             Icon::Bars,
             Icon::At,

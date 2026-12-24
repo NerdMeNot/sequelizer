@@ -2,27 +2,21 @@
 //! saved. Saved statements are kept in Sequelizer's own file, per
 //! connection and database, and read once when the connection opens.
 
-use std::ops::Range;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions, div,
-    prelude::*, px, rgb, uniform_list,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
+    ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window, actions,
+    div, prelude::*, px, rgb,
 };
 use sequelizer_store::{SavedSql, Scope};
 
+use super::flat::{list_empty, list_row, list_search};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS_LARGE, S2, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{icon_button, popover_shadow};
-use crate::units;
-
-/// One saved statement's height: its name over its first line.
-const ROW: f32 = 48.;
+use crate::ui::{icon, icon_button, popover_shadow};
 
 actions!(save_sheet, [Close]);
 
@@ -61,19 +55,48 @@ pub struct SavedList {
     saving: Option<Task<()>>,
     /// Sequelizer's own file couldn't be opened: nothing can be saved.
     unavailable: bool,
+    search: Entity<TextField>,
+    _search_events: Subscription,
 }
 
 impl EventEmitter<SavedEvent> for SavedList {}
 
 impl SavedList {
-    pub const fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Search saved SQL")
+        });
+        let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Changed => cx.notify(),
+            // ↵ in the search opens the first match.
+            FieldEvent::Submit => {
+                if let Some(id) = list.found(cx).next().map(|saved| saved.id) {
+                    cx.emit(SavedEvent::Open(id));
+                }
+            }
+        });
         Self {
             scope: None,
             entries: Vec::new(),
             loading: None,
             saving: None,
             unavailable: false,
+            search,
+            _search_events: events,
         }
+    }
+
+    /// The saved statements whose name or SQL holds what is searched for:
+    /// all of them while nothing is.
+    fn found<'a>(&'a self, cx: &App) -> impl Iterator<Item = &'a SavedSql> + use<'a> {
+        let typed = self.search.read(cx).text().trim().to_lowercase();
+        self.entries.iter().filter(move |saved| {
+            typed.is_empty()
+                || saved.name.to_lowercase().contains(&typed)
+                || saved.sql.to_lowercase().contains(&typed)
+        })
     }
 
     /// Saved statements, newest first.
@@ -165,7 +188,6 @@ impl SavedList {
         }));
     }
 
-    /// Deletes a saved statement.
     /// Asks before forgetting saved SQL `id`: nothing brings it back.
     pub(super) fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = self.get(id) else {
@@ -187,6 +209,7 @@ impl SavedList {
         .detach();
     }
 
+    /// Deletes a saved statement.
     pub(super) fn forget(&mut self, id: i64, cx: &mut Context<Self>) {
         self.entries.retain(|s| s.id != id);
         let asked = cx.global::<Local>().ask(move |store| store.forget_sql(id));
@@ -199,87 +222,30 @@ impl SavedList {
         cx.emit(SavedEvent::Forgot(id));
         cx.notify();
     }
-
-    fn rows(
-        &self,
-        range: Range<usize>,
-        view: &Entity<Self>,
-        palette: &Palette,
-    ) -> Vec<gpui::AnyElement> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.entries
-            .get(range.clone())
-            .unwrap_or_default()
-            .iter()
-            .zip(range)
-            .map(|(saved, index)| row(saved, index, now, palette, view))
-            .collect()
-    }
 }
 
-/// One saved statement: its name and when, over its first line.
+/// One saved statement: its name, and a cross to forget it.
 fn row(
     saved: &SavedSql,
     index: usize,
-    now: u64,
     palette: &Palette,
-    view: &Entity<SavedList>,
-) -> gpui::AnyElement {
+    cx: &Context<SavedList>,
+) -> Stateful<Div> {
     let id = saved.id;
-    // Handles on the view, for the clicks; cheap.
-    let (open, forget) = (view.clone(), view.clone());
     let group: SharedString = format!("saved-{index}").into();
-    div()
+    list_row(palette)
         .id(index)
         .debug_selector(move || format!("saved-{index}"))
         .group(group.clone())
-        .h(px(ROW))
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .px(px(S3))
-        .flex()
-        .items_center()
-        .gap(px(S2))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(palette.hover_side)))
+        .child(icon(Icon::Code, 15., palette.muted))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(S2))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .semibold()
-                                .text_color(rgb(palette.tree_text))
-                                .child(saved.name.to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .caption()
-                                .text_color(rgb(palette.muted))
-                                .child(units::ago(now, saved.saved_at)),
-                        ),
-                )
-                .child(
-                    div()
-                        .small()
-                        .mono()
-                        .truncate()
-                        .text_color(rgb(palette.muted))
-                        .child(first_line(&saved.sql)),
-                ),
+                .truncate()
+                .child(saved.name.to_string()),
         )
         .child(
             div()
@@ -289,16 +255,13 @@ fn row(
                 .group_hover(group, Styled::visible)
                 .child(
                     icon_button(("forget-saved", index), Icon::Close, palette.muted, palette)
-                        .on_click(move |_, window, cx: &mut App| {
+                        .on_click(cx.listener(move |list, _, window, cx| {
                             cx.stop_propagation();
-                            forget.update(cx, |list, cx| list.ask_forget(id, window, cx));
-                        }),
+                            list.ask_forget(id, window, cx);
+                        })),
                 ),
         )
-        .on_click(move |_, _, cx: &mut App| {
-            open.update(cx, |_, cx| cx.emit(SavedEvent::Open(id)));
-        })
-        .into_any_element()
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SavedEvent::Open(id))))
 }
 
 /// A statement's first line that says something, for a row.
@@ -323,18 +286,7 @@ impl Render for SavedList {
             .flex()
             .flex_col()
             .text_color(rgb(palette.tree_text))
-            .body()
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(S3))
-                    .pt(px(S3))
-                    .pb(px(S2))
-                    .caption()
-                    .semibold()
-                    .text_color(rgb(palette.muted))
-                    .child("SAVED SQL"),
-            );
+            .body();
         if self.entries.is_empty() {
             let (title, detail) = match (&self.scope, &self.loading) {
                 _ if self.unavailable => (
@@ -348,26 +300,31 @@ impl Render for SavedList {
                 (Some(_), Some(_)) => ("Reading…", ""),
                 (Some(_), None) => (
                     "Nothing saved yet",
-                    "⌘S in a query tab saves its SQL here, on this Mac only. ⌘P finds it by name.",
+                    "⌘S in a query keeps its SQL here, on this Mac only.",
                 ),
             };
-            return base.child(
-                div()
-                    .px(px(S3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(div().semibold().child(title))
-                    .child(div().small().text_color(rgb(palette.muted)).child(detail)),
-            );
+            return base.child(list_empty(title, detail, palette));
         }
-        let view = cx.entity();
-        base.child(
-            uniform_list("saved", self.entries.len(), move |range, _, cx| {
-                view.read(cx).rows(range, &view, theme::palette(cx))
+        // People save tens of these, not thousands: each is a row drawn.
+        let rows: Vec<_> = self
+            .found(cx)
+            .enumerate()
+            .map(|(index, saved)| row(saved, index, palette, cx))
+            .collect();
+        let nothing = rows.is_empty();
+        base.child(list_search(&self.search))
+            .when(nothing, |list| {
+                list.child(list_empty("Nothing matches", "", palette))
             })
-            .flex_1(),
-        )
+            .child(
+                div()
+                    .id("saved")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(S2))
+                    .children(rows),
+            )
     }
 }
 
@@ -525,7 +482,7 @@ mod tests {
     fn saved_sql_opens_on_a_click_and_is_forgotten_only_once_confirmed(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
-        let (list, cx) = cx.add_window_view(|_, _| SavedList::new());
+        let (list, cx) = cx.add_window_view(|_, cx| SavedList::new(cx));
         let events = cx.new(|_| Vec::<String>::new());
         cx.update(|_, cx| {
             // The handle the subscription keeps, to note each event.
@@ -575,7 +532,7 @@ mod tests {
         cx.executor().allow_parking();
         // A file that can't be opened: every save fails.
         cx.update(|cx| cx.set_global(Local::start(Some("/dev/null/nope.db".into())).unwrap()));
-        let (list, cx) = cx.add_window_view(|_, _| SavedList::new());
+        let (list, cx) = cx.add_window_view(|_, cx| SavedList::new(cx));
         let events = cx.new(|_| Vec::<String>::new());
         cx.update(|_, cx| {
             // The handle the subscription keeps, to note each event.

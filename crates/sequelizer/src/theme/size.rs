@@ -9,8 +9,10 @@ pub const TABS: f32 = 36.;
 pub const DATA_BAR: f32 = 46.;
 pub const PAGE_TABS: f32 = 38.;
 pub const TOOLBAR: f32 = 40.;
-/// The results panel's header: its tabs and the run's summary.
-pub const PANEL_HEAD: f32 = 32.;
+/// Under a query: Run and what else can be asked of it. Over its rows:
+/// which result, how many and how long.
+pub const RUN_BAR: f32 = 42.;
+pub const RESULTS_BAR: f32 = 40.;
 /// A row of a card's table (Structure, Indexes, Grants…), and its head.
 pub const CARD_ROW: f32 = 36.;
 pub const CARD_HEAD: f32 = 32.;
@@ -24,6 +26,8 @@ pub const STATUS: f32 = 26.;
 /// line, and the list beside it.
 pub const RAIL: f32 = 76.;
 pub const LIST: f32 = 260.;
+/// A row of that list.
+pub const LIST_ROW: f32 = 30.;
 
 /// A button or field's height, and the small kind in lists and bars.
 pub const CONTROL: f32 = 28.;

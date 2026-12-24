@@ -1,31 +1,34 @@
-//! The results panel's Plan tab: how the database runs a statement, a
-//! step a row, the step that costs most marked, and (once asked) the
-//! plan before it beside it to compare.
-
-use std::time::{Duration, Instant};
+//! How the database runs a statement: where the time goes in a sentence,
+//! then a step a row in plain words, the heaviest one's bar solid; the
+//! server's own text is a press away, and so is the plan before it, side
+//! by side.
 
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
-    div, prelude::*, px, relative, rgb,
+    ClipboardItem, Context, EventEmitter, Hsla, IntoElement, ParentElement, Render, SharedString,
+    Styled, Task, Window, div, prelude::*, px, relative, rgb,
 };
 use sequelizer_engine::plan::{Explain, Plan, PlanKind};
 
+use crate::assets::Icon;
 use crate::db::Connection;
-use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4, S6};
+use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind};
+use crate::ui::{Button, Kind, segmented};
 use crate::units;
 
 /// Each nesting level's indent.
-const INDENT: f32 = 16.;
+const INDENT: f32 = 24.;
 /// Deeper steps stop moving right: past this they line up.
-const DEEPEST: usize = 12;
-/// The time (or cost) column, and the rows column.
-const COST_COLUMN: f32 = 150.;
-const ROWS_COLUMN: f32 = 150.;
-/// A step taking more than this share of the whole is the one to fix.
-const HOT: f64 = 0.5;
+const DEEPEST: usize = 10;
+/// A step's bar, and while two plans are side by side.
+const BAR: f32 = 200.;
+const BAR_NARROW: f32 = 72.;
+const BAR_HEIGHT: f32 = 8.;
+/// The heaviest step's bar is solid; the others' are this much of it.
+const LIGHTER: f32 = 0.35;
+/// A step's own time or share.
+const OWN: f32 = 64.;
 
 /// What the plan tab tells the shell.
 pub enum PlanEvent {
@@ -38,8 +41,6 @@ pub enum PlanEvent {
 struct Shown {
     sql: Box<str>,
     plan: Plan,
-    /// How long asking took, end to end.
-    took: Duration,
     /// Each step's share of the whole, worked out once.
     shares: Vec<f64>,
     worst: Option<usize>,
@@ -59,6 +60,8 @@ pub struct PlanView {
     /// The plan before it, to compare with.
     before: Option<Box<Shown>>,
     comparing: bool,
+    /// In the server's own words rather than the steps in plain ones.
+    as_text: bool,
     /// For a run the person confirmed after the plan came back.
     connection: Option<Connection>,
 }
@@ -72,6 +75,7 @@ impl PlanView {
             now: None,
             before: None,
             comparing: false,
+            as_text: false,
             connection: None,
         }
     }
@@ -127,7 +131,6 @@ impl PlanView {
         let Some(connection) = &self.connection else {
             return;
         };
-        let started = Instant::now();
         let asking = connection.explain(sql.into(), how);
         // Kept with the plan, to compare and to run it again.
         let sql: Box<str> = sql.into();
@@ -138,7 +141,7 @@ impl PlanView {
                     Ok(plan) => {
                         let writes = plan.writes;
                         let ran = plan.kind != PlanKind::Estimated;
-                        view.show(sql, plan, started.elapsed());
+                        view.show(sql, plan);
                         if then_run && !ran {
                             if writes {
                                 cx.emit(PlanEvent::ConfirmRun);
@@ -161,7 +164,7 @@ impl PlanView {
     /// A plan came back: the one shown before becomes the one to compare
     /// with, unless it is the same statement's estimate, which a run of it
     /// replaces.
-    fn show(&mut self, sql: Box<str>, plan: Plan, took: Duration) {
+    fn show(&mut self, sql: Box<str>, plan: Plan) {
         let superseded = self.now.as_ref().is_some_and(|now| {
             now.sql == sql
                 && now.plan.kind == PlanKind::Estimated
@@ -172,7 +175,6 @@ impl PlanView {
         let shown = Box::new(Shown {
             sql,
             plan,
-            took,
             shares,
             worst,
         });
@@ -203,295 +205,234 @@ impl Render for PlanView {
         let Some(now) = &self.now else {
             return base.child(match &self.state {
                 State::Asking { how, .. } => message(asking_words(*how), None, palette),
+                // A shared string: a cheap reference.
                 State::Failed(error) => message("No plan", Some(error.clone()), palette),
                 State::Empty | State::Ready => message(
                     "No plan yet",
-                    Some("Press ⌘E in the editor to plan the statement at the cursor, ⌘⇧E to run it for actual times.".into()),
+                    Some("⌘E plans the statement at the cursor, ⌘⇧E runs it to time it.".into()),
                     palette,
                 ),
             });
         };
-        let comparing = self.comparing && self.before.is_some();
-        let status = match &self.state {
-            State::Asking { how, .. } => Some((SharedString::from(asking_words(*how)), false)),
-            State::Failed(error) => Some((error.clone(), true)),
-            State::Empty | State::Ready => None,
-        };
-        base.child(self.facts(now, palette, cx))
-            .children(status.map(|(text, failed)| {
-                div()
-                    .px(px(S4))
-                    .py(px(S1))
-                    .small()
-                    .border_b_1()
-                    .border_color(rgb(palette.line))
-                    .text_color(rgb(if failed {
-                        palette.danger
-                    } else {
-                        palette.muted
-                    }))
-                    .child(text)
-            }))
-            .child(match (comparing, &self.before) {
-                (true, Some(before)) => div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .border_r_1()
-                            .border_color(rgb(palette.line))
-                            .child(side_head("Before", before, palette))
-                            .child(steps("before", before, palette)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(side_head("Now", now, palette))
-                            .child(steps("now", now, palette)),
-                    ),
-                _ => div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(steps("plan", now, palette)),
+        let before = self.before.as_ref().filter(|_| self.comparing);
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(px(S3))
+            .px(px(S4))
+            .pb(px(S4));
+        base.child(self.head(now, before.map(|b| &**b), palette, cx))
+            .child(match before {
+                Some(before) => body
+                    .child(self.side("plan-before", Some("Before"), before, palette))
+                    .child(self.side("plan-now", Some("Now"), now, palette)),
+                None => body.child(self.side("plan-steps", None, now, palette)),
             })
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(S4))
-                    .py(px(S1))
-                    .border_t_1()
-                    .border_color(rgb(palette.line))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(source(&now.plan)),
-            )
     }
 }
 
 impl PlanView {
-    /// The row of facts over the steps, and the buttons beside them.
-    fn facts(&self, now: &Shown, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let plan = &now.plan;
-        let asking = self.is_asking();
-        let facts: Vec<(&'static str, String, String, Option<u32>)> =
-            match (self.comparing, self.before.as_ref()) {
-                (true, Some(before)) => compare_facts(&before.plan, plan, palette),
-                _ => plan_facts(now, palette),
-            };
+    /// Where the time goes, in a sentence, and how it is known; the steps
+    /// or the server's own text beside it.
+    fn head(
+        &self,
+        now: &Shown,
+        before: Option<&Shown>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let compared = before.and_then(|before| compared(&before.plan, &now.plan));
+        let (title, detail) = compared.unwrap_or_else(|| (now.plan.headline(), found(&now.plan)));
+        // The same line says what is being asked for, so nothing moves.
+        let (detail, ink) = match &self.state {
+            State::Asking { how, .. } => (asking_words(*how).into(), palette.muted),
+            // A shared string: a cheap reference.
+            State::Failed(error) => (error.clone(), palette.danger),
+            State::Empty | State::Ready => (SharedString::from(detail), palette.muted),
+        };
         div()
             .flex_none()
             .flex()
-            .items_start()
-            .gap(px(S6))
+            .items_center()
+            .gap(px(S2))
             .px(px(S4))
             .py(px(S3))
-            .border_b_1()
-            .border_color(rgb(palette.line))
-            .children(facts.into_iter().map(|(key, value, detail, ink)| {
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .caption()
-                            .semibold()
-                            .text_color(rgb(palette.muted))
-                            .child(key.to_uppercase()),
-                    )
-                    .child(
-                        div()
-                            .title()
-                            .semibold()
-                            .tabular()
-                            .text_color(rgb(ink.unwrap_or(palette.work_text)))
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .small()
-                            .truncate()
-                            .text_color(rgb(palette.muted))
-                            .child(detail),
-                    )
-            }))
-            .child(div().flex_1())
             .child(
                 div()
-                    .flex_none()
-                    .flex()
-                    .gap(px(S2))
-                    .when(plan.kind == PlanKind::Estimated, |d| {
-                        d.child(
-                            Button::new("plan-run", "Run for actual times")
-                                .keys("⌘⇧E")
-                                .small()
-                                .disabled(asking)
-                                .render(palette)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    let Some(connection) = view.connection.clone() else {
-                                        return;
-                                    };
-                                    // Copied: `view` is borrowed to ask.
-                                    let Some(sql) = view.now.as_ref().map(|s| s.sql.clone()) else {
-                                        return;
-                                    };
-                                    view.explain(&connection, &sql, Explain::Run, cx);
-                                })),
-                        )
-                    })
-                    .when(self.before.is_some(), |d| {
-                        d.child(
-                            Button::new(
-                                "plan-compare",
-                                if self.comparing {
-                                    "Show one plan"
-                                } else {
-                                    "Compare with before"
-                                },
-                            )
-                            .kind(Kind::Quiet)
+                    .debug_selector(|| "plan-says".to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().title().truncate().child(title))
+                    .child(
+                        div()
                             .small()
-                            .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_compare(cx))),
-                        )
-                    }),
+                            .tabular()
+                            .truncate()
+                            .text_color(rgb(ink))
+                            .child(detail),
+                    ),
             )
+            .when(self.before.is_some(), |d| {
+                let words = if self.comparing {
+                    "Show one plan"
+                } else {
+                    "Compare with before"
+                };
+                d.child(
+                    Button::new("plan-compare", words)
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_compare(cx))),
+                )
+            })
+            .child(segmented(
+                palette,
+                "plan-as",
+                [(false, "Steps", None), (true, "Text", None)],
+                self.as_text,
+                cx,
+                |view, as_text, _, cx| {
+                    view.as_text = as_text;
+                    cx.notify();
+                },
+            ))
+            .when(self.as_text, |d| {
+                d.child(
+                    Button::new("plan-copy", "Copy")
+                        .kind(Kind::Quiet)
+                        .icon(Icon::Copy)
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(now) = &view.now {
+                                cx.write_to_clipboard(ClipboardItem::new_string(as_text(
+                                    &now.plan,
+                                )));
+                            }
+                        })),
+                )
+            })
+            .when(now.plan.kind == PlanKind::Estimated, |d| {
+                d.child(
+                    Button::new("plan-run", "Time it")
+                        .kind(Kind::Secondary)
+                        .keys("⌘⇧E")
+                        .disabled(self.is_asking())
+                        .render(palette)
+                        .debug_selector(|| "plan-run".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| view.time_it(cx))),
+                )
+            })
+    }
+
+    /// Runs the statement planned, for its actual times.
+    fn time_it(&mut self, cx: &mut Context<Self>) {
+        // Both copied: `self` is borrowed to ask.
+        let connection = self.connection.clone();
+        let sql = self.now.as_ref().map(|shown| shown.sql.clone());
+        if let (Some(connection), Some(sql)) = (connection, sql) {
+            self.explain(&connection, &sql, Explain::Run, cx);
+        }
+    }
+
+    /// One plan, with its name and statement over it while two are shown.
+    fn side(
+        &self,
+        id: &'static str,
+        name: Option<&'static str>,
+        shown: &Shown,
+        palette: &Palette,
+    ) -> impl IntoElement {
+        let card = div()
+            .id(id)
+            .flex_initial()
+            .min_h_0()
+            .overflow_y_scroll()
+            .rounded(px(RADIUS_LARGE))
+            .border_1()
+            .border_color(rgb(palette.line));
+        let card = if self.as_text {
+            card.p(px(S3)).small().mono().children(
+                as_text(&shown.plan)
+                    .lines()
+                    // Elements own their text.
+                    .map(|line| div().whitespace_nowrap().child(line.to_owned())),
+            )
+        } else {
+            let steps = shown.plan.steps.len();
+            let narrow = name.is_some();
+            card.children((0..steps).filter_map(|at| step_row(shown, at, narrow, palette)))
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(name.map(|name| side_head(name, shown, palette)))
+            .child(card)
     }
 }
 
-/// The plan's facts: key, value, what it means, and a colour for one
-/// worth worrying about.
-fn plan_facts(
-    shown: &Shown,
-    palette: &Palette,
-) -> Vec<(&'static str, String, String, Option<u32>)> {
-    let (plan, took) = (&shown.plan, shown.took);
-    let hot = shown
-        .worst
-        .and_then(|at| Some((at, *shown.shares.get(at)?)));
-    let hot_fact = hot.and_then(|(at, share)| {
-        let step = plan.steps.get(at)?;
-        Some((
-            "Hot step",
-            percent(share),
-            step_name(step.operation.as_ref(), step.target.as_deref()),
-            (share > HOT).then_some(palette.danger),
-        ))
-    });
-    let mut facts = match plan.kind {
-        PlanKind::Analyzed => vec![(
-            "Time",
-            plan.execution_ms.map_or_else(|| "—".to_owned(), ms),
-            plan.planning_ms.map_or_else(
-                || "ran once, rolled back".to_owned(),
-                |planning| format!("ran once, rolled back · planning {}", ms(planning)),
-            ),
-            None,
-        )],
-        PlanKind::Estimated => vec![(
-            "Estimate",
-            cost(plan.steps.first().map_or(0.0, |s| s.cost)),
-            format!("planner's cost · nothing run · {}", units::duration(took)),
-            None,
-        )],
-        PlanKind::Generic => vec![(
-            "Generic plan",
-            cost(plan.steps.first().map_or(0.0, |s| s.cost)),
-            "for any values of its parameters · nothing run".to_owned(),
-            None,
-        )],
+/// How what the plan says is known, and the figures worth knowing first.
+fn found(plan: &Plan) -> String {
+    let undone = if plan.writes {
+        " What it changed was undone."
+    } else {
+        ""
     };
-    facts.extend(hot_fact);
-    match plan.read_and_kept() {
-        Some((read, kept)) => facts.push((
-            "Rows read / kept",
+    match plan.kind {
+        PlanKind::Analyzed => {
+            let took = plan.execution_ms.map_or_else(|| "—".to_owned(), ms);
+            let read = plan.read_and_kept().map_or_else(String::new, |(read, _)| {
+                format!(", {} read", units::count(whole(read), "row", "rows"))
+            });
+            format!("Timed: {took}{read}.{undone}")
+        }
+        PlanKind::Estimated => {
+            let rows = plan.reach().map_or(0.0, |(rows, _)| rows);
             format!(
-                "{} / {}",
-                units::compact(whole(read)),
-                units::compact(whole(kept))
-            ),
-            if kept >= 1.0 && read / kept >= 10.0 {
-                format!("{} read per row kept", units::compact(whole(read / kept)))
-            } else {
-                "read by its scans, returned".to_owned()
-            },
-            None,
-        )),
-        None => facts.push((
-            "Rows expected",
-            units::compact(whole(plan.steps.first().map_or(0.0, |s| s.estimated_rows))),
-            "the planner's estimate".to_owned(),
-            None,
-        )),
+                "Planned, not run. About {} expected.",
+                units::count(whole(rows), "row", "rows")
+            )
+        }
+        PlanKind::Generic => "Planned for any values of its parameters, not run.".to_owned(),
     }
-    if let Some(pages) = plan.buffers() {
-        facts.push((
-            "Pages",
-            units::compact(pages.hit.saturating_add(pages.read)),
-            format!(
-                "{} in memory · {} read",
-                units::grouped(pages.hit),
-                units::grouped(pages.read)
-            ),
-            None,
-        ));
-    }
-    if plan.writes && plan.kind == PlanKind::Analyzed {
-        facts.push((
-            "Writes",
-            "rolled back".to_owned(),
-            "it changed rows to measure, then undid them".to_owned(),
-            Some(palette.warning),
-        ));
-    }
-    facts
 }
 
-/// Two plans' facts side by side: the time (or cost) now against before.
-fn compare_facts(
-    before: &Plan,
-    now: &Plan,
-    palette: &Palette,
-) -> Vec<(&'static str, String, String, Option<u32>)> {
+/// The plan now against the one before, and the two figures. Times
+/// compare with times and costs with costs, not one with the other.
+fn compared(before: &Plan, now: &Plan) -> Option<(String, String)> {
     let measure = |plan: &Plan| match plan.kind {
         PlanKind::Analyzed => plan.execution_ms.map(|t| (t, true)),
         PlanKind::Estimated | PlanKind::Generic => plan.steps.first().map(|s| (s.cost, false)),
     };
-    let say = |(value, timed): (f64, bool)| if timed { ms(value) } else { cost(value) };
-    let (Some(was), Some(is)) = (measure(before), measure(now)) else {
-        return Vec::new();
-    };
-    let mut facts = vec![
-        ("Now", say(is), kind_words(now.kind).to_owned(), None),
-        ("Before", say(was), kind_words(before.kind).to_owned(), None),
-    ];
-    // Times compare with times and costs with costs; not one with the other.
-    if was.1 == is.1 && was.0 > 0.0 && is.0 > 0.0 {
-        let (factor, better) = if is.0 <= was.0 {
-            (was.0 / is.0, true)
+    let ((was, was_timed), (is, timed)) = (measure(before)?, measure(now)?);
+    let say = |value: f64, timed: bool| {
+        if timed {
+            ms(value)
         } else {
-            (is.0 / was.0, false)
-        };
-        facts.push((
-            "Change",
-            format!("{factor:.1}×"),
-            if better { "faster" } else { "slower" }.to_owned(),
-            Some(if better { palette.ok } else { palette.danger }),
-        ));
+            format!("a cost of {}", cost(value))
+        }
+    };
+    let figures = format!("{} now, {} before.", say(is, timed), say(was, was_timed));
+    if was_timed != timed || was <= 0.0 || is <= 0.0 {
+        let title = "One was timed and the other only planned".to_owned();
+        return Some((title, figures));
     }
-    facts
+    let (factor, better) = if is <= was {
+        (was / is, true)
+    } else {
+        (is / was, false)
+    };
+    let title = match (better, timed) {
+        _ if factor < 1.05 => "About the same as before".to_owned(),
+        (true, true) => format!("{factor:.1}× faster than before"),
+        (false, true) => format!("{factor:.1}× slower than before"),
+        (true, false) => format!("Planned at {factor:.1}× less than before"),
+        (false, false) => format!("Planned at {factor:.1}× more than before"),
+    };
+    Some((title, figures))
 }
 
 /// A plan side's heading while comparing.
@@ -500,16 +441,13 @@ fn side_head(name: &'static str, shown: &Shown, palette: &Palette) -> impl IntoE
         .flex_none()
         .flex()
         .gap(px(S2))
-        .px(px(S3))
-        .py(px(S1))
-        .border_b_1()
-        .border_color(rgb(palette.line))
-        .child(div().small().semibold().child(name))
+        .pb(px(S1 + 2.))
+        .small()
+        .child(div().medium().child(name))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .small()
                 .mono()
                 .truncate()
                 .text_color(rgb(palette.muted))
@@ -517,194 +455,140 @@ fn side_head(name: &'static str, shown: &Shown, palette: &Palette) -> impl IntoE
         )
 }
 
-/// The steps, a row each, under a header.
-fn steps(id: &'static str, shown: &Shown, palette: &Palette) -> impl IntoElement {
-    let ran = shown.plan.kind == PlanKind::Analyzed;
-    let head = div()
-        .flex_none()
-        .flex()
-        .px(px(S3))
-        .py(px(S1))
-        .caption()
-        .text_color(rgb(palette.muted))
-        .border_b_1()
-        .border_color(rgb(palette.line))
-        .child(div().flex_1().child("Step"))
-        .child(
-            div()
-                .w(px(COST_COLUMN))
-                .child(if ran { "Time (own)" } else { "Cost (own)" }),
-        )
-        .child(div().w(px(ROWS_COLUMN)).text_right().child(if ran {
-            "Rows"
-        } else {
-            "Rows (est.)"
-        }));
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(head)
-        .child(
-            div()
-                .id(id)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .children(
-                    (0..shown.plan.steps.len()).filter_map(|at| step_row(shown, at, palette)),
-                ),
-        )
-}
-
-/// Step `at`: what it does and on what, its details, its own time (or
-/// cost) with a bar for its share, and its rows.
-fn step_row(shown: &Shown, at: usize, palette: &Palette) -> Option<gpui::Div> {
+/// Step `at` in plain words: what it does over how, a bar for its share
+/// of the whole, and its own time (or, planned, that share).
+fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option<gpui::Div> {
     let plan = &shown.plan;
     let step = plan.steps.get(at)?;
     let ran = plan.kind == PlanKind::Analyzed;
     let share = shown.shares.get(at).copied().unwrap_or(0.0);
-    let hot = shown.worst == Some(at) && share > HOT;
     let own = if ran {
         plan.self_ms(at).map_or_else(|| "—".to_owned(), ms)
     } else {
-        cost(plan.self_cost(at))
+        // The planner's units mean nothing by themselves; a share does.
+        format!("{:.0}%", share * 100.0)
     };
     let actual = step.actual.filter(|a| a.loops > 0.0);
     let rows = match (ran, actual) {
-        (true, Some(actual)) => units::grouped(whole(actual.all_rows())),
+        (true, Some(actual)) => units::count(whole(actual.all_rows()), "row", "rows"),
         (true, None) => "never ran".to_owned(),
-        (false, _) => units::compact(whole(step.estimated_rows)),
+        (false, _) => format!(
+            "about {}",
+            units::count(whole(step.estimated_rows), "row", "rows")
+        ),
     };
-    let estimate = actual.filter(|_| plan.misjudged(at)).map(|actual| {
-        let loops = if actual.loops > 1.0 {
-            format!(" · {} loops", units::grouped(whole(actual.loops)))
-        } else {
-            String::new()
-        };
-        format!(
-            "est. {}{loops}",
-            units::compact(whole(step.estimated_rows * actual.loops.max(1.0)))
-        )
+    let how = match step.plain.how.as_deref() {
+        Some(how) => format!("{how}, {rows}"),
+        None => rows,
+    };
+    // Rows the planner got badly wrong are why most bad plans are chosen.
+    let expected = actual.filter(|_| plan.misjudged(at)).map(|actual| {
+        let expected = whole(step.estimated_rows * actual.loops);
+        format!("{} expected", units::grouped(expected))
     });
-    let depth = step.depth.min(DEEPEST);
-    let what = div()
+    let heaviest = shown.worst == Some(at);
+    let bar_ink = Hsla::from(rgb(palette.accent)).opacity(if heaviest { 1.0 } else { LIGHTER });
+    let words = div()
         .flex_1()
         .min_w_0()
-        .overflow_hidden()
-        .pr(px(S3))
-        .pl(px(INDENT * units::px_of(depth)))
-        .flex()
-        .flex_col()
+        .pl(px(INDENT * units::px_of(step.depth.min(DEEPEST))))
+        // Elements own their text: a step's words are copied to draw.
+        .child(div().medium().truncate().child(step.plain.does.to_string()))
         .child(
             div()
                 .flex()
-                .gap(px(S1 + 2.))
+                .gap(px(S2))
                 .small()
-                .min_w_0()
-                // Elements own their text: a step's words are copied to draw.
-                .child(
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(div().min_w_0().truncate().child(how))
+                .children(expected.map(|words| {
                     div()
                         .flex_none()
-                        .semibold()
-                        .child(step.operation.to_string()),
-                )
-                .children(step.target.as_deref().map(|target| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(palette.muted))
-                        .child(target.to_owned())
+                        .text_color(rgb(palette.warning))
+                        .child(words)
                 })),
-        )
-        .when(!step.details.is_empty(), |d| {
-            d.child(
-                div()
-                    .caption()
-                    .mono()
-                    .truncate()
-                    .text_color(rgb(palette.muted))
-                    .child(step.details.join(" · ")),
-            )
-        });
-    let time = time_cell(own, share, hot, palette);
-    let count = div()
-        .w(px(ROWS_COLUMN))
+        );
+    let bar = div()
+        .w(px(if narrow { BAR_NARROW } else { BAR }))
         .flex_none()
-        .flex()
-        .flex_col()
-        .items_end()
-        .child(div().small().mono().tabular().child(rows))
-        .children(estimate.map(|words| {
+        .h(px(BAR_HEIGHT))
+        .rounded(px(RADIUS_SMALL))
+        .bg(rgb(palette.line))
+        .child(
             div()
-                .caption()
-                .tabular()
-                .text_color(rgb(palette.warning))
-                .child(words)
-        }));
+                .h_full()
+                .rounded(px(RADIUS_SMALL))
+                .w(relative(bar(share)))
+                .bg(bar_ink),
+        );
     Some(
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .px(px(S3))
-            .py(px(S1 + 2.))
-            .border_b_1()
-            .border_color(rgb(palette.line))
-            .when(hot, |d| d.bg(rgb(palette.removed)))
-            .child(what)
-            .child(time)
-            .child(count),
+            .gap(px(S4))
+            .px(px(S4))
+            .py(px(S2))
+            .when(at > 0, |d| d.border_t_1().border_color(rgb(palette.line)))
+            .child(words)
+            .child(bar)
+            .child(
+                div()
+                    .w(px(OWN))
+                    .flex_none()
+                    .text_right()
+                    .tabular()
+                    .child(own),
+            ),
     )
 }
 
-/// A step's own time (or cost), with a bar for its share of the whole.
-fn time_cell(own: String, share: f64, hot: bool, palette: &Palette) -> gpui::Div {
-    div()
-        .w(px(COST_COLUMN))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .pr(px(S3))
-        .child(div().small().mono().tabular().child(own))
-        .child(
-            div()
-                .w_full()
-                .h(px(5.))
-                .rounded(px(RADIUS_SMALL))
-                .bg(rgb(palette.line))
-                .child(
-                    div()
-                        .h_full()
-                        .rounded(px(RADIUS_SMALL))
-                        .w(relative(bar(share)))
-                        .bg(rgb(if hot { palette.danger } else { palette.accent })),
-                ),
-        )
-}
-
-/// Where the numbers came from, under the steps.
-const fn source(plan: &Plan) -> &'static str {
-    match plan.kind {
-        PlanKind::Analyzed => {
-            "Ran once inside a transaction that was rolled back · a step's own time leaves out the steps under it · rows over all its loops"
-        }
-        PlanKind::Estimated => {
-            "Planned, not run: costs are the planner's units, rows its estimates · ⌘⇧E runs it for actual times"
-        }
-        PlanKind::Generic => {
-            "Planned for any values of its parameters, not run: costs are the planner's units"
-        }
+/// The plan in the server's own words, laid out as it lays out its text,
+/// with every figure there is.
+fn as_text(plan: &Plan) -> String {
+    let mut lines = Vec::with_capacity(plan.steps.len() * 2);
+    for step in &plan.steps {
+        let pad = " ".repeat(step.depth * 6);
+        let (arrow, under) = if step.depth == 0 {
+            (String::new(), "  ".to_owned())
+        } else {
+            (
+                format!("{}->  ", " ".repeat(step.depth * 6 - 4)),
+                format!("{pad}  "),
+            )
+        };
+        let actual = step.actual.map_or_else(String::new, |actual| {
+            if actual.loops > 0.0 {
+                format!(
+                    " (time={:.3} rows={} loops={})",
+                    actual.total_ms, actual.rows, actual.loops
+                )
+            } else {
+                " (never executed)".to_owned()
+            }
+        });
+        lines.push(format!(
+            "{arrow}{}  (cost={:.2} rows={}){actual}",
+            step_name(&step.operation, step.target.as_deref()),
+            step.cost,
+            step.estimated_rows,
+        ));
+        lines.extend(step.details.iter().map(|detail| format!("{under}{detail}")));
     }
-}
-
-const fn kind_words(kind: PlanKind) -> &'static str {
-    match kind {
-        PlanKind::Analyzed => "actual time",
-        PlanKind::Estimated => "planner's cost",
-        PlanKind::Generic => "planner's cost, generic",
-    }
+    lines.extend(
+        plan.buffers()
+            .map(|pages| format!("Pages: {} in memory, {} read", pages.hit, pages.read)),
+    );
+    lines.extend(
+        plan.planning_ms
+            .map(|t| format!("Planning Time: {t:.3} ms")),
+    );
+    lines.extend(
+        plan.execution_ms
+            .map(|t| format!("Execution Time: {t:.3} ms")),
+    );
+    lines.join("\n")
 }
 
 const fn asking_words(how: Explain) -> &'static str {
@@ -760,15 +644,6 @@ fn bar(share: f64) -> f32 {
     };
     // Two decimals are all a bar's length shows.
     format!("{share:.2}").parse().unwrap_or(0.0)
-}
-
-fn percent(share: f64) -> String {
-    let p = share * 100.0;
-    if p < 10.0 {
-        format!("{p:.1} %")
-    } else {
-        format!("{p:.0} %")
-    }
 }
 
 /// Milliseconds as a person reads them: "0.08 ms", "198.9 ms",

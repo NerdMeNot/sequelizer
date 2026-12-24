@@ -10,8 +10,8 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
-    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, anchored, deferred, div, prelude::*, px, rgb,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Render, SharedString,
+    Stateful, Styled, Subscription, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
 
@@ -75,6 +75,9 @@ pub struct ConverseView {
     newest: Option<u64>,
     /// The tables added to the next question, `schema.table`.
     attached: Vec<Box<str>>,
+    /// The query it is about, by its tab's name, when Ask about it on a
+    /// query tab began it.
+    query: Option<(SharedString, Chip)>,
     finding: Option<Finding>,
     /// The model, what it may do here, and who answers.
     controls: Entity<Controls>,
@@ -88,6 +91,27 @@ pub struct ConverseView {
 }
 
 impl EventEmitter<ConverseEvent> for ConverseView {}
+
+/// One thing that goes with the question, taken off by pressing it.
+fn attached(mark: Icon, ink: u32, name: String, palette: &Palette) -> Stateful<Div> {
+    let id = SharedString::from(format!("detach-{name}"));
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .h(px(22.))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S1))
+        .rounded(px(RADIUS))
+        .bg(rgb(palette.chip))
+        .small()
+        .cursor_pointer()
+        .child(icon(mark, ICON_SMALL, ink))
+        .child(name)
+        .child(icon(Icon::Close, ICON_SMALL, palette.muted))
+}
 
 /// One thing a conversation made: the turn it is in, its mark, its name
 /// and what became of it.
@@ -137,6 +161,7 @@ impl ConverseView {
             first: None,
             newest: None,
             attached: Vec::new(),
+            query: None,
             finding: None,
             controls,
             refocus: false,
@@ -189,7 +214,8 @@ impl ConverseView {
             .update(cx, |controls, cx| controls.toggle(place.as_ref(), cx));
     }
 
-    /// What goes with the question asked here: the tables added to it.
+    /// What goes with the question asked here: the query it is about and
+    /// the tables added to it.
     pub fn tray(&self) -> Vec<Chip> {
         self.attached
             .iter()
@@ -199,14 +225,17 @@ impl ConverseView {
                 text: table.clone(),
                 sql: false,
             })
+            // The assistant's own copy.
+            .chain(self.query.as_ref().map(|(_, sql)| sql.clone()))
             .collect()
     }
 
     /// Nothing goes with the next question: a conversation was left.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.finding = None;
-        if !self.attached.is_empty() {
+        if !self.attached.is_empty() || self.query.is_some() {
             self.attached.clear();
+            self.query = None;
             cx.emit(ConverseEvent::Attached);
         }
         cx.notify();
@@ -225,6 +254,26 @@ impl ConverseView {
             cx.emit(ConverseEvent::Attached);
         }
         self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// The next question is about this query, called `name` in its tab.
+    pub(in crate::shell) fn attach_query(
+        &mut self,
+        name: SharedString,
+        sql: Chip,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query = Some((name, sql));
+        cx.emit(ConverseEvent::Attached);
+        self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn detach_query(&mut self, cx: &mut Context<Self>) {
+        self.query = None;
+        cx.emit(ConverseEvent::Attached);
         cx.notify();
     }
 
@@ -345,33 +394,23 @@ impl ConverseView {
         let above = self
             .assistant
             .update(cx, |assistant, cx| assistant.over_composer(palette, cx));
-        let attached = self.attached.iter().map(|table| {
+        let tables = self.attached.iter().map(|table| {
             let gone = table.clone();
-            div()
-                .h(px(22.))
-                .pl(px(S2))
-                .flex()
-                .items_center()
-                .gap(px(S1))
-                .rounded(px(RADIUS))
-                .bg(rgb(palette.chip))
-                .small()
-                .child(icon(Icon::Table, ICON_SMALL, palette.kinds.table))
-                .child(table.to_string())
-                .child(
-                    div()
-                        .id(SharedString::from(format!("detach-{table}")))
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon(Icon::Close, ICON_SMALL, palette.muted))
-                        .on_click(cx.listener(move |view, _, _, cx| view.detach(&gone, cx))),
-                )
+            attached(Icon::Table, palette.kinds.table, table.to_string(), palette)
+                .on_click(cx.listener(move |view, _, _, cx| view.detach(&gone, cx)))
         });
-        let chips = (!self.attached.is_empty())
-            .then(|| div().flex().flex_wrap().gap(px(S1)).children(attached));
+        let query = self.query.as_ref().map(|(name, _)| {
+            attached(Icon::Code, palette.muted, name.to_string(), palette)
+                .on_click(cx.listener(|view, _, _, cx| view.detach_query(cx)))
+        });
+        let chips = (!self.attached.is_empty() || query.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(S1))
+                .children(query)
+                .children(tables)
+        });
         let assistant = self.assistant.read(cx);
         let focused = assistant.focus_handle(cx).is_focused(window);
         let add = div()

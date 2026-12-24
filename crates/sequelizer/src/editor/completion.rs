@@ -3,16 +3,17 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, IntoElement, ParentElement, Pixels, Point, Styled, anchored, deferred, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, anchored,
+    deferred, div, prelude::FluentBuilder as _, px, rgb,
 };
-use sequelizer_context::Catalog;
+use sequelizer_context::{Catalog, Name};
 use sequelizer_sql::{Completion, CompletionKind, Dialect};
 
+use crate::assets::Icon;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, S1, S3, S4};
+use crate::theme::size::{ICON, LIST_ROW, RADIUS, RADIUS_SMALL, S1, S2, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::popover_shadow;
+use crate::ui::{icon, popover_shadow};
 
 /// Items shown at most; the list is ranked, so the rest are rarely wanted.
 const LIMIT: usize = 50;
@@ -65,7 +66,13 @@ impl Menu {
             .map(|item| (self.replace.clone(), &*item.insert))
     }
 
-    pub fn render(&self, at: Point<Pixels>, palette: &Palette) -> AnyElement {
+    /// `means`: what a table is known to hold, said before its comment.
+    pub fn render(
+        &self,
+        at: Point<Pixels>,
+        means: impl Fn(&Name) -> Option<SharedString>,
+        palette: &Palette,
+    ) -> AnyElement {
         let code = &palette.code;
         let first = self.selected.saturating_sub(ROWS - 1);
         let rows = self
@@ -76,40 +83,39 @@ impl Menu {
             .take(ROWS)
             .map(|(i, item)| {
                 let chosen = i == self.selected;
+                let known = item.table.as_ref().and_then(&means);
+                // Elements own their text.
+                let detail = known.or_else(|| item.detail.as_ref().map(|d| d.to_string().into()));
                 div()
-                    .h(px(28.))
+                    .h(px(LIST_ROW))
                     .flex()
                     .items_center()
-                    .gap(px(S3))
-                    .px(px(S3))
+                    .gap(px(S2))
+                    .px(px(S2))
+                    .rounded(px(RADIUS_SMALL))
                     .when(chosen, |d| d.bg(rgb(code.menu_selected)))
+                    .child(icon(mark(item.kind), ICON, code.menu_detail))
                     .child(
                         div()
-                            .w(px(12.))
                             .flex_none()
-                            .mono()
-                            .text_color(rgb(code.menu_detail))
-                            .child(badge(item.kind)),
-                    )
-                    .child(
-                        div()
                             .mono()
                             .text_color(rgb(code.text))
                             .child(item.label.to_string()),
                     )
                     .child(div().flex_1().min_w(px(S4)))
-                    .children(item.detail.as_ref().map(|d| {
+                    .children(detail.map(|detail| {
                         div()
+                            .min_w_0()
                             .small()
                             .truncate()
                             .text_color(rgb(code.menu_detail))
-                            .child(d.to_string())
+                            .child(detail)
                     }))
             });
         let list = div()
             .min_w(px(320.))
             .max_w(px(520.))
-            .pt(px(S1))
+            .p(px(S1))
             .rounded(px(RADIUS))
             .overflow_hidden()
             .border_1()
@@ -120,31 +126,31 @@ impl Menu {
             .child(
                 div()
                     .mt(px(S1))
-                    .px(px(S3))
-                    .h(px(28.))
+                    .px(px(S2))
+                    .h(px(LIST_ROW))
                     .flex()
                     .items_center()
                     .border_t_1()
                     .border_color(rgb(palette.line))
                     .small()
                     .text_color(rgb(code.menu_detail))
-                    .child("from the catalog · ⇥ or ↵ to accept, esc to close"),
+                    .child("⇥ to take it"),
             );
         deferred(anchored().position(at).snap_to_window().child(list)).into_any_element()
     }
 }
 
-/// One letter for the kind of item, as the boards draw it.
-const fn badge(kind: CompletionKind) -> &'static str {
+/// The kind of item, by the icon it has elsewhere.
+const fn mark(kind: CompletionKind) -> Icon {
     match kind {
-        CompletionKind::Table => "T",
-        CompletionKind::View => "V",
-        CompletionKind::Column => "c",
-        CompletionKind::Schema => "S",
-        CompletionKind::Function => "ƒ",
-        CompletionKind::Keyword => "k",
-        CompletionKind::Join => "⋈",
-        CompletionKind::Alias => "a",
-        CompletionKind::Snippet => "…",
+        CompletionKind::Table => Icon::Table,
+        CompletionKind::View => Icon::View,
+        CompletionKind::Column => Icon::Letters,
+        CompletionKind::Schema => Icon::Folder,
+        CompletionKind::Function => Icon::Function,
+        CompletionKind::Keyword => Icon::Code,
+        CompletionKind::Join => Icon::Steps,
+        CompletionKind::Alias => Icon::At,
+        CompletionKind::Snippet => Icon::Bookmark,
     }
 }

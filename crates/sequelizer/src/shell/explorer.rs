@@ -23,12 +23,13 @@ use sequelizer_engine::{Capabilities, Care, Container, Found, Listing, Object, O
 use sequelizer_store::{Pin, Scope};
 
 use super::changed::Changed;
+use super::flat::list_row;
 use super::kind_mark;
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{ICON_SMALL, LIST, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{ICON_SMALL, LIST, LIST_ROW, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{
@@ -67,7 +68,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// One line of the list.
-const ROW: f32 = 30.;
 /// The icon before a name.
 const MARK: f32 = 15.;
 /// Past this many lines the list draws only those in view.
@@ -1007,7 +1007,7 @@ impl Explorer {
             .zip(range)
             .map(|(line, index)| match line {
                 Line::Caption(text) => div()
-                    .h(px(ROW))
+                    .h(px(LIST_ROW))
                     .flex()
                     .items_center()
                     .px(px(S2))
@@ -1037,7 +1037,7 @@ impl Explorer {
             return div().into_any_element();
         };
         let (which, _) = kind_mark(object.kind, palette);
-        row(palette)
+        list_row(palette)
             .child(icon(which, MARK, palette.muted))
             .child(named(None, &object.name, palette))
             .children(
@@ -1065,7 +1065,7 @@ impl Explorer {
             .map_or("", |s| &*s.name);
         let selected = self.selected == Some(index);
         let (which, _) = kind_mark(object.kind, palette);
-        row(palette)
+        list_row(palette)
             .id(("closest", index))
             .cursor_pointer()
             .when(selected, |d| d.bg(rgb(palette.selection)))
@@ -1102,7 +1102,7 @@ impl Explorer {
             .then(|| self.listing.schema_at(object.schema))
             .flatten()
             .map(|schema| format!("{}.", schema.name));
-        row(palette)
+        list_row(palette)
             .id(("object", index))
             .debug_selector(|| format!("object-{}", object.name))
             .cursor_pointer()
@@ -1169,20 +1169,6 @@ impl Explorer {
             .map(units::compact)
             .or_else(|| object.detail.as_deref().map(str::to_owned))
     }
-}
-
-/// A row of the list, to be filled from the left.
-fn row(palette: &Palette) -> gpui::Div {
-    div()
-        .w_full()
-        .h(px(ROW))
-        .flex_none()
-        .px(px(S2))
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .rounded(px(RADIUS))
-        .text_color(rgb(palette.tree_text))
 }
 
 /// A row's name in the code face, after the schema it lives in when that
@@ -1459,7 +1445,7 @@ impl Explorer {
         let tables = u64::try_from(self.count(ObjectKind::Table)).unwrap_or(u64::MAX);
         let place = |id: &'static str, menu: Menu, which: Icon, name: String, detail: String| {
             let open = self.menu == Some(menu);
-            let pressed = row(palette)
+            let pressed = list_row(palette)
                 .id(id)
                 .debug_selector(move || id.to_owned())
                 .cursor_pointer()
@@ -1523,7 +1509,7 @@ impl Explorer {
                     ObjectKind::MaterializedView => "Kept views",
                     kind => kind.plural(),
                 };
-                row(palette)
+                list_row(palette)
                     .id(("kind", i))
                     .debug_selector(|| format!("kind-{}", kind.key()))
                     .cursor_pointer()

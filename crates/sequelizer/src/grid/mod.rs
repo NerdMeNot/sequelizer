@@ -121,6 +121,33 @@ struct Failure {
     code: Option<Box<str>>,
     hint: Option<Box<str>>,
     at: Option<Placed>,
+    /// Set when the login may not do it, rather than it being wrong.
+    refused: Option<Refused>,
+}
+
+/// Who was refused, and who could do it.
+struct Refused {
+    login: Box<str>,
+    /// Whose the table is, once looked up.
+    owner: Option<Box<str>>,
+}
+
+impl Failure {
+    /// What `error` says; `login` is who ran the statement, `None` for a
+    /// table's own rows: its page says itself what may not be read.
+    fn new(error: &sequelizer_pg::Error, at: Option<Placed>, login: Option<&str>) -> Self {
+        Self {
+            message: error.to_string().into(),
+            code: error.sql_state().map(Into::into),
+            hint: error.hint().map(Into::into),
+            at,
+            // Kept with the failure, which outlives the connection.
+            refused: login.filter(|_| error.not_allowed()).map(|login| Refused {
+                login: login.into(),
+                owner: None,
+            }),
+        }
+    }
 }
 
 /// Where the editor's statement starts: line and column, counted from 1.
@@ -445,6 +472,8 @@ pub enum ResultEvent {
     Review,
     /// "Explain this error": ask the assistant about the error shown.
     ExplainError,
+    /// "Use another connection": one whose login may do it.
+    OtherConnection,
     /// "Fix it": change the statement in place, told this error.
     FixError(Box<str>),
 }
@@ -453,6 +482,8 @@ impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
 
 pub struct ResultGrid {
     state: State,
+    /// The statement whose result this is, for reading it again whole.
+    asked: Option<Arc<str>>,
     focus: FocusHandle,
     /// Columns drawn as links (a table's foreign keys), by name: a click
     /// on one peeks at what it points to.
@@ -498,6 +529,7 @@ impl ResultGrid {
     pub fn new(cx: &Context<Self>) -> Self {
         Self {
             state: State::Empty,
+            asked: None,
             focus: cx.focus_handle(),
             links: Box::new([]),
             fixable: false,
@@ -677,7 +709,8 @@ impl ResultGrid {
         self.editing = None;
         self.menu = None;
         // Kept to place the server's error in the editor.
-        let text: Box<str> = sql.into();
+        let text: Arc<str> = sql.into();
+        self.asked = Some(Arc::clone(&text));
         let running = connection.run(sql, PAGE_ROWS);
         // The handle travels into the task; a clone is a queue reference.
         let connection = connection.clone();
@@ -721,15 +754,16 @@ impl ResultGrid {
                         Self::watch_idle(IDLE, cx),
                     ))),
                     Ok(Outcome::Done { rows }) => State::Done { rows, took },
-                    Err(error) => State::Failed {
-                        failure: Box::new(Failure {
-                            message: error.to_string().into(),
-                            code: error.sql_state().map(Into::into),
-                            hint: error.hint().map(Into::into),
-                            at: error.position().and_then(|at| place(&text, at, start)),
-                        }),
-                        took,
-                    },
+                    Err(error) => {
+                        if let Some(table) = error.not_allowed_on() {
+                            Self::find_owner(connection.owner_of(table), cx);
+                        }
+                        let at = error.position().and_then(|at| place(&text, at, start));
+                        State::Failed {
+                            failure: Box::new(Failure::new(&error, at, Some(connection.user()))),
+                            took,
+                        }
+                    }
                 };
                 cx.emit(finished);
                 cx.notify();
@@ -752,6 +786,31 @@ impl ResultGrid {
             _tick: tick,
         };
         cx.notify();
+    }
+
+    /// Says who could do what this login may not, once it is known.
+    fn find_owner(
+        asked: impl Future<Output = Result<sequelizer_pg::roles::Owner, sequelizer_pg::Error>> + 'static,
+        cx: &Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            // Couldn't be asked (the transaction failed with it): not said.
+            let Ok(found) = asked.await else {
+                return;
+            };
+            this.update(cx, |grid, cx| {
+                if let State::Failed { failure, .. } = &mut grid.state
+                    && let Some(refused) = &mut failure.refused
+                {
+                    refused.login = found.acting;
+                    refused.owner = found.owner;
+                    cx.notify();
+                }
+            })
+            // The grid closed meanwhile.
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows `table`'s rows, read by its key a page at a time, replacing
@@ -816,12 +875,7 @@ impl ResultGrid {
                             error: Some((error.to_string().into(), None)),
                         });
                         grid.state = State::Failed {
-                            failure: Box::new(Failure {
-                                message: error.to_string().into(),
-                                code: error.sql_state().map(Into::into),
-                                hint: error.hint().map(Into::into),
-                                at: None,
-                            }),
+                            failure: Box::new(Failure::new(&error, None, None)),
                             took,
                         };
                     }
@@ -1022,12 +1076,7 @@ impl ResultGrid {
                         Err(error) => {
                             rows.pages.failed(index);
                             grid.state = State::Failed {
-                                failure: Box::new(Failure {
-                                    message: error.to_string().into(),
-                                    code: error.sql_state().map(Into::into),
-                                    hint: error.hint().map(Into::into),
-                                    at: None,
-                                }),
+                                failure: Box::new(Failure::new(&error, None, None)),
                                 took: Duration::ZERO,
                             };
                             cx.emit(ResultEvent::Changed);
@@ -1348,6 +1397,52 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// Every row, when all of them are here with no value cut: what can be
+    /// taken out of the app without asking the server again.
+    pub fn held_whole(&self) -> Option<Vec<Vec<Option<&str>>>> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let len = rows.pages.len().filter(|_| rows.complete)?;
+        (0..len)
+            .map(|row| {
+                (0..rows.columns.len())
+                    .map(|column| match self.cell(row, column)? {
+                        (_, true) => None,
+                        (value, false) => Some(value),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The statement whose result this is.
+    pub fn asked(&self) -> Option<&str> {
+        self.asked.as_deref()
+    }
+
+    /// How many rows the result has, once that is known.
+    pub fn row_count(&self) -> Option<u64> {
+        match &self.state {
+            State::Rows(rows) => rows.pages.len(),
+            _ => None,
+        }
+    }
+
+    /// Whose the table is that a refused statement was about.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn owner(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed { failure, .. } => failure.refused.as_ref()?.owner.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether nothing has run here yet.
+    pub const fn is_empty(&self) -> bool {
+        matches!(self.state, State::Empty)
+    }
+
     fn scroll_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The field over a cell would stay behind as the rows move.
         self.finish_edit(true, window, cx);
@@ -1528,7 +1623,10 @@ impl Render for ResultGrid {
                     }),
                 ))
             }
-            State::Failed { failure, .. } => base.child(failed(failure, self.fixable, palette, cx)),
+            State::Failed { failure, .. } => base.child(match &failure.refused {
+                Some(refused) => not_allowed(failure, refused, palette, cx).into_any_element(),
+                None => failed(failure, self.fixable, palette, cx).into_any_element(),
+            }),
             State::Rows(_) => Self::actions(base, cx)
                 .child(
                     div()
@@ -1606,6 +1704,68 @@ fn copied(rows: &Rows, selection: Selection, names: bool) -> Result<(String, u64
         text.pop();
     }
     Ok((text, cut))
+}
+
+/// The login may not do it: who it is, who could, and the two ways on.
+fn not_allowed(
+    failure: &Failure,
+    refused: &Refused,
+    palette: &Palette,
+    cx: &Context<ResultGrid>,
+) -> impl IntoElement {
+    let owner = refused.owner.as_deref();
+    let whose = owner.map_or_else(String::new, |owner| format!(" The owner is {owner}."));
+    let copy = owner.map_or_else(
+        || "Copy it for someone who can".to_owned(),
+        |owner| format!("Copy it for {owner}"),
+    );
+    div()
+        .debug_selector(|| "not-allowed".to_owned())
+        .p(px(S4))
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(icon(Icon::Alert, ICON, palette.danger))
+                .child(
+                    div()
+                        .semibold()
+                        .text_color(rgb(palette.danger))
+                        .child(format!("Not allowed: {}", failure.message)),
+                ),
+        )
+        .child(div().text_color(rgb(palette.muted)).child(format!(
+            "You are {}.{whose} The statement changed nothing.",
+            refused.login
+        )))
+        .child(
+            div()
+                .flex()
+                .gap(px(S2))
+                .pt(px(S1))
+                .child(
+                    Button::new("copy-refused", copy)
+                        .kind(Kind::Secondary)
+                        .icon(Icon::Copy)
+                        .render(palette)
+                        .debug_selector(|| "copy-refused".to_owned())
+                        .on_click(cx.listener(|grid, _, _, cx| {
+                            if let Some(sql) = grid.asked() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(sql.to_owned()));
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("other-connection", "Use another connection")
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ResultEvent::OtherConnection))),
+                ),
+        )
 }
 
 /// The server's error as the boards set it: what and where in red, the

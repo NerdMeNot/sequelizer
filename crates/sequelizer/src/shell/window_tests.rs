@@ -2792,3 +2792,57 @@ fn what_changed_is_told_and_only_what_is_new_is_described(cx: &mut TestAppContex
     cx.update(|window, _| window.remove_window());
     drop(other);
 }
+
+/// An answer's link to a column opens its table there, says which
+/// conversation it came from, and leads back to that one even when
+/// another has been opened since.
+#[gpui::test]
+fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
+    use sequelizer_context::Place as To;
+    let (shell, _sent, cx) = shop_converse("sqz_window_came", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    asks(&shell, "status 9 are tests, they shouldn't count", cx);
+    until(cx, "the conversation kept", |cx| {
+        assistant.read_with(cx, |a, _| a.thread().is_some())
+    });
+    let thread = assistant.read_with(cx, |a, _| a.thread());
+
+    // Only a column that is there; a table still opens as itself.
+    let going = |place: &str, cx: &VisualTestContext| {
+        assistant.read_with(cx, |a, _| a.going(To::Table(place)))
+    };
+    assert_eq!(going("sales.refunds.nothing", cx), None);
+    assert!(matches!(
+        going("sales.refunds", cx),
+        Some(super::assistant::Going::Table { column: None, .. })
+    ));
+    let there = going("sales.refunds.amount", cx).unwrap();
+    assistant.update(cx, |_, cx| {
+        cx.emit(super::assistant::AssistantEvent::Go(there));
+    });
+    until(cx, "the table, its columns read", |cx| {
+        cx.debug_bounds("came-from").is_some() && cx.debug_bounds("col-means").is_some()
+    });
+    assert!(!shell.read_with(cx, |s, _| s.converse_shown()));
+
+    // Another tab came from nowhere.
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab("", window, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("came-from").is_none());
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let back = s.tabs.iter().position(|tab| tab.came.is_some()).unwrap();
+            s.show_tab(back, window, cx);
+            // A new conversation meanwhile.
+            s.assistant.update(cx, super::Assistant::forget);
+        });
+    });
+    cx.run_until_parked();
+    click("came-back", cx);
+    until(cx, "that conversation", |cx| {
+        assistant.read_with(cx, |a, _| a.thread() == thread)
+            && shell.read_with(cx, |s, _| s.converse_shown())
+    });
+    // Gone back once: the bar has said what it had to.
+    assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
+}

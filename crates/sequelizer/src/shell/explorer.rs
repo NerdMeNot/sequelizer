@@ -422,7 +422,25 @@ impl Explorer {
 
     /// Notes that the window opened an object: first among the recent,
     /// here and in Sequelizer's own file.
-    pub(super) fn opened(&mut self, schema: &str, name: &str, kind: ObjectKind, cx: &App) {
+    pub(super) fn opened(
+        &mut self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        cx: &mut Context<Self>,
+    ) {
+        // Opened from elsewhere, the list shows it too, where it lists it.
+        let line = (0..self.lines.len()).find(|&line| {
+            self.object_at(line).is_some_and(|(_, object)| {
+                let its = self.listing.schema_at(object.schema);
+                object.kind == kind
+                    && *object.name == *name
+                    && its.is_some_and(|its| *its.name == *schema)
+            })
+        });
+        if let Some(line) = line {
+            self.select(line, cx);
+        }
         let object = Pin {
             schema: schema.into(),
             name: name.into(),

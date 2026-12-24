@@ -106,7 +106,12 @@ pub enum Going {
     Query,
     Overview,
     Saved,
-    Table { schema: Box<str>, table: Box<str> },
+    Table {
+        schema: Box<str>,
+        table: Box<str>,
+        /// The column it is about, when the link names one.
+        column: Option<Box<str>>,
+    },
     Admin(AdminPage),
 }
 
@@ -1048,6 +1053,12 @@ impl Assistant {
         self.place.as_ref()
     }
 
+    /// What the conversation shown began with; `None` before anything was
+    /// asked.
+    pub(super) fn began_with(&self) -> Option<&str> {
+        self.turns.first().map(|turn| &*turn.question)
+    }
+
     /// Where a link in an answer leads, when it leads somewhere in this
     /// window: a table only if the catalog has it (one, by that name),
     /// Admin's pages only where the connection has Admin.
@@ -1062,24 +1073,48 @@ impl Assistant {
                 .as_ref()
                 .is_some_and(|place| place.connection.capabilities().has_admin())
                 .then_some(Going::Admin(page)),
-            To::Table(name) => {
-                let (schema, table) = match name.rsplit_once('.') {
-                    Some((schema, table)) => (Some(schema.trim_matches('"')), table),
-                    None => (None, name),
-                };
-                let table = table.trim_matches('"');
-                let mut found = self.catalog.tables().iter().filter(|t| {
-                    t.name.table.eq_ignore_ascii_case(table)
-                        && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))
-                });
-                let one = found.next()?;
-                found.next().is_none().then(|| Going::Table {
-                    // The names travel to the shell in the event.
-                    schema: Box::clone(&one.name.schema),
-                    table: Box::clone(&one.name.table),
-                })
-            }
+            To::Table(name) => self.table_going(name).or_else(|| {
+                // Not a table: perhaps a column of one.
+                let (table, column) = name.rsplit_once('.')?;
+                let column = column.trim_matches('"');
+                match self.table_going(table)? {
+                    Going::Table { schema, table, .. } => {
+                        let name = Name::new(&schema, &table);
+                        let columns = &self.catalog.get(&name)?.columns;
+                        let found = columns
+                            .iter()
+                            .find(|c| c.name.eq_ignore_ascii_case(column))?;
+                        Some(Going::Table {
+                            schema,
+                            table,
+                            // The names travel to the shell in the event.
+                            column: Some(found.name.clone()),
+                        })
+                    }
+                    _ => None,
+                }
+            }),
         }
+    }
+
+    /// The one table called `name`, its schema given or not.
+    fn table_going(&self, name: &str) -> Option<Going> {
+        let (schema, table) = match name.rsplit_once('.') {
+            Some((schema, table)) => (Some(schema.trim_matches('"')), table),
+            None => (None, name),
+        };
+        let table = table.trim_matches('"');
+        let mut found = self.catalog.tables().iter().filter(|t| {
+            t.name.table.eq_ignore_ascii_case(table)
+                && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))
+        });
+        let one = found.next()?;
+        found.next().is_none().then(|| Going::Table {
+            // The names travel to the shell in the event.
+            schema: Box::clone(&one.name.schema),
+            table: Box::clone(&one.name.table),
+            column: None,
+        })
     }
 
     pub fn catalog(&self) -> Arc<Catalog> {

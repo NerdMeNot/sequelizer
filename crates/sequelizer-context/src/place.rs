@@ -17,7 +17,8 @@ pub enum Place<'a> {
     Overview,
     /// The Saved SQL list.
     Saved,
-    /// One table's screen, by its name as written (`sales.orders`).
+    /// One table's screen, by its name as written (`sales.orders`), or at
+    /// one of its columns (`sales.orders.status`).
     Table(&'a str),
     /// One of Admin's pages.
     Admin(AdminPage),
@@ -94,7 +95,8 @@ impl AdminPage {
 
 impl<'a> Place<'a> {
     /// The place a link's target names, if it is one: `sequelizer:` then
-    /// `query`, `overview`, `saved`, `table/<schema.table>` or
+    /// `query`, `overview`, `saved`, `table/<schema.table>`,
+    /// a column after it or not, or
     /// `admin/<page>`.
     #[must_use]
     pub fn parse(target: &'a str) -> Option<Self> {
@@ -138,7 +140,7 @@ pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
          - query: a new query tab, to write and run SQL\n\
          - overview: the database's overview (size, biggest tables, signals)\n\
          - saved: the SQL the person saved\n\
-         - table/<schema.table>: one table's columns, data, indexes and grants\n",
+         - table/<schema.table>: one table's columns, data, indexes and grants; add .<column> to point at one column\n",
     );
     if admin {
         for page in AdminPage::ALL {

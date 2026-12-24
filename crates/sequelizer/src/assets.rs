@@ -60,6 +60,7 @@ const ICONS: &[(&str, &str)] = &[
     icon!("chat-circle-text.svg"),
     icon!("pencil-simple.svg"),
     icon!("arrow-clockwise.svg"),
+    icon!("arrow-u-up-left.svg"),
     icon!("file.svg"),
     icon!("chart-bar.svg"),
     icon!("at.svg"),
@@ -116,6 +117,8 @@ pub enum Icon {
     Chat,
     Edit,
     Retry,
+    /// Back to where the person came from.
+    Back,
     /// A file chosen and copied into Sequelizer.
     File,
     /// An answer drawn: a figure, a breakdown or a series.
@@ -168,6 +171,7 @@ impl Icon {
             Self::Overview => "icons/squares-four.svg",
             Self::Chat => "icons/chat-circle-text.svg",
             Self::Edit => "icons/pencil-simple.svg",
+            Self::Back => "icons/arrow-u-up-left.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
             Self::File => "icons/file.svg",
             Self::Bars => "icons/chart-bar.svg",
@@ -276,6 +280,7 @@ mod tests {
             Icon::Chat,
             Icon::Edit,
             Icon::Retry,
+            Icon::Back,
             Icon::File,
             Icon::Bars,
             Icon::At,

@@ -23,8 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, anchored,
-    deferred, div, prelude::*, px, rgb,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
+    Window, anchored, deferred, div, point, prelude::*, px, rgb,
 };
 use sequelizer_engine::{DdlOptions, IndexKind, Reference, Script, TableDetails};
 
@@ -39,7 +39,7 @@ use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::shell::filters::{FilterBar, FilterEvent};
-use crate::theme::size::{ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6};
+use crate::theme::size::{FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
@@ -216,6 +216,10 @@ pub(super) struct TableView {
     /// table opens on Structure, and no row is read until Data is asked
     /// for.
     waiting: Option<Connection>,
+    /// The column the person was sent to see: its line in Structure is
+    /// tinted, and scrolled to once the columns are read.
+    at: Option<Box<str>>,
+    scroll: ScrollHandle,
 }
 
 /// The menus: the tabs' More, and those of Data's bar.
@@ -288,6 +292,29 @@ impl TableView {
         });
         self.meaning = Some((view, events));
         cx.notify();
+    }
+
+    /// Shows Structure at `column`.
+    pub(super) fn point_at(&mut self, column: &str, cx: &mut Context<Self>) {
+        self.shown = Sub::Structure;
+        self.at = Some(column.into());
+        self.scroll_to_column();
+        cx.notify();
+    }
+
+    /// Brings the column pointed at into view, a few lines above it kept.
+    fn scroll_to_column(&self) {
+        const ABOVE: usize = 4;
+        let line = self.at.as_deref().and_then(|at| {
+            let columns = &self.table()?.details().columns;
+            columns.iter().position(|column| *column.name == *at)
+        });
+        if let Some(line) = line {
+            let above = u16::try_from(line.saturating_sub(ABOVE)).unwrap_or(u16::MAX);
+            // Past the end, the list stops at its end.
+            self.scroll
+                .set_offset(point(px(0.), px(-f32::from(above) * FLAT_ROW)));
+        }
     }
 
     /// Shows the Meaning tab, asking what a column's value means.
@@ -406,6 +433,8 @@ impl TableView {
             // screenshots. For development, never in normal use.
             dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
             waiting: None,
+            at: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -439,6 +468,7 @@ impl TableView {
                 } else {
                     view.waiting = Some(connection.clone());
                 }
+                view.scroll_to_column();
                 view.ddl.script = None;
                 if view.shown == Sub::Ddl {
                     view.build_ddl(cx);
@@ -1258,7 +1288,8 @@ impl TableView {
             }
             Sub::Profile => profile::cards(&self.profile, details, now(), palette),
             Sub::Structure => {
-                parts::structure(details, known.and_then(|known| known.facts(cx)), palette)
+                let facts = known.and_then(|known| known.facts(cx));
+                parts::structure(details, facts, self.at.as_deref(), palette)
             }
             Sub::Indexes => [parts::indexes(details, now(), palette)]
                 .into_iter()
@@ -1274,6 +1305,7 @@ impl TableView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(px(PAGE))
             .py(px(14.))
             .flex()

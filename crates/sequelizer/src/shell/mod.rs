@@ -8,6 +8,7 @@ mod arrived;
 mod assistant;
 mod atlas;
 mod batch;
+mod came;
 mod carried;
 mod changed;
 mod chrome;
@@ -331,6 +332,8 @@ pub(super) struct QueryTab {
     saved: Option<i64>,
     /// SQL carried here from another environment's window.
     arrived: Option<carried::Arrived>,
+    /// The conversation it was opened from.
+    came: Option<came::CameFrom>,
     /// When it was last shown, as [`Shell::shows`] counts: going back to
     /// a section goes to the tab seen last in it.
     seen: u64,
@@ -939,6 +942,7 @@ impl Shell {
             plan,
             saved: None,
             arrived: None,
+            came: None,
             waiting: None,
             seen: 0,
             _events: [run, finished, moved, confirm],
@@ -2157,8 +2161,21 @@ impl Shell {
             assistant::Going::Saved => {
                 self.show_query_list(QueryList::Saved, window, cx);
             }
-            assistant::Going::Table { schema, table } => {
+            assistant::Going::Table {
+                schema,
+                table,
+                column,
+            } => {
                 self.open_object(schema, table, ObjectKind::Table, true, true, window, cx);
+                let shown = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| tab.object.as_ref());
+                if let (Some(column), Some(Shown::Table(view))) =
+                    (column, shown.map(|object| &object.view))
+                {
+                    view.update(cx, |view, cx| view.point_at(column, cx));
+                }
             }
             assistant::Going::Admin(page) => {
                 self.open_admin(false, window, cx);
@@ -2394,7 +2411,11 @@ impl Shell {
             window,
             |shell, _, event: &AssistantEvent, window, cx| match event {
                 AssistantEvent::Ask(question) => shell.ask_assistant(question, window, cx),
-                AssistantEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                AssistantEvent::OpenSql(sql) => {
+                    shell.opened_by_answer(None, window, cx, |shell, window, cx| {
+                        shell.new_tab(sql, window, cx);
+                    });
+                }
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand | AssistantEvent::AllConversations => {
                     shell.open_converse(window, cx);
@@ -2409,10 +2430,24 @@ impl Shell {
                         .update(cx, |view, cx| view.settle(page, window, cx));
                 }
                 AssistantEvent::Kept => shell.conversations_changed(cx),
-                AssistantEvent::Go(going) => shell.go(going, window, cx),
-                AssistantEvent::Known(place) => shell.show_known(place, window, cx),
+                AssistantEvent::Go(going) => {
+                    let column = match going {
+                        assistant::Going::Table { column, .. } => column.as_deref(),
+                        _ => None,
+                    };
+                    shell.opened_by_answer(column, window, cx, |shell, window, cx| {
+                        shell.go(going, window, cx);
+                    });
+                }
+                AssistantEvent::Known(place) => {
+                    shell.opened_by_answer(None, window, cx, |shell, window, cx| {
+                        shell.show_known(place, window, cx);
+                    });
+                }
                 AssistantEvent::Differs(table, line) => {
-                    shell.ask_differs(table, line, window, cx);
+                    shell.opened_by_answer(None, window, cx, |shell, window, cx| {
+                        shell.ask_differs(table, line, window, cx);
+                    });
                 }
                 AssistantEvent::Close => {
                     shell.dock = Dock::Hidden;

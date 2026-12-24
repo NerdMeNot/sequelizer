@@ -12,7 +12,9 @@ use sequelizer_engine::{
 
 use super::seconds;
 use crate::assets::Icon;
-use crate::shell::flat::{code, figure, fixed, flat_table, grow, nothing, right, words};
+use crate::shell::flat::{
+    code, figure, fixed, flat_table, flat_table_lit, grow, nothing, right, words,
+};
 use crate::theme::Palette;
 use crate::theme::size::ICON_SMALL;
 use crate::ui::icon;
@@ -92,6 +94,7 @@ fn means(column: &ColumnDetail, facts: Option<&Facts>) -> String {
 pub(super) fn structure(
     details: &TableDetails,
     facts: Option<&Facts>,
+    lit: Option<&str>,
     palette: &Palette,
 ) -> Vec<AnyElement> {
     let ink = palette.work_text;
@@ -123,7 +126,8 @@ pub(super) fn structure(
             cells
         })
         .collect();
-    let columns = flat_table(&cols, rows, None, palette);
+    let lit = lit.and_then(|lit| details.columns.iter().position(|c| *c.name == *lit));
+    let columns = flat_table_lit(&cols, rows, lit, None, palette);
     let rules: Vec<Vec<AnyElement>> = details
         .constraints
         .iter()

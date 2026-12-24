@@ -76,6 +76,18 @@ pub(in crate::shell) fn flat_table(
     note: Option<String>,
     palette: &Palette,
 ) -> AnyElement {
+    flat_table_lit(cols, rows, None, note, palette)
+}
+
+/// [`flat_table`] with the row at `lit` tinted: the one the person was
+/// sent to.
+pub(in crate::shell) fn flat_table_lit(
+    cols: &[Col],
+    rows: Vec<Vec<AnyElement>>,
+    lit: Option<usize>,
+    note: Option<String>,
+    palette: &Palette,
+) -> AnyElement {
     let line = || {
         div()
             .h(px(FLAT_ROW))
@@ -95,12 +107,14 @@ pub(in crate::shell) fn flat_table(
                 .debug_selector(move || format!("col-{label}"))
                 .child(div().truncate().child(label))
         }));
-    let rows = rows.into_iter().map(|cells| {
-        line().children(
-            cols.iter()
-                .zip(cells)
-                .map(|(col, content)| cell(*col).child(content)),
-        )
+    let rows = rows.into_iter().enumerate().map(|(at, cells)| {
+        line()
+            .when(lit == Some(at), |d| d.bg(rgb(palette.dock)))
+            .children(
+                cols.iter()
+                    .zip(cells)
+                    .map(|(col, content)| cell(*col).child(content)),
+            )
     });
     // As wide as its columns need: on a narrower page (the assistant open
     // beside it) it scrolls sideways instead of cutting columns off.

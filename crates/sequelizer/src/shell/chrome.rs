@@ -91,6 +91,7 @@ impl Shell {
             .flex_col()
             .relative()
             .child(self.tab_strip(palette, cx))
+            .children(self.came_bar(palette, cx))
             .child(self.toolbar(palette, cx))
             .child(
                 div()
@@ -176,6 +177,7 @@ impl Shell {
             .flex_col()
             .relative()
             .child(self.tab_strip(palette, cx))
+            .children(self.came_bar(palette, cx))
             .child(div().flex_1().min_h_0().w_full().map(|area| {
                 if unread && self.link.connection().is_none() {
                     area.child(self.not_open(palette, cx))

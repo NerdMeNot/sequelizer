@@ -335,7 +335,7 @@ pub const SLATE_DARK: Palette = Palette {
     raised: 0x0035_4240,
     border: 0x003A_4744,
     input: 0x002D_3836,
-    dock: 0x0024_3431,
+    dock: 0x0024_3F39,
     dock_text: 0x00D3_E4DE,
     chip: 0x0023_443B,
     chip_text: 0x008F_DCC6,

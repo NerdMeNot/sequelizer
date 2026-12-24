@@ -1,5 +1,4 @@
-//! Settings › AI access and AI privacy, from the design's `AiAccess` and
-//! `Models` (privacy) boards: per saved connection, what the AI may run,
+//! One saved connection in Settings › General: what the AI may run on it,
 //! what it may read (all its login can, or some schemas and tables), and
 //! what the assistant may send. All start at the safe end or the widest
 //! read. Going further on production waits for the database's name to be
@@ -14,13 +13,13 @@ use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Hue, Personal, SAMPLE_ROWS
 use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
-use super::{Saved, Settings, card, cell, header, heading, note};
+use super::{Page, Settings, card, cell, note, row, sheet, title};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, badge, dot, segmented};
+use crate::ui::{Button, Kind, dot, segmented};
 
 /// A saved connection and its AI settings.
 #[derive(Debug)]
@@ -113,188 +112,94 @@ fn reads(conn: &Conn) -> String {
 }
 
 impl Settings {
-    /// The levels, each saved connection's level, and how it is enforced.
-    pub(super) fn access_page(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        if let Some(raise) = &self.raise
-            && let Some(conn) = saved.connections.iter().find(|c| c.saved.id == raise.id)
+    /// What the AI may do on one saved connection: how far it goes, what it
+    /// reads, and what it is sent.
+    pub(super) fn connection_page(
+        &self,
+        conn: &Conn,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        if let Some(raise) = self
+            .raise
+            .as_ref()
+            .filter(|raise| raise.id == conn.saved.id)
         {
             return self.raise_card(conn, &raise.change, palette, cx);
         }
         let limits = Limits::default();
-        let levels = [
-            (
-                "Suggest only",
-                "The AI writes SQL as text. Only you run it.",
-                "Default on production.",
-                ("default", palette.ok),
-            ),
-            (
-                "Read",
-                "It runs SELECTs itself, in a read-only session, to answer you.",
-                "Default elsewhere. On production you type the database name.",
-                ("reads", palette.accent),
-            ),
-            (
-                "Draft writes",
-                "It may prepare INSERT, UPDATE, DELETE. Each one waits for your approval.",
-                "Off unless you turn it on.",
-                ("approval", palette.warning),
-            ),
-            (
-                "Never",
-                "Schema changes, roles and grants, ending sessions, settings.",
-                "At any level, on any connection. Shown as text to copy.",
-                ("always", palette.danger),
-            ),
-        ];
-        let enforced = [
-            format!(
-                "Every statement the AI runs goes through its own session inside BEGIN READ ONLY, with statement_timeout {}, lock_timeout {} and at most {} rows returned.",
-                secs(limits.statement_timeout),
-                secs(limits.lock_timeout),
-                crate::units::grouped(u64::from(limits.rows))
-            ),
-            "Some SELECTs act on the server (pg_terminate_backend, pg_cancel_backend, pg_reload_conf, dblink_exec, lo_import). The AI's session refuses them by name; a read-only transaction alone would let them through.".to_owned(),
-            "The AI signs in as the connection's login, the one you set it up with, never another. A function defined in the database is refused too: its body isn't in the plan, and that login may be able to do anything.".to_owned(),
-            "Where you limit what it reads, a read is refused if it reaches any other table or view, through a join, a subquery or a view: the server's own plan says which it reaches. The assistant is told only of the tables it may read.".to_owned(),
-            "Writes are never run from the AI's session. An approved write runs in yours, after you press Approve, one statement at a time.".to_owned(),
-            "Everything the AI ran, and every change on this page, is in the audit log on this Mac. The log cannot be edited.".to_owned(),
-        ];
         div()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .child(self.title(
+            .gap(px(S3))
+            .child(Self::back(palette, Page::General, cx))
+            .child(title(
                 palette,
-                "AI access",
-                "What the AI may run, chosen per connection. What it may see is AI privacy. Both start at the safe end.",
-                cx,
+                format!("{} on {}", conn.saved.name, conn.saved.environment.name),
+                "What the AI may do here, and what it is sent.",
             ))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(S3))
-                    .children(levels.into_iter().map(|(name, what, when, (tag, color))| {
-                        card(palette)
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(S1))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().semibold().child(name))
-                                    .child(badge(tag, color)),
-                            )
-                            .child(div().small().child(what))
-                            .child(note(palette, when))
-                    })),
-            )
-            .child(self.access_table(saved, palette, cx))
-            .child(
-                card(palette)
-                    .child(heading(palette, "Enforced by the database, not by the prompt", ""))
-                    .children(enforced.into_iter().enumerate().map(|(i, text)| {
-                        div()
-                            .flex()
-                            .gap(px(S3))
-                            .child(
-                                div()
-                                    .w(px(18.))
-                                    .flex_none()
-                                    .semibold()
-                                    .tabular()
-                                    .text_color(rgb(palette.muted))
-                                    .child(format!("{}", i + 1)),
-                            )
-                            .child(div().flex_1().min_w_0().small().child(text))
-                    })),
-            )
+            .child(self.goes_card(conn, palette, cx))
+            .child(sent_card(conn, palette, cx))
+            .child(div().px(px(S4)).child(note(
+                palette,
+                format!(
+                    "The server holds it to this, not the prompt: it signs in as {}, in a read-only \
+                     session of its own, stopped after {} and at most {} rows. It never changes the \
+                     schema, roles, grants or settings. Everything it runs, and every change here, is \
+                     in the audit log on this Mac.",
+                    conn.saved.user,
+                    secs(limits.statement_timeout),
+                    crate::units::grouped(u64::from(limits.rows))
+                ),
+            )))
     }
 
-    /// Every saved connection, its environment and level, and what the AI
-    /// reads there.
-    fn access_table(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        card(palette)
-            .child(header(
+    /// How far it goes, and what it may read.
+    fn goes_card(&self, conn: &Conn, palette: &Palette, cx: &Context<Self>) -> Div {
+        let id = conn.saved.id;
+        let says = match conn.saved.ai_access {
+            AiAccess::SuggestOnly => "It writes SQL as text. Only you run it.",
+            AiAccess::Read => "It runs SELECTs itself, read-only, to answer you.",
+            AiAccess::DraftWrites => "It reads, and drafts changes that each wait for you.",
+        };
+        let levels = segmented(
+            palette,
+            SharedString::from(format!("access-{id}")),
+            AiAccess::ALL.map(|level| (level, level_name(level), None)),
+            conn.saved.ai_access,
+            cx,
+            move |settings, level, window, cx| {
+                settings.ask_change(id, Change::Access(level), window, cx);
+            },
+        );
+        let editing = self.scoping.as_ref().filter(|scoping| scoping.id == id);
+        let label = if conn.ai.scope.is_everything() {
+            "Limit\u{2026}"
+        } else {
+            "Change\u{2026}"
+        };
+        let limit = editing.is_none().then(|| {
+            Button::new("scope", label)
+                .small()
+                .render(palette)
+                .debug_selector(|| "scope".to_owned())
+                .on_click(cx.listener(move |settings, _, window, cx| {
+                    settings.edit_scope(id, window, cx);
+                }))
+        });
+        sheet(palette)
+            .child(choice("How far it goes", says, levels, palette))
+            .child(choice(
+                "What it may read",
+                reads(conn),
+                div().children(limit),
                 palette,
-                &[
-                    ("Connection", 160.),
-                    ("Environment", 110.),
-                    ("The AI may", 290.),
-                    ("It reads", 0.),
-                ],
             ))
-            .when(saved.connections.is_empty(), |d| {
-                d.child(note(
-                    palette,
-                    "No saved connections yet. Connect to a database from Home: each one you save is listed here. One you don't save keeps its environment's defaults.",
-                ))
-            })
-            .children(saved.connections.iter().map(|conn| {
-                let id = conn.saved.id;
-                let environment = &conn.saved.environment;
-                let editing = self.scoping.as_ref().filter(|scoping| scoping.id == id);
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .py(px(S2))
-                    .border_b_1()
-                    .border_color(rgb(palette.line))
-                    .child(cell(160.).semibold().truncate().child(conn.saved.name.to_string()))
-                    .child(environment_cell(palette, environment))
-                    .child(cell(290.).child(segmented(
-                        palette,
-                        SharedString::from(format!("access-{id}")),
-                        AiAccess::ALL.map(|level| (level, level_name(level), None)),
-                        conn.saved.ai_access,
-                        cx,
-                        move |settings, level, window, cx| {
-                            settings.ask_change(id, Change::Access(level), window, cx);
-                        },
-                    )))
-                    .child(
-                        cell(0.)
-                            .flex()
-                            .items_center()
-                            .gap(px(S2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .small()
-                                    .text_color(rgb(palette.muted))
-                                    .child(reads(conn)),
-                            )
-                            .when(editing.is_none(), |d| {
-                                d.child(
-                                    Button::new(
-                                        SharedString::from(format!("scope-{id}")),
-                                        if conn.ai.scope.is_everything() {
-                                            "Limit…"
-                                        } else {
-                                            "Change…"
-                                        },
-                                    )
-                                    .kind(Kind::Quiet)
-                                    .small()
-                                    .render(palette)
-                                    .on_click(cx.listener(
-                                        move |settings, _, window, cx| {
-                                            settings.edit_scope(id, window, cx);
-                                        },
-                                    )),
-                                )
-                            }),
-                    );
+            .children(editing.map(|scoping| {
                 div()
-                    .flex()
-                    .flex_col()
-                    .child(row)
-                    .children(editing.map(|scoping| scope_editor(conn, scoping, palette, cx)))
+                    .px(px(S4))
+                    .pb(px(S2))
+                    .child(scope_editor(conn, scoping, palette, cx))
             }))
     }
 
@@ -359,51 +264,6 @@ impl Settings {
                 cx.notify();
             }
         }
-    }
-
-    /// What the assistant may send about each saved connection.
-    pub(super) fn privacy_page(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        if let Some(raise) = &self.raise
-            && let Some(conn) = saved.connections.iter().find(|c| c.saved.id == raise.id)
-        {
-            return self.raise_card(conn, &raise.change, palette, cx);
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(self.title(
-                palette,
-                "AI privacy",
-                "What the assistant may send to the model, per connection. Production starts at the strictest.",
-                cx,
-            ))
-            .child(
-                card(palette)
-                    .child(header(
-                        palette,
-                        &[
-                            ("Connection", 0.),
-                            ("Schema", 70.),
-                            ("Query text", 170.),
-                            ("Rows and common values", 180.),
-                            ("Personal columns", 250.),
-                        ],
-                    ))
-                    .when(saved.connections.is_empty(), |d| {
-                        d.child(note(palette, "No saved connections yet."))
-                    })
-                    .children(
-                        saved
-                            .connections
-                            .iter()
-                            .map(|conn| privacy_row(conn, palette, cx)),
-                    ),
-            )
-            .child(note(
-                palette,
-                "The catalog (names, types, keys, sizes) always goes: the assistant can't help without it. Rows and the common values in statistics go only where allowed. Personal columns are the ones marked Personal in a table's Meaning, or commented [pii] in the database; their values are left out, or replaced with <redacted>, before anything is sent.",
-            ))
     }
 
     /// Asks for `change` on connection `id`: on production, a step up waits
@@ -865,8 +725,29 @@ pub(super) fn environment_cell(palette: &Palette, environment: &Environment) -> 
         .child(environment.name.to_string())
 }
 
-/// One connection's privacy: three choices, the schema always sent.
-fn privacy_row(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> Div {
+/// One setting: its name over what it means, and its control.
+fn choice(
+    name: &'static str,
+    says: impl Into<SharedString>,
+    control: impl IntoElement,
+    palette: &Palette,
+) -> Div {
+    row(palette)
+        .py(px(S3))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().medium().child(name))
+                .child(note(palette, says)),
+        )
+        .child(control)
+}
+
+/// What goes to the model with a question.
+fn sent_card(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> Div {
     let id = conn.saved.id;
     let now = conn.ai.privacy;
     let ask = move |settings: &mut Settings,
@@ -875,62 +756,66 @@ fn privacy_row(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> Div {
                     cx: &mut Context<Settings>| {
         settings.ask_change(id, Change::Privacy(privacy), window, cx);
     };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .py(px(S2))
-        .border_b_1()
-        .border_color(rgb(palette.line))
-        .child(
-            cell(0.)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(dot(palette.hue(conn.saved.environment.hue), 7.))
-                .child(
-                    div()
-                        .semibold()
-                        .truncate()
-                        .child(conn.saved.name.to_string()),
-                ),
-        )
-        .child(
-            cell(70.)
-                .small()
-                .text_color(rgb(palette.ok))
-                .child("always"),
-        )
-        .child(cell(170.).child(segmented(
+    let text = segmented(
+        palette,
+        SharedString::from(format!("text-{id}")),
+        [(true, "Sent", None), (false, "Not sent", None)],
+        now.query_text,
+        cx,
+        move |settings, query_text, window, cx| {
+            ask(settings, AiPrivacy { query_text, ..now }, window, cx);
+        },
+    );
+    let rows = segmented(
+        palette,
+        SharedString::from(format!("rows-{id}")),
+        [(0, "None", None), (SAMPLE_ROWS, "Up to 50", None)],
+        // Any number kept before is "some".
+        if now.sends_data() { SAMPLE_ROWS } else { 0 },
+        cx,
+        move |settings, sample_rows, window, cx| {
+            ask(settings, AiPrivacy { sample_rows, ..now }, window, cx);
+        },
+    );
+    let personal = segmented(
+        palette,
+        SharedString::from(format!("personal-{id}")),
+        Personal::ALL.map(|p| (p, personal_name(p), None)),
+        now.personal,
+        cx,
+        move |settings, personal, window, cx| {
+            ask(settings, AiPrivacy { personal, ..now }, window, cx);
+        },
+    );
+    let always = div()
+        .small()
+        .text_color(rgb(palette.muted))
+        .child("Always sent");
+    sheet(palette)
+        .child(choice(
+            "Names, types and sizes",
+            "The tables and columns: it can\u{2019}t help without them.",
+            always,
             palette,
-            SharedString::from(format!("text-{id}")),
-            [(true, "Sent", None), (false, "Not sent", None)],
-            now.query_text,
-            cx,
-            move |settings, query_text, window, cx| {
-                ask(settings, AiPrivacy { query_text, ..now }, window, cx);
-            },
-        )))
-        .child(cell(180.).child(segmented(
+        ))
+        .child(choice(
+            "Your queries",
+            "The SQL in the tab you ask about.",
+            text,
             palette,
-            SharedString::from(format!("rows-{id}")),
-            [(0, "None", None), (SAMPLE_ROWS, "Up to 50", None)],
-            now.sample_rows,
-            cx,
-            move |settings, sample_rows, window, cx| {
-                ask(settings, AiPrivacy { sample_rows, ..now }, window, cx);
-            },
-        )))
-        .child(cell(250.).child(segmented(
+        ))
+        .child(choice(
+            "Rows and common values",
+            "What an answer found, so that it can say what it means.",
+            rows,
             palette,
-            SharedString::from(format!("personal-{id}")),
-            Personal::ALL.map(|p| (p, personal_name(p), None)),
-            now.personal,
-            cx,
-            move |settings, personal, window, cx| {
-                ask(settings, AiPrivacy { personal, ..now }, window, cx);
-            },
-        )))
+        ))
+        .child(choice(
+            "Personal columns",
+            "Those marked Personal in Meaning, or [pii] in a comment.",
+            personal,
+            palette,
+        ))
 }
 
 #[cfg(test)]

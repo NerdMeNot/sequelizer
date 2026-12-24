@@ -79,7 +79,7 @@ enum Stage {
     },
     Failed {
         trouble: Trouble,
-        /// The page of Settings › AI that puts it right, if one does.
+        /// The page of Settings › General that puts it right, if one does.
         settings: Option<Page>,
     },
     /// The model's statement is the one there: nothing to show. Its
@@ -319,30 +319,30 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
     let Some(model) = rules.model.clone() else {
         return Err(refusal(
             "No model writes SQL yet",
-            "Set up a provider and pick a model for answers in Settings › AI: the same model edits SQL.",
-            Some(Page::Pick(sequelizer_ai::Job::Answers)),
+            "Set up a provider and pick a model for answers in Settings › General: the same model edits SQL.",
+            Some(Page::Pick),
         ));
     };
     if let Some(super::MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.))
     {
         return Err(refusal(
             &format!("This month's limit of ${limit:.2} is reached"),
-            "Raise or remove the limit in Settings › AI to ask more this month.",
-            Some(Page::Overview),
+            "Raise or remove the limit in Settings › General to ask more this month.",
+            Some(Page::General),
         ));
     }
     if !rules.privacy.query_text {
         return Err(refusal(
             "This connection never sends query text to the AI",
-            "The statement is what it would edit. Allow query text in Settings › AI privacy.",
-            Some(Page::Privacy),
+            "The statement is what it would edit. Allow query text in Settings › General.",
+            Some(Page::Connection(None)),
         ));
     }
     let Some(vendor) = ai::vendor_of(&model) else {
         return Err(refusal(
             "Unknown provider",
-            "Pick another model in Settings › AI.",
-            Some(Page::Pick(sequelizer_ai::Job::Answers)),
+            "Pick another model in Settings › General.",
+            Some(Page::Pick),
         ));
     };
     let tools = sequelizer_context::tools(false)
@@ -402,7 +402,7 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     let gateway = match connecting.await {
         Ok(gateway) => gateway,
         Err(trouble) => {
-            let settings = super::settings_for(&trouble, &model).or(Some(Page::Overview));
+            let settings = super::settings_for(&trouble, &model).or(Some(Page::General));
             return Stage::Failed { trouble, settings };
         }
     };
@@ -441,8 +441,8 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
                     "This month's limit of ${:.2} was reached during this change",
                     over.limit
                 ),
-                "It stopped before another step. Raise or remove the limit in Settings › AI to go on.",
-                Some(Page::Overview),
+                "It stopped before another step. Raise or remove the limit in Settings › General to go on.",
+                Some(Page::General),
             );
         }
         let Some(back) = back else {

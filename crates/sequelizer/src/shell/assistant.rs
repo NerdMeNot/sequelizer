@@ -42,7 +42,7 @@ use gpui::{
     AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
     WeakEntity, Window,
 };
-use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
+use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Spend, Tool, Trouble};
 use sequelizer_context::fits::{self, Choice, Difference};
 use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::monitor::Held;
@@ -80,7 +80,7 @@ const SENT_QUESTIONS: usize = 12;
 const QUESTION_CHARS: usize = 8_000;
 
 /// The job whose model answers.
-const JOB: &str = "answers";
+const JOB: &str = sequelizer_ai::ANSWERS;
 
 /// What the panel tells the shell.
 pub enum AssistantEvent {
@@ -349,7 +349,7 @@ pub(super) enum State {
     Stopped(Box<str>),
     Failed {
         trouble: Trouble,
-        /// The page of Settings › AI that puts it right, if one does.
+        /// The page of Settings › General that puts it right, if one does.
         settings: Option<Page>,
     },
 }
@@ -1833,13 +1833,13 @@ fn trouble(said: &str, fix: &str) -> Trouble {
     Trouble::new(said, fix)
 }
 
-/// The page of Settings › AI that puts `trouble` right, for `model`
+/// The page of Settings › General that puts `trouble` right, for `model`
 /// (`vendor/model`), if one does.
 pub(super) fn settings_for(trouble: &Trouble, model: &str) -> Option<Page> {
     let vendor = ai::vendor_of(model);
     match trouble.cause {
-        Cause::Key | Cause::Credit => Some(vendor.map_or(Page::Overview, Page::Provider)),
-        Cause::Model | Cause::Slow | Cause::TooLong => Some(Page::Pick(Job::Answers)),
+        Cause::Key | Cause::Credit => Some(vendor.map_or(Page::General, Page::Provider)),
+        Cause::Model | Cause::Slow | Cause::TooLong => Some(Page::Pick),
         // A local server's address is set on its provider's page.
         Cause::Unreachable => vendor
             .filter(|vendor| sequelizer_ai::group(vendor) == Group::OnThisMac)
@@ -1869,11 +1869,11 @@ pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
 pub(super) const fn settings_words(page: Page) -> &'static str {
     match page {
         Page::Provider(_) => "Change its key or address",
-        Page::Pick(_) => "Pick a model",
-        Page::Access => "Open AI access",
-        Page::Privacy => "Open AI privacy",
+        Page::Pick => "Pick a model",
+        Page::Connection(_) => "What the AI may do here",
         Page::Environments => "Open Settings › Environments",
-        Page::Overview | Page::Add(_) => "Choose who answers",
+        Page::General | Page::Add(_) => "Choose who answers",
+        Page::Shortcuts | Page::Licences => "Open Settings",
     }
 }
 
@@ -1909,7 +1909,7 @@ async fn answer(
         Ok(gateway) => gateway,
         Err(trouble) => {
             // Connecting fails on what Settings holds: the key, the model.
-            let settings = settings_for(&trouble, &asked.model).or(Some(Page::Overview));
+            let settings = settings_for(&trouble, &asked.model).or(Some(Page::General));
             set_state(this, cx, fail(trouble, settings));
             return;
         }
@@ -1979,7 +1979,7 @@ async fn record_spend(model: Box<str>, spend: Spend, cx: &AsyncApp) {
 /// Why there are no rules to ask by, and what to do.
 const NO_RULES: (&str, &str) = (
     "The AI can't be asked here",
-    "It is turned off in Settings › AI, or Sequelizer's own file couldn't be read.",
+    "It is turned off in Settings › General, or Sequelizer's own file couldn't be read.",
 );
 
 /// Checks the rules and gathers what the loop needs. An `Err` is the
@@ -1994,24 +1994,27 @@ fn prepare(
         return Err(fail(
             trouble(
                 "No model answers questions yet",
-                "Set up a provider and pick a model for answers in Settings › AI.",
+                "Set up a provider and pick a model for answers in Settings › General.",
             ),
-            Some(Page::Pick(Job::Answers)),
+            Some(Page::Pick),
         ));
     };
     if let Some(MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.)) {
         return Err(fail(
             trouble(
                 &format!("This month's limit of ${limit:.2} is reached"),
-                "Raise or remove the limit in Settings › AI to ask more this month.",
+                "Raise or remove the limit in Settings › General to ask more this month.",
             ),
-            Some(Page::Overview),
+            Some(Page::General),
         ));
     }
     let vendor = ai::vendor_of(&model).ok_or_else(|| {
         fail(
-            trouble("Unknown provider", "Pick another model in Settings › AI."),
-            Some(Page::Pick(Job::Answers)),
+            trouble(
+                "Unknown provider",
+                "Pick another model in Settings › General.",
+            ),
+            Some(Page::Pick),
         )
     })?;
     if let Some(turn) = assistant.turn_mut() {
@@ -2153,7 +2156,7 @@ async fn steps(
                     "It replied with nothing to show. Try again, or pick another model.",
                 )
                 .because(Cause::Answer),
-                Some(Page::Pick(Job::Answers)),
+                Some(Page::Pick),
             );
         }
         let mut answers = Vec::with_capacity(calls.len());
@@ -2216,9 +2219,9 @@ fn over_budget(
                 "This month's limit of ${:.2} was reached during this answer",
                 budget.limit
             ),
-            "It stopped before another step. Raise or remove the limit in Settings › AI to go on.",
+            "It stopped before another step. Raise or remove the limit in Settings › General to go on.",
         ),
-        Some(Page::Overview),
+        Some(Page::General),
     ))
 }
 
@@ -2809,7 +2812,7 @@ mod tests {
         );
         assert_eq!(
             settings_for(&of(Cause::TooLong), "anthropic/claude-x"),
-            Some(Page::Pick(Job::Answers))
+            Some(Page::Pick)
         );
         // A local server that isn't answering is set up on its page; a
         // cloud one that can't be reached isn't Settings' to fix.

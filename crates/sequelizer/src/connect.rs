@@ -622,7 +622,7 @@ impl Connections {
             .child(div().flex_1().child("Settings"))
             .child(div().caption().child("⌘,"))
             .on_click(cx.listener(|_, _, _, cx| {
-                cx.defer(|cx| windows::show_settings(crate::settings::Page::Overview, cx));
+                cx.defer(|cx| windows::show_settings(crate::settings::Page::General, cx));
             }))
     }
 

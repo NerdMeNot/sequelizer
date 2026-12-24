@@ -3,7 +3,7 @@
 //! is Home, where connections are made and kept. Opening a saved
 //! connection that already has a window brings that window forward;
 //! otherwise it gets a window of its own, and a Home window that was only
-//! waiting closes. Settings, Keyboard Shortcuts and Licences come over the
+//! waiting closes. Settings comes over the
 //! window in front.
 //!
 //! The windows' handles are app state, changed only from the UI thread
@@ -429,13 +429,6 @@ fn time_first_frame(window: &Window, cx: &mut App) {
     });
 }
 
-/// Help › Keyboard Shortcuts, over the window in front.
-pub fn show_shortcuts(cx: &mut App) {
-    if let Some(handle) = front(cx) {
-        in_frame(handle, cx, Frame::show_shortcuts);
-    }
-}
-
 /// Settings… (⌘,), over the window in front, on `page`.
 pub fn show_settings(page: Page, cx: &mut App) {
     settings_at(page, cx);
@@ -448,13 +441,6 @@ pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
         frame.show_settings(page, window, cx)
     })
     .map(|view| InWindow { frame, view })
-}
-
-/// Help › Licences, over the window in front.
-pub fn show_licences(cx: &mut App) {
-    if let Some(handle) = front(cx) {
-        in_frame(handle, cx, Frame::show_licences);
-    }
 }
 
 /// Home, in its window, asked to show `ask`.

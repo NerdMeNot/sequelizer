@@ -561,7 +561,7 @@ impl Render for Setup {
                                 .debug_selector(|| "setup-no-ai".to_owned())
                                 .on_click(|_, _, cx| {
                                     crate::windows::show_settings(
-                                        crate::settings::Page::Overview,
+                                        crate::settings::Page::General,
                                         cx,
                                     );
                                 }),

@@ -191,8 +191,8 @@ impl ConverseView {
         // The controls' own copy.
         let place = self.assistant.read(cx).place.clone();
         self.controls.update(cx, |controls, cx| match page {
-            Page::Pick(_) => controls.models(place.as_ref(), window, cx),
-            Page::Access | Page::Privacy => controls.toggle(place.as_ref(), cx),
+            Page::Pick => controls.models(place.as_ref(), window, cx),
+            Page::Connection(_) => controls.toggle(place.as_ref(), cx),
             Page::Provider(vendor) => controls.keys(place.as_ref(), Some(vendor), window, cx),
             _ => controls.keys(place.as_ref(), None, window, cx),
         });

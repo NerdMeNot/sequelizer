@@ -801,7 +801,7 @@ impl Controls {
             .gap(px(S3))
             .child(div().semibold().child(format!("Turn AI off for {on}?")))
             .child(div().text_color(rgb(palette.muted)).child(
-                "Converse and every Ask button go from this window, and nothing is sent. Your conversations stay. Turn it on again in Settings › AI.",
+                "Converse and every Ask button go from this window, and nothing is sent. Your conversations stay. Turn it on again in Settings › General.",
             ))
             .child(
                 div()

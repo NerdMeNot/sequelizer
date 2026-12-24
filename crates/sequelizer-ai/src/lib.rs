@@ -37,7 +37,7 @@ pub use conversation::{Call, Conversation, Stepped, Tool, Turn};
 pub use credential::Credential;
 pub use error::Error;
 pub use gateway::{Answer, Ask, Gateway, Spend};
-pub use job::Job;
+pub use job::{ANSWERS, suggested_model};
 pub use local::{LocalModel, ollama_models};
 pub use providers::{ModelInfo, ProviderInfo, models, providers};
 pub use route::{ModelRef, Route};

@@ -140,13 +140,13 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     } else {
         windows::show_launcher(dev_ask(), cx);
     }
-    // SEQUELIZER_DEV_SHORTCUTS: Help › Keyboard Shortcuts at start, for
+    // SEQUELIZER_DEV_SHORTCUTS: Settings › Shortcuts at start, for
     // screenshots.
     if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
-        windows::show_shortcuts(cx);
+        windows::show_settings(settings::Page::Shortcuts, cx);
     }
-    // SEQUELIZER_DEV_SETTINGS: Settings at start, on a page: `ai`, `add`,
-    // `add:<vendor>`, `provider:<vendor>` or `pick:<job>`. With `add:` and
+    // SEQUELIZER_DEV_SETTINGS: Settings at start, on a page: `general`, `add`,
+    // `add:<vendor>`, `provider:<vendor>`, `pick` or `connection:<id>`. With `add:` and
     // SEQUELIZER_DEV_AI_KEY, that key is typed in; SEQUELIZER_DEV_AI_PRESS=check
     // then presses Check and add.
     if let Some(handle) = std::env::var("SEQUELIZER_DEV_SETTINGS")
@@ -180,9 +180,9 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             .detach();
         }
     }
-    // SEQUELIZER_DEV_LICENCES: Help › Licences at start, for screenshots.
+    // SEQUELIZER_DEV_LICENCES: Settings › Licences at start, for screenshots.
     if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
-        windows::show_licences(cx);
+        windows::show_settings(settings::Page::Licences, cx);
     }
     // SEQUELIZER_DEV_THEN=home|settings|shortcuts: four seconds after
     // start, the window shows that page, for screenshots of moving between
@@ -195,9 +195,9 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             cx.update(|cx| match then.as_str() {
                 "home" => windows::show_launcher(Ask::List, cx),
                 "settings" => {
-                    windows::show_settings(settings::Page::Overview, cx);
+                    windows::show_settings(settings::Page::General, cx);
                 }
-                "shortcuts" => windows::show_shortcuts(cx),
+                "shortcuts" => windows::show_settings(settings::Page::Shortcuts, cx),
                 _ => {}
             });
         })
@@ -242,12 +242,12 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
-    cx.on_action(|_: &ShowShortcuts, cx| windows::show_shortcuts(cx));
-    cx.on_action(|_: &ShowLicences, cx| windows::show_licences(cx));
+    cx.on_action(|_: &ShowShortcuts, cx| windows::show_settings(settings::Page::Shortcuts, cx));
+    cx.on_action(|_: &ShowLicences, cx| windows::show_settings(settings::Page::Licences, cx));
     cx.on_action(|ShowWindow(id): &ShowWindow, cx| windows::bring(*id, cx));
     cx.on_action(|_: &CycleWindows, cx| windows::cycle(cx));
     cx.on_action(|_: &ShowSettings, cx| {
-        windows::show_settings(settings::Page::Overview, cx);
+        windows::show_settings(settings::Page::General, cx);
     });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),

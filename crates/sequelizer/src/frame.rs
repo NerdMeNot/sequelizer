@@ -1,9 +1,8 @@
 //! A window of the app. It holds one database connection completely, as
 //! an IDE's window holds one project, or none: then it is Home, the
 //! welcome window, where connections are made and kept. It shows one page
-//! at a time: Home or the connection's workspace, or Settings, Keyboard
-//! Shortcuts and Licences, which come over whatever was shown and go back
-//! to it with the bar's back button or esc. The connection stays open
+//! at a time: Home or the connection's workspace, or Settings, which comes
+//! over whatever was shown and goes back to it with the bar's back button or esc. The connection stays open
 //! while another page is shown; a page not drawn reads nothing.
 //!
 //! Light or dark is the app's (`theme::look`), read as each page draws.
@@ -17,10 +16,8 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::connect::{Ask, Connections};
-use crate::licences::Licences;
 use crate::settings::{self, Settings};
 use crate::shell::Shell;
-use crate::shortcuts::Shortcuts;
 use crate::theme::size::{S3, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -59,14 +56,12 @@ enum Page {
     Home,
     Work,
     Settings,
-    Shortcuts,
-    Licences,
 }
 
 impl Page {
-    /// Pages that come over another and go back to it.
+    /// Whether it comes over another and goes back to it.
     const fn over(self) -> bool {
-        matches!(self, Self::Settings | Self::Shortcuts | Self::Licences)
+        matches!(self, Self::Settings)
     }
 }
 
@@ -88,9 +83,7 @@ pub struct Frame {
     work: Option<Open>,
     /// Made on first visit and kept: a page Settings was on stays.
     settings: Option<Entity<Settings>>,
-    shortcuts: Option<Entity<Shortcuts>>,
-    licences: Option<Entity<Licences>>,
-    /// The keyboard's place on a page that takes no keys but esc.
+    /// Hears esc, whatever on the page has the keyboard.
     focus: FocusHandle,
     /// The Window menu ticks the window in front: made again as it changes.
     _activation: Subscription,
@@ -114,8 +107,6 @@ impl Frame {
             home,
             work: None,
             settings: None,
-            shortcuts: None,
-            licences: None,
             focus: cx.focus_handle(),
             _activation: activation,
         }
@@ -199,21 +190,6 @@ impl Frame {
         settings
     }
 
-    /// Help › Keyboard Shortcuts.
-    pub fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Made each time: the AI's keys are listed only while it is on.
-        self.shortcuts = Some(cx.new(|cx| Shortcuts::new(cx)));
-        self.go(Page::Shortcuts, window, cx);
-    }
-
-    /// Help › Licences.
-    pub fn show_licences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.licences.is_none() {
-            self.licences = Some(cx.new(|_| Licences::new()));
-        }
-        self.go(Page::Licences, window, cx);
-    }
-
     /// Shows `page`, with the keyboard there and the window named for it.
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if page.over() && !self.page.over() {
@@ -223,8 +199,6 @@ impl Frame {
         let title = match page {
             Page::Home | Page::Work => self.holds(cx),
             Page::Settings => SharedString::from("Settings"),
-            Page::Shortcuts => SharedString::from("Keyboard Shortcuts"),
-            Page::Licences => SharedString::from("Licences"),
         };
         window.set_window_title(&title);
         cx.defer(crate::windows::refresh_menus);
@@ -240,8 +214,6 @@ impl Frame {
                     window.focus(&settings.focus_handle(cx), cx);
                 }
             }
-            // Nothing there takes keys but esc, which the frame hears.
-            Page::Shortcuts | Page::Licences => window.focus(&self.focus, cx),
         }
         cx.notify();
     }
@@ -341,8 +313,6 @@ impl Frame {
         };
         let title = match self.page {
             Page::Settings => "Settings",
-            Page::Shortcuts => "Keyboard Shortcuts",
-            Page::Licences => "Licences",
             Page::Home | Page::Work => "",
         };
         div()
@@ -387,8 +357,6 @@ impl Render for Frame {
             Page::Home => Some(self.home.clone().into()),
             Page::Work => self.shell().map(|shell| shell.clone().into()),
             Page::Settings => self.settings.clone().map(Into::into),
-            Page::Shortcuts => self.shortcuts.clone().map(Into::into),
-            Page::Licences => self.licences.clone().map(Into::into),
         };
         let root = div().ui().size_full().flex().flex_col();
         if !self.page.over() {

@@ -1755,7 +1755,7 @@ fn failure_view(
     let passing = newest && trouble.cause.passing();
     let afresh = newest && trouble.cause == sequelizer_ai::Cause::TooLong;
     // A model that may answer again is tried again, or another one is.
-    let settings = settings.or_else(|| passing.then_some(Page::Pick(sequelizer_ai::Job::Answers)));
+    let settings = settings.or_else(|| passing.then_some(Page::Pick));
     let (on_again, on_afresh, on_settle) = (this.clone(), this.clone(), this.clone());
     let kept = if passing {
         " Your question is kept."
@@ -1781,7 +1781,7 @@ fn failure_view(
             trouble_strip(said.into(), palette)
                 .children(settings.map(|page| {
                     let words = match page {
-                        Page::Pick(_) if passing => "Use another model",
+                        Page::Pick if passing => "Use another model",
                         page => super::settings_words(page),
                     };
                     Button::new("assistant-settings", words)

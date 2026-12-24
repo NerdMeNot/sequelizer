@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
+use sequelizer_ai::{ANSWERS, Group, LocalModel};
 use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
     Turn,
 };
-use sequelizer_ai::{Group, Job, LocalModel};
 use sequelizer_store::{Check, KeyFrom};
 use std::time::SystemTime;
 
@@ -158,8 +158,11 @@ pub fn connect(
     let model = ModelRef::parse(model);
     let task = io.spawn(async move {
         let vendor = vendor.ok_or_else(|| {
-            trouble("Unknown provider", "Pick another model in Settings › AI.")
-                .because(Cause::Model)
+            trouble(
+                "Unknown provider",
+                "Pick another model in Settings › General.",
+            )
+            .because(Cause::Model)
         })?;
         let route = Route::Catalog(model.map_err(|error| error.trouble(vendor))?);
         let credential = credential(vendor, key).await?;
@@ -233,7 +236,7 @@ pub fn step_within(
             Ok(stepped) => stepped.map_err(|error| error.trouble(vendor)),
             Err(_) => Err(trouble(
                 format!("No answer in {} s", STEP_TIMEOUT.as_secs()),
-                "The model didn't answer in time. Try again, or pick a faster model in Settings › AI.",
+                "The model didn't answer in time. Try again, or pick a faster model in Settings › General.",
             )
             .because(Cause::Slow)),
         };
@@ -323,9 +326,9 @@ pub fn keep_in_secrets(vendor: &'static str, key: &str) -> Result<(), Trouble> {
     })
 }
 
-/// Keeps a provider whose check passed: the provider, a model for every
-/// job without one (on this Mac, the one that answered; else the one
-/// suggested for the job), and the check's cost, which counts.
+/// Keeps a provider whose check passed: the provider, a model where none is
+/// picked yet (on this Mac, the one that answered; else the one
+/// suggested), and the check's cost, which counts.
 pub fn keep_provider(
     local: &Local,
     vendor: &'static str,
@@ -350,18 +353,14 @@ pub fn keep_provider(
     let local_model = sequelizer_ai::group(vendor) == Group::OnThisMac;
     let keeping = local.ask(move |store| {
         store.keep_ai_provider(vendor, kept, address.as_deref(), &check)?;
-        for job in Job::ALL {
-            if store.ai_job_model(job.key())?.is_some() {
-                continue;
-            }
+        if store.ai_job_model(ANSWERS)?.is_none() {
             let chosen = if local_model {
                 Some(check.model.to_string())
             } else {
-                job.suggested_model(vendor)
-                    .map(|m| format!("{vendor}/{}", m.id()))
+                sequelizer_ai::suggested_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
             };
             if let Some(chosen) = chosen {
-                store.set_ai_job_model(job.key(), &chosen)?;
+                store.set_ai_job_model(ANSWERS, &chosen)?;
             }
         }
         store.ai_used(&sequelizer_store::AiUse {

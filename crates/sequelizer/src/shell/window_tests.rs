@@ -324,7 +324,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
             unreachable!()
         };
         assert!(trouble.said.contains("No model"), "{}", trouble.said);
-        assert_eq!(*settings, Some(Page::Pick(sequelizer_ai::Job::Answers)));
+        assert_eq!(*settings, Some(Page::Pick));
     });
 
     assistant.update(cx, |assistant, cx| {

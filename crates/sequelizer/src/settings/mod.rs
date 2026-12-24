@@ -1,17 +1,17 @@
-//! Settings › AI, from the design's `AiSetup` boards: which model does each
-//! job, which providers are set up and how their keys are kept, and what
-//! the AI cost this month. A provider is added only after one tiny request
-//! to it passes; its key goes to the Keychain, never to Sequelizer's file.
+//! Settings, a page over the window: General (whether AI is on, who answers
+//! and what it may do on each connection), Environments, Shortcuts and
+//! Licences. A provider is added only after one tiny request to it passes;
+//! its key goes where Sequelizer keeps its secrets, never to its own file.
 //!
-//! Nothing here touches the network until the window is open: Ollama is
+//! Nothing here touches the network until the page is open: Ollama is
 //! looked for when it opens, and a provider is asked only when the person
 //! presses Check.
 
 mod access;
 mod environments;
-mod switches;
+mod general;
 
-pub use switches::ON_OFF;
+pub use general::ON_OFF;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,49 +19,71 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_ai::{Checked, Group, Job, LocalModel, ModelInfo, ProviderInfo, Trouble};
+use sequelizer_ai::{ANSWERS, Checked, Group, LocalModel, ModelInfo, ProviderInfo, Trouble};
 use sequelizer_store::{AiProvider, AiSpend, KeyFrom};
 
 use crate::ai::{self, Key};
 use crate::ai_switch;
+use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
+use crate::licences::Licences;
 use crate::local::Local;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::shortcuts::Shortcuts;
+use crate::theme::size::{ICON, LIST, LIST_ROW, PAGE, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, badge, dot};
+use crate::ui::{Button, Kind, badge, icon};
 use crate::units;
 
-/// The content's widest: wider, the tables' rows grow too long to read.
-const CONTENT_MAX: f32 = 960.;
-/// The section list's width.
-const SIDE: f32 = 200.;
-
-/// What the AI section shows.
+/// How wide a page's cards are: past it, a row's name and its control are
+/// too far apart to read as one.
+pub(crate) const WIDE: f32 = 720.;
+/// The model pages have tables, which take more.
+const TABLES: f32 = 960.;
+/// What Settings shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// Jobs, providers and spend; with no provider, the ways in.
-    Overview,
+    /// AI: its switches, who answers, and each connection.
+    General,
     /// Every provider, and the form for the one picked.
     Add(Option<&'static str>),
     /// One provider: its key, its last check, its models.
     Provider(&'static str),
-    /// The model for one job.
-    Pick(Job),
-    /// What the AI may run, per saved connection.
-    Access,
-    /// What the assistant may send, per saved connection.
-    Privacy,
+    /// The model that answers.
+    Pick,
+    /// What the AI may do on one saved connection, and what it is sent;
+    /// `None` is the one the window is on, which only Converse knows.
+    Connection(Option<i64>),
     /// The person's environments: names, order, kinds and colours.
     Environments,
+    Shortcuts,
+    Licences,
+}
+
+impl Page {
+    /// The section it is in, as the list beside says.
+    const fn section(self) -> Self {
+        match self {
+            Self::General | Self::Add(_) | Self::Provider(_) | Self::Pick | Self::Connection(_) => {
+                Self::General
+            }
+            one => one,
+        }
+    }
+
+    /// Whether it says how AI stands: only the switch is shown while off.
+    const fn is_ai(self) -> bool {
+        matches!(self.section(), Self::General)
+    }
 }
 
 /// What the store holds for the section, read when the window opens and
 /// after every change.
 struct Saved {
     providers: Vec<AiProvider>,
-    jobs: [Option<Box<str>>; 3],
+    /// The model that answers, `vendor/model`.
+    model: Option<Box<str>>,
     limit: Option<f64>,
     spend: AiSpend,
     connections: Vec<access::Conn>,
@@ -112,6 +134,9 @@ pub struct Settings {
     /// What the AI may read on one connection, being changed in place.
     scoping: Option<access::Scoping>,
     environments: environments::EnvironmentsPage,
+    /// Made as they are first shown.
+    shortcuts: Option<Entity<Shortcuts>>,
+    licences: Option<Entity<Licences>>,
     _switched: Subscription,
     _events: Vec<Subscription>,
 }
@@ -235,8 +260,8 @@ pub(crate) fn catalog_model(reference: &str) -> Option<ModelInfo<'static>> {
 
 /// What a month of `job`'s use would cost on `model`, from this month's
 /// requests and their average tokens. `None` before the job was used.
-fn month_on(spend: &AiSpend, job: Job, model: ModelInfo<'_>) -> Option<f64> {
-    let used = spend.job(job.key()).filter(|used| used.requests > 0)?;
+fn month_on(spend: &AiSpend, model: ModelInfo<'_>) -> Option<f64> {
+    let used = spend.job(ANSWERS).filter(|used| used.requests > 0)?;
     let (input, output) = model.price_per_million()?;
     // Token totals are counts well under 2^52: exact as f64.
     #[expect(
@@ -303,7 +328,7 @@ impl Settings {
             }
             cx.notify();
         });
-        let settings = Self {
+        let mut settings = Self {
             focus: cx.focus_handle(),
             page,
             saved: None,
@@ -321,21 +346,38 @@ impl Settings {
             confirm,
             scoping: None,
             environments: environments::EnvironmentsPage::new(rename, add),
+            shortcuts: None,
+            licences: None,
             _switched: switched,
             _events: events,
         };
+        settings.open(page, cx);
         Self::reload(cx);
         settings
     }
 
+    /// Makes what `page` draws, where it isn't Settings' own.
+    fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+        match page {
+            // Made each time: the AI's keys are listed only while it is on.
+            Page::Shortcuts => self.shortcuts = Some(cx.new(|cx| Shortcuts::new(cx))),
+            Page::Licences if self.licences.is_none() => {
+                self.licences = Some(cx.new(Licences::new));
+            }
+            _ => {}
+        }
+    }
+
     /// Shows `page`, clearing what the last one typed.
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(page, cx);
         self.page = page;
         self.raise = None;
         self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
         self.replacing = false;
+        self.editing_limit = false;
         self.show_older = false;
         self.key.update(cx, |field, cx| field.set_text("", cx));
         self.filter.update(cx, |field, cx| field.set_text("", cx));
@@ -381,7 +423,7 @@ impl Settings {
             return;
         };
         if what == "limit" {
-            self.show(Page::Access, window, cx);
+            self.show(Page::Connection(Some(id)), window, cx);
             self.edit_scope(id, window, cx);
             return;
         }
@@ -401,15 +443,7 @@ impl Settings {
                 None => return,
             },
         };
-        self.show(
-            if matches!(change, access::Change::Privacy(_)) {
-                Page::Privacy
-            } else {
-                Page::Access
-            },
-            window,
-            cx,
-        );
+        self.show(Page::Connection(Some(id)), window, cx);
         self.ask_change(id, change, window, cx);
         // SEQUELIZER_DEV_AI_CONFIRM: types that name and presses Allow.
         if let Ok(typed) = std::env::var("SEQUELIZER_DEV_AI_CONFIRM") {
@@ -429,10 +463,9 @@ impl Settings {
     fn reload(cx: &Context<Self>) {
         let (since, ..) = month(SystemTime::now());
         let reading = cx.global::<Local>().ask(move |store| {
-            let jobs = Job::ALL.map(|job| store.ai_job_model(job.key()).ok().flatten());
             Ok::<_, sequelizer_store::Error>(Saved {
                 providers: store.ai_providers()?,
-                jobs,
+                model: store.ai_job_model(ANSWERS)?,
                 limit: store.ai_limit_usd()?,
                 spend: store.ai_spend_since(since)?,
                 connections: store
@@ -461,7 +494,7 @@ impl Settings {
                 // Unreadable: shown as nothing set up; the store said why.
                 _ => Saved {
                     providers: Vec::new(),
-                    jobs: [None, None, None],
+                    model: None,
                     limit: None,
                     spend: AiSpend::default(),
                     connections: Vec::new(),
@@ -624,7 +657,7 @@ impl Settings {
             let removed = removing.await;
             settings
                 .update_in(cx, |settings, window, cx| {
-                    settings.show(Page::Overview, window, cx);
+                    settings.show(Page::General, window, cx);
                     if let Err(trouble) = forgot {
                         settings.checking = Checking::Failed(trouble);
                     } else if let Some(Err(error)) = removed {
@@ -637,15 +670,15 @@ impl Settings {
         .detach();
     }
 
-    fn choose(job: Job, model: String, window: &Window, cx: &Context<Self>) {
+    fn choose(model: String, window: &Window, cx: &Context<Self>) {
         let choosing = cx
             .global::<Local>()
-            .ask(move |store| store.set_ai_job_model(job.key(), &model));
+            .ask(move |store| store.set_ai_job_model(ANSWERS, &model));
         cx.spawn_in(window, async move |settings, cx| {
             choosing.await;
             settings
                 .update_in(cx, |settings, window, cx| {
-                    settings.show(Page::Overview, window, cx);
+                    settings.show(Page::General, window, cx);
                     Self::reload(cx);
                 })
                 .ok();
@@ -680,60 +713,83 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let content: AnyElement = match (&self.saved, self.page) {
-            (None, _) => div().into_any_element(),
-            // Not read yet: a moment.
-            (Some(_), page) if page != Page::Environments && ai_switch::read(cx).is_none() => {
-                div().into_any_element()
-            }
-            (Some(_), page) if page != Page::Environments && !ai_switch::in_app(cx) => {
-                self.off_page(palette, cx).into_any_element()
-            }
-            (Some(saved), Page::Overview) if saved.providers.is_empty() => {
-                self.empty(saved, palette, cx).into_any_element()
-            }
-            (Some(saved), Page::Overview) => self.overview(saved, palette, cx).into_any_element(),
-            (Some(_), Page::Add(picked)) => self.add(picked, palette, cx).into_any_element(),
-            (Some(saved), Page::Provider(vendor)) => self
-                .provider_page(saved, vendor, palette, cx)
-                .into_any_element(),
-            (Some(saved), Page::Pick(job)) => self.pick(saved, job, palette, cx).into_any_element(),
-            (Some(saved), Page::Access) => self.access_page(saved, palette, cx).into_any_element(),
-            (Some(saved), Page::Privacy) => {
-                self.privacy_page(saved, palette, cx).into_any_element()
-            }
-            (Some(saved), Page::Environments) => self
-                .environments_page(saved, palette, cx)
-                .into_any_element(),
-        };
+        let wide = matches!(self.page, Page::Pick | Page::Provider(_) | Page::Add(_));
+        // Licences scrolls its own list, and draws only what is in view.
+        let whole = matches!(self.page, Page::Licences);
+        let content = self.content(palette, cx);
         div()
             .ui()
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .flex_col()
-            .bg(rgb(palette.input))
+            .bg(rgb(palette.page))
             .text_color(rgb(palette.work_text))
             .body()
-            .child(
+            .child(self.side(palette, cx))
+            .child(if whole {
                 div()
                     .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.side(palette, cx))
+                    .min_w_0()
+                    .h_full()
+                    .child(content)
+                    .into_any_element()
+            } else {
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .px(px(PAGE))
+                    .pb(px(S6))
                     .child(
                         div()
-                            .id("settings-content")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .px(px(S6 + S2))
-                            .pb(px(S6))
-                            .child(div().max_w(px(CONTENT_MAX)).child(content)),
-                    ),
-            )
+                            .max_w(px(if wide { TABLES } else { WIDE }))
+                            .child(content),
+                    )
+                    .into_any_element()
+            })
     }
+}
+
+/// A page's name over it, and what it is for.
+pub(crate) fn title(
+    palette: &Palette,
+    title: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+) -> Div {
+    let sub: SharedString = sub.into();
+    div()
+        .pt(px(S4))
+        .pb(px(S1))
+        .flex()
+        .flex_col()
+        .child(div().heading().child(title.into()))
+        .when(!sub.is_empty(), |d| {
+            d.child(div().text_color(rgb(palette.muted)).child(sub))
+        })
+}
+
+/// A white card whose rows run from side to side.
+pub(crate) fn sheet(palette: &Palette) -> Div {
+    div()
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.work))
+        .overflow_hidden()
+}
+
+/// A row of a sheet, a hairline over it.
+pub(crate) fn row(palette: &Palette) -> Div {
+    div()
+        .min_h(px(44.))
+        .px(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .border_t_1()
+        .border_color(rgb(palette.line))
 }
 
 /// A rounded card on the work colour.
@@ -877,12 +933,11 @@ fn detail_row(
 fn pick_row(
     i: usize,
     row: ModelRow,
-    job: Job,
     current: bool,
     palette: &Palette,
     cx: &Context<Settings>,
 ) -> impl IntoElement + use<> {
-    let pickable = row.tools || !job.needs_tools();
+    let pickable = row.tools;
     let reference = row.reference;
     div()
         .id(("model", i))
@@ -899,7 +954,7 @@ fn pick_row(
                 .hover(|s| s.bg(rgb(palette.hover)))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     // Owned: it moves to the store's thread.
-                    Settings::choose(job, reference.clone(), window, cx);
+                    Settings::choose(reference.clone(), window, cx);
                 }))
         })
         .when(!pickable, |d| d.opacity(0.55))
@@ -956,198 +1011,106 @@ fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
 }
 
 impl Settings {
-    /// The sections: AI, and what the AI may run and see per connection.
-    fn side(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let ai = ai_switch::in_app(cx);
-        let here = match self.page {
-            Page::Access | Page::Privacy if !ai => Page::Overview,
-            Page::Overview | Page::Add(_) | Page::Provider(_) | Page::Pick(_) => Page::Overview,
-            Page::Access => Page::Access,
-            Page::Privacy => Page::Privacy,
-            Page::Environments => Page::Environments,
+    /// The page shown.
+    fn content(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        // Entity handles are cheap references.
+        match self.page {
+            Page::Shortcuts => return div().children(self.shortcuts.clone()).into_any_element(),
+            Page::Licences => {
+                return div()
+                    .size_full()
+                    .children(self.licences.clone())
+                    .into_any_element();
+            }
+            _ => {}
+        }
+        // Not read yet: a moment.
+        let Some(saved) = &self.saved else {
+            return div().into_any_element();
         };
+        if self.page.is_ai() && ai_switch::read(cx).is_none() {
+            return div().into_any_element();
+        }
+        let page = match self.page {
+            Page::Environments => self.environments_page(saved, palette, cx),
+            _ if !ai_switch::in_app(cx) => self.general(saved, palette, cx),
+            Page::Add(picked) => self.add(picked, palette, cx),
+            Page::Provider(vendor) => self.provider_page(saved, vendor, palette, cx),
+            Page::Pick => self.pick(saved, palette, cx),
+            Page::Connection(id) => match id.and_then(|id| self.conn(id)) {
+                Some(conn) => self.connection_page(conn, palette, cx),
+                None => self.general(saved, palette, cx),
+            },
+            Page::General | Page::Shortcuts | Page::Licences => self.general(saved, palette, cx),
+        };
+        page.into_any_element()
+    }
+
+    /// The four sections, as every list beside a page is drawn.
+    fn side(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let here = self.page.section();
+        let rows = [
+            (Page::General, "settings-general", "General", Icon::Gear),
+            (
+                Page::Environments,
+                "settings-environments",
+                "Environments",
+                Icon::Stack,
+            ),
+            (
+                Page::Shortcuts,
+                "settings-shortcuts",
+                "Shortcuts",
+                Icon::Cells,
+            ),
+            (Page::Licences, "settings-licences", "Licences", Icon::File),
+        ];
+        let rows = rows.map(|(page, id, name, which)| {
+            let on = page == here;
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .h(px(LIST_ROW))
+                .px(px(S2))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .text_color(rgb(palette.tree_text))
+                .when(on, |d| d.bg(rgb(palette.selection)).medium())
+                .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
+                .child(icon(which, ICON, palette.rail_ink))
+                .child(name)
+                .on_click(cx.listener(move |settings, _, window, cx| {
+                    settings.show(page, window, cx);
+                }))
+        });
         div()
-            .w(px(SIDE))
+            .w(px(LIST))
             .flex_none()
             .h_full()
-            .px(px(S3))
-            .pt(px(S4))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(
-                [
-                    (Page::Overview, "AI"),
-                    (Page::Access, "AI access"),
-                    (Page::Privacy, "AI privacy"),
-                    (Page::Environments, "Environments"),
-                ]
-                .into_iter()
-                // What it may do says nothing while it is off everywhere.
-                .filter(|(page, _)| ai || !matches!(page, Page::Access | Page::Privacy))
-                .map(|(page, name)| {
-                    let on = page == here;
-                    div()
-                        .id(name)
-                        .px(px(S2))
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(RADIUS))
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(rgb(palette.selection)).semibold())
-                        .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover))))
-                        .child(name)
-                        .on_click(cx.listener(move |settings, _, window, cx| {
-                            settings.show(page, window, cx);
-                        }))
-                }),
-            )
-    }
-
-    /// The page's title, what it is for, and how AI stands.
-    fn title(
-        &self,
-        palette: &Palette,
-        title: impl Into<SharedString>,
-        sub: impl Into<SharedString>,
-        cx: &App,
-    ) -> Div {
-        let (state, color) = match &self.saved {
-            Some(_) if !ai_switch::in_app(cx) => ("Off".to_owned(), palette.muted),
-            Some(saved) if saved.providers.is_empty() => ("Not set up".to_owned(), palette.warning),
-            Some(saved) => (
-                format!(
-                    "On · {}",
-                    saved
-                        .providers
-                        .iter()
-                        .map(|p| sequelizer_ai::display_name(&p.vendor))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                palette.ok,
-            ),
-            None => (String::new(), palette.muted),
-        };
-        div()
+            .px(px(S2))
             .pt(px(S3))
-            .pb(px(S4))
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(S4))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(div().headline().child(title.into()))
-                    .child(note(palette, sub)),
-            )
-            .when(!state.is_empty(), |d| d.child(badge(state, color)))
+            .bg(rgb(palette.tree))
+            .border_r_1()
+            .border_color(rgb(palette.line))
+            .children(rows)
     }
 
-    fn back(
-        palette: &Palette,
-        label: &'static str,
-        to: Page,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        Button::new("settings-back", label)
-            .kind(Kind::Quiet)
-            .icon(crate::assets::Icon::ChevronLeft)
-            .small()
-            .render(palette)
-            .on_click(cx.listener(move |settings, _, window, cx| settings.show(to, window, cx)))
-    }
-
-    /// No provider yet: the ways in, what was found, and what stays off.
-    fn empty(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        let ways: [(&'static str, &'static str, &'static str, Page); 2] = [
-            (
-                "Use an API key",
-                "Anthropic, OpenAI, Google Gemini, OpenRouter, and more. You pay the provider for what you use.",
-                "Choose a provider →",
-                Page::Add(None),
-            ),
-            (
-                "Run a model on this Mac",
-                "Ollama or a llama.cpp server. Free, and nothing leaves the Mac. Answers are slower and simpler.",
-                "Set up Ollama →",
-                Page::Add(Some("ollama")),
-            ),
-        ];
-        let found = self.found();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(self.title(palette, "AI", "Nobody answers yet: choose who does.", cx))
-            .child(Self::switches(saved, palette, cx))
-            .child(
-                card(palette)
-                    .child(div().child(
-                        "Sequelizer works fully without AI. With it, you can ask about your database, have SQL written and errors fixed in the editor, and have your tables described.",
-                    ))
-                    .child(div().flex().gap(px(S3)).children(ways.into_iter().enumerate().map(
-                        |(i, (title, what, go, page))| {
-                            div()
-                                .id(("way", i))
-                                .flex_1()
-                                .min_w_0()
-                                .p(px(S3))
-                                .rounded(px(RADIUS))
-                                .border_1()
-                                .border_color(rgb(palette.border))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(palette.hover)))
-                                .flex()
-                                .flex_col()
-                                .gap(px(S1))
-                                .child(div().semibold().child(title))
-                                .child(note(palette, what))
-                                .child(div().small().text_color(rgb(palette.accent)).child(go))
-                                .on_click(cx.listener(move |settings, _, window, cx| {
-                                    settings.show(page, window, cx);
-                                }))
-                        },
-                    ))),
-            )
-            .child(
-                card(palette)
-                    .child(heading(
-                        palette,
-                        "Found on this Mac",
-                        "looked for when this window opened; nothing sent anywhere",
-                    ))
-                    .when(found.is_empty(), |d| {
-                        d.child(note(
-                            palette,
-                            match self.ollama {
-                                Ollama::Looking { .. } => "Looking…",
-                                _ => "No running Ollama, and no provider key in this app's environment.",
-                            },
-                        ))
-                    })
-                    .children(found.into_iter().enumerate().map(|(i, (vendor, how))| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S3))
-                            .child(dot(palette.ok, 8.))
-                            .child(div().semibold().child(sequelizer_ai::display_name(vendor)))
-                            .child(note(palette, how).flex_1())
-                            .child(
-                                Button::new(("found", i), "Use it")
-                                    .small()
-                                    .render(palette)
-                                    .on_click(cx.listener(move |settings, _, window, cx| {
-                                        settings.show(Page::Add(Some(vendor)), window, cx);
-                                    })),
-                            )
-                    })),
-            )
+    /// Back to what a page was opened from.
+    fn back(palette: &Palette, to: Page, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div().pt(px(S3)).mb(px(-S4)).flex().child(
+            Button::new("settings-back", "General")
+                .kind(Kind::Quiet)
+                .icon(Icon::ChevronLeft)
+                .small()
+                .render(palette)
+                .debug_selector(|| "settings-back".to_owned())
+                .on_click(cx.listener(move |settings, _, window, cx| {
+                    settings.show(to, window, cx);
+                })),
+        )
     }
 
     /// Providers found on this Mac but not set up: a running Ollama, and
@@ -1180,319 +1143,12 @@ impl Settings {
             .collect()
     }
 
-    /// Jobs and their models, providers, and the month's spend.
-    fn overview(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        let jobs = Job::ALL
-            .into_iter()
-            .zip(&saved.jobs)
-            .map(|(job, chosen)| Self::job_row(saved, job, chosen.as_deref(), palette, cx));
-        let providers = saved
-            .providers
-            .iter()
-            .filter_map(|provider| Self::provider_row(saved, provider, palette, cx));
-        let found = self
-            .found()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (vendor, how))| Self::found_row(i, vendor, how, palette, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(self.title(
-                palette,
-                "AI",
-                "Where it is on, which models do which job, who provides them, and what it costs.",
-                cx,
-            ))
-            .child(Self::switches(saved, palette, cx))
-            .when_some(self.failure(), |d, trouble| d.child(trouble_box(palette, trouble)))
-            .child(
-                card(palette)
-                    .child(heading(
-                        palette,
-                        "Models for each job",
-                        "a fast model where speed matters, a careful one where it pays",
-                    ))
-                    .child(header(
-                        palette,
-                        &[
-                            ("Job", 0.),
-                            ("Model", 220.),
-                            ("Price in / out", 110.),
-                            ("Context", 60.),
-                            ("This month", 130.),
-                        ],
-                    ))
-                    .children(jobs),
-            )
-            .child(
-                card(palette)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(heading(
-                                palette,
-                                "Providers",
-                                "requests go straight from this Mac to the provider; no Sequelizer server in between",
-                            ))
-                            .child(
-                                Button::new("add-provider", "Add provider")
-                                    .small()
-                                    .render(palette)
-                                    .on_click(cx.listener(|settings, _, window, cx| {
-                                        settings.show(Page::Add(None), window, cx);
-                                    })),
-                            ),
-                    )
-                    .children(providers)
-                    .children(found),
-            )
-            .child(self.limit_card(saved, palette, cx))
-            .child(note(
-                palette,
-                "Prices and context sizes come from rig's model catalog, the same table the app prices each answer with. Costs are list-price estimates from each reply's token counts; your provider's invoice is the final word.",
-            ))
-    }
-
     /// The last check's failure, if it failed.
     const fn failure(&self) -> Option<&Trouble> {
         match &self.checking {
             Checking::Failed(trouble) => Some(trouble),
             _ => None,
         }
-    }
-
-    /// A job, its model (pressed, the picker), its price and this month's use.
-    fn job_row(
-        saved: &Saved,
-        job: Job,
-        chosen: Option<&str>,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let model = chosen.and_then(catalog_model);
-        let used = saved.spend.job(job.key());
-        let label = match (model, chosen) {
-            (Some(model), _) => model.display_name().to_owned(),
-            (None, Some(chosen)) => chosen.to_owned(),
-            (None, None) => "Pick a model".into(),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .py(px(S2))
-            .border_b_1()
-            .border_color(rgb(palette.line))
-            .child(
-                cell(0.)
-                    .flex()
-                    .flex_col()
-                    .child(div().semibold().child(job.title()))
-                    .child(note(palette, job.used_in())),
-            )
-            .child(
-                cell(220.).child(
-                    Button::new(("pick", job_index(job)), label)
-                        .menu()
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(move |settings, _, window, cx| {
-                            settings.show(Page::Pick(job), window, cx);
-                        })),
-                ),
-            )
-            .child(
-                cell(110.)
-                    .small()
-                    .tabular()
-                    .child(model.map_or_else(|| "—".into(), price)),
-            )
-            .child(
-                cell(60.)
-                    .small()
-                    .tabular()
-                    .child(tokens(model.and_then(ModelInfo::context_window))),
-            )
-            .child(cell(130.).small().tabular().child(used.map_or_else(
-                || "not used yet".into(),
-                |used| format!("{} · {}", used.requests, usd(used.usd)),
-            )))
-    }
-
-    /// A provider set up: how its key is kept, its jobs, its last check.
-    fn provider_row(
-        saved: &Saved,
-        provider: &AiProvider,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let vendor = known(&provider.vendor)?.vendor();
-        let used_by = saved
-            .jobs
-            .iter()
-            .filter(|chosen| {
-                chosen
-                    .as_deref()
-                    .is_some_and(|c| c.split_once('/').is_some_and(|(v, _)| v == vendor))
-            })
-            .count();
-        let kind = match provider.key_from {
-            KeyFrom::Keychain => concat!("API key in ", crate::secrets::store_name!()),
-            KeyFrom::Environment => "API key from the environment",
-            KeyFrom::None if sequelizer_ai::group(vendor) == Group::OnThisMac => "On this Mac",
-            KeyFrom::None => "No key",
-        };
-        let checked = provider.checked.as_ref().map_or_else(
-            || "not checked".into(),
-            |c| format!("✓ Checked {}", ago(c.at)),
-        );
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .py(px(S2))
-                .border_b_1()
-                .border_color(rgb(palette.line))
-                .child(
-                    cell(170.)
-                        .semibold()
-                        .child(sequelizer_ai::display_name(vendor)),
-                )
-                .child(
-                    cell(0.)
-                        .small()
-                        .text_color(rgb(palette.muted))
-                        .child(format!(
-                            "{kind} · used by {}",
-                            units::count(u64::try_from(used_by).unwrap_or(0), "job", "jobs")
-                        )),
-                )
-                .child(
-                    cell(160.)
-                        .small()
-                        .text_color(rgb(palette.ok))
-                        .child(checked),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("manage-{vendor}")), "Manage")
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(move |settings, _, window, cx| {
-                            settings.show(Page::Provider(vendor), window, cx);
-                        })),
-                ),
-        )
-    }
-
-    /// A provider found on this Mac, not set up.
-    fn found_row(
-        i: usize,
-        vendor: &'static str,
-        how: String,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .py(px(S2))
-            .child(
-                cell(170.)
-                    .semibold()
-                    .child(sequelizer_ai::display_name(vendor)),
-            )
-            .child(cell(0.).small().text_color(rgb(palette.muted)).child(how))
-            .child(
-                cell(160.)
-                    .small()
-                    .text_color(rgb(palette.accent))
-                    .child("Found, not set up"),
-            )
-            .child(
-                Button::new(("set-up", i), "Set up")
-                    .small()
-                    .render(palette)
-                    .on_click(cx.listener(move |settings, _, window, cx| {
-                        settings.show(Page::Add(Some(vendor)), window, cx);
-                    })),
-            )
-    }
-
-    /// This month's spend against the limit, and changing the limit.
-    fn limit_card(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
-        let (_, this_month, next_month) = month(SystemTime::now());
-        let spent = usd(saved.spend.total_usd());
-        let edit = if self.editing_limit {
-            div()
-                .flex()
-                .gap(px(S2))
-                .child(div().w(px(140.)).child(self.limit.clone()))
-                .child(
-                    Button::new("limit-save", "Save")
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|settings, _, _, cx| settings.save_limit(cx))),
-                )
-        } else {
-            div().child(
-                Button::new(
-                    "limit-edit",
-                    if saved.limit.is_some() {
-                        "Change"
-                    } else {
-                        "Set a limit"
-                    },
-                )
-                .small()
-                .render(palette)
-                .on_click(cx.listener(|settings, _, window, cx| {
-                    let now = settings
-                        .saved
-                        .as_ref()
-                        .and_then(|s| s.limit)
-                        .map_or_else(String::new, |l| format!("{l}"));
-                    settings.limit.update(cx, |field, cx| {
-                        field.set_text(&now, cx);
-                        field.focus_handle(cx).focus(window, cx);
-                    });
-                    settings.editing_limit = true;
-                    cx.notify();
-                })),
-            )
-        };
-        card(palette)
-            .child(heading(
-                palette,
-                "Monthly limit",
-                format!(
-                    "At the limit, AI pauses until 1 {next_month}. Everything else keeps working."
-                ),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .child(div().flex_1().tabular().child(match saved.limit {
-                        Some(limit) => format!(
-                            "{spent} of {} since 1 {this_month} · resets 1 {next_month}",
-                            usd(limit)
-                        ),
-                        None => format!("{spent} since 1 {this_month} · no limit set"),
-                    }))
-                    .child(edit),
-            )
-            .children(
-                self.limit_error
-                    .filter(|_| self.editing_limit)
-                    .map(|why| div().caption().text_color(rgb(palette.danger)).child(why)),
-            )
     }
 
     /// Every provider, grouped, and the form for the one picked.
@@ -1529,12 +1185,11 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "AI", Page::Overview, cx))
-            .child(self.title(
+            .child(Self::back(palette, Page::General, cx))
+            .child(title(
                 palette,
                 "Add a provider",
-                "Anything rig supports. Pick one; you can add more later.",
-                cx,
+                "Pick one; you can add more later.",
             ))
             .when_some(picked, |d, vendor| d.child(self.form(vendor, palette, cx)))
             .child(
@@ -1682,7 +1337,7 @@ impl Settings {
                         Button::new("add-cancel", "Cancel")
                             .render(palette)
                             .on_click(cx.listener(|settings, _, window, cx| {
-                                settings.show(Page::Overview, window, cx);
+                                settings.show(Page::General, window, cx);
                             })),
                     )
                     .child(self.check_button("add-check", "Check and add", vendor, palette, cx)),
@@ -1720,20 +1375,15 @@ impl Settings {
     ) -> Div {
         let name = sequelizer_ai::display_name(vendor);
         let Some(provider) = self.provider(vendor) else {
-            return div().child(Self::back(palette, "AI", Page::Overview, cx));
+            return div().child(Self::back(palette, Page::General, cx));
         };
         let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
         div()
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "All providers", Page::Overview, cx))
-            .child(self.title(
-                palette,
-                name,
-                "Its key, its check, its address, and the models it offers.",
-                cx,
-            ))
+            .child(Self::back(palette, Page::General, cx))
+            .child(title(palette, name, "Its key, its last check and the models it offers."))
             .child(self.provider_details(provider, vendor, palette, cx))
             .child(self.models_card(saved, vendor, palette, cx))
             .child(note(
@@ -1742,7 +1392,7 @@ impl Settings {
                     format!("Requests go from this Mac to {name} on this Mac; nothing leaves it.")
                 } else {
                     format!(
-                        "Each request goes from this Mac to {name} over TLS. What it may contain is set per connection, in AI privacy."
+                        "Each request goes from this Mac to {name} over TLS. What it may contain is set for each connection, in General."
                     )
                 },
             ))
@@ -1880,13 +1530,7 @@ impl Settings {
 
     /// The models `vendor` offers: the catalog's, or those pulled on this
     /// Mac. Older (deprecated) ones only when asked.
-    fn model_rows(
-        &self,
-        vendor: &'static str,
-        older: bool,
-        spend: &AiSpend,
-        job: Job,
-    ) -> Vec<ModelRow> {
+    fn model_rows(&self, vendor: &'static str, older: bool, spend: &AiSpend) -> Vec<ModelRow> {
         let provider = sequelizer_ai::display_name(vendor);
         if vendor == LLAMACPP {
             return vec![ModelRow {
@@ -1897,7 +1541,7 @@ impl Settings {
                 price: "free".into(),
                 context: "—".into(),
                 tools: true,
-                month: spend.job(job.key()).is_some().then_some(0.0),
+                month: spend.job(ANSWERS).is_some().then_some(0.0),
             }];
         }
         if sequelizer_ai::group(vendor) == Group::OnThisMac {
@@ -1913,7 +1557,7 @@ impl Settings {
                     context: "—".into(),
                     // Ollama's list doesn't always say; the check finds out.
                     tools: m.calls_tools.unwrap_or(true),
-                    month: spend.job(job.key()).is_some().then_some(0.0),
+                    month: spend.job(ANSWERS).is_some().then_some(0.0),
                 })
                 .collect();
         }
@@ -1927,7 +1571,7 @@ impl Settings {
                 price: price(m),
                 context: tokens(m.context_window()),
                 tools: m.calls_tools(),
-                month: month_on(spend, job, m),
+                month: month_on(spend, m),
             })
             .collect()
     }
@@ -1941,7 +1585,7 @@ impl Settings {
         cx: &Context<Self>,
     ) -> Div {
         let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
-        let rows = self.model_rows(vendor, self.show_older, &saved.spend, Job::Answers);
+        let rows = self.model_rows(vendor, self.show_older, &saved.spend);
         let older = if local {
             0
         } else {
@@ -1959,14 +1603,9 @@ impl Settings {
         } else {
             format!("{} in the catalog", rows.len())
         };
-        let used_for = |reference: &str| -> String {
-            Job::ALL
-                .into_iter()
-                .zip(&saved.jobs)
-                .filter(|(_, chosen)| chosen.as_deref() == Some(reference))
-                .map(|(job, _)| job.title())
-                .collect::<Vec<_>>()
-                .join(" · ")
+        let used_for = |reference: &str| {
+            let answers = saved.model.as_deref() == Some(reference);
+            if answers { "Answers" } else { "" }
         };
         card(palette)
             .child(
@@ -2031,14 +1670,14 @@ impl Settings {
     }
 
     /// The model for `job`: every current model of every provider set up.
-    fn pick(&self, saved: &Saved, job: Job, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn pick(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
         let filter = self.filter.read(cx).text().to_lowercase();
-        let chosen = saved.jobs.get(job_index(job)).and_then(Option::as_deref);
+        let chosen = saved.model.as_deref();
         let rows = saved
             .providers
             .iter()
             .filter_map(|p| known(&p.vendor).map(ProviderInfo::vendor))
-            .flat_map(|vendor| self.model_rows(vendor, false, &saved.spend, job))
+            .flat_map(|vendor| self.model_rows(vendor, false, &saved.spend))
             .filter(|row| {
                 filter.is_empty()
                     || row.name.to_lowercase().contains(&filter)
@@ -2047,11 +1686,11 @@ impl Settings {
             .enumerate()
             .map(|(i, row)| {
                 let current = chosen == Some(row.reference.as_str());
-                pick_row(i, row, job, current, palette, cx)
+                pick_row(i, row, current, palette, cx)
             });
-        let used = saved.spend.job(job.key()).filter(|u| u.requests > 0);
+        let used = saved.spend.job(ANSWERS).filter(|u| u.requests > 0);
         let estimate = used.map_or_else(
-            || "From the providers you set up. Once this job has been used, each model shows what this month would have cost on it.".to_owned(),
+            || "From the providers you set up. Once one has answered, each model shows what this month would have cost on it.".to_owned(),
             |used| {
                 format!(
                     "From the providers you set up. The estimate replays this month's {} at each model's list price.",
@@ -2063,8 +1702,8 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(Self::back(palette, "AI", Page::Overview, cx))
-            .child(self.title(palette, "Choose a model", job.title(), cx))
+            .child(Self::back(palette, Page::General, cx))
+            .child(title(palette, "Choose a model", "It answers in Converse and writes SQL in the editor."))
             .child(
                 card(palette)
                     .child(note(palette, estimate))
@@ -2082,12 +1721,10 @@ impl Settings {
                     ))
                     .children(rows),
             )
-            .when(job.needs_tools(), |d| {
-                d.child(note(
+            .child(note(
                     palette,
-                    "Models that can't call tools are listed but can't be picked for this job: the assistant reads the catalog and runs read-only queries through tools.",
-                ))
-            })
+                    "Models that can't call tools are listed but can't be picked: the assistant reads the catalog and runs read-only queries through tools.",
+            ))
     }
 }
 
@@ -2095,23 +1732,16 @@ impl Settings {
 pub fn dev_page(text: &str) -> Option<Page> {
     let vendor = |v: &str| known(v).map(ProviderInfo::vendor);
     match text.split_once(':') {
-        None if text == "ai" => Some(Page::Overview),
+        None if text == "ai" || text == "general" => Some(Page::General),
         None if text == "add" => Some(Page::Add(None)),
-        None if text == "access" => Some(Page::Access),
-        None if text == "privacy" => Some(Page::Privacy),
+        None if text == "pick" => Some(Page::Pick),
         None if text == "environments" => Some(Page::Environments),
+        None if text == "shortcuts" => Some(Page::Shortcuts),
+        None if text == "licences" => Some(Page::Licences),
         Some(("add", v)) => vendor(v).map(|v| Page::Add(Some(v))),
         Some(("provider", v)) => vendor(v).map(Page::Provider),
-        Some(("pick", job)) => Job::from_key(job).map(Page::Pick),
+        Some(("connection", id)) => id.parse().ok().map(|id| Page::Connection(Some(id))),
         _ => None,
-    }
-}
-
-const fn job_index(job: Job) -> usize {
-    match job {
-        Job::Answers => 0,
-        Job::Review => 1,
-        Job::Memory => 2,
     }
 }
 
@@ -2191,45 +1821,130 @@ mod tests {
         assert_eq!(tokens(None), "—");
     }
 
-    #[test]
-    fn job_indexes_follow_the_list() {
-        for (i, job) in Job::ALL.into_iter().enumerate() {
-            assert_eq!(job_index(job), i);
+    fn until(
+        cx: &mut gpui::VisualTestContext,
+        what: &str,
+        done: impl Fn(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// The app's switch, from Settings: off, the section shows it alone
-    /// and nothing is looked for; on again, everything is back.
-    #[gpui::test]
-    fn ai_is_turned_off_for_the_whole_app_here(cx: &mut gpui::TestAppContext) {
-        fn until(
-            cx: &mut gpui::VisualTestContext,
-            what: &str,
-            done: impl Fn(&mut gpui::VisualTestContext) -> bool,
-        ) {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                cx.run_until_parked();
-                if done(cx) {
-                    return;
-                }
-                assert!(std::time::Instant::now() < deadline, "waited for {what}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
-            let at = cx.debug_bounds(selector).unwrap().center();
-            cx.simulate_click(at, gpui::Modifiers::none());
-        }
+    fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+    }
 
+    /// Settings on `page`, on a store of its own.
+    fn opened(
+        page: Page,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Settings>, &mut gpui::VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             cx.set_global(Io::start().unwrap());
             cx.set_global(Local::start(None).unwrap());
             ai_switch::start(cx);
         });
-        let (settings, cx) =
-            cx.add_window_view(|window, cx| Settings::new(Page::Overview, window, cx));
+        cx.add_window_view(|window, cx| Settings::new(page, window, cx))
+    }
+
+    /// The environments: one added in the last row, given a colour, and
+    /// dragged to where work goes through it.
+    #[gpui::test]
+    fn environments_are_added_coloured_and_moved(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::Environments, cx);
+        until(cx, "the environments", |cx| {
+            cx.debug_bounds("env-new").is_some()
+        });
+        let names = |cx: &gpui::VisualTestContext| {
+            settings.read_with(cx, |settings, _| {
+                let all = settings.saved.iter().flat_map(|saved| &saved.environments);
+                all.map(|e| (e.id, e.name.to_string(), e.hue))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = names(cx);
+        press("env-new", cx);
+        cx.run_until_parked();
+        settings.update(cx, |settings, cx| {
+            settings
+                .environments
+                .add_field()
+                .update(cx, |field, cx| field.set_text("uat", cx));
+        });
+        cx.run_until_parked();
+        press("env-add", cx);
+        until(cx, "uat", |cx| names(cx).len() == before.len() + 1);
+        let of = |cx: &gpui::VisualTestContext| {
+            let all = names(cx);
+            let at = all.iter().position(|(_, name, _)| name == "uat").unwrap();
+            (at, all[at].0, all[at].2)
+        };
+        let (at, id, hue) = of(cx);
+        assert!(at > 0);
+        assert!(cx.debug_bounds("env-new").is_some(), "the row is back");
+
+        let leak = |text: String| -> &'static str { text.leak() }; // a test's selector
+        press(leak(format!("env-colour-{id}")), cx);
+        cx.run_until_parked();
+        let other = sequelizer_engine::Hue::ALL
+            .into_iter()
+            .find(|h| *h != hue)
+            .unwrap();
+        press(leak(format!("env-hue-{id}-{}", other.key())), cx);
+        until(cx, "its colour", |cx| of(cx).2 == other);
+
+        let from = cx
+            .debug_bounds(leak(format!("env-grip-{id}")))
+            .unwrap()
+            .center();
+        let first = names(cx)[0].0;
+        let to = cx
+            .debug_bounds(leak(format!("env-grip-{first}")))
+            .unwrap()
+            .center();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(px(0.), px(-8.)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        until(cx, "it first", |cx| of(cx).0 == 0);
+    }
+
+    /// Licences is searched, and a name is pressed for its notice.
+    #[gpui::test]
+    fn a_licence_is_read_and_gone_back_from(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::Shortcuts, cx);
+        cx.run_until_parked();
+        press("settings-licences", cx);
+        cx.run_until_parked();
+        press("licence-2", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("licence-2").is_none());
+        press("licences-back", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("licence-2").is_some());
+        press("settings-general", cx);
+        until(cx, "General", |cx| cx.debug_bounds("ai-app-1").is_some());
+        assert_eq!(
+            settings.read_with(cx, |settings, _| settings.page),
+            Page::General
+        );
+    }
+
+    /// The app's switch, from Settings: off, the section shows it alone
+    /// and nothing is looked for; on again, everything is back.
+    #[gpui::test]
+    fn ai_is_turned_off_for_the_whole_app_here(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::General, cx);
         until(cx, "the switch", |cx| cx.debug_bounds("ai-app-1").is_some());
         assert!(cx.read(ai_switch::in_app));
 

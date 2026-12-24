@@ -91,7 +91,7 @@ pub enum Refused {
     )]
     DefinedFunction(Box<str>),
     #[error(
-        "the query reads {0}, which this connection's AI may not read; what it may read is set in Settings › AI access"
+        "the query reads {0}, which this connection's AI may not read; what it may read is set in Settings › General"
     )]
     OutOfScope(Box<str>),
     #[error(

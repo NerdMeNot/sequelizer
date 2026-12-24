@@ -1,17 +1,16 @@
-//! Help › Keyboard Shortcuts: what each key does, in one window.
+//! Settings › Shortcuts: what each key does.
 //!
 //! The list names actions, never keys: each action's keys are read from
 //! the keymap the app runs with, so this can't drift from the bindings.
 
 use gpui::{
     Action, App, Context, IntoElement, Keystroke, ParentElement as _, Render, Styled, Window, div,
-    px, rgb,
+    prelude::*, px, rgb,
 };
 
-use crate::theme::size::{S2, S3, S4, S6};
-use crate::theme::ty::Type as _;
+use crate::settings::{row, sheet, title};
+use crate::theme::size::{S2, S3};
 use crate::theme::{self, Palette};
-use crate::ui::keys_chip;
 use crate::{editor, grid, shell};
 
 /// One section: its heading and what is in it.
@@ -261,21 +260,51 @@ pub fn chord(keystroke: &Keystroke) -> String {
     .collect()
 }
 
+/// The ones worth learning first, as the page opens with them.
+fn first() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        ("Go to anything", Box::new(shell::GoToObject)),
+        ("Run the statement", Box::new(editor::RunStatement)),
+        ("New query tab", Box::new(shell::NewTab)),
+        ("Commands\u{2026}", Box::new(shell::Commands)),
+        (
+            "Same query on the next environment",
+            Box::new(shell::NextEnvironment),
+        ),
+        ("Show or hide the list", Box::new(shell::ToggleList)),
+        (
+            "All connections, or a new window",
+            Box::new(crate::ShowConnections),
+        ),
+        ("Settings", Box::new(crate::ShowSettings)),
+    ]
+}
+
 /// One shortcut: what it does, and its chords as the Mac writes them.
 type Row = (&'static str, Vec<String>);
 /// A section's heading and its shortcuts.
 type Group = (&'static str, Vec<Row>);
 
+/// Settings › Shortcuts: the few to learn first, then all the others by
+/// where they work.
 pub struct Shortcuts {
-    /// Each section's rows with their chords, read once from the keymap.
-    rows: Vec<Group>,
+    /// Read once from the keymap as the page opens; the first has no
+    /// heading.
+    groups: Vec<Group>,
 }
 
 impl Shortcuts {
     pub fn new(cx: &App) -> Self {
         let ai = crate::ai_switch::in_app(cx);
-        let rows = sections()
-            .into_iter()
+        let learn = first();
+        let told = |action: &dyn Action| learn.iter().any(|(_, one)| one.partial_eq(action));
+        let others = sections().into_iter().map(|(heading, actions)| {
+            let rest = actions.into_iter().filter(|(_, one)| !told(one.as_ref()));
+            (heading, rest.collect::<Vec<_>>())
+        });
+        let others: Vec<_> = others.collect();
+        let groups = std::iter::once(("", learn))
+            .chain(others)
             .map(|(heading, actions)| {
                 let rows = actions
                     .into_iter()
@@ -285,71 +314,49 @@ impl Shortcuts {
                     .collect();
                 (heading, rows)
             })
+            .filter(|(_, rows): &Group| !rows.is_empty())
             .collect();
-        Self { rows }
+        Self { groups }
     }
 }
 
 impl Render for Shortcuts {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette: &Palette = theme::palette(cx);
-        let section =
-            |(heading, rows): &Group| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
+        let line = |(label, chords): &Row| {
+            row(palette)
+                .child(div().flex_1().min_w_0().truncate().child(*label))
+                .child(
+                    div()
+                        .text_color(rgb(palette.muted))
+                        .child(chords.join("  or  ")),
+                )
+        };
+        let group = |(heading, rows): &Group| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .when(!heading.is_empty(), |d| {
+                    d.child(
                         div()
-                            .caption()
+                            .pt(px(S3))
                             .text_color(rgb(palette.muted))
                             .child(*heading),
                     )
-                    .children(rows.iter().map(|(label, chords)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S3))
-                            .child(div().body().child(*label))
-                            .child(div().flex().gap(px(S2)).children(
-                                chords.iter().map(|c| keys_chip(c.clone(), palette, false)),
-                            ))
-                    }))
-            };
-        let (left, right) = self.rows.split_at(self.rows.len().div_ceil(2));
+                })
+                .child(sheet(palette).children(rows.iter().map(line)))
+        };
         div()
-            .ui()
-            .size_full()
-            .bg(rgb(palette.work))
-            .text_color(rgb(palette.work_text))
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(S6))
-                    .pb(px(S4))
-                    .flex()
-                    .gap(px(S6))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(S4))
-                            .children(left.iter().map(section)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(S4))
-                            .children(right.iter().map(section)),
-                    ),
-            )
+            .gap(px(S3))
+            .child(title(
+                palette,
+                "Shortcuts",
+                "The ones worth learning first.",
+            ))
+            .children(self.groups.iter().map(group))
     }
 }
 

@@ -120,7 +120,7 @@ async fn probe(
     if rules.access == AiAccess::SuggestOnly {
         return Err(refused(
             "The AI may not read rows on this connection",
-            "Let it read in Settings › AI access to check facts against the data.",
+            "Let it read in Settings › General to check facts against the data.",
         ));
     }
     super::open_reader(this, cx)
@@ -164,29 +164,33 @@ fn allowed(rules: Option<Rules>, values: bool) -> Result<(Rules, Box<str>, &'sta
     let model = rules.model.clone().ok_or_else(|| {
         refused(
             "No model drafts yet",
-            "Set up a provider and pick a model for answers in Settings › AI.",
+            "Set up a provider and pick a model for answers in Settings › General.",
         )
     })?;
     if let Some(over) = rules.budget.filter(|budget| budget.reached(0.)) {
         return Err(refused(
             &format!("This month's limit of ${:.2} is reached", over.limit),
-            "Raise or remove the limit in Settings › AI.",
+            "Raise or remove the limit in Settings › General.",
         ));
     }
     if values && rules.access == AiAccess::SuggestOnly {
         return Err(refused(
             "The AI may not read rows on this connection",
-            "Draft from the catalog alone, or let it read in Settings › AI access.",
+            "Draft from the catalog alone, or let it read in Settings › General.",
         ));
     }
     if values && rules.privacy.sample_rows == 0 {
         return Err(refused(
             "This connection sends no data values to the AI",
-            "Draft from the catalog alone, or allow sample rows in Settings › AI privacy.",
+            "Draft from the catalog alone, or allow sample rows in Settings › General.",
         ));
     }
-    let vendor = ai::vendor_of(&model)
-        .ok_or_else(|| refused("Unknown provider", "Pick another model in Settings › AI."))?;
+    let vendor = ai::vendor_of(&model).ok_or_else(|| {
+        refused(
+            "Unknown provider",
+            "Pick another model in Settings › General.",
+        )
+    })?;
     Ok((rules, model, vendor))
 }
 
@@ -210,7 +214,7 @@ async fn draft(
     {
         return Err(refused(
             "This table is outside what the AI may read here",
-            "Settings › AI access sets what it may read on this connection.",
+            "Settings › General sets what it may read on this connection.",
         ));
     }
     let samples = if ask.values {
@@ -246,7 +250,7 @@ async fn draft(
     let read = facts::read_draft(&text).map_err(|error| {
         refused(
             "The model's facts couldn't be read",
-            &format!("{error}. Try again, or pick another model in Settings › AI."),
+            &format!("{error}. Try again, or pick another model in Settings › General."),
         )
     })?;
     // Facts about columns the table doesn't have are dropped.
@@ -326,7 +330,7 @@ async fn written(
     if text.is_empty() {
         return Err(refused(
             "The model sent back nothing",
-            "Try again, or pick another model in Settings › AI.",
+            "Try again, or pick another model in Settings › General.",
         ));
     }
     Ok((text.to_owned(), tokens))

@@ -50,12 +50,16 @@ fn line(palette: &Palette) -> Div {
         .border_color(rgb(palette.line))
 }
 
-fn cell(figure: bool) -> Div {
+/// A cell, with a hairline after it unless it is its row's last.
+fn cell(figure: bool, last: bool, palette: &Palette) -> Div {
     div()
         .flex_1()
+        .h_full()
         .min_w(px(COLUMN))
         .px(px(CELL))
         .flex()
+        .items_center()
+        .when(!last, |d| d.border_r_1().border_color(rgb(palette.line)))
         .when(figure, Styled::justify_end)
 }
 
@@ -66,16 +70,12 @@ fn head(listed: &Listed, palette: &Palette) -> Div {
         .bg(rgb(palette.stripe))
         .small()
         .medium()
-        .text_color(rgb(palette.muted))
-        .children(
-            listed
-                .columns
-                .iter()
-                .zip(&listed.figures)
-                .map(|(name, figure)| {
-                    cell(*figure).child(div().truncate().child(name.to_string()))
-                }),
-        )
+        .children(listed.columns.iter().zip(&listed.figures).enumerate().map(
+            |(at, (name, figure))| {
+                cell(*figure, at + 1 == listed.columns.len(), palette)
+                    .child(div().truncate().child(name.to_string()))
+            },
+        ))
 }
 
 /// How wide the columns are at the least.
@@ -135,9 +135,10 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
 
 fn drawn(row: &Row, figures: &[bool], palette: &Palette) -> Div {
     let faint: Hsla = rgb(palette.muted).into();
-    line(palette).children(row.iter().zip(figures).map(|(value, figure)| {
+    let cells = row.iter().zip(figures).enumerate();
+    line(palette).children(cells.map(|(at, (value, figure))| {
         let text = div().truncate().when(*figure, Type::mono);
-        cell(*figure).child(match value {
+        cell(*figure, at + 1 == row.len(), palette).child(match value {
             Some(value) => text.child(value.to_string()),
             None => text.text_color(faint).child("NULL"),
         })

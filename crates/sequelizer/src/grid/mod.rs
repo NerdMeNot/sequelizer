@@ -374,12 +374,15 @@ impl Rows {
         }
     }
 
-    /// Rows are numbered down the left for a table read in key order, so
-    /// a number says where a row sits: the most rows it expects to number.
-    const fn numbered(&self) -> Option<u64> {
+    /// Rows are numbered down the left: the most rows it expects to
+    /// number, so the gutter is as wide as it will need to be.
+    const fn numbered(&self) -> u64 {
+        /// A result still being read: room for this many.
+        const UNREAD: u64 = 99_999;
         match &self.source {
-            Source::Keyset(keyset) => Some(keyset.estimate),
-            Source::Cursor => None,
+            Source::Keyset(keyset) => keyset.estimate,
+            Source::Cursor if self.complete => 0,
+            Source::Cursor => UNREAD,
         }
     }
 }

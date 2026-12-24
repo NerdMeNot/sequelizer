@@ -22,7 +22,7 @@ const FAMILY: &str = ty::MONO;
 const FONT_SIZE: f32 = ty::DATA;
 const ROW_HEIGHT: f32 = ty::ROW_DATA;
 const HEADER_HEIGHT: f32 = 28.0;
-const PAD: f32 = 8.0;
+const PAD: f32 = 10.0;
 /// Characters a column is sized for at most from its first rows.
 const WIDEST: usize = 40;
 
@@ -362,6 +362,11 @@ fn px_of(n: usize) -> f32 {
     crate::units::px_of(n)
 }
 
+/// A column's heading in characters: its name, and its type after it.
+fn heading(column: &sequelizer_pg::ResultColumn) -> usize {
+    column.name.chars().count() + 1 + column.type_name.chars().count()
+}
+
 /// Column widths from the header and the first rows, in characters.
 fn widths(grid: &super::Rows) -> Vec<usize> {
     grid.columns
@@ -379,7 +384,7 @@ fn widths(grid: &super::Rows) -> Vec<usize> {
                 })
                 .max()
                 .unwrap_or(0);
-            widest.max(c.name.chars().count()).clamp(4, WIDEST)
+            widest.max(heading(c)).clamp(4, WIDEST)
         })
         .collect()
 }
@@ -451,9 +456,7 @@ impl Element for GridElement {
             .collect();
         let content_width = widths.iter().fold(px(0.), |sum, w| sum + *w);
         // The gutter stays put while the columns scroll sideways.
-        let gutter = rows.numbered().map_or(px(0.), |estimate| {
-            char_width * px_of(digits(extent.max(estimate))) + px(PAD * 2.)
-        });
+        let gutter = char_width * px_of(digits(extent.max(rows.numbered()))) + px(PAD * 2.);
         let body = Bounds::new(
             point(bounds.origin.x + gutter, bounds.origin.y + header_height),
             size(
@@ -540,13 +543,20 @@ impl Element for GridElement {
             };
             let room = rooms.get(index).copied().unwrap_or(0);
             let name = fit(&column.name, room);
-            let shaped = text_system.shape_line(
-                name.clone(),
-                font_size,
-                // Column names are the interface's words, not data.
-                &[styled_run(name.len(), muted, font(ty::UI), ty::MEDIUM)],
-                None,
-            );
+            // Column names are the interface's words, not data. The type
+            // follows, quieter, where there is room for all of it.
+            let named = styled_run(name.len(), text, font(ty::UI), ty::MEDIUM);
+            let (words, runs) = if heading(column) <= room {
+                let typed =
+                    styled_run(column.type_name.len() + 1, muted, font(ty::UI), ty::REGULAR);
+                (
+                    SharedString::from(format!("{name} {}", column.type_name)),
+                    vec![named, typed],
+                )
+            } else {
+                (name, vec![named])
+            };
+            let shaped = text_system.shape_line(words, font_size, &runs, None);
             let x = body.origin.x + left - scroll.x;
             // A numeric column's name sits over its right-aligned numbers.
             let name_x = if column.numeric {
@@ -558,14 +568,6 @@ impl Element for GridElement {
                 point(name_x, bounds.origin.y + (header_height - row_height) / 2.),
                 shaped,
             ));
-            quads.push(fill(
-                Bounds::new(
-                    // In the header only: where a column's width is dragged.
-                    point(x + width - px(1.), bounds.origin.y + px(8.)),
-                    size(px(1.), header_height - px(16.)),
-                ),
-                line,
-            ));
         }
         quads.push(fill(
             Bounds::new(
@@ -574,26 +576,23 @@ impl Element for GridElement {
             ),
             edge,
         ));
-        if gutter > px(0.) {
-            quads.push(fill(
-                Bounds::new(
-                    point(body.origin.x - px(1.), bounds.origin.y),
-                    size(px(1.), bounds.size.height),
-                ),
-                edge,
-            ));
-        }
+
+        // The grid closes at its last column and its last row.
+        let across = (gutter + content_width - scroll.x).min(bounds.size.width);
+        let rows_end = body.origin.y
+            + row_height * px_of(usize::try_from(visible.end).unwrap_or(usize::MAX))
+            - scroll.y;
 
         for row in visible.clone() {
             let top = body.origin.y
                 + row_height * px_of(usize::try_from(row).unwrap_or(usize::MAX))
                 - scroll.y;
             let held = rows.pages.row(row);
-            // A hairline under each row, as the boards draw a result.
+            // A hairline under each row, as far as the columns go.
             quads.push(fill(
                 Bounds::new(
                     point(bounds.origin.x, top + row_height - px(1.)),
-                    size(bounds.size.width, px(1.)),
+                    size(across, px(1.)),
                 ),
                 line,
             ));
@@ -633,17 +632,11 @@ impl Element for GridElement {
                     }
                 }
             }
-            if gutter > px(0.) {
-                let number = SharedString::from((row + 1).to_string());
-                let shaped = text_system.shape_line(
-                    number.clone(),
-                    font_size,
-                    &[styled_run(number.len(), muted, font(FAMILY), ty::REGULAR)],
-                    None,
-                );
-                let at = bounds.origin.x + gutter - px(PAD) - shaped.width;
-                numbers.push((point(at, top), shaped));
-            }
+            let number = SharedString::from((row + 1).to_string());
+            let digits = [styled_run(number.len(), muted, font(FAMILY), ty::REGULAR)];
+            let shaped = text_system.shape_line(number, font_size, &digits, None);
+            let at = bounds.origin.x + gutter - px(PAD) - shaped.width;
+            numbers.push((point(at, top), shaped));
             if let Some(selection) = selection.filter(|s| s.rows().contains(&row)) {
                 for &(index, left, width) in &columns {
                     let cell = At { row, column: index };
@@ -736,6 +729,28 @@ impl Element for GridElement {
                 cells.push((point(at, top), shaped));
             }
         }
+
+        quads.push(fill(
+            Bounds::new(
+                point(body.origin.x - px(1.), bounds.origin.y),
+                size(px(1.), rows_end - bounds.origin.y),
+            ),
+            edge,
+        ));
+        // Over the tints, so a selected cell keeps its edges; under the
+        // text and the gutter's own line.
+        quads.extend(columns.iter().filter_map(|&(_, left, width)| {
+            let x = body.origin.x + left + width - scroll.x - px(1.);
+            (x >= body.origin.x).then(|| {
+                fill(
+                    Bounds::new(
+                        point(x, bounds.origin.y),
+                        size(px(1.), rows_end - bounds.origin.y),
+                    ),
+                    line,
+                )
+            })
+        }));
 
         let bars = bars(body, metrics.most(extent), scroll);
         let thumb: Hsla = rgb(palette.strong).into();

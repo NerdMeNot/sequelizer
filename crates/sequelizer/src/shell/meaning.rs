@@ -19,6 +19,7 @@ mod converse;
 mod data;
 pub(super) mod differs;
 pub(super) mod fit;
+mod fitting;
 pub(in crate::shell) mod kept;
 mod page;
 mod past;
@@ -36,7 +37,7 @@ use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity, prelude::*,
 };
 use sequelizer_context::atlas::Ledger;
-use sequelizer_context::facts::Facts;
+use sequelizer_context::facts::{Facts, Line};
 use sequelizer_context::fits::{self, Choice, Stats, UnknownCode, unknown_codes};
 use sequelizer_context::{Catalog, Name, Table};
 use sequelizer_store::{Error, Store};
@@ -47,9 +48,10 @@ use self::asking::AskingEvent;
 use self::converse::Waiting;
 pub(super) use self::converse::{Finished, Progress, nothing_described};
 use self::data::Known;
+pub(super) use self::page::{MARK, standing};
 use self::past::Past;
 use self::run::Run;
-use self::telling::Telling;
+pub(super) use self::telling::Telling;
 use super::assistant::Assistant;
 use crate::ai_switch;
 use crate::local::Local;
@@ -63,6 +65,10 @@ pub(super) enum MeaningEvent {
     Read,
     /// No model answers yet: where one is picked.
     ChooseModel,
+    /// What this schema holds: its page.
+    About(Box<str>),
+    /// This table's Meaning.
+    Open(Name),
     /// Ask the server's statistics about these columns, to compare what
     /// is known with this environment: [`Meaning::compared`].
     Compare(Vec<(Name, Vec<Box<str>>)>),
@@ -79,12 +85,17 @@ pub(super) enum Stage {
     Described,
     /// Every change to what is known.
     History,
+    /// What this environment speaks against.
+    Fitting,
 }
 
 impl Stage {
     /// Whether it takes the page's whole room.
     pub(super) const fn is_whole(self) -> bool {
-        matches!(self, Self::Setup | Self::Running | Self::History)
+        matches!(
+            self,
+            Self::Setup | Self::Running | Self::History | Self::Fitting
+        )
     }
 }
 
@@ -120,11 +131,15 @@ pub(super) struct Meaning {
     /// Tables the last run couldn't describe, and why the first wasn't.
     missed: Option<SharedString>,
     past: Option<Past>,
+    /// How this environment differs, while open.
+    fitting: Option<fitting::Fitting>,
     /// Conversations that asked for a description.
     waiting: Waiting,
     /// The server was asked for its statistics, and hasn't said or
     /// couldn't: not asked again until what is known is read afresh.
     comparing: bool,
+    /// A person asked for that, and it hasn't answered.
+    checking: bool,
     asking: Option<(Entity<Asking>, Subscription)>,
     telling: Entity<Telling>,
     /// `SEQUELIZER_DEV_MEANING`, until pressed once.
@@ -154,8 +169,10 @@ impl Meaning {
             runs: 0,
             missed: None,
             past: None,
+            fitting: None,
             waiting: Waiting::default(),
             comparing: false,
+            checking: false,
             asking: None,
             telling,
             dev: std::env::var("SEQUELIZER_DEV_MEANING").ok(),
@@ -188,6 +205,8 @@ impl Meaning {
             Stage::Setup
         } else if self.past.is_some() {
             Stage::History
+        } else if self.fitting.is_some() {
+            Stage::Fitting
         } else if self.known.as_ref().and_then(Known::described).is_some() {
             Stage::Described
         } else {
@@ -198,6 +217,26 @@ impl Meaning {
     /// What is known of a table, once anything is.
     pub(super) fn facts_of(&self, name: &Name) -> Option<&Facts> {
         self.known.as_ref()?.facts.get(name)
+    }
+
+    /// Whether a model could take in what a person says here.
+    pub(super) fn answers(&self, cx: &gpui::App) -> bool {
+        self.known.as_ref().is_some_and(|k| k.model.is_some()) && self.ai_on(cx)
+    }
+
+    /// What `schema` holds, where anyone said.
+    pub(super) fn holds(&self, schema: &str) -> Option<&Line> {
+        self.known.as_ref()?.holds.get(schema)?.holds.as_ref()
+    }
+
+    /// The tables of `schema`, as the catalog was read last.
+    pub(super) fn tables_of(&self, schema: &str) -> Vec<&Table> {
+        let catalog = self.known.as_ref().and_then(|known| known.catalog.as_ref());
+        catalog
+            .into_iter()
+            .flat_map(|catalog| catalog.tables())
+            .filter(|table| *table.name.schema == *schema)
+            .collect()
     }
 
     /// Whether anything is said of any table: here, or in its comments.
@@ -276,8 +315,7 @@ impl Meaning {
     /// Where the person says what is wrong or missing, while a model
     /// answers.
     pub(super) fn telling(&self, cx: &gpui::App) -> Option<&Entity<Telling>> {
-        let answers = self.known.as_ref().is_some_and(|k| k.model.is_some()) && self.ai_on(cx);
-        (answers && self.stage() == Stage::Described).then_some(&self.telling)
+        (self.answers(cx) && self.stage() == Stage::Described).then_some(&self.telling)
     }
 
     /// Reads what is known again; what is shown stays until it comes.
@@ -295,6 +333,7 @@ impl Meaning {
                     match read {
                         Some(Ok(known)) => {
                             meaning.known = Some(known);
+                            meaning.work_out_fitting();
                             cx.emit(MeaningEvent::Read);
                             meaning.compare(cx);
                             meaning.tell_waiting(cx);
@@ -329,12 +368,17 @@ impl Meaning {
     /// What the server said of the columns it was asked about; `None`
     /// when it couldn't: what was read before stands.
     pub(super) fn compared(
-        &self,
+        &mut self,
         asked: Vec<(Name, Vec<Box<str>>)>,
         found: Option<BTreeMap<Name, Stats>>,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        let asked_for = std::mem::take(&mut self.checking);
         let (Some(found), Some(catalog)) = (found, self.catalog.as_ref().map(Arc::clone)) else {
+            if asked_for {
+                self.failed = Some("Its statistics couldn't be read just now.".into());
+                cx.notify();
+            }
             return;
         };
         self.keep(
@@ -465,9 +509,10 @@ impl Meaning {
     }
 
     /// For development, never in normal use: `SEQUELIZER_DEV_MEANING=
-    /// setup|names|start|ask|history` shows the setup (with names only picked),
+    /// setup|names|start|ask|history|differs` shows the setup (with names only picked),
     /// starts it (which calls the answers model: point it at a local
-    /// server), shows the first question or History; once, after the catalog is
+    /// server), shows the first question, History or how this environment differs;
+    /// `schema:<name>` opens that schema's page; once, after the catalog is
     /// read. Use a scratch `SEQUELIZER_STORE`.
     fn dev_press(&mut self, cx: &mut Context<Self>) {
         if self.catalog.is_none() {
@@ -490,7 +535,12 @@ impl Meaning {
             }
             "ask" => self.ask(cx),
             "history" => self.open_past(cx),
-            _ => {}
+            "differs" => self.open_fitting(cx),
+            press => {
+                if let Some(schema) = press.strip_prefix("schema:") {
+                    cx.emit(MeaningEvent::About(schema.into()));
+                }
+            }
         }
     }
 }

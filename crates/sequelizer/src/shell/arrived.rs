@@ -13,6 +13,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
     prelude::*, px, rgb,
 };
+use sequelizer_context::Name;
 use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed};
 use sequelizer_engine::{AiAccess, Protection};
 use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
@@ -51,6 +52,10 @@ pub(super) enum ArrivedEvent {
     OpenTable { schema: Box<str>, name: Box<str> },
     /// A schema pressed: its tables in the list beside.
     ShowSchema(Box<str>),
+    /// A described table pressed: its Meaning.
+    Meaning(Name),
+    /// A described schema pressed: its page.
+    AboutSchema(Box<str>),
     /// Another database on this server pressed.
     Switch(Box<str>),
     /// The saved connection was renamed or moved: the window's copy.
@@ -212,8 +217,12 @@ impl ArrivedView {
     pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
         let seen = cx.observe(&meaning, |_, _, cx| cx.notify());
         let asked = cx.subscribe(&meaning, |_, _, event, cx| {
-            if let MeaningEvent::ChooseModel = event {
-                cx.emit(ArrivedEvent::ChooseModel);
+            match event {
+                MeaningEvent::ChooseModel => cx.emit(ArrivedEvent::ChooseModel),
+                // The events' own copies.
+                MeaningEvent::Open(table) => cx.emit(ArrivedEvent::Meaning(table.clone())),
+                MeaningEvent::About(schema) => cx.emit(ArrivedEvent::AboutSchema(schema.clone())),
+                _ => {}
             }
         });
         self.meaning = Some((meaning, [seen, asked]));

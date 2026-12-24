@@ -321,6 +321,17 @@ pub fn lines(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<ColumnLine> {
         .collect()
 }
 
+/// How sure what is said of a table's columns is, in a word: as sure as
+/// its least sure line of the AI's; the person's where all is theirs.
+#[must_use]
+pub fn overall(lines: &[ColumnLine]) -> Standing {
+    use Standing::{Checked, Comment, Guess, Nothing, Written, You};
+    [Guess, Checked, Written, You, Comment]
+        .into_iter()
+        .find(|standing| lines.iter().any(|line| line.standing == *standing))
+        .unwrap_or(Nothing)
+}
+
 /// Every column of `table`, in its order: what `facts` says of it, else
 /// the database's own comment, else where its key points, else nothing.
 #[must_use]
@@ -805,6 +816,27 @@ mod tests {
         let mut after = Table::new(refunds(), columns.collect());
         after.comment = Some("One refund".into());
         assert!(comments(&after, &facts).is_empty());
+    }
+
+    #[test]
+    fn a_table_is_as_sure_as_its_least_sure_line() {
+        use Standing::{Checked, Comment, Guess, Key, Nothing, Written, You};
+
+        let of = |standings: &[Standing]| {
+            let line = |standing: &Standing| ColumnLine {
+                column: "a".into(),
+                type_name: "text".into(),
+                means: None,
+                chips: Vec::new(),
+                standing: *standing,
+            };
+            overall(&standings.iter().map(line).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&[You, Checked, Guess, Nothing]), Guess);
+        assert_eq!(of(&[You, Written, Checked]), Checked);
+        assert_eq!(of(&[Comment, You, Key]), You);
+        assert_eq!(of(&[Key, Nothing]), Nothing);
+        assert_eq!(of(&[]), Nothing);
     }
 
     #[test]

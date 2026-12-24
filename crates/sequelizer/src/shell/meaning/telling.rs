@@ -78,7 +78,8 @@ pub(in crate::shell) fn said(words: &str) -> String {
 
 pub(in crate::shell) struct Telling {
     owner: WeakEntity<Meaning>,
-    /// The table it is said on; `None` on the database's page.
+    /// The table it is said on, or the schema (a name with no table);
+    /// `None` on the database's page.
     about: Option<Name>,
     field: Entity<TextField>,
     state: State,
@@ -86,16 +87,17 @@ pub(in crate::shell) struct Telling {
 }
 
 impl Telling {
-    pub(super) fn new(
+    pub(in crate::shell) fn new(
         owner: WeakEntity<Meaning>,
         about: Option<Name>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| {
-            TextField::new("", cx)
-                .frameless()
-                .with_placeholder("Tell it what's wrong or missing, in your own words")
-        });
+        let schema = about.as_ref().filter(|name| name.table.is_empty());
+        let asks = schema.map_or_else(
+            || "Tell it what's wrong or missing, in your own words".to_owned(),
+            |name| format!("Tell it something about {}", name.schema),
+        );
+        let field = cx.new(|cx| TextField::new("", cx).frameless().with_placeholder(asks));
         let events = cx.subscribe(&field, |view, _, event, cx| match event {
             FieldEvent::Submit => view.send(cx),
             FieldEvent::Changed => {
@@ -172,10 +174,14 @@ async fn work_in(
     words: &str,
     cx: &mut AsyncApp,
 ) -> Result<Heard, Trouble> {
-    // Said on a table, the words are about that table.
-    let note = about
-        .as_ref()
-        .map_or_else(|| words.to_owned(), |name| format!("{name}: {words}"));
+    // Said on a table, the words are about that table; on a schema, they
+    // may be about any of its own.
+    let note = match &about {
+        Some(name) if name.table.is_empty() => format!("The schema {}: {words}", name.schema),
+        Some(name) => format!("{name}: {words}"),
+        None => words.to_owned(),
+    };
+    let about = about.filter(|name| !name.table.is_empty());
     let (assistant, place, catalog, preamble) = owner
         .read_with(cx, |meaning, _| {
             let known = meaning.known.as_ref()?;

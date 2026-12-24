@@ -28,7 +28,7 @@ const SETUP: f32 = 600.;
 /// The first column of a card's rows: a column's name, a word.
 pub(super) const NAME: f32 = 150.;
 /// The mark at a row's end.
-pub(super) const MARK: f32 = 104.;
+pub(in crate::shell) const MARK: f32 = 104.;
 
 impl Meaning {
     fn tick(&mut self, schema: &str, cx: &mut Context<Self>) {
@@ -265,6 +265,7 @@ impl Meaning {
                 Button::new("meaning-cancel", "Not now")
                     .kind(Kind::Quiet)
                     .render(palette)
+                    .debug_selector(|| "meaning-cancel".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| view.cancel_setup(cx))),
             )
             .into_any_element()
@@ -352,7 +353,7 @@ impl Meaning {
             .when(!known.database.rules.is_empty(), |d| {
                 d.child(rules(known, palette))
             })
-            .child(schemas(known, palette))
+            .child(schemas(known, palette, cx))
             .into_any_element()
     }
 }
@@ -364,7 +365,22 @@ impl Meaning {
             .flex()
             .items_center()
             .justify_between()
-            .child(words)
+            .gap(px(S1))
+            .child(words.flex_1().min_w_0())
+            .when(self.has_others(), |d| {
+                let words = match self.not_used() {
+                    0 => format!("How {} differs", self.environment()),
+                    n => format!("{n} different on {}", self.environment()),
+                };
+                d.child(
+                    Button::new("meaning-differs", words)
+                        .icon(Icon::Scales)
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .debug_selector(|| "meaning-differs".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| view.open_fitting(cx))),
+                )
+            })
             .when(self.known.as_ref().is_some_and(|k| k.past), |d| {
                 d.child(
                     Button::new("meaning-history", "History")
@@ -388,6 +404,10 @@ impl Render for Meaning {
                 .past
                 .as_ref()
                 .map(|past| self.past_page(past, palette, cx)),
+            (Stage::Fitting, ..) => self
+                .fitting
+                .as_ref()
+                .map(|fitting| self.fitting_page(fitting, palette, cx)),
             (Stage::Described, _, _, Some(known)) => known
                 .described()
                 .map(|described| self.described_page(known, described, palette, cx)),
@@ -687,7 +707,7 @@ pub(super) fn column(line: &ColumnLine, note: Option<&str>, palette: &Palette) -
         )
 }
 
-pub(super) fn standing(standing: Standing, palette: &Palette) -> Div {
+pub(in crate::shell) fn standing(standing: Standing, palette: &Palette) -> Div {
     let which = match standing {
         Standing::You | Standing::Checked => Icon::Check,
         Standing::Written | Standing::Guess => Icon::Sparkle,
@@ -839,13 +859,27 @@ fn rules(known: &Known, palette: &Palette) -> Div {
         }))
 }
 
+/// How many of a schema's tables are described, while nobody has said
+/// what it holds.
+fn schema_words(described: usize, of: usize) -> String {
+    match described {
+        0 => "Not described".to_owned(),
+        n if n == of => "Its tables are described".to_owned(),
+        n => {
+            let of = units::count(u64::try_from(of).unwrap_or(u64::MAX), "table", "tables");
+            format!("{n} of {of} described")
+        }
+    }
+}
+
 /// Each schema and what it holds.
-fn schemas(known: &Known, palette: &Palette) -> Div {
+fn schemas(known: &Known, palette: &Palette, cx: &Context<Meaning>) -> Div {
     let rows = known.schemas.iter().enumerate().map(|(at, schema)| {
         let described = schema
             .tables
             .iter()
-            .any(|name| known.facts.get(name).is_some_and(|f| !f.is_empty()));
+            .filter(|name| known.facts.get(name).is_some_and(|f| !f.is_empty()))
+            .count();
         let holds = known.holds.get(&schema.name).and_then(|h| h.holds.as_ref());
         let mark = known.ledger.mark(&Name::new(&schema.name, ""), HOLDS);
         let mark = holds.map(|_| match mark {
@@ -857,11 +891,7 @@ fn schemas(known: &Known, palette: &Palette) -> Div {
             None => div()
                 .body()
                 .text_color(rgb(palette.muted))
-                .child(if described {
-                    "Its tables are described"
-                } else {
-                    "Not described"
-                }),
+                .child(schema_words(described, schema.tables.len())),
         };
         let tables = units::count(
             u64::try_from(schema.tables.len()).unwrap_or(u64::MAX),
@@ -871,7 +901,17 @@ fn schemas(known: &Known, palette: &Palette) -> Div {
         let name = div()
             .child(div().mono().truncate().child(schema.name.to_string()))
             .child(div().caption().text_color(rgb(palette.muted)).child(tables));
-        row(name, said, mark, palette).when(at == 0, Styled::border_t_0)
+        // The press's own copy.
+        let about = Box::clone(&schema.name);
+        row(name, said, mark, palette)
+            .when(at == 0, Styled::border_t_0)
+            .id(("meaning-schema", at))
+            .debug_selector(move || format!("meaning-schema-{at}"))
+            .cursor_pointer()
+            .hover(|row| row.bg(rgb(palette.hover)))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(MeaningEvent::About(Box::clone(&about)));
+            }))
     });
     card(palette).children(rows)
 }
@@ -909,4 +949,17 @@ fn tick(on: bool, palette: &Palette) -> Div {
             d.bg(rgb(palette.accent))
                 .child(icon(Icon::Check, ICON_SMALL, palette.on_accent))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schema_is_described_only_when_every_table_is() {
+        assert_eq!(schema_words(0, 7), "Not described");
+        assert_eq!(schema_words(1, 7), "1 of 7 tables described");
+        assert_eq!(schema_words(7, 7), "Its tables are described");
+        assert_eq!(schema_words(0, 0), "Not described");
+    }
 }

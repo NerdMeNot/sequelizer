@@ -103,6 +103,8 @@ pub enum ExplorerEvent {
     Database(Box<str>),
     /// Show what is known about the database: its own page.
     Known,
+    /// Show what this schema holds: its page.
+    About(Box<str>),
     /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
     Places,
     /// Show the database's environments (only from
@@ -1735,9 +1737,11 @@ impl Explorer {
                 "what it holds".to_owned(),
                 false,
             )
-            .on_click(cx.listener(|explorer, _, _, cx| {
+            .debug_selector(|| "schema-known".to_owned())
+            .on_click(cx.listener(move |explorer, _, _, cx| {
                 explorer.menu = None;
-                cx.emit(ExplorerEvent::Known);
+                // The event's own copy.
+                cx.emit(ExplorerEvent::About(schema.as_str().into()));
                 cx.notify();
             }))
             .into_any_element()

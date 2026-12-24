@@ -2067,6 +2067,48 @@ fn told(
     wait(asking).unwrap()
 }
 
+/// A schema has a page of its own: each table, what a row of it is and how
+/// much is described, one pressed opening on its Meaning tab; asked for
+/// again, the same page comes forward.
+#[gpui::test]
+fn a_schemas_page_says_what_its_tables_are(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_schema";
+    let (shell, _sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_schema("sales", window, cx);
+    });
+    until(cx, "its two tables, and Describe it", |cx| {
+        cx.debug_bounds("schema-table-1").is_some() && cx.debug_bounds("schema-describe").is_some()
+    });
+    assert!(cx.debug_bounds("schema-table-2").is_none());
+    let lines = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab()?.object.as_ref()?;
+            match &tab.view {
+                super::Shown::Schema(view) => Some(view.read(cx).said()),
+                _ => None,
+            }
+        })
+    };
+    assert!(lines(cx).unwrap().iter().all(|(_, row, _)| row.is_none()));
+    let tabs = shell.read_with(cx, |s, _| s.tabs.len());
+    click("schema-describe", cx);
+    until(cx, "both described", |cx| {
+        let lines = lines(cx).unwrap_or_default();
+        lines.len() == 2 && lines.iter().all(|(_, row, _)| row.is_some())
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_schema("sales", window, cx);
+    });
+    assert_eq!(shell.read_with(cx, |s, _| s.tabs.len()), tabs, "one page");
+    click("schema-table-0", cx);
+    until(cx, "its Meaning tab", |cx| {
+        cx.debug_bounds("meaning-column-0").is_some()
+    });
+}
+
 /// A query's rows say what their columns mean, whatever it calls them:
 /// pressed, a header has a card, with the way to change it; a computed
 /// column has none.
@@ -2269,6 +2311,62 @@ fn a_line_that_differs_here_is_asked_about_and_not_used_until_then(cx: &mut Test
     let choices = wait(choices).unwrap();
     assert_eq!(choices[&refunds]["unit:amount"], Choice::Later);
     assert_eq!(told(cx).1, 0, "an answer doesn't ask again");
+}
+
+/// How this environment differs has a page: the lines its statistics speak
+/// against, each looked at and settled there, and how the rest was held
+/// against them.
+#[gpui::test]
+fn how_an_environment_differs_is_a_page(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_fitting";
+    let (shell, _sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    let (group, here) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.group.id, saved.environment.id)
+    });
+    let key = sequelizer_store::database_key(group);
+    staging_in_cents(&key, here, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.reload_page(cx);
+        shell.show_page(window, cx);
+    });
+    // The fixture leaves Describe it's setup over the page.
+    until(cx, "its setup", |cx| {
+        cx.debug_bounds("meaning-cancel").is_some()
+    });
+    click("meaning-cancel", cx);
+    until(cx, "the way to it, this server compared", |cx| {
+        let meaning = shell.read_with(cx, |s, _| s.meaning.as_ref().map(|m| m.view.clone()));
+        meaning.is_some_and(|m| m.read_with(cx, |m, _| m.not_used() == 1))
+            && cx.debug_bounds("meaning-differs").is_some()
+    });
+    click("meaning-differs", cx);
+    until(cx, "the line, and the rest", |cx| {
+        cx.debug_bounds("fitting-look-0").is_some() && cx.debug_bounds("fitting-agree").is_some()
+    });
+    click("fitting-agree", cx);
+    until(cx, "the one that agrees", |cx| {
+        cx.debug_bounds("fitting-agree-0").is_some()
+    });
+    click("fitting-check", cx);
+    until(cx, "asked again", |cx| {
+        let meaning = shell.read_with(cx, |s, _| s.meaning.as_ref().unwrap().view.clone());
+        meaning.read_with(cx, |m, _| !m.is_checking())
+    });
+    click("fitting-look-0", cx);
+    until(cx, "what it asks", |cx| {
+        cx.debug_bounds("differs-keep").is_some()
+    });
+    click("differs-keep", cx);
+    until(cx, "settled: said for here", |cx| {
+        cx.debug_bounds("fitting-look-0").is_none() && cx.debug_bounds("fitting-said").is_some()
+    });
+    click("fitting-close", cx);
+    until(cx, "the page again", |cx| {
+        cx.debug_bounds("meaning-differs").is_some()
+    });
 }
 
 /// The shop's window, in Converse, nothing described and its tables read.

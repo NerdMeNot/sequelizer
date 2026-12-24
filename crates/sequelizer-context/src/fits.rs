@@ -842,6 +842,31 @@ pub fn touches(sql: &str, table: &Name, difference: &Difference) -> bool {
     names(&table.table) && (rows || names(&difference.column))
 }
 
+/// What is written that a difference speaks against, of `table`:
+/// "orders.total is in cents".
+#[must_use]
+pub fn line(difference: &Difference, facts: &Facts, table: &Name) -> String {
+    let of = &table.table;
+    match difference.key.split_once(':') {
+        Some(("unit", c)) => match facts.column(c).and_then(|c| c.unit) {
+            Some(Unit::Money) => format!("{of}.{c} is in whole amounts"),
+            Some(unit) => format!("{of}.{c} is in {}", unit.key()),
+            None => format!("What {of}.{c} is counted in"),
+        },
+        Some(("time", c)) => match facts.column(c).and_then(|c| c.time.as_ref()) {
+            Some(time) => format!("{of}.{c} is in {} time", time.stored),
+            None => format!("Which time {of}.{c} is in"),
+        },
+        Some(("codes", c)) => format!("What the codes of {of}.{c} mean"),
+        Some(("type", c)) => match facts.column(c).and_then(|c| c.means.as_ref()) {
+            Some(means) => format!("{of}.{c}: {means}"),
+            None => format!("What {of}.{c} is"),
+        },
+        Some(("leave-out", keep)) => format!("Only {of} with {keep} count"),
+        _ => format!("One row of {of} per {}", difference.column),
+    }
+}
+
 /// The question a difference comes to.
 #[must_use]
 pub fn question(difference: &Difference, facts: &Facts, here: &str) -> String {
@@ -1159,6 +1184,34 @@ mod tests {
     }
 
     /// Each difference's choice goes when any fact it is about changes.
+    #[test]
+    fn a_difference_says_the_line_it_speaks_against() {
+        let orders = Name::new("sales", "orders");
+        let facts = read_table(
+            "# sequelizer facts 1\ncolumns:\n  total:\n    means: \"What was paid\"\n    unit: cents\n",
+        )
+        .unwrap();
+        let said = |key: &str| {
+            let difference = Difference {
+                key: key.into(),
+                column: "total".into(),
+                why: "".into(),
+                written_on: None,
+                seen: Vec::new(),
+            };
+            line(&difference, &facts, &orders)
+        };
+        assert_eq!(said("unit:total"), "orders.total is in cents");
+        assert_eq!(said("type:total"), "orders.total: What was paid");
+        assert_eq!(
+            said("leave-out:status <> 9"),
+            "Only orders with status <> 9 count"
+        );
+        assert_eq!(said("per"), "One row of orders per total");
+        // One the facts no longer say still has a name.
+        assert_eq!(said("unit:gone"), "What orders.gone is counted in");
+    }
+
     #[test]
     fn a_changed_line_lets_go_of_what_was_said_of_it() {
         for difference in [

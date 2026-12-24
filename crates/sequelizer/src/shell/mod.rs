@@ -38,6 +38,7 @@ mod query_chart;
 mod questions;
 mod run_bar;
 mod saved;
+mod schema;
 mod sections;
 mod table;
 mod txn;
@@ -542,6 +543,8 @@ enum Shown {
     Database(Entity<DatabaseView>),
     /// What changed since the structure was read last.
     Changed(Entity<ChangedView>),
+    /// What a schema holds.
+    Schema(Entity<schema::SchemaView>),
     /// The same table on two environments.
     Compare(Entity<compare::CompareView>),
 }
@@ -554,6 +557,7 @@ impl ObjectTab {
             Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Changed(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Schema(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Compare(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
@@ -571,7 +575,7 @@ impl ObjectTab {
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
             // The window reads it with its catalog.
-            Shown::Changed(_) => {}
+            Shown::Changed(_) | Shown::Schema(_) => {}
         }
     }
 
@@ -583,6 +587,7 @@ impl ObjectTab {
             | Shown::Arrived(_)
             | Shown::Database(_)
             | Shown::Changed(_)
+            | Shown::Schema(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -596,6 +601,7 @@ impl ObjectTab {
             Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
             Shown::Changed(view) => view.clone().into(),
+            Shown::Schema(view) => view.clone().into(),
             Shown::Compare(view) => view.clone().into(),
         }
     }
@@ -615,6 +621,7 @@ impl ObjectTab {
             Shown::Arrived(_) | Shown::Database(_) | Shown::Changed(_) => {
                 (Icon::Database, kinds.database)
             }
+            Shown::Schema(_) => (Icon::Folder, kinds.database),
         }
     }
 
@@ -1379,6 +1386,7 @@ impl Shell {
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
+            ExplorerEvent::About(schema) => self.open_schema(schema, window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1784,6 +1792,8 @@ impl Shell {
                     .update(cx, |explorer, cx| explorer.show_schema(name, cx));
                 cx.notify();
             }
+            ArrivedEvent::Meaning(table) => self.show_meaning_of(table, window, cx),
+            ArrivedEvent::AboutSchema(name) => self.open_schema(name, window, cx),
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
             ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
             ArrivedEvent::ImportFile => {
@@ -1925,13 +1935,14 @@ impl Shell {
         &self,
         meaning: &Entity<Meaning>,
         asked: &[(sequelizer_context::Name, Vec<Box<str>>)],
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        let Some(connection) = self.link.connection() else {
-            return;
-        };
         // The connection's task owns the request; the store's, the names.
         let asked = asked.to_vec();
+        let Some(connection) = self.link.connection() else {
+            meaning.update(cx, |meaning, cx| meaning.compared(asked, None, cx));
+            return;
+        };
         let reading = connection.column_stats(asked.clone());
         let meaning = meaning.downgrade();
         cx.spawn(async move |_, cx| {
@@ -2005,6 +2016,9 @@ impl Shell {
                 }
                 Some(Shown::Table(table)) => {
                     table.update(cx, |table, cx| table.set_meaning(meaning, cx));
+                }
+                Some(Shown::Schema(page)) => {
+                    page.update(cx, |page, cx| page.set_meaning(meaning, cx));
                 }
                 Some(Shown::Changed(page)) => {
                     page.update(cx, |page, cx| page.set_meaning(meaning, cx));
@@ -3803,6 +3817,11 @@ impl Shell {
                 Shown::Arrived(_) => chip(
                     "Screen",
                     "The database's own page: its tables, most used first",
+                    false,
+                ),
+                Shown::Schema(_) => chip(
+                    "Schema",
+                    tab.title.as_ref().map_or("", |title| title.as_ref()),
                     false,
                 ),
                 Shown::Changed(_) => chip("Screen", "What changed in the structure", false),

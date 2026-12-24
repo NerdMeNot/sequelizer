@@ -7,6 +7,7 @@ fn schema(name: &str, can_create: bool) -> Schema {
         name: name.into(),
         owner: "app_owner".into(),
         can_create,
+        busiest: None,
     }
 }
 

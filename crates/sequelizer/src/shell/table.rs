@@ -12,7 +12,6 @@
 mod add_row;
 mod export;
 pub(super) use export::{downloads, shown};
-mod import;
 mod parts;
 mod relations;
 mod review;
@@ -29,6 +28,7 @@ use sequelizer_engine::{DdlOptions, IndexKind, Reference, Script, TableDetails};
 
 use super::explorer::first_rows;
 use super::flat::card;
+use super::import::{self, Brought, Existing, Import, ImportEvent, ImportInto};
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::object::object_head;
@@ -152,7 +152,9 @@ pub(super) enum TableEvent {
     /// A file to export to was chosen: read the rows into it.
     Export,
     /// An import is to be checked or run on the connection.
-    Import,
+    Import(Entity<Import>),
+    /// An import made this table.
+    Imported { schema: Box<str>, name: Box<str> },
     /// No model answers yet: where one is picked.
     ChooseModel,
     /// Every change to what is known, on the database's page.
@@ -218,7 +220,7 @@ pub(super) struct TableView {
     /// The "+ Row" form, while open.
     add_row: Option<add_row::AddRow>,
     /// The Import dialog, while open.
-    import: Option<import::ImportDialog>,
+    import: Option<(Entity<Import>, Subscription)>,
     /// When Data's rows were last asked for: "Read at 18:54".
     read_at: SharedString,
     /// The menu that is open.
@@ -1309,7 +1311,7 @@ impl TableView {
             [
                 act("add-row-open", "New row…", Self::open_add_row),
                 act("import-open", "Import…", |_, window, cx| {
-                    Self::choose_import(window, cx);
+                    import::choose_file(window, cx, Self::read_import);
                 }),
             ]
         });
@@ -1586,6 +1588,62 @@ impl TableView {
     }
 }
 
+impl TableView {
+    /// Opens Import on `path`: its rows go into this table or a new one.
+    pub(super) fn read_import(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(read) = self.table() else {
+            return;
+        };
+        let details = read.details();
+        let (schema, name) = read.named();
+        // The dialog's own copies: the table may be read again under it.
+        let place = ImportInto {
+            schema: schema.into(),
+            table: Some(Existing {
+                name: name.into(),
+                columns: details
+                    .columns
+                    .iter()
+                    .filter(|c| c.readable && c.editable())
+                    .map(|c| (c.name.clone(), c.type_name.clone()))
+                    .collect(),
+                key: read.source().map_or_else(Vec::new, |source| {
+                    source.key.columns.into_iter().map(|k| k.name).collect()
+                }),
+            }),
+            confirm: self.confirm.clone(),
+        };
+        let dialog = cx.new(|cx| Import::new(path, place, window, cx));
+        let events = cx.subscribe_in(&dialog, window, |view, dialog, event, window, cx| {
+            match event {
+                ImportEvent::Run => cx.emit(TableEvent::Import(Entity::clone(dialog))),
+                ImportEvent::Closed(brought) => {
+                    view.import = None;
+                    view.grid.read(cx).focus_handle(cx).focus(window, cx);
+                    match brought {
+                        Brought::Nothing => {}
+                        // The rows as they are now.
+                        Brought::Rows => cx.emit(TableEvent::Filtered),
+                        // The event's own copies.
+                        Brought::Table { schema, name } => cx.emit(TableEvent::Imported {
+                            schema: schema.clone(),
+                            name: name.clone(),
+                        }),
+                    }
+                    cx.notify();
+                }
+            }
+        });
+        self.import = Some((dialog, events));
+        cx.notify();
+    }
+}
+
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.dev_open.is_some() && self.grid.read(cx).export_source().is_some() {
@@ -1640,9 +1698,8 @@ impl Render for TableView {
                     .map(|form| self.add_row_view(form, palette, cx)),
             )
             .children(
-                self.import
-                    .as_ref()
-                    .map(|dialog| self.import_view(dialog, palette, cx)),
+                // Entity handles are cheap references.
+                self.import.as_ref().map(|(dialog, _)| dialog.clone()),
             )
     }
 }

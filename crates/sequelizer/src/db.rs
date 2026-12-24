@@ -752,6 +752,11 @@ impl TableRead {
             .count()
     }
 
+    /// Its schema and name, as it was read.
+    pub fn named(&self) -> (&str, &str) {
+        (&self.schema, &self.name)
+    }
+
     /// How Data reads it: by its key, when it has one this login may
     /// read; only the columns it may read, when it may not read them all.
     pub fn source(&self) -> Option<TableSource> {

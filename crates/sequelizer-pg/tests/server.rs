@@ -1715,6 +1715,69 @@ async fn lists_the_databases_this_login_may_connect_to() {
     assert!(!databases.iter().any(|d| d.starts_with("template")));
 }
 
+/// Explorer starts in the schema whose tables are read the most: each says
+/// how often its busiest was, partitions together, and only of tables the
+/// login may open.
+#[tokio::test]
+async fn a_schema_says_how_busy_its_busiest_table_is() {
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_busy CASCADE; DROP SCHEMA IF EXISTS sqz_idle CASCADE;
+         DROP ROLE IF EXISTS sqz_busy_ro;
+         CREATE SCHEMA sqz_busy; CREATE SCHEMA sqz_idle;
+         CREATE TABLE sqz_idle.t (id int);
+         CREATE TABLE sqz_busy.days (day int) PARTITION BY LIST (day);
+         CREATE TABLE sqz_busy.day_1 PARTITION OF sqz_busy.days FOR VALUES IN (1);
+         CREATE TABLE sqz_busy.day_2 PARTITION OF sqz_busy.days FOR VALUES IN (2);
+         CREATE ROLE sqz_busy_ro LOGIN PASSWORD 'sqz';
+         GRANT USAGE ON SCHEMA sqz_busy, sqz_idle TO sqz_busy_ro;
+         GRANT SELECT ON sqz_idle.t TO sqz_busy_ro",
+    )
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        db.batch_execute("SELECT * FROM sqz_busy.days")
+            .await
+            .unwrap();
+    }
+    let server = server().await;
+    let busiest = |listing: &sequelizer_engine::Listing, name: &str| {
+        let schema = listing.schema(name).unwrap();
+        listing.schema_at(schema).unwrap().busiest
+    };
+    // The server counts reads a moment after they are made.
+    let started = std::time::Instant::now();
+    loop {
+        let listing = server.objects().await.unwrap();
+        assert_eq!(busiest(&listing, "sqz_idle"), Some(0));
+        if busiest(&listing, "sqz_busy") == Some(6) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "three reads of two partitions, not {:?}",
+            busiest(&listing, "sqz_busy")
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // A session left idle reports what it read only after ten seconds.
+        db.batch_execute("SELECT 1").await.unwrap();
+    }
+    let options = sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_busy_ro", "postgres")
+        .with_port(setup::port())
+        .with_password("sqz")
+        .with_tls(Tls::Off);
+    let limited = Server::connect(&options).await.unwrap();
+    let listing = limited.objects().await.unwrap();
+    assert_eq!(busiest(&listing, "sqz_busy"), None, "it may open none");
+    assert_eq!(busiest(&listing, "sqz_idle"), Some(0));
+    drop(limited);
+    db.batch_execute(
+        "DROP SCHEMA sqz_busy CASCADE; DROP SCHEMA sqz_idle CASCADE; DROP ROLE sqz_busy_ro",
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn what_opening_runs_reads_odd_names_and_function_definitions() {
     let db = admin().await;

@@ -17,6 +17,7 @@ use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed};
 use sequelizer_engine::{AiAccess, Protection};
 use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
 
+use super::import::{self, Brought, Import, ImportEvent, ImportInto};
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
@@ -36,6 +37,12 @@ pub(super) enum ArrivedEvent {
     NewQuery,
     /// A query tab with a first table to change and run.
     CreateTable,
+    /// A file to import into a new table is to be chosen.
+    ImportFile,
+    /// An import is to be checked or run on the connection.
+    Import(Entity<Import>),
+    /// An import made this table.
+    Imported { schema: Box<str>, name: Box<str> },
     /// Read its tables again.
     Refresh,
     /// No model answers yet: where one is picked.
@@ -111,6 +118,8 @@ pub(super) struct ArrivedView {
     meaning: Option<(Entity<Meaning>, [Subscription; 2])>,
     /// A read under way while the last one is shown.
     again: Option<Task<()>>,
+    /// The Import dialog, while open.
+    import: Option<(Entity<Import>, Subscription)>,
 }
 
 impl EventEmitter<ArrivedEvent> for ArrivedView {}
@@ -139,7 +148,64 @@ impl ArrivedView {
             toast: if new { Toast::Shown } else { Toast::Hidden },
             meaning: None,
             again: None,
+            import: None,
         }
+    }
+
+    /// Asks for a file, and opens Import on it: its rows go into a new
+    /// table at `place`.
+    pub(super) fn choose_import(
+        &mut self,
+        place: ImportInto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // SEQUELIZER_DEV_DATA_OPEN=import:<path> is the file, without the
+        // open panel. For development, never in normal use.
+        let given = std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok();
+        if let Some((_, path)) = given.as_deref().and_then(|v| v.split_once(':')) {
+            self.read_import(path.into(), place, window, cx);
+        } else {
+            import::choose_file(window, cx, |view: &mut Self, path, window, cx| {
+                view.read_import(path, place, window, cx);
+            });
+        }
+    }
+
+    /// The Import dialog, while open.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn importing(&self) -> Option<&Entity<Import>> {
+        self.import.as_ref().map(|(dialog, _)| dialog)
+    }
+
+    /// Opens Import on `path`.
+    pub(super) fn read_import(
+        &mut self,
+        path: std::path::PathBuf,
+        place: ImportInto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| Import::new(path, place, window, cx));
+        let events = cx.subscribe_in(&dialog, window, |view, dialog, event, window, cx| {
+            match event {
+                ImportEvent::Run => cx.emit(ArrivedEvent::Import(Entity::clone(dialog))),
+                ImportEvent::Closed(brought) => {
+                    view.import = None;
+                    view.focus.focus(window, cx);
+                    if let Brought::Table { schema, name } = brought {
+                        // The event's own copies.
+                        cx.emit(ArrivedEvent::Imported {
+                            schema: schema.clone(),
+                            name: name.clone(),
+                        });
+                    }
+                    cx.notify();
+                }
+            }
+        });
+        self.import = Some((dialog, events));
+        cx.notify();
     }
 
     /// Shows what `meaning` knows.
@@ -192,6 +258,14 @@ impl ArrivedView {
                 // for screenshots. For development, never in normal use.
                 if std::env::var("SEQUELIZER_DEV_TOAST").is_ok_and(|t| t.starts_with("move")) {
                     Self::start_choosing(cx);
+                }
+                // SEQUELIZER_DEV_DATA_OPEN=import:<file> presses Import a
+                // CSV on an empty database, for the same.
+                if matches!(&view.read, Read::Ready(arrival) if arrival.tables == 0)
+                    && std::env::var("SEQUELIZER_DEV_DATA_OPEN")
+                        .is_ok_and(|open| open.starts_with("import"))
+                {
+                    cx.emit(ArrivedEvent::ImportFile);
                 }
                 cx.notify();
             })
@@ -637,6 +711,13 @@ impl ArrivedView {
                     .debug_selector(|| "page-create".to_owned())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::CreateTable))),
             )
+            .child(
+                Button::new("page-import", "Import a CSV")
+                    .icon(Icon::Download)
+                    .render(palette)
+                    .debug_selector(|| "page-import".to_owned())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::ImportFile))),
+            )
             .into_any_element();
         std::iter::once(div().prose().child(said).into_any_element())
             .chain(list)
@@ -953,6 +1034,8 @@ impl Render for ArrivedView {
         .children(telling)
         .children(self.toast(palette, cx))
         .children(asking)
+        // Entity handles are cheap references.
+        .children(self.import.as_ref().map(|(dialog, _)| dialog.clone()))
     }
 }
 

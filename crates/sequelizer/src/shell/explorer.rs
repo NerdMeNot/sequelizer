@@ -376,6 +376,21 @@ impl Explorer {
         matches!(self.state, State::Ready)
     }
 
+    /// Where a new table goes: `public` if this login may make one there,
+    /// else the first schema it may; `public` where there is none, and the
+    /// server says why not.
+    pub(super) fn place_to_create(&self) -> Box<str> {
+        let may = |name: Option<&str>| {
+            self.listing
+                .schemas()
+                .iter()
+                .find(|s| s.can_create && name.is_none_or(|name| *s.name == *name))
+        };
+        may(Some("public"))
+            .or_else(|| may(None))
+            .map_or_else(|| "public".into(), |schema| Box::clone(&schema.name))
+    }
+
     /// Lists `schema`'s tables, whatever kind was shown or looked for.
     pub(super) fn show_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
         if let Some(schema) = self.listing.schema(schema) {
@@ -843,20 +858,23 @@ fn schema_kinds(capabilities: Capabilities) -> Vec<ObjectKind> {
         .collect()
 }
 
-/// The schema to start in: `public` when it has a table, else the one with
-/// the most tables, so the list never opens empty beside a full one.
+/// The schema to start in: of those with a table, the one whose busiest
+/// table is read the most, as the database's own page has them; before any
+/// read is counted, `public`, else the one with the most tables.
 fn default_schema(listing: &Listing) -> Option<u32> {
-    let tables = |schema: u32| listing.span(schema, ObjectKind::Table).len();
     let public = listing.schema("public");
-    if public.is_some_and(|schema| tables(schema) > 0) {
-        return public;
-    }
     let count = u32::try_from(listing.schemas().len()).unwrap_or(u32::MAX);
-    // The first of those with as many.
+    // The first of those alike.
     (0..count)
         .rev()
-        .max_by_key(|schema| tables(*schema))
-        .filter(|schema| tables(*schema) > 0)
+        .filter(|schema| !listing.of(*schema, ObjectKind::Table).is_empty())
+        .max_by_key(|schema| {
+            (
+                listing.schema_at(*schema).and_then(|s| s.busiest),
+                public == Some(*schema),
+                listing.of(*schema, ObjectKind::Table).len(),
+            )
+        })
         .or(public)
         .or_else(|| (count > 0).then_some(0))
 }
@@ -1940,6 +1958,7 @@ mod tests {
             name: name.into(),
             owner: "app".into(),
             can_create,
+            busiest: None,
         };
         let object = |schema, name: &str, kind| Object {
             schema,
@@ -2010,6 +2029,7 @@ mod tests {
             name: name.into(),
             owner: "app".into(),
             can_create: true,
+            busiest: None,
         };
         let listing = Listing::new(
             vec![schema("sales"), schema("stock")],
@@ -2090,6 +2110,7 @@ mod tests {
             name: name.into(),
             owner: "app".into(),
             can_create: true,
+            busiest: None,
         };
         let table = |schema, name: &str| Object {
             schema,
@@ -2109,6 +2130,35 @@ mod tests {
         assert_eq!(default_schema(&Listing::new(schemas(), objects)), Some(1));
         assert_eq!(default_schema(&Listing::new(schemas(), vec![])), Some(0));
         assert_eq!(default_schema(&listing()), Some(1), "public has tables");
+
+        // The busiest, however many tables another has or `public` holds.
+        let read = |name: &str, busiest| Schema {
+            busiest,
+            ..schema(name)
+        };
+        let objects = || {
+            vec![
+                table(0, "notes"),
+                table(1, "old_1"),
+                table(1, "old_2"),
+                table(2, "orders"),
+            ]
+        };
+        let start = |public, archive, sales| {
+            let schemas = vec![
+                read("public", public),
+                read("archive", archive),
+                read("sales", sales),
+            ];
+            default_schema(&Listing::new(schemas, objects()))
+        };
+        assert_eq!(start(Some(2), Some(1), Some(90)), Some(2));
+        assert_eq!(start(Some(0), Some(0), Some(0)), Some(0), "nothing read");
+        assert_eq!(
+            start(None, None, Some(0)),
+            Some(2),
+            "the only one it may open"
+        );
         assert_eq!(default_schema(&Listing::default()), None);
     }
 

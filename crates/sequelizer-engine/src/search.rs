@@ -226,6 +226,7 @@ mod tests {
             name: name.into(),
             owner: "app".into(),
             can_create: true,
+            busiest: None,
         };
         let object = |schema, name: &str, kind| Object {
             schema,

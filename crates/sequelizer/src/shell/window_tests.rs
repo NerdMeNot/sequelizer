@@ -1109,6 +1109,81 @@ fn many_tables_are_said_by_schema(cx: &mut TestAppContext) {
     wait(admin.run(&format!("DROP DATABASE IF EXISTS {MANY} WITH (FORCE)"), 1)).unwrap();
 }
 
+/// A file goes into an empty database from its own page: a new table made
+/// from its columns, which then opens and is in the list.
+#[gpui::test]
+fn a_csv_starts_an_empty_database(cx: &mut TestAppContext) {
+    use super::import::{ImportInto, counts, failure, mapped, reported};
+    const BARE: &str = "sqz_window_import";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {BARE} WITH (FORCE)"),
+        format!("CREATE DATABASE {BARE}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, BARE);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    let (shell, cx) = reopen(&saved, cx);
+    until(cx, "the empty page", |cx| {
+        cx.debug_bounds("page-import").is_some()
+    });
+    until(cx, "the list", |cx| {
+        shell.read_with(cx, |s, cx| s.explorer.read(cx).is_listed())
+    });
+    let schema = shell.read_with(cx, |s, cx| s.explorer.read(cx).place_to_create());
+    assert_eq!(&*schema, "public");
+    let page = shell.read_with(cx, |s, _| Entity::clone(s.page().unwrap()));
+    let path = std::env::temp_dir().join(format!("Spring Promos {}.csv", std::process::id()));
+    std::fs::write(&path, "Code,Off,off\nSPRING,10,a\nEASTER,5,b\n").unwrap();
+    page.update_in(cx, |page, window, cx| {
+        let place = ImportInto {
+            schema,
+            table: None,
+            confirm: None,
+        };
+        page.read_import(path.clone(), place, window, cx);
+    });
+    let dialog = page.read_with(cx, |page, _| Entity::clone(page.importing().unwrap()));
+    until(cx, "the file read", |cx| {
+        dialog.read_with(cx, |d, _| mapped(d))
+    });
+    assert!(
+        cx.debug_bounds("import-existing").is_none(),
+        "there is no table to choose"
+    );
+    for button in ["import-check", "import-go"] {
+        click(button, cx);
+        until(cx, "an answer", |cx| {
+            dialog.read_with(cx, |d, _| reported(d))
+        });
+        let (counts, failed) = dialog.read_with(cx, |d, _| (counts(d), failure(d)));
+        assert_eq!(counts, Some((2, 0, 0)), "{failed:?}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    click("import-close", cx);
+    let made = format!("spring_promos_{}", std::process::id());
+    until(cx, "the new table listed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.explorer.read(cx).shown() == [format!("public.{made}")]
+        })
+    });
+    shell.read_with(cx, |s, _| {
+        let tab = s.active_tab().unwrap();
+        assert!(tab.object.as_ref().unwrap().table().is_some());
+    });
+    close(shell, cx);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {BARE} WITH (FORCE)"), 1)).unwrap();
+}
+
 /// Opens `saved`'s workspace, as a window of its own.
 fn reopen<'a>(
     saved: &sequelizer_store::SavedConnection,

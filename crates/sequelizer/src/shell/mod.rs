@@ -22,6 +22,7 @@ mod finder;
 mod flat;
 mod grouping;
 mod history;
+mod import;
 mod left_off;
 mod meaning;
 mod monitor;
@@ -84,6 +85,7 @@ use explorer::{Explorer, ExplorerEvent};
 use export_rows::{Closed, ExportRows};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
+use import::{Import, ImportInto};
 use meaning::{Meaning, MeaningEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
@@ -1496,8 +1498,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ObjectTab> {
-        let (Link::Open { label, connection }, Some(tab)) = (&self.link, self.tabs.get(index))
-        else {
+        let (Link::Open { connection, .. }, Some(tab)) = (&self.link, self.tabs.get(index)) else {
             return None;
         };
         let opened = table::Opened {
@@ -1508,9 +1509,7 @@ impl Shell {
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
             // Typed to commit edits on production.
-            confirm: self
-                .protected()
-                .then(|| SharedString::from(label.to_string())),
+            confirm: self.typed_name(),
             uses: Entity::clone(&self.uses),
         };
         let view = cx.new(|cx| {
@@ -1576,10 +1575,9 @@ impl Shell {
                         hold.view.update(cx, Meaning::open_past);
                     }
                 }
-                TableEvent::Import => {
-                    if let Some(connection) = shell.link.connection() {
-                        view.update(cx, |view, cx| view.run_import(connection, window, cx));
-                    }
+                TableEvent::Import(dialog) => shell.run_import(dialog, cx),
+                TableEvent::Imported { schema, name } => {
+                    shell.imported(schema, name, window, cx);
                 }
                 TableEvent::NoKey => shell
                     .run_own_statement(|shown| matches!(shown, Shown::Table(v) if v == view), cx),
@@ -1786,6 +1784,18 @@ impl Shell {
             }
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
             ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
+            ArrivedEvent::ImportFile => {
+                let place = ImportInto {
+                    schema: self.explorer.read(cx).place_to_create(),
+                    table: None,
+                    confirm: self.typed_name(),
+                };
+                if let Some(page) = self.page() {
+                    page.update(cx, |page, cx| page.choose_import(place, window, cx));
+                }
+            }
+            ArrivedEvent::Import(dialog) => self.run_import(dialog, cx),
+            ArrivedEvent::Imported { schema, name } => self.imported(schema, name, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
             // Converse asks who answers while no model does.
             ArrivedEvent::ChooseModel => self.open_converse(window, cx),
@@ -1867,6 +1877,27 @@ impl Shell {
     }
 
     /// The database's page read again, its meaning with it.
+    /// The connection's name, which a protected environment waits for
+    /// before anything is written to it.
+    fn typed_name(&self) -> Option<SharedString> {
+        self.protected()
+            .then(|| SharedString::from(self.label().to_string()))
+    }
+
+    /// Checks or imports what `dialog` holds.
+    fn run_import(&self, dialog: &Entity<Import>, cx: &mut Context<Self>) {
+        if let Some(connection) = self.link.connection() {
+            dialog.update(cx, |dialog, cx| dialog.run(connection, cx));
+        }
+    }
+
+    /// An import made a table: it opens, and the lists read it in.
+    fn imported(&mut self, schema: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_structure(cx);
+        self.reload_page(cx);
+        self.open_object(schema, name, ObjectKind::Table, true, false, window, cx);
+    }
+
     fn reload_page(&self, cx: &mut Context<Self>) {
         if let (Some(connection), Some(page)) = (self.link.connection(), self.page()) {
             page.update(cx, |page, cx| page.load(connection, cx));

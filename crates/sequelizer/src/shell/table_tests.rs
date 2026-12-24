@@ -883,6 +883,11 @@ fn an_export_writes_every_row_whole_to_the_file(cx: &mut TestAppContext) {
     wait(connection.run("DROP TABLE sqz_app_export", 1)).unwrap();
 }
 
+/// The Import dialog the page has open.
+fn import_of<'a>(view: &TableView, cx: &'a gpui::App) -> Option<&'a super::import::Import> {
+    view.import.as_ref().map(|(dialog, _)| dialog.read(cx))
+}
+
 /// A file to import is read and its columns matched to the table's;
 /// Check asks the shell to run it; a file that can't be read says why.
 #[gpui::test]
@@ -897,10 +902,11 @@ fn an_import_maps_the_files_columns_then_asks_to_check(cx: &mut TestAppContext) 
     std::fs::remove_file(&path).unwrap();
     // id and Status match the table's id and status (letter case
     // aside); extra goes nowhere.
-    let targets = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::targets));
+    let targets = view.read_with(cx, |v, cx| import_of(v, cx).map(super::import::targets));
     assert_eq!(targets, Some(vec![Some(0), Some(1), None]));
     click("import-check", cx);
-    assert_eq!(events.read_with(cx, |e, _| e.clone()), [TableEvent::Import]);
+    let asked = events.read_with(cx, |e, _| e.clone());
+    assert!(matches!(&asked[..], [TableEvent::Import(_)]), "{asked:?}");
     click("import-cancel", cx);
     assert!(view.read_with(cx, |v, _| v.import.is_none()));
 
@@ -911,8 +917,8 @@ fn an_import_maps_the_files_columns_then_asks_to_check(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     std::fs::remove_file(&bad).unwrap();
-    let failed = view.read_with(cx, |v, _| {
-        v.import.as_ref().and_then(super::import::failure)
+    let failed = view.read_with(cx, |v, cx| {
+        import_of(v, cx).and_then(super::import::failure)
     });
     assert!(
         failed.as_deref().is_some_and(|f| f.contains("isn't UTF-8")),
@@ -956,7 +962,7 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
     let until = |cx: &mut VisualTestContext, done: &dyn Fn(&TableView, &gpui::App) -> bool| {
         let started = std::time::Instant::now();
         while !view.read_with(cx, |v, cx| done(v, cx)) {
-            let state = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::state));
+            let state = view.read_with(cx, |v, cx| import_of(v, cx).map(super::import::state));
             assert!(started.elapsed().as_secs() < 10, "timed out: {state:?}");
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -970,21 +976,22 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
         view.read_import(path.clone(), window, cx);
     });
     // The connection reads the file again for each check and import.
-    until(cx, &|v, _| {
-        v.import.as_ref().is_some_and(super::import::mapped)
+    until(cx, &|v, cx| {
+        import_of(v, cx).is_some_and(super::import::mapped)
     });
     let run = |cx: &mut VisualTestContext| {
-        view.update_in(cx, |view, window, cx| {
-            view.run_import(&connection, window, cx);
+        view.update(cx, |view, cx| {
+            let (dialog, _) = view.import.as_ref().unwrap();
+            dialog.update(cx, |dialog, cx| dialog.run(&connection, cx));
         });
     };
     click("import-check", cx);
     run(cx);
-    until(cx, &|v, _| {
-        v.import.as_ref().is_some_and(super::import::reported)
+    until(cx, &|v, cx| {
+        import_of(v, cx).is_some_and(super::import::reported)
     });
-    let counts = view.read_with(cx, |v, _| v.import.as_ref().and_then(super::import::counts));
-    let said = view.read_with(cx, |v, _| v.import.as_ref().map(super::import::said));
+    let counts = view.read_with(cx, |v, cx| import_of(v, cx).and_then(super::import::counts));
+    let said = view.read_with(cx, |v, cx| import_of(v, cx).map(super::import::said));
     assert_eq!(counts, Some((1, 1, 1)), "{said:?}");
     let rows = || {
         let sequelizer_pg::Outcome::Rows(open) =
@@ -1003,14 +1010,22 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
 
     click("import-go", cx);
     run(cx);
-    until(cx, &|v, _| {
-        v.import.as_ref().is_some_and(super::import::reported)
+    until(cx, &|v, cx| {
+        import_of(v, cx).is_some_and(super::import::reported)
     });
     assert_eq!(rows(), "2");
     click("import-close", cx);
-    assert_eq!(
-        events.read_with(cx, |e, _| e.clone()),
-        [TableEvent::Import, TableEvent::Import, TableEvent::Filtered]
+    let asked = events.read_with(cx, |e, _| e.clone());
+    assert!(
+        matches!(
+            &asked[..],
+            [
+                TableEvent::Import(_),
+                TableEvent::Import(_),
+                TableEvent::Filtered
+            ]
+        ),
+        "{asked:?}"
     );
     wait(connection.run("DROP TABLE sqz_app_import", 1)).unwrap();
     std::fs::remove_file(&path).unwrap();

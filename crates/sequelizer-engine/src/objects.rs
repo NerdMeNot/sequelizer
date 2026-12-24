@@ -14,6 +14,9 @@ pub struct Schema {
     pub name: Box<str>,
     pub owner: Box<str>,
     pub can_create: bool,
+    /// How often the busiest of its tables that this login may open was
+    /// read; `None` when it may open none.
+    pub busiest: Option<u64>,
 }
 
 /// Why a table wants looking after. It shows as a mark on its row that

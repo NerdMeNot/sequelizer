@@ -1,5 +1,5 @@
-//! Importing a CSV (or other delimited) file into the table: which file
-//! column goes into which table column, a guess at each column's type,
+//! Importing a CSV (or other delimited) file, into a table from its page or
+//! into a new one: which file column goes into which table column, a guess at each column's type,
 //! then a check of every record on the server (rolled back) that says
 //! line by line what wouldn't go in, then the import itself. The rows
 //! that wouldn't go in can be saved to a file to fix.
@@ -8,23 +8,27 @@
 //! thread, to learn its columns, again by the connection as it sends the
 //! records, and again to save the rejected. Each reading says how far it
 //! has got and stops when the dialog stops listening.
+//!
+//! The page it was opened on holds the dialog and draws it over itself; the
+//! shell, which has the connection, runs what it asks for.
 
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, KeyDownEvent,
-    ParentElement, Styled, Task, Window, anchored, deferred, div, prelude::*, px, rgb, rgba,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, Styled, Task, Window, anchored, deferred, div, prelude::*,
+    px, rgb, rgba,
 };
 use sequelizer_engine::import::{FileColumn, Guess, Kind, Matched, Surveyed, match_column};
 
-use super::{TableEvent, TableView};
 use crate::db::{
-    Connection, ImportPlan, Imported, Progress, Report, TableRead, may_hold, type_for, words_for,
+    Connection, ImportPlan, Imported, Progress, Report, may_hold, type_for, words_for,
 };
 use crate::delimited::ImportFile;
 use crate::field::TextField;
+use crate::theme;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind as ButtonKind, menu_panel, menu_row, popover_shadow};
 use crate::units;
@@ -79,8 +83,49 @@ enum Step {
     Failed(Box<str>),
 }
 
-/// The dialog's state.
-pub(in crate::shell) struct ImportDialog {
+/// The table the dialog was opened on: its rows may go into it.
+pub(super) struct Existing {
+    pub name: Box<str>,
+    /// The columns this login may fill, each with its type.
+    pub columns: Vec<(Box<str>, Box<str>)>,
+    /// Its key's columns; empty where it has none.
+    pub key: Vec<Box<str>>,
+}
+
+/// Where the dialog may put rows.
+pub(super) struct ImportInto {
+    pub schema: Box<str>,
+    /// `None` where there is no table yet: only a new one can be made.
+    pub table: Option<Existing>,
+    /// On production, the connection's name: typed to import.
+    pub confirm: Option<SharedString>,
+}
+
+/// What the dialog asks of the page that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ImportEvent {
+    /// Check or import, on the window's connection.
+    Run,
+    /// Done with it.
+    Closed(Brought),
+}
+
+/// What an import left behind, once its dialog closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Brought {
+    Nothing,
+    /// Rows, into the table it was opened on.
+    Rows,
+    /// A table it made.
+    Table {
+        schema: Box<str>,
+        name: Box<str>,
+    },
+}
+
+/// The dialog.
+pub(super) struct Import {
+    place: ImportInto,
     /// The file's name, and where it is.
     file: Box<str>,
     path: PathBuf,
@@ -147,6 +192,27 @@ fn column_name(name: &str) -> String {
     }
 }
 
+/// The new table's columns: each file column's name, a repeated one with a
+/// number, since a table can't have two alike.
+fn new_columns(mappings: &[Mapping]) -> Vec<String> {
+    mappings
+        .iter()
+        .fold(Vec::with_capacity(mappings.len()), |mut made, mapping| {
+            let name = column_name(&mapping.name);
+            let free = |name: &String| !made.contains(name);
+            let name = if free(&name) {
+                name
+            } else {
+                (2..=mappings.len() + 1)
+                    .map(|n| format!("{name}_{n}"))
+                    .find(free)
+                    .unwrap_or(name)
+            };
+            made.push(name);
+            made
+        })
+}
+
 /// What the Check column says of a mapping, and whether it is a warning.
 fn check_words(mapping: &Mapping, target: Option<(&str, &str)>) -> (String, bool) {
     let Some((name, type_name)) = target else {
@@ -188,35 +254,41 @@ const KINDS: [Kind; 7] = [
     Kind::Timestamp,
 ];
 
-impl TableView {
-    /// Import: the file to read, from an open panel.
-    pub(in crate::shell) fn choose_import(window: &Window, cx: &Context<Self>) {
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            if let Ok(Ok(Some(paths))) = asked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                view.update_in(cx, |view, window, cx| view.read_import(path, window, cx))
-                    .ok();
-            }
-        })
-        .detach();
-    }
+/// Asks for the file to import; `chosen` has the one picked.
+pub(super) fn choose_file<V: 'static>(
+    window: &Window,
+    cx: &Context<V>,
+    chosen: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
+) {
+    let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Import".into()),
+    });
+    cx.spawn_in(window, async move |view, cx| {
+        if let Ok(Ok(Some(paths))) = asked.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            // The page went away meanwhile: nothing to import into.
+            view.update_in(cx, |view, window, cx| chosen(view, path, window, cx))
+                .ok();
+        }
+    })
+    .detach();
+}
 
-    /// Opens the dialog on `path` and reads the file off the UI thread to
-    /// learn its columns, saying how far it has got. Closing the dialog
-    /// stops the reading.
-    pub(in crate::shell) fn read_import(
-        &mut self,
+impl EventEmitter<ImportEvent> for Import {}
+
+impl Import {
+    /// The dialog on `path`, read off the UI thread to learn its columns,
+    /// saying how far it has got. Closing the dialog stops the reading.
+    pub(super) fn new(
         path: PathBuf,
+        place: ImportInto,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Self {
         let (tell, mut heard) = tokio::sync::watch::channel((0, 0));
         let (answer, answered) = tokio::sync::oneshot::channel();
         // The reader's own copy of the path: it outlives this call.
@@ -226,13 +298,13 @@ impl TableView {
         })
         // It stops by itself once nobody hears it: see `survey`.
         .detach();
-        let task = cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             while heard.changed().await.is_ok() {
                 let (read, size) = *heard.borrow_and_update();
                 let shown = view.update(cx, |view, cx| {
-                    if let Some(Step::Reading {
+                    if let Step::Reading {
                         read: r, size: s, ..
-                    }) = view.import.as_mut().map(|d| &mut d.step)
+                    } = &mut view.step
                     {
                         (*r, *s) = (read, size);
                         cx.notify();
@@ -245,32 +317,21 @@ impl TableView {
             let surveyed = answered
                 .await
                 .unwrap_or_else(|_| Err("the file couldn't be read".to_owned()));
-            view.update(cx, |view, cx| view.import_surveyed(surveyed, cx))
-                .ok();
+            view.update(cx, |view, cx| view.surveyed(surveyed, cx)).ok();
         });
-        self.open_import(path, task, window, cx);
-    }
-
-    fn open_import(
-        &mut self,
-        path: PathBuf,
-        reading: Task<()>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
         let suggested = column_name(name.rsplit_once('.').map_or(&*name, |(stem, _)| stem));
         let new_name = cx.new(|cx| TextField::new(&suggested, cx).mono());
-        let confirm = self
+        let confirm = place
             .confirm
             .as_ref()
             .map(|name| cx.new(|cx| TextField::new("", cx).mono().with_placeholder(name.clone())));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        self.import = Some(ImportDialog {
+        Self {
             file: name.into(),
             path,
             bytes: 0,
@@ -278,7 +339,12 @@ impl TableView {
             delimiter: ',',
             header: false,
             mappings: Vec::new(),
-            into: Destination::Existing,
+            into: if place.table.is_some() {
+                Destination::Existing
+            } else {
+                Destination::New
+            },
+            place,
             new_name,
             confirm,
             picking: None,
@@ -286,186 +352,165 @@ impl TableView {
             step: Step::Reading {
                 read: 0,
                 size: 0,
-                _task: reading,
+                _task: task,
             },
             commit: false,
             saving: None,
-        });
-        cx.notify();
+        }
     }
 
     /// The file read: its columns matched to the table's, or why it
     /// can't be imported.
-    fn import_surveyed(
+    fn surveyed(
         &mut self,
         surveyed: Result<Option<(char, Surveyed)>, String>,
         cx: &mut Context<Self>,
     ) {
-        let names: Vec<&str> = self.table().map_or_else(Vec::new, |table| {
-            table
-                .details()
-                .columns
-                .iter()
-                .filter(|c| c.readable && c.editable())
-                .map(|c| &*c.name)
-                .collect()
-        });
-        let surveyed = surveyed.map(|found| {
-            found.map(|(delimiter, file)| (delimiter, mappings(&file.columns, &names), file))
-        });
-        let Some(dialog) = self.import.as_mut() else {
-            return;
-        };
         match surveyed {
-            Ok(Some((delimiter, mappings, file))) => {
-                dialog.mappings = mappings;
-                dialog.records = file.records;
-                dialog.delimiter = delimiter;
-                dialog.header = file.header;
-                if let Step::Reading { size, .. } = dialog.step {
-                    dialog.bytes = size;
+            Ok(Some((delimiter, file))) => {
+                let names: Vec<&str> = self.columns().iter().map(|(name, _)| &**name).collect();
+                self.mappings = mappings(&file.columns, &names);
+                self.records = file.records;
+                self.delimiter = delimiter;
+                self.header = file.header;
+                if let Step::Reading { size, .. } = self.step {
+                    self.bytes = size;
                 }
-                dialog.step = Step::Mapping;
+                self.step = Step::Mapping;
             }
             // Nobody was listening: the dialog has moved on.
             Ok(None) => {}
             Err(why) => {
-                dialog.step =
-                    Step::Failed(format!("{} can't be imported: {why}.", dialog.file).into());
+                self.step = Step::Failed(format!("{} can't be imported: {why}.", self.file).into());
             }
         }
         // SEQUELIZER_DEV_DATA_OPEN=import!:<path> presses Check too, for
         // screenshots. For development, never in normal use.
-        if matches!(dialog.step, Step::Mapping)
+        if matches!(self.step, Step::Mapping)
             && std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v.starts_with("import!:"))
         {
-            self.press_import(false, cx);
+            self.press(false, cx);
         }
         cx.notify();
     }
 
-    fn close_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let imported = matches!(
-            self.import.as_ref().map(|d| &d.step),
-            Some(Step::Imported(_))
-        );
-        self.import = None;
-        self.grid.read(cx).focus_handle(cx).focus(window, cx);
-        if imported {
-            // The rows as they are now.
-            cx.emit(TableEvent::Filtered);
+    /// The columns of the table it was opened on, each with its type.
+    fn columns(&self) -> &[(Box<str>, Box<str>)] {
+        self.place
+            .table
+            .as_ref()
+            .map_or(&[], |table| table.columns.as_slice())
+    }
+
+    /// The table the rows go into, as it is called now.
+    fn table_name(&self, cx: &gpui::App) -> Box<str> {
+        match (&self.place.table, self.into) {
+            // The words' and the plan's own copy.
+            (Some(table), Destination::Existing) => table.name.clone(),
+            _ => self.new_name.read(cx).text().trim().into(),
         }
-        cx.notify();
+    }
+
+    fn close(&self, cx: &mut Context<Self>) {
+        let brought = match (&self.step, self.into) {
+            (Step::Imported(_), Destination::Existing) => Brought::Rows,
+            (Step::Imported(_), Destination::New) => Brought::Table {
+                // The event's own copy.
+                schema: self.place.schema.clone(),
+                name: self.table_name(cx),
+            },
+            _ => Brought::Nothing,
+        };
+        cx.emit(ImportEvent::Closed(brought));
     }
 
     /// The plan the dialog makes: each mapped file column, into the table
     /// or a new one.
-    fn import_plan(&self, dialog: &ImportDialog, cx: &gpui::App) -> Option<ImportPlan> {
-        let table = self.table()?;
-        let details = table.details();
-        // The table the rows are read from: where they go back to.
-        let (source, _) = self.grid.read(cx).export_source()?;
-        let editable: Vec<_> = details
-            .columns
-            .iter()
-            .filter(|c| c.readable && c.editable())
-            .collect();
+    fn plan(&self, cx: &gpui::App) -> Option<ImportPlan> {
         // The plan's own copies of the names: it travels to the
         // connection's task.
-        let (table_name, columns, key): (Box<str>, Vec<_>, Vec<Box<str>>) = match dialog.into {
-            Destination::Existing => (
-                source.name.clone(),
-                dialog
-                    .mappings
+        let (columns, key): (Vec<_>, Vec<Box<str>>) = match (&self.place.table, self.into) {
+            (Some(table), Destination::Existing) => (
+                self.mappings
                     .iter()
                     .enumerate()
                     .filter_map(|(i, m)| {
-                        let column = editable.get(m.target?)?;
-                        Some((i, column.name.clone(), column.type_name.clone()))
+                        let (name, type_name) = table.columns.get(m.target?)?;
+                        Some((i, name.clone(), type_name.clone()))
                     })
                     .collect(),
-                source.key.columns.iter().map(|k| k.name.clone()).collect(),
+                table.key.clone(),
             ),
-            Destination::New => (
-                dialog.new_name.read(cx).text().trim().into(),
-                dialog
-                    .mappings
+            _ => (
+                self.mappings
                     .iter()
+                    .zip(new_columns(&self.mappings))
                     .enumerate()
-                    .map(|(i, m)| (i, column_name(&m.name).into(), type_for(m.kind).into()))
+                    .map(|(i, (m, name))| (i, name.into(), type_for(m.kind).into()))
                     .collect(),
                 Vec::new(),
             ),
         };
-        if columns.is_empty() || table_name.is_empty() {
+        let table = self.table_name(cx);
+        if columns.is_empty() || table.is_empty() {
             return None;
         }
         Some(ImportPlan {
-            schema: source.schema.clone(),
-            table: table_name,
+            schema: self.place.schema.clone(),
+            table,
             columns,
-            create: dialog.into == Destination::New,
+            create: self.into == Destination::New,
             key,
         })
     }
 
+    /// On production, whether the connection's name has been typed.
+    fn is_named(&self, cx: &gpui::App) -> bool {
+        match (&self.confirm, &self.place.confirm) {
+            (Some(field), Some(name)) => field.read(cx).text() == name.as_ref(),
+            _ => true,
+        }
+    }
+
     /// Check or Import pressed: the shell, which holds the connection,
     /// runs it.
-    fn press_import(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let named = self.import.as_ref().is_none_or(|d| {
-            !commit
-                || match (&d.confirm, &self.confirm) {
-                    (Some(field), Some(name)) => field.read(cx).text() == name.as_ref(),
-                    _ => true,
-                }
-        });
-        if let Some(dialog) = self.import.as_mut()
-            && named
-            && !matches!(dialog.step, Step::Checking { .. } | Step::Importing { .. })
+    fn press(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if (!commit || self.is_named(cx))
+            && !matches!(self.step, Step::Checking { .. } | Step::Importing { .. })
         {
-            dialog.commit = commit;
-            dialog.picking = None;
-            cx.emit(TableEvent::Import);
+            self.commit = commit;
+            self.picking = None;
+            cx.emit(ImportEvent::Run);
         }
     }
 
     /// Runs the check or the import on `connection`.
-    pub(in crate::shell) fn run_import(
-        &mut self,
-        connection: &Connection,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(dialog) = self.import.as_ref() else {
+    pub(super) fn run(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        let Some(plan) = self.plan(cx) else {
+            self.step =
+                Step::Failed("Nothing to import: no file column goes into the table.".into());
+            cx.notify();
             return;
         };
-        let Some(plan) = self.import_plan(dialog, cx) else {
-            self.import_failed(
-                "Nothing to import: no file column goes into the table.".into(),
-                cx,
-            );
-            return;
-        };
-        let commit = dialog.commit;
+        let commit = self.commit;
         let file = ImportFile {
             // The connection's reader opens the file again.
-            path: dialog.path.clone(),
-            delimiter: dialog.delimiter,
-            header: dialog.header,
+            path: self.path.clone(),
+            delimiter: self.delimiter,
+            header: self.header,
         };
         let (mut heard, running) = connection.import(plan, file, commit);
         // Sent to the connection now, not when first awaited: progress
         // comes only once it runs. Dropped with the dialog's task, which
         // stops the import.
         let running = cx.background_spawn(running);
-        let task = cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             // Ends when the import does: the connection lets go of its end.
             while heard.changed().await.is_ok() {
                 let step = *heard.borrow_and_update();
                 let shown = view.update(cx, |view, cx| {
-                    if let Some(
-                        Step::Checking { progress, .. } | Step::Importing { progress, .. },
-                    ) = view.import.as_mut().map(|d| &mut d.step)
+                    if let Step::Checking { progress, .. } | Step::Importing { progress, .. } =
+                        &mut view.step
                     {
                         *progress = step;
                         cx.notify();
@@ -476,52 +521,33 @@ impl TableView {
                 }
             }
             let imported = running.await;
-            view.update(cx, |view, cx| view.import_done(imported, cx))
-                .ok();
+            view.update(cx, |view, cx| view.done(imported, cx)).ok();
         });
-        if let Some(dialog) = self.import.as_mut() {
-            let progress = Progress::Starting;
-            dialog.step = if commit {
-                Step::Importing {
-                    progress,
-                    _task: task,
-                }
-            } else {
-                Step::Checking {
-                    progress,
-                    _task: task,
-                }
-            };
-        }
+        let progress = Progress::Starting;
+        self.step = if commit {
+            Step::Importing {
+                progress,
+                _task: task,
+            }
+        } else {
+            Step::Checking {
+                progress,
+                _task: task,
+            }
+        };
         cx.notify();
     }
 
     /// Stop pressed while checking or importing: back to the columns.
     /// Dropping the task stops the import, rolled back.
-    fn stop_import(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.import.as_mut() {
-            dialog.step = Step::Mapping;
-        }
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.step = Step::Mapping;
         cx.notify();
     }
 
-    fn import_failed(&mut self, message: Box<str>, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.import.as_mut() {
-            dialog.step = Step::Failed(message);
-        }
-        cx.notify();
-    }
-
-    fn import_done(
-        &mut self,
-        imported: Result<Imported, sequelizer_pg::Error>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(dialog) = self.import.as_mut() else {
-            return;
-        };
-        dialog.step = match imported {
-            Ok(Imported::Done(report)) if dialog.commit => Step::Imported(report),
+    fn done(&mut self, imported: Result<Imported, sequelizer_pg::Error>, cx: &mut Context<Self>) {
+        self.step = match imported {
+            Ok(Imported::Done(report)) if self.commit => Step::Imported(report),
             Ok(Imported::Done(report)) => Step::Checked(report),
             Ok(Imported::Stopped) => Step::Mapping,
             Ok(Imported::Unreadable(why)) => Step::Failed(
@@ -540,10 +566,7 @@ impl TableView {
     /// in the file, under its column names. The file is read again, off
     /// the UI thread, as it is written.
     fn save_rejected(&mut self, window: &Window, cx: &Context<Self>) {
-        let Some(dialog) = self.import.as_ref() else {
-            return;
-        };
-        let (Step::Checked(report) | Step::Imported(report)) = &dialog.step else {
+        let (Step::Checked(report) | Step::Imported(report)) = &self.step else {
             return;
         };
         // The writer's own copies: it runs after the dialog may be gone.
@@ -551,18 +574,18 @@ impl TableView {
             runs: report.runs.clone(),
             ..Report::default()
         };
-        let names: Vec<Box<str>> = dialog.mappings.iter().map(|m| m.name.clone()).collect();
+        let names: Vec<Box<str>> = self.mappings.iter().map(|m| m.name.clone()).collect();
         let file = ImportFile {
-            path: dialog.path.clone(),
-            delimiter: dialog.delimiter,
-            header: dialog.header,
+            path: self.path.clone(),
+            delimiter: self.delimiter,
+            header: self.header,
         };
-        let stem = dialog
+        let stem = self
             .file
             .rsplit_once('.')
-            .map_or(&*dialog.file, |(stem, _)| stem);
+            .map_or(&*self.file, |(stem, _)| stem);
         let asked = cx.prompt_for_new_path(
-            &super::export::downloads(),
+            &super::table::downloads(),
             Some(&format!("{stem}-rejected.csv")),
         );
         let task = cx.spawn_in(window, async move |_, cx| {
@@ -576,57 +599,58 @@ impl TableView {
                 .ok();
             }
         });
-        if let Some(dialog) = self.import.as_mut() {
-            dialog.saving = Some(task);
-        }
+        self.saving = Some(task);
     }
 }
 
 // ---- The dialog's view ----
 
-impl TableView {
-    pub(super) fn import_view(
-        &self,
-        dialog: &ImportDialog,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let records = dialog.records;
-        let (title, body): (String, AnyElement) = match &dialog.step {
+impl Render for Import {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let records = self.records;
+        let (title, body): (String, AnyElement) = match &self.step {
             Step::Checked(report) => (
-                format!(
-                    "Checked: {} would fail",
-                    units::count(report.failed, "row", "rows")
-                ),
-                self.report_view(dialog, report, false, palette, cx)
+                if report.failed == 0 {
+                    "Every row would go in".to_owned()
+                } else {
+                    format!(
+                        "{} of {} wouldn't go in",
+                        units::grouped(report.failed),
+                        units::count(records, "row", "rows")
+                    )
+                },
+                self.report_view(report, false, palette, cx)
                     .into_any_element(),
             ),
             Step::Imported(report) => (
                 format!(
                     "Imported {} into {}",
                     units::count(report.inserted + report.updated, "row", "rows"),
-                    self.name
+                    self.table_name(cx)
                 ),
-                self.report_view(dialog, report, true, palette, cx)
+                self.report_view(report, true, palette, cx)
                     .into_any_element(),
             ),
             _ => (
-                format!("Import {} into {}", dialog.file, self.name),
-                self.mapping_view(dialog, palette, cx).into_any_element(),
+                match (&self.place.table, self.into) {
+                    (Some(table), Destination::Existing) => {
+                        format!("Import {} into {}", self.file, table.name)
+                    }
+                    _ => format!("Import {} into a new table", self.file),
+                },
+                self.mapping_view(palette, cx).into_any_element(),
             ),
         };
         let card = div()
             .id("import")
-            .track_focus(&dialog.focus)
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if view.import.as_ref().is_some_and(|d| d.picking.is_some()) {
-                        if let Some(d) = view.import.as_mut() {
-                            d.picking = None;
-                        }
+                    if view.picking.take().is_some() {
                         cx.notify();
                     } else {
-                        view.close_import(window, cx);
+                        view.close(cx);
                     }
                 }
             }))
@@ -656,7 +680,7 @@ impl TableView {
                                 "{} · {}",
                                 units::count(records, "row", "rows"),
                                 units::count(
-                                    u64::try_from(dialog.mappings.len()).unwrap_or(u64::MAX),
+                                    u64::try_from(self.mappings.len()).unwrap_or(u64::MAX),
                                     "column",
                                     "columns"
                                 )
@@ -675,24 +699,12 @@ impl TableView {
             .bg(rgba(palette.shadow))
             .occlude()
             .child(card)
-            .into_any_element()
     }
+}
 
+impl Import {
     /// The columns, where the rows go, and Check.
-    fn mapping_view(
-        &self,
-        dialog: &ImportDialog,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let details = self.table().map(TableRead::details);
-        let editable: Vec<(&str, &str)> = details.map_or_default(|d| {
-            d.columns
-                .iter()
-                .filter(|c| c.readable && c.editable())
-                .map(|c| (&*c.name, &*c.type_name))
-                .collect()
-        });
+    fn mapping_view(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let head = |text: &'static str, width: f32| {
             div()
                 .w(px(width))
@@ -701,11 +713,12 @@ impl TableView {
                 .text_color(rgb(palette.muted))
                 .child(text)
         };
-        let rows = dialog
+        let rows = self
             .mappings
             .iter()
+            .zip(new_columns(&self.mappings))
             .enumerate()
-            .map(|(i, m)| Self::mapping_row(dialog, i, m, &editable, palette, cx));
+            .map(|(i, (m, new))| self.mapping_row(i, m, &new, palette, cx).into_any_element());
         div()
             .flex()
             .flex_col()
@@ -724,14 +737,20 @@ impl TableView {
                             .pb(px(S1))
                             .child(head("In the file", 150.))
                             .child(head("Sample", 190.))
-                            .child(head("Type", 130.))
-                            .child(head("Goes into", 220.))
-                            .child(head("Check", 120.)),
+                            .map(|line| match self.into {
+                                Destination::Existing => line
+                                    .child(head("Type", 130.))
+                                    .child(head("Goes into", 220.))
+                                    .child(head("Check", 120.)),
+                                Destination::New => {
+                                    line.child(head("Becomes", 220.)).child(head("Type", 130.))
+                                }
+                            }),
                     )
                     .children(rows),
             )
-            .child(self.destination_view(dialog, palette, cx))
-            .children(match &dialog.step {
+            .child(self.destination_view(palette, cx))
+            .children(match &self.step {
                 Step::Failed(message) => Some(
                     div()
                         .body()
@@ -740,29 +759,28 @@ impl TableView {
                 ),
                 _ => None,
             })
-            .child(self.mapping_buttons(dialog, palette, cx))
+            .child(self.mapping_buttons(palette, cx))
     }
 
     /// One file column: its name, sample, type, where it goes, and the
     /// check.
     fn mapping_row(
-        dialog: &ImportDialog,
+        &self,
         i: usize,
         m: &Mapping,
-        editable: &[(&str, &str)],
+        new: &str,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let target = m.target.and_then(|t| editable.get(t).copied());
-        let (words, warn) = match dialog.into {
-            Destination::Existing => check_words(m, target),
-            Destination::New => (format!("new column {}", column_name(&m.name)), false),
-        };
-        let into_label = match (dialog.into, target) {
-            (Destination::New, _) => format!("{} ({})", column_name(&m.name), type_for(m.kind)),
-            (Destination::Existing, Some((name, type_name))) => format!("{name} ({type_name})"),
-            (Destination::Existing, None) => "— skip —".to_owned(),
-        };
+        let target = m
+            .target
+            .and_then(|t| self.columns().get(t))
+            .map(|(name, type_name)| (&**name, &**type_name));
+        let kind = format!(
+            "{}{}",
+            type_for(m.kind),
+            if m.guess.other_dates > 0 { "?" } else { "" }
+        );
         div()
             .flex()
             .items_center()
@@ -787,73 +805,83 @@ impl TableView {
                     .text_color(rgb(palette.muted))
                     .child(m.sample.to_string()),
             )
-            .child(div().w(px(130.)).flex_none().child(picker(
-                ("import-kind", i),
-                format!(
-                    "{}{}",
-                    type_for(m.kind),
-                    if m.guess.other_dates > 0 { "?" } else { "" }
-                ),
-                dialog.into == Destination::New,
-                palette,
-                cx.listener(move |view, _, _, cx| view.toggle_pick(Pick::Kind(i), cx)),
-            )))
-            .child(
-                div()
-                    .w(px(220.))
-                    .flex_none()
-                    .relative()
-                    .child(picker(
-                        ("import-into", i),
-                        into_label,
-                        dialog.into == Destination::Existing,
-                        palette,
-                        cx.listener(move |view, _, _, cx| {
-                            view.toggle_pick(Pick::Target(i), cx);
-                        }),
-                    ))
-                    .children(Self::pick_menu(dialog, i, editable, palette, cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .body()
-                    .text_color(rgb(if warn {
-                        palette.warning
-                    } else if target.is_some() || dialog.into == Destination::New {
-                        palette.ok
-                    } else {
-                        palette.muted
-                    }))
-                    .child(words),
-            )
+            .map(|row| match self.into {
+                Destination::New => row
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .flex_none()
+                            .mono()
+                            .truncate()
+                            .child(new.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .flex_none()
+                            .relative()
+                            .child(picker(
+                                ("import-kind", i),
+                                kind,
+                                palette,
+                                cx.listener(move |view, _, _, cx| {
+                                    view.toggle_pick(Pick::Kind(i), cx);
+                                }),
+                            ))
+                            .children(self.pick_menu(i, palette, cx)),
+                    ),
+                Destination::Existing => {
+                    let (words, warn) = check_words(m, target);
+                    let into = target.map_or_else(
+                        || "— skip —".to_owned(),
+                        |(name, type_name)| format!("{name} ({type_name})"),
+                    );
+                    row.child(div().w(px(130.)).flex_none().mono().truncate().child(kind))
+                        .child(
+                            div()
+                                .w(px(220.))
+                                .flex_none()
+                                .relative()
+                                .child(picker(
+                                    ("import-into", i),
+                                    into,
+                                    palette,
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.toggle_pick(Pick::Target(i), cx);
+                                    }),
+                                ))
+                                .children(self.pick_menu(i, palette, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .body()
+                                .text_color(rgb(if warn {
+                                    palette.warning
+                                } else if target.is_some() {
+                                    palette.ok
+                                } else {
+                                    palette.muted
+                                }))
+                                .child(words),
+                        )
+                }
+            })
     }
 
     fn toggle_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.import.as_mut() {
-            dialog.picking = if dialog.picking == Some(pick) {
-                None
-            } else {
-                Some(pick)
-            };
-            cx.notify();
-        }
+        self.picking = (self.picking != Some(pick)).then_some(pick);
+        cx.notify();
     }
 
     /// The menu open on mapping `i`, if any: table columns to go into, or
     /// kinds of column to make.
-    fn pick_menu(
-        dialog: &ImportDialog,
-        i: usize,
-        editable: &[(&str, &str)],
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let pick = dialog
+    fn pick_menu(&self, i: usize, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let pick = self
             .picking
             .filter(|p| matches!(p, Pick::Target(at) | Pick::Kind(at) if *at == i))?;
-        let taken: Vec<usize> = dialog
+        let taken: Vec<usize> = self
             .mappings
             .iter()
             .enumerate()
@@ -863,7 +891,7 @@ impl TableView {
         let items: Vec<AnyElement> = match pick {
             Pick::Target(_) => std::iter::once((None, "— skip —".to_owned()))
                 .chain(
-                    editable
+                    self.columns()
                         .iter()
                         .enumerate()
                         .filter(|(t, _)| !taken.contains(t))
@@ -873,13 +901,11 @@ impl TableView {
                 .map(|(n, (target, label))| {
                     menu_row(("import-target", n), label, None, true, palette)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(d) = view.import.as_mut()
-                                && let Some(m) = d.mappings.get_mut(i)
-                            {
+                            if let Some(m) = view.mappings.get_mut(i) {
                                 m.target = target;
                                 m.matched = None;
-                                d.picking = None;
-                                d.step = Step::Mapping;
+                                view.picking = None;
+                                view.step = Step::Mapping;
                             }
                             cx.notify();
                         }))
@@ -893,11 +919,10 @@ impl TableView {
                     let kind = *kind;
                     menu_row(("import-kind-pick", n), type_for(kind), None, true, palette)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(d) = view.import.as_mut()
-                                && let Some(m) = d.mappings.get_mut(i)
-                            {
+                            if let Some(m) = view.mappings.get_mut(i) {
                                 m.kind = kind;
-                                d.picking = None;
+                                view.picking = None;
+                                view.step = Step::Mapping;
                             }
                             cx.notify();
                         }))
@@ -928,24 +953,12 @@ impl TableView {
     }
 
     /// Existing table or a new one, and how it goes.
-    fn destination_view(
-        &self,
-        dialog: &ImportDialog,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let key: Vec<String> =
-            self.grid
-                .read(cx)
-                .export_source()
-                .map_or_else(Vec::new, |(source, _)| {
-                    source
-                        .key
-                        .columns
-                        .iter()
-                        .map(|k| k.name.to_string())
-                        .collect()
-                });
+    fn destination_view(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let key = self
+            .place
+            .table
+            .as_ref()
+            .map_or(&[][..], |table| table.key.as_slice());
         let existing_words = if key.is_empty() {
             "Every record is a new row: the table has no key to match rows by.".to_owned()
         } else {
@@ -955,7 +968,7 @@ impl TableView {
             )
         };
         let option = |id: &'static str, into: Destination, title: String, words: String| {
-            let on = dialog.into == into;
+            let on = self.into == into;
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
@@ -970,17 +983,15 @@ impl TableView {
                 .when(on, |d| d.bg(rgb(palette.chip)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(d) = view.import.as_mut() {
-                        d.into = into;
-                        d.picking = None;
-                        d.step = Step::Mapping;
-                    }
+                    view.into = into;
+                    view.picking = None;
+                    view.step = Step::Mapping;
                     cx.notify();
                 }))
                 .child(div().semibold().child(title))
                 .child(div().caption().text_color(rgb(palette.muted)).child(words))
         };
-        let delimiter = match dialog.delimiter {
+        let delimiter = match self.delimiter {
             ',' => "comma",
             ';' => "semicolon",
             '\t' => "tab",
@@ -990,14 +1001,14 @@ impl TableView {
             .flex()
             .flex_col()
             .gap(px(S2))
-            .child(
+            .children(self.place.table.as_ref().map(|table| {
                 div()
                     .flex()
                     .gap(px(S3))
-                    .child(option("import-existing", Destination::Existing, format!("Existing table {}", self.name), existing_words))
-                    .child(option("import-new", Destination::New, "New table".to_owned(), "CREATE TABLE from the types above, in this schema.".to_owned())),
-            )
-            .when(dialog.into == Destination::New, |d| {
+                    .child(option("import-existing", Destination::Existing, format!("Existing table {}", table.name), existing_words))
+                    .child(option("import-new", Destination::New, "New table".to_owned(), "CREATE TABLE from the types above, in this schema.".to_owned()))
+            }))
+            .when(self.into == Destination::New, |d| {
                 d.child(
                     div()
                         .flex()
@@ -1005,26 +1016,20 @@ impl TableView {
                         .gap(px(S2))
                         .child(div().caption().text_color(rgb(palette.muted)).child("New table's name"))
                         // Entity handles are cheap references.
-                        .child(div().w(px(260.)).child(dialog.new_name.clone())),
+                        .child(div().w(px(260.)).child(self.new_name.clone())),
                 )
             })
             .child(div().caption().text_color(rgb(palette.muted)).child(format!(
-                "{} · {} · UTF-8 · {delimiter} · {} · empty fields are NULL. The file is sent as it is read, then tried a chunk at a time in one transaction: a check rolls back, an import keeps the rows that went in.",
-                dialog.file,
-                units::bytes(dialog.bytes),
-                if dialog.header { "header row" } else { "no header row" },
+                "{} · UTF-8 · {delimiter} · {} · empty fields are NULL. Check tries every row and writes nothing.",
+                units::bytes(self.bytes),
+                if self.header { "header row" } else { "no header row" },
             )))
     }
 
-    fn mapping_buttons(
-        &self,
-        dialog: &ImportDialog,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let checking = matches!(dialog.step, Step::Checking { .. } | Step::Importing { .. });
-        let records = dialog.records;
-        let plan = self.import_plan(dialog, cx).is_some();
+    fn mapping_buttons(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let checking = matches!(self.step, Step::Checking { .. } | Step::Importing { .. });
+        let records = self.records;
+        let plan = self.plan(cx).is_some();
         div()
             .flex()
             .items_center()
@@ -1038,7 +1043,7 @@ impl TableView {
                     .text_color(rgb(palette.muted))
                     .truncate()
                     .debug_selector(|| "import-progress".to_owned())
-                    .children(progress_words(dialog)),
+                    .children(progress_words(self)),
             )
             .child(
                 Button::new("import-cancel", "Cancel")
@@ -1046,13 +1051,13 @@ impl TableView {
                     .keys("esc")
                     .render(palette)
                     .debug_selector(|| "import-cancel".to_owned())
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                    .on_click(cx.listener(move |view, _, _, cx| {
                         // While the server is at it, Cancel stops it and
                         // keeps the columns as they are.
                         if checking {
-                            view.stop_import(cx);
+                            view.stop(cx);
                         } else {
-                            view.close_import(window, cx);
+                            view.close(cx);
                         }
                     })),
             )
@@ -1065,7 +1070,7 @@ impl TableView {
                 .disabled(checking || !plan)
                 .render(palette)
                 .debug_selector(|| "import-check".to_owned())
-                .on_click(cx.listener(|view, _, _, cx| view.press_import(false, cx))),
+                .on_click(cx.listener(|view, _, _, cx| view.press(false, cx))),
             )
     }
 
@@ -1073,7 +1078,6 @@ impl TableView {
     /// failed and why, and what to do next.
     fn report_view(
         &self,
-        dialog: &ImportDialog,
         report: &Report,
         done: bool,
         palette: &Palette,
@@ -1081,79 +1085,26 @@ impl TableView {
     ) -> impl IntoElement {
         let rejected = report.failed;
         let good = report.inserted + report.updated;
-        let stat = |label: &'static str, value: u64, color: u32| {
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .caption()
-                        .semibold()
-                        .text_color(rgb(palette.muted))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .title()
-                        .semibold()
-                        .tabular()
-                        .text_color(rgb(color))
-                        .child(units::grouped(value)),
-                )
-        };
-        let words = if done {
-            format!(
-                "{} added, {} updated. {}",
-                units::grouped(report.inserted),
-                units::grouped(report.updated),
-                if rejected == 0 {
-                    "Every row went in.".to_owned()
-                } else {
-                    format!(
-                        "{} left out: save them to fix and import again.",
-                        units::count(rejected, "row was", "rows were")
-                    )
-                }
-            )
-        } else {
-            format!(
-                "Checked inside a transaction that was rolled back, so nothing is written yet. {}",
-                if rejected == 0 {
-                    "Every row would go in.".to_owned()
-                } else {
-                    format!(
-                        "Fix the file and check again, or import the {} good rows and save the {rejected} to a file.",
-                        units::grouped(good)
-                    )
-                }
-            )
+        let went = went_words(report, done);
+        let next = match (done, rejected) {
+            (true, 0) => "Every row went in.".to_owned(),
+            (true, _) => format!(
+                "{} left out: save them to fix and import again.",
+                units::count(rejected, "row was", "rows were")
+            ),
+            (false, 0) => "Nothing is written yet.".to_owned(),
+            (false, _) => format!(
+                "Nothing is written yet: fix the file and check again, or import the {} good rows and save the rest to a file.",
+                units::grouped(good)
+            ),
         };
         div()
             .flex()
             .flex_col()
             .gap(px(S3))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S6))
-                    .child(stat(
-                        if done { "INSERTED" } else { "WILL INSERT" },
-                        report.inserted,
-                        palette.ok,
-                    ))
-                    .child(stat(
-                        if done { "UPDATED" } else { "WILL UPDATE" },
-                        report.updated,
-                        palette.work_text,
-                    ))
-                    .child(stat("REJECTED", rejected, palette.danger))
-                    .child(div().flex_1().min_w_0().body().child(words)),
-            )
-            .children(
-                (!report.rejected.is_empty()).then(|| Self::rejected_view(dialog, report, palette)),
-            )
-            .children(dialog.confirm.as_ref().filter(|_| !done).map(|field| {
+            .child(div().body().child(format!("{went} {next}")))
+            .children((!report.rejected.is_empty()).then(|| self.rejected_view(report, palette)))
+            .children(self.confirm.as_ref().filter(|_| !done).map(|field| {
                 div()
                     .flex()
                     .items_center()
@@ -1171,23 +1122,19 @@ impl TableView {
                             .child(field.clone()),
                     )
             }))
-            .child(self.report_buttons(dialog, done, good, rejected, palette, cx))
+            .child(self.report_buttons(done, good, rejected, palette, cx))
     }
 
     fn report_buttons(
         &self,
-        dialog: &ImportDialog,
         done: bool,
         good: u64,
         rejected: u64,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let importing = matches!(dialog.step, Step::Importing { .. });
-        let named = match (&dialog.confirm, &self.confirm) {
-            (Some(field), Some(name)) => field.read(cx).text() == name.as_ref(),
-            _ => true,
-        };
+        let importing = matches!(self.step, Step::Importing { .. });
+        let named = self.is_named(cx);
         div()
             .flex()
             .justify_end()
@@ -1197,11 +1144,11 @@ impl TableView {
                     .kind(ButtonKind::Secondary)
                     .render(palette)
                     .debug_selector(|| "import-close".to_owned())
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                    .on_click(cx.listener(move |view, _, _, cx| {
                         if done {
-                            view.close_import(window, cx);
-                        } else if let Some(d) = view.import.as_mut() {
-                            d.step = Step::Mapping;
+                            view.close(cx);
+                        } else {
+                            view.step = Step::Mapping;
                             cx.notify();
                         }
                     })),
@@ -1231,20 +1178,16 @@ impl TableView {
                     .disabled(importing || good == 0 || !named)
                     .render(palette)
                     .debug_selector(|| "import-go".to_owned())
-                    .on_click(cx.listener(|view, _, _, cx| view.press_import(true, cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.press(true, cx))),
                 )
             })
     }
 
     /// Each rejected row: its line, column, value and the server's words;
     /// then how many more of each kind.
-    fn rejected_view(
-        dialog: &ImportDialog,
-        report: &Report,
-        palette: &Palette,
-    ) -> impl IntoElement {
+    fn rejected_view(&self, report: &Report, palette: &Palette) -> impl IntoElement {
         let rows = report.rejected.iter().map(|r| {
-            let (column, value) = rejected_value(dialog, r);
+            let (column, value) = rejected_value(self, r);
             rejected_row(r, column, value, palette)
         });
         let more = more_words(report).map(|words| {
@@ -1282,8 +1225,18 @@ impl TableView {
     }
 }
 
+/// "418 new rows, 2 updated.": what goes in, or went.
+fn went_words(report: &Report, done: bool) -> String {
+    let new = units::count(report.inserted, "new row", "new rows");
+    match (report.updated, done) {
+        (0, _) => format!("{new}."),
+        (updated, true) => format!("{new}, {} updated.", units::grouped(updated)),
+        (updated, false) => format!("{new}, {} to update.", units::grouped(updated)),
+    }
+}
+
 /// How far reading the file, or the check or import, has got.
-fn progress_words(dialog: &ImportDialog) -> Option<String> {
+fn progress_words(dialog: &Import) -> Option<String> {
     let (progress, doing) = match &dialog.step {
         Step::Reading { read, size, .. } => {
             return Some(format!(
@@ -1336,7 +1289,7 @@ fn progress_said(progress: Progress, records: u64, doing: Doing) -> String {
 
 /// The file column a rejection names (by its place among the plan's
 /// columns) and the record's value there, as the server sent it back.
-fn rejected_value(dialog: &ImportDialog, rejected: &crate::db::Rejected) -> (String, String) {
+fn rejected_value(dialog: &Import, rejected: &crate::db::Rejected) -> (String, String) {
     let mut planned = dialog
         .mappings
         .iter()
@@ -1427,11 +1380,10 @@ fn more_words(report: &Report) -> Option<String> {
     ))
 }
 
-/// A cell that opens a menu, or (when it can't be changed) just says.
+/// A cell that opens a menu.
 fn picker(
     id: (&'static str, usize),
     label: String,
-    enabled: bool,
     palette: &Palette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
@@ -1445,32 +1397,28 @@ fn picker(
         .items_center()
         .gap(px(S1))
         .rounded(px(RADIUS))
-        .when(enabled, |d| {
-            d.border_1()
-                .border_color(rgb(palette.border))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(palette.hover)))
-                .on_click(on_click)
-        })
+        .border_1()
+        .border_color(rgb(palette.border))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover)))
+        .on_click(on_click)
         .child(div().flex_1().min_w_0().mono().truncate().child(label))
-        .when(enabled, |d| {
-            d.child(crate::ui::icon(
-                crate::assets::Icon::ChevronDown,
-                crate::theme::size::ICON_SMALL,
-                palette.muted,
-            ))
-        })
+        .child(crate::ui::icon(
+            crate::assets::Icon::ChevronDown,
+            ICON_SMALL,
+            palette.muted,
+        ))
 }
 
 /// Each file column's table column, by place: for tests.
 #[cfg(test)]
-pub(super) fn targets(dialog: &ImportDialog) -> Vec<Option<usize>> {
+pub(super) fn targets(dialog: &Import) -> Vec<Option<usize>> {
     dialog.mappings.iter().map(|m| m.target).collect()
 }
 
 /// Why the dialog stopped, if it did: for tests.
 #[cfg(test)]
-pub(super) fn failure(dialog: &ImportDialog) -> Option<String> {
+pub(super) fn failure(dialog: &Import) -> Option<String> {
     match &dialog.step {
         Step::Failed(message) => Some(message.to_string()),
         _ => None,
@@ -1479,7 +1427,7 @@ pub(super) fn failure(dialog: &ImportDialog) -> Option<String> {
 
 /// The dialog's step and progress, said: for tests.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) fn state(dialog: &ImportDialog) -> String {
+pub(super) fn state(dialog: &Import) -> String {
     let step = match &dialog.step {
         Step::Reading { .. } => "reading",
         Step::Mapping => "mapping",
@@ -1494,13 +1442,13 @@ pub(super) fn state(dialog: &ImportDialog) -> String {
 
 /// The file has been read and its columns mapped: for tests.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) const fn mapped(dialog: &ImportDialog) -> bool {
+pub(super) const fn mapped(dialog: &Import) -> bool {
     matches!(dialog.step, Step::Mapping)
 }
 
 /// A check or an import has answered: for tests.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) const fn reported(dialog: &ImportDialog) -> bool {
+pub(super) const fn reported(dialog: &Import) -> bool {
     matches!(
         dialog.step,
         Step::Checked(_) | Step::Imported(_) | Step::Failed(_)
@@ -1509,7 +1457,7 @@ pub(super) const fn reported(dialog: &ImportDialog) -> bool {
 
 /// What the last check or import counted: inserted, updated, rejected.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) fn counts(dialog: &ImportDialog) -> Option<(u64, u64, u64)> {
+pub(super) fn counts(dialog: &Import) -> Option<(u64, u64, u64)> {
     match &dialog.step {
         Step::Checked(r) | Step::Imported(r) => Some((r.inserted, r.updated, r.failed)),
         _ => None,
@@ -1518,7 +1466,7 @@ pub(super) fn counts(dialog: &ImportDialog) -> Option<(u64, u64, u64)> {
 
 /// What the server said of each rejected record: for tests.
 #[cfg(all(test, feature = "server-tests"))]
-pub(super) fn said(dialog: &ImportDialog) -> Vec<String> {
+pub(super) fn said(dialog: &Import) -> Vec<String> {
     match &dialog.step {
         Step::Checked(r) | Step::Imported(r) => r
             .rejected
@@ -1531,7 +1479,7 @@ pub(super) fn said(dialog: &ImportDialog) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mapping, check_words, column_name, mappings};
+    use super::{Mapping, check_words, column_name, mappings, new_columns};
     use sequelizer_engine::import::{Kind, Parser, Record, Survey};
 
     #[test]
@@ -1582,12 +1530,35 @@ mod tests {
         );
         assert_eq!(words(&found[3], None), ("not imported".to_owned(), false));
         assert_eq!(column_name("Spring Promos 2027"), "spring_promos_2027");
+
+        // A new table can't have two columns alike.
+        let named = |name: &str| Mapping {
+            name: name.into(),
+            ..mappings(&file.columns, &[]).swap_remove(0)
+        };
+        let made = new_columns(&["Total", "total", "", "total ", "total_2"].map(named));
+        assert_eq!(made, ["total", "total_2", "column", "total_3", "total_2_2"]);
     }
 }
 
 #[cfg(test)]
 mod progress_tests {
-    use super::{Doing, Progress, progress_said};
+    use super::{Doing, Progress, Report, progress_said, went_words};
+
+    #[test]
+    fn what_went_in_is_a_sentence() {
+        let report = |inserted, updated| Report {
+            inserted,
+            updated,
+            ..Report::default()
+        };
+        assert_eq!(went_words(&report(1, 0), true), "1 new row.");
+        assert_eq!(
+            went_words(&report(1418, 2), false),
+            "1,418 new rows, 2 to update."
+        );
+        assert_eq!(went_words(&report(0, 2), true), "0 new rows, 2 updated.");
+    }
 
     #[test]
     fn the_line_says_what_the_server_is_doing() {

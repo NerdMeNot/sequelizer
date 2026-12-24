@@ -61,6 +61,9 @@ const SCHEMAS: &str = concat!(
 /// A table wants care when over a fifth of its rows are dead and it is
 /// over 1 GB, or when its oldest transaction id is past
 /// `autovacuum_freeze_max_age`.
+///
+/// Last, how often a table this login may open was read (a partitioned
+/// one, its partitions together), as the database's own page counts it.
 const RELATIONS: &str = concat!(
     "WITH sized AS (
         SELECT c.oid, n.nspname, c.relname, c.relkind, c.relfrozenxid,
@@ -91,7 +94,18 @@ const RELATIONS: &str = concat!(
            CASE WHEN st.n_dead_tup + st.n_live_tup > 0
                 THEN (100 * st.n_dead_tup / (st.n_dead_tup + st.n_live_tup))::int4 END,
            s.relkind IN ('r', 'm') AND pg_catalog.age(s.relfrozenxid)
-               > pg_catalog.current_setting('autovacuum_freeze_max_age')::int8
+               > pg_catalog.current_setting('autovacuum_freeze_max_age')::int8,
+           CASE WHEN s.relkind IN ('r', 'p')
+                 AND (pg_catalog.has_table_privilege(s.oid, 'SELECT')
+                   OR pg_catalog.has_any_column_privilege(s.oid, 'SELECT'))
+             THEN CASE WHEN s.relkind = 'r'
+               THEN coalesce(st.seq_scan, 0) + coalesce(st.idx_scan, 0)
+               ELSE coalesce((
+                 SELECT pg_catalog.sum(pg_catalog.pg_stat_get_numscans(t.relid) + coalesce((
+                          SELECT pg_catalog.sum(pg_catalog.pg_stat_get_numscans(i.indexrelid))
+                          FROM pg_catalog.pg_index i WHERE i.indrelid = t.relid), 0))::int8
+                 FROM pg_catalog.pg_partition_tree(s.oid) t WHERE t.isleaf), 0) END
+           END
     FROM sized s
     LEFT JOIN pg_catalog.pg_stat_all_tables st ON st.relid = s.oid"
 );
@@ -270,9 +284,11 @@ impl Server {
                     name: row.try_get::<_, &str>(0)?.into(),
                     owner: row.try_get::<_, &str>(1)?.into(),
                     can_create: row.try_get(2)?,
+                    busiest: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let schemas = with_busiest(schemas, &relations)?;
         let objects = relations
             .iter()
             .map(|row| relation(&schemas, row))
@@ -401,6 +417,20 @@ fn schema_of(schemas: &[Schema], row: &Row) -> Result<Option<u32>> {
         .binary_search_by(|s| s.name.as_bytes().cmp(name.as_bytes()))
         .ok()
         .and_then(|at| u32::try_from(at).ok()))
+}
+
+/// Each schema with the reads of its busiest table.
+fn with_busiest(schemas: Vec<Schema>, relations: &[Row]) -> Result<Vec<Schema>> {
+    relations.iter().try_fold(schemas, |mut schemas, row| {
+        let reads: Option<i64> = row.try_get(7)?;
+        if let Some(reads) = reads.and_then(|n| u64::try_from(n).ok())
+            && let Some(at) = schema_of(&schemas, row)?
+            && let Some(schema) = usize::try_from(at).ok().and_then(|at| schemas.get_mut(at))
+        {
+            schema.busiest = schema.busiest.max(Some(reads));
+        }
+        Ok(schemas)
+    })
 }
 
 fn plain(schema: u32, name: &str, kind: ObjectKind) -> Object {

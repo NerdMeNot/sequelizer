@@ -512,7 +512,7 @@ pub fn with_names(sql: &str, changes: &[(Range<usize>, String)]) -> String {
 
 /// Whether tokens past `sigs[at]` at its own level hold one of `words`,
 /// and where.
-fn next_clause(sigs: &[Sig<'_>], from: usize, words: &[&str]) -> Option<usize> {
+pub(crate) fn next_clause(sigs: &[Sig<'_>], from: usize, words: &[&str]) -> Option<usize> {
     let mut depth = 0_usize;
     for (at, sig) in sigs.iter().enumerate().skip(from) {
         if sig.is("(") {

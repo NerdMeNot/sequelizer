@@ -621,6 +621,58 @@ pub(super) fn keep_answer(
     store.mark_facts(scope, &ask.table, &[(ask.key(), asked)])
 }
 
+/// Keeps a word as the person wrote it, in place of the one called `was`;
+/// without a `term`, that one goes.
+pub(super) fn keep_word(
+    store: &mut Store,
+    place: &Place,
+    was: Option<&str>,
+    term: Option<facts::Term>,
+) -> Result<(), Error> {
+    let scope = place.scope();
+    let at = SystemTime::now();
+    let mut database = store
+        .knowledge(scope, None)?
+        .and_then(|k| facts::read_database(&k.text).ok())
+        .unwrap_or_default();
+    let terms = &mut database.terms;
+    let old = was.and_then(|was| terms.iter().position(|t| t.name.as_str() == was));
+    let what = match (&term, was) {
+        (Some(term), _) if old.is_some() => format!("{EDITED}what {} means", term.name),
+        (Some(term), _) => format!("{SAID}what {} means", term.name),
+        (None, was) => format!("{REMOVED}the word {}", was.unwrap_or_default()),
+    };
+    let mark = term.as_ref().map(|term| {
+        let told = Mark::new(Source::Told, at).by("you");
+        (meaning::term_key(term), told)
+    });
+    match (old, term) {
+        (Some(old), Some(term)) => {
+            if let Some(kept) = terms.get_mut(old) {
+                *kept = term;
+            }
+        }
+        (Some(old), None) => {
+            terms.remove(old);
+        }
+        (None, Some(term)) => terms.push(term),
+        (None, None) => return Ok(()),
+    }
+    store.write_knowledge(
+        scope,
+        None,
+        Write {
+            text: &database.to_yaml(),
+            shape: None,
+            by_ai: false,
+            what: &what,
+            at,
+        },
+    )?;
+    let marks: Vec<_> = mark.into_iter().collect();
+    store.mark_facts(scope, &Ledger::database(), &marks)
+}
+
 /// Keeps what the rows speak against, as the person said it: in its
 /// place for this environment alone, or as any line of theirs.
 pub(super) fn keep_mine(

@@ -1613,6 +1613,78 @@ fn a_lone_connection_is_asked_about_the_database_it_looks_like_until_kept_apart(
 }
 
 #[test]
+fn a_connection_added_to_a_database_it_hardly_looks_like_is_asked_about_once() {
+    let mut store = Store::open_in_memory().unwrap();
+    let staging = store
+        .save_connection(
+            None,
+            &ConnectionSettings {
+                environment: 3,
+                ..settings("staging-orders")
+            },
+        )
+        .unwrap();
+    let orders = store.connections().unwrap()[0].group.id;
+    let scope = |connection| Scope {
+        connection,
+        database: "orders",
+    };
+    let shop = [
+        "orders",
+        "customers",
+        "refunds",
+        "items",
+        "shipments",
+        "carts",
+        "taxes",
+    ];
+    let eu = store.save_connection(None, &settings("shop-eu")).unwrap();
+    store
+        .move_to_group(eu, Joining::Group(orders), false)
+        .unwrap();
+    let other = tables(&["orders", "customers", "campaigns", "visits", "vouchers"]);
+    // Nothing cached to hold it against: nothing is said.
+    assert_eq!(store.misfit(eu, &other).unwrap(), None);
+    store
+        .save_catalog(scope("staging-orders"), "v1", &tables(&shop))
+        .unwrap();
+    let found = store.misfit(eu, &other).unwrap().unwrap();
+    assert_eq!((found.like.id, found.shared), (staging, 2));
+    assert_eq!((found.theirs.count, found.theirs.more()), (7, 1));
+    let first: Vec<_> = found
+        .ours
+        .tables
+        .iter()
+        .map(|(t, both)| (&**t, *both))
+        .collect();
+    assert_eq!(
+        first[..3],
+        [("customers", true), ("orders", true), ("campaigns", false)]
+    );
+    // A part of the same database is still it, and an empty one may be.
+    for fine in [&["orders", "customers", "refunds"][..], &["orders"], &[]] {
+        assert_eq!(store.misfit(eu, &tables(fine)).unwrap(), None, "{fine:?}");
+    }
+
+    store.insist(eu, orders).unwrap();
+    assert_eq!(
+        store.misfit(eu, &other).unwrap(),
+        None,
+        "said to be the same"
+    );
+
+    let apart = store.separate(eu).unwrap();
+    assert_ne!(apart.group.id, orders);
+    assert_eq!(
+        &*apart.group.name, "orders",
+        "as it is called on its server"
+    );
+    assert_eq!(store.misfit(eu, &other).unwrap(), None);
+    // Kept apart by a person: never suggested again.
+    assert_eq!(store.suggest_group(eu, &tables(&shop)).unwrap(), None);
+}
+
+#[test]
 fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
     let mut store = Store::open_in_memory().unwrap();
     store

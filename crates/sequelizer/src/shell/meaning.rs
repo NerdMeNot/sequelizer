@@ -28,6 +28,7 @@ mod run;
 mod steps;
 pub(super) mod table;
 pub(super) mod telling;
+mod word;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -141,6 +142,10 @@ pub(super) struct Meaning {
     /// A person asked for that, and it hasn't answered.
     checking: bool,
     asking: Option<(Entity<Asking>, Subscription)>,
+    /// A word being written, over the page.
+    word: Option<(Entity<word::Word>, Subscription)>,
+    /// The session a word is tried through.
+    reader: Option<WeakEntity<super::questions::reader::Reader>>,
     telling: Entity<Telling>,
     /// `SEQUELIZER_DEV_MEANING`, until pressed once.
     dev: Option<String>,
@@ -174,6 +179,8 @@ impl Meaning {
             comparing: false,
             checking: false,
             asking: None,
+            word: None,
+            reader: None,
             telling,
             dev: std::env::var("SEQUELIZER_DEV_MEANING").ok(),
         };
@@ -190,6 +197,13 @@ impl Meaning {
     /// Whether it is about the database `key` names.
     pub(super) fn is_about(&self, place: &Place) -> bool {
         self.place.key == place.key && self.place.label == place.label
+    }
+
+    /// Whether what it knows is kept under `key`.
+    #[cfg(test)]
+    #[cfg(feature = "server-tests")]
+    pub(super) fn is_kept_under(&self, key: &str) -> bool {
+        *self.place.key.0 == *key
     }
 
     /// Where it is, once its environment may have changed.
@@ -512,7 +526,8 @@ impl Meaning {
     /// setup|names|start|ask|history|differs` shows the setup (with names only picked),
     /// starts it (which calls the answers model: point it at a local
     /// server), shows the first question, History or how this environment differs;
-    /// `schema:<name>` opens that schema's page; once, after the catalog is
+    /// `schema:<name>` opens that schema's page, `word:<name>`
+    /// asks about that word, a new one if nobody uses it; once, after the catalog is
     /// read. Use a scratch `SEQUELIZER_STORE`.
     fn dev_press(&mut self, cx: &mut Context<Self>) {
         if self.catalog.is_none() {
@@ -537,7 +552,9 @@ impl Meaning {
             "history" => self.open_past(cx),
             "differs" => self.open_fitting(cx),
             press => {
-                if let Some(schema) = press.strip_prefix("schema:") {
+                if let Some(name) = press.strip_prefix("word:") {
+                    self.open_word(Some(name), cx);
+                } else if let Some(schema) = press.strip_prefix("schema:") {
                     cx.emit(MeaningEvent::About(schema.into()));
                 }
             }

@@ -26,6 +26,7 @@ mod history;
 mod import;
 mod left_off;
 mod meaning;
+mod misfit;
 mod monitor;
 mod moving;
 mod object;
@@ -223,6 +224,9 @@ pub struct Shell {
     saved: Option<SavedConnection>,
     /// The saved database this connection looks like, while asking.
     group_suggestion: Option<sequelizer_store::Suggestion>,
+    /// The database this connection was added to, which it hardly looks
+    /// like, until a person says.
+    misfit: Option<sequelizer_store::Misfit>,
     /// For a connection that asks for its password each time: the field
     /// it is typed in, while not connected.
     asked: Option<(Entity<crate::field::TextField>, Subscription)>,
@@ -833,6 +837,7 @@ impl Shell {
                 .or_else(dev_environment),
             saved,
             group_suggestion: None,
+            misfit: None,
             asked: None,
             siblings: std::rc::Rc::default(),
             places: places::Places::default(),
@@ -1323,6 +1328,7 @@ impl Shell {
                         explorer.set_catalog(Arc::clone(&catalog), cx);
                     });
                     shell.look_for_group(&catalog, cx);
+                    shell.look_for_misfit(&catalog, cx);
                     shell.assistant.update(cx, |assistant, cx| {
                         assistant.set_catalog(Arc::clone(&catalog), cx);
                     });
@@ -1815,15 +1821,22 @@ impl Shell {
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
                 let saved = SavedConnection::clone(saved);
-                self.environment = Some(saved.environment.clone());
-                self.saved = Some(saved);
-                self.place_assistant(cx);
-                self.place_questions(cx);
-                self.place_meaning(cx);
-                self.load_siblings(cx);
-                cx.notify();
+                self.moved_to(saved, cx);
             }
         }
+    }
+
+    /// The window's saved connection is in another environment or another
+    /// database now: all that is kept by either follows it.
+    fn moved_to(&mut self, saved: SavedConnection, cx: &mut Context<Self>) {
+        // The window's own copy of what is drawn.
+        self.environment = Some(saved.environment.clone());
+        self.saved = Some(saved);
+        self.place_assistant(cx);
+        self.place_questions(cx);
+        self.place_meaning(cx);
+        self.load_siblings(cx);
+        cx.notify();
     }
 
     /// Shows the database's own screen (its environments): its tab if
@@ -1995,6 +2008,8 @@ impl Shell {
                         .update(cx, |assistant, cx| assistant.refresh(cx));
                 }
             });
+            let reader = self.questions.reader().downgrade();
+            view.update(cx, |view, _| view.read_through(reader));
             self.assistant
                 .update(cx, |assistant, cx| assistant.set_meaning(&view, cx));
             self.meaning = Some(MeaningHold {
@@ -4193,6 +4208,7 @@ impl Shell {
     fn overlays(&self, d: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         let palette = theme::palette(cx);
         d.children(self.group_card(palette, cx))
+            .children(self.misfit_page(palette, cx))
             .when(self.finding, |d| {
                 d.child(
                     div()
@@ -4475,6 +4491,10 @@ impl Render for Shell {
         }
         let palette = theme::palette(cx);
         self.leave_room_for_bars(palette, cx);
+        if self.misfit.is_some() && !self.finding && !self.focus.is_focused(window) {
+            // Nothing is typed into a tab the page covers.
+            window.focus(&self.focus, cx);
+        }
         let work = self.work_area(palette, cx);
         Self::moving_actions(div(), cx)
             .ui()

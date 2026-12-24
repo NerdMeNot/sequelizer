@@ -347,9 +347,7 @@ impl Meaning {
             .when(!known.asks.is_empty(), |d| {
                 d.child(questions(known, palette, cx))
             })
-            .when(!known.database.terms.is_empty(), |d| {
-                d.child(words(known, palette))
-            })
+            .child(words(known, palette, cx))
             .when(!known.database.rules.is_empty(), |d| {
                 d.child(rules(known, palette))
             })
@@ -803,7 +801,7 @@ fn row(name: Div, said: Div, mark: Option<Standing>, palette: &Palette) -> Div {
 }
 
 /// "Words people use here": each word, what it covers and its SQL.
-fn words(known: &Known, palette: &Palette) -> Div {
+fn words(known: &Known, palette: &Palette, cx: &Context<Meaning>) -> Div {
     let database = Ledger::database();
     card(palette)
         .child(
@@ -812,9 +810,39 @@ fn words(known: &Known, palette: &Palette) -> Div {
                 .px(px(S4))
                 .flex()
                 .items_center()
-                .child(div().body().semibold().child("Words people use here")),
+                .child(
+                    div()
+                        .flex_1()
+                        .body()
+                        .semibold()
+                        .child("Words people use here"),
+                )
+                .child(
+                    Button::new("meaning-word-add", "Add")
+                        .icon(Icon::Plus)
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .debug_selector(|| "meaning-word-add".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| view.open_word(None, cx))),
+                ),
         )
-        .children(known.database.terms.iter().map(|term| {
+        .when(known.database.terms.is_empty(), |d| {
+            d.child(
+                div()
+                    .px(px(S4))
+                    .py(px(S3))
+                    .border_t_1()
+                    .border_color(rgb(palette.line))
+                    .child(muted(
+                        "What your team means by revenue, or late: said once, read the same way in every answer."
+                            .to_owned(),
+                        palette,
+                    )),
+            )
+        })
+        .children(known.database.terms.iter().enumerate().map(|(at, term)| {
+            // The press's own copy.
+            let name: Box<str> = term.name.as_str().into();
             let mark = match known.ledger.mark(&database, &term_key(term)) {
                 // Nothing checks a word: until a person says so, a guess.
                 Some(mark) if mark.source == Source::Drafted => Standing::Guess,
@@ -834,6 +862,11 @@ fn words(known: &Known, palette: &Palette) -> Div {
                 Some(mark),
                 palette,
             )
+            .id(("meaning-word", at))
+            .debug_selector(move || format!("meaning-word-{at}"))
+            .cursor_pointer()
+            .hover(|row| row.bg(rgb(palette.hover)))
+            .on_click(cx.listener(move |view, _, _, cx| view.open_word(Some(&name), cx)))
         }))
 }
 

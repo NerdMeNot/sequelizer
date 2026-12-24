@@ -168,9 +168,7 @@ impl Shell {
             if let Some(Ok(Some(saved))) = joining.await {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.saved = Some(saved);
-                        shell.load_siblings(cx);
-                        cx.notify();
+                        shell.moved_to(saved, cx);
                     })
                     .ok();
             }

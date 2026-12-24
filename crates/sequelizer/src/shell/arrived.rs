@@ -1010,9 +1010,13 @@ impl Render for ArrivedView {
         let palette = theme::palette(cx);
         // Entity handles are cheap references.
         let meaning = self.meaning.as_ref().map(|(meaning, _)| meaning.clone());
-        let (telling, asking) = meaning.as_ref().map_or((None, None), |meaning| {
+        let (telling, asking, word) = meaning.as_ref().map_or((None, None, None), |meaning| {
             let meaning = meaning.read(cx);
-            (meaning.telling(cx).cloned(), meaning.asking().cloned())
+            (
+                meaning.telling(cx).cloned(),
+                meaning.asking().cloned(),
+                meaning.word(),
+            )
         });
         let page = div()
             .track_focus(&self.focus)
@@ -1043,6 +1047,7 @@ impl Render for ArrivedView {
         .children(telling)
         .children(self.toast(palette, cx))
         .children(asking)
+        .children(word)
         // Entity handles are cheap references.
         .children(self.import.as_ref().map(|(dialog, _)| dialog.clone()))
     }

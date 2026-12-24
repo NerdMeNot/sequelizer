@@ -2313,6 +2313,128 @@ fn a_line_that_differs_here_is_asked_about_and_not_used_until_then(cx: &mut Test
     assert_eq!(told(cx).1, 0, "an answer doesn't ask again");
 }
 
+/// A connection added to a database it hardly looks like is asked about
+/// over its window; kept separate, all that is kept follows it out.
+#[gpui::test]
+fn a_database_unlike_the_one_it_was_added_to_can_be_kept_separate(cx: &mut TestAppContext) {
+    use sequelizer_context::{Catalog, Table};
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_misfit";
+    let (shell, _sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    assert!(cx.debug_bounds("misfit-separate").is_none());
+    let other = cx.read(|cx| saved_to(cx.global::<Local>(), "sqz_window_misfit_other").id);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let joining = sequelizer_store::Joining::Group(group);
+            store.move_to_group(other, joining, false).unwrap();
+            let all = store.connections().unwrap();
+            let other = all.iter().find(|c| c.id == other).unwrap();
+            let scope = Scope {
+                connection: &other.name,
+                database: &other.database,
+            };
+            let tables = ["visits", "campaigns", "vouchers", "clicks"];
+            let tables = tables.map(|t| Table::new(Name::new("web", t), Vec::new()));
+            let cached = Catalog::new(tables.into());
+            store.save_catalog(scope, "v1", &cached).unwrap();
+        })
+    }))
+    .unwrap();
+    shell.update(cx, |shell, cx| shell.read_structure(cx));
+    until(cx, "what doesn't match", |cx| {
+        cx.debug_bounds("misfit-separate").is_some()
+    });
+    click("misfit-separate", cx);
+    until(cx, "a database of its own", |cx| {
+        cx.debug_bounds("misfit-separate").is_none()
+    });
+    shell.read_with(cx, |s, cx| {
+        let own = s.saved.as_ref().unwrap().group.id;
+        assert_ne!(own, group);
+        let meaning = s.meaning.as_ref().unwrap().view.read(cx);
+        assert!(meaning.is_kept_under(&sequelizer_store::database_key(own)));
+    });
+}
+
+/// Types `text` over whatever the field `which` along the word's dialog
+/// holds.
+fn write_word(which: usize, text: &str, cx: &mut VisualTestContext) {
+    let field = ["word-name", "word-means", "word-sql", "word-also"][which];
+    click(field, cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(text);
+}
+
+/// A word people use is written by hand: its SQL tried as it is kept, one
+/// that doesn't run kept only once that was said, changed in its place,
+/// and removed.
+#[gpui::test]
+fn a_word_people_use_is_written_tried_and_removed(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_word";
+    let (shell, sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    let (group, here) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.group.id, saved.environment.id)
+    });
+    staging_in_cents(&sequelizer_store::database_key(group), here, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.reload_page(cx);
+        shell.show_page(window, cx);
+    });
+    until(cx, "its setup", |cx| {
+        cx.debug_bounds("meaning-cancel").is_some()
+    });
+    click("meaning-cancel", cx);
+    until(cx, "the words", |cx| {
+        cx.debug_bounds("meaning-word-add").is_some()
+    });
+    let words = |cx: &VisualTestContext| {
+        let meaning = shell.read_with(cx, |s, _| s.meaning.as_ref().unwrap().view.clone());
+        meaning.read_with(cx, |m, _| m.words())
+    };
+    let sent_before = sent.lock().unwrap().len();
+    click("meaning-word-add", cx);
+    until(cx, "the dialog", |cx| {
+        cx.debug_bounds("word-keep").is_some()
+    });
+    write_word(0, "Paid back", cx);
+    write_word(1, "What went back to customers", cx);
+    write_word(2, "sum(refunds.nothing)", cx);
+    click("word-keep", cx);
+    until(cx, "the server's reason", |cx| {
+        cx.debug_bounds("word-failed").is_some()
+    });
+    assert!(words(cx).is_empty(), "not kept yet");
+    write_word(2, "sum(refunds.amount)", cx);
+    click("word-keep", cx);
+    until(cx, "kept", |cx| words(cx).len() == 1);
+    assert_eq!(
+        words(cx),
+        [("Paid back".to_owned(), "sum(refunds.amount)".to_owned())]
+    );
+
+    click("meaning-word-0", cx);
+    until(cx, "the dialog", |cx| {
+        cx.debug_bounds("word-keep").is_some()
+    });
+    write_word(0, "Refunded", cx);
+    click("word-keep", cx);
+    until(cx, "renamed in its place", |cx| {
+        let words = words(cx);
+        words.len() == 1 && words.iter().any(|(name, _)| name == "Refunded")
+    });
+
+    click("meaning-word-0", cx);
+    until(cx, "Remove", |cx| cx.debug_bounds("word-remove").is_some());
+    click("word-remove", cx);
+    until(cx, "gone", |cx| words(cx).is_empty());
+    assert_eq!(sent.lock().unwrap().len(), sent_before, "nothing sent");
+}
+
 /// How this environment differs has a page: the lines its statistics speak
 /// against, each looked at and settled there, and how the rest was held
 /// against them.

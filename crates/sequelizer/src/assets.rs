@@ -116,7 +116,7 @@ pub enum Icon {
     Bookmark,
     Scales,
     Sparkle,
-    /// Admin: the server itself.
+    /// The settings.
     Wrench,
     /// The rail's History: statements run before.
     History,

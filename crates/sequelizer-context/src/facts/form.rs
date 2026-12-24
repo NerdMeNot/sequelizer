@@ -513,6 +513,20 @@ pub struct TermForm {
     pub means: String,
 }
 
+impl TermForm {
+    /// The form as `term` fills it.
+    #[must_use]
+    pub fn of(term: &Term) -> Self {
+        let also: Vec<&str> = term.also.iter().map(Line::as_str).collect();
+        Self {
+            name: term.name.to_string(),
+            also: also.join(", "),
+            sql: term.sql.to_string(),
+            means: term.means.to_string(),
+        }
+    }
+}
+
 /// The form for the database's own facts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DatabaseForm {
@@ -573,21 +587,7 @@ impl DatabaseForm {
                     why: t.filter.why.to_string(),
                 })
                 .collect(),
-            terms: facts
-                .terms
-                .iter()
-                .map(|t| TermForm {
-                    name: t.name.to_string(),
-                    also: t
-                        .also
-                        .iter()
-                        .map(Line::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    sql: t.sql.to_string(),
-                    means: t.means.to_string(),
-                })
-                .collect(),
+            terms: facts.terms.iter().map(TermForm::of).collect(),
             about: facts.about.clone(),
             year_starts: facts.year_starts,
             rules: facts.rules.iter().map(ToString::to_string).collect(),

@@ -465,6 +465,29 @@ pub fn could_change(
     })
 }
 
+/// The column `sql` holds the text literal `value` against, where it does.
+#[must_use]
+pub fn held_against<'c>(
+    dialect: Dialect,
+    sql: &str,
+    value: &str,
+    catalog: &'c Catalog,
+    search_path: &[&str],
+) -> Option<(&'c Table, &'c Column)> {
+    let written = (rules(dialect).writes.text)(value);
+    let change = could_change(dialect, sql, catalog, search_path)
+        .into_iter()
+        .find(|(range, _)| {
+            sql.get(range.clone())
+                .is_some_and(|s| s.ends_with(&written))
+        })?;
+    let asked = with_names(sql, std::slice::from_ref(&change));
+    blanks(dialect, &asked, catalog, search_path)
+        .into_iter()
+        .find(|found| *found.name == *change.1)?
+        .column
+}
+
 /// `name`, or the first of `name_2`, `name_3`… that isn't `taken`.
 #[must_use]
 pub fn numbered(name: &str, taken: impl Fn(&str) -> bool) -> String {

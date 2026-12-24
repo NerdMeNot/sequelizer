@@ -17,6 +17,10 @@ pub enum Place<'a> {
     Overview,
     /// The Saved SQL list.
     Saved,
+    /// The server as it is now.
+    Monitor,
+    /// What would make the server faster.
+    Optimise,
     /// One table's screen, by its name as written (`sales.orders`), or at
     /// one of its columns (`sales.orders.status`).
     Table(&'a str),
@@ -95,7 +99,8 @@ impl AdminPage {
 
 impl<'a> Place<'a> {
     /// The place a link's target names, if it is one: `sequelizer:` then
-    /// `query`, `overview`, `saved`, `table/<schema.table>`,
+    /// `query`, `overview`, `saved`, `monitor`, `optimise`,
+    /// `table/<schema.table>`,
     /// a column after it or not, or
     /// `admin/<page>`.
     #[must_use]
@@ -105,6 +110,8 @@ impl<'a> Place<'a> {
             "query" => Some(Self::Query),
             "overview" => Some(Self::Overview),
             "saved" => Some(Self::Saved),
+            "monitor" => Some(Self::Monitor),
+            "optimise" => Some(Self::Optimise),
             _ => {
                 if let Some(table) = id.strip_prefix("table/") {
                     let table = table.trim();
@@ -127,6 +134,8 @@ impl<'a> Place<'a> {
             Self::Query => "Open a new query tab".to_owned(),
             Self::Overview => "Open the database overview".to_owned(),
             Self::Saved => "Open Saved SQL".to_owned(),
+            Self::Monitor => "Open Monitor".to_owned(),
+            Self::Optimise => "Open Optimise".to_owned(),
             Self::Table(name) => format!("Open {name}"),
             Self::Admin(page) => format!("Open {}", page.title()),
         }
@@ -140,6 +149,8 @@ pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
          - query: a new query tab, to write and run SQL\n\
          - overview: the database's overview (size, biggest tables, signals)\n\
          - saved: the SQL the person saved\n\
+         - monitor: the server now: who is connected, what runs, who waits on whom, replicas\n\
+         - optimise: what would make it faster: slow queries, indexes to add or drop, tables to vacuum\n\
          - table/<schema.table>: one table's columns, data, indexes and grants; add .<column> to point at one column\n",
     );
     if admin {
@@ -168,6 +179,8 @@ mod tests {
             Some(Place::Table("sales.orders"))
         );
         assert_eq!(Place::parse("sequelizer:query"), Some(Place::Query));
+        assert_eq!(Place::parse("sequelizer:monitor"), Some(Place::Monitor));
+        assert_eq!(Place::parse("sequelizer:optimise"), Some(Place::Optimise));
         assert_eq!(Place::parse("sequelizer:admin/drop-everything"), None);
         assert_eq!(Place::parse("https://example.com"), None);
         assert_eq!(Place::parse("sequelizer:table/"), None);

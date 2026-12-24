@@ -71,6 +71,56 @@ pub fn value_probe((schema, table, column): (&str, &str, &str), value: &str) -> 
     )
 }
 
+/// How `schema.table.column` itself writes one of `values`, whatever its
+/// case: one row with it as text, or none when no row holds any of them.
+/// It may read the whole table, so it follows [`value_probe`] and is read
+/// under the session's time limit.
+#[must_use]
+pub fn spelled_probe((schema, table, column): (&str, &str, &str), values: &[&str]) -> String {
+    let column = quote_ident(column);
+    let any: Vec<String> = values
+        .iter()
+        .map(|value| format!("lower({})", quote_literal(value)))
+        .collect();
+    format!(
+        "SELECT {column}::text AS found FROM {}.{} WHERE lower({column}::text) IN ({}) LIMIT 1",
+        quote_ident(schema),
+        quote_ident(table),
+        any.join(", ")
+    )
+}
+
+/// What `schema.table.column` holds most among its first 10,000 rows, at
+/// most `most` values: a glimpse, never the whole table read.
+#[must_use]
+pub fn held_probe((schema, table, column): (&str, &str, &str), most: usize) -> String {
+    let column = quote_ident(column);
+    format!(
+        "SELECT held::text FROM (SELECT {column} AS held FROM {}.{} WHERE {column} IS NOT NULL LIMIT 10000) AS sampled \
+         GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT {most}",
+        quote_ident(schema),
+        quote_ident(table),
+    )
+}
+
+/// The first and last days `schema.table.column` has rows for, and whether
+/// any is from `from` up to, not including, `until`: one row.
+#[must_use]
+pub fn span_probe(
+    (schema, table, column): (&str, &str, &str),
+    (from, until): (&str, &str),
+) -> String {
+    let (schema, table) = (quote_ident(schema), quote_ident(table));
+    let column = quote_ident(column);
+    format!(
+        "SELECT min({column})::date AS first, max({column})::date AS last, \
+         EXISTS (SELECT 1 FROM {schema}.{table} WHERE {column} >= {} AND {column} < {}) AS within \
+         FROM {schema}.{table}",
+        quote_literal(from),
+        quote_literal(until),
+    )
+}
+
 impl Server {
     /// The text columns this login may read, in tables (never views), with
     /// what the statistics say of each.

@@ -1,0 +1,267 @@
+//! Why an answer found nothing, looked for in the data through the AI's
+//! read-only session, each read audited: whether any row has a value the
+//! question names, and whether any falls in its time. Where the AI may
+//! not read here, or a read is refused, nothing is said. What is found is
+//! shown to the person; a follow-up is told of it in their own words.
+
+use gpui::{AsyncApp, WeakEntity};
+use sequelizer_context::ask::nothing::{BESIDE, Why, bare, outside};
+use sequelizer_context::ask::shape::Shape;
+use sequelizer_context::ask::{self, Day, Outcome, Period, Role, Source};
+use sequelizer_context::{Name, Table};
+use sequelizer_pg::values::{held_probe, span_probe, spelled_probe, value_probe};
+
+use super::{read_for, told};
+use crate::shell::assistant::Assistant;
+use crate::shell::assistant::ask::{Nothing, Phase, Ran, Session, today};
+
+/// Whether a value is in a column.
+pub(super) enum Look {
+    /// As the column writes it.
+    There(Box<str>),
+    Nowhere,
+    Unread,
+}
+
+fn at<'n>((table, column): (&'n Name, &'n str)) -> (&'n str, &'n str, &'n str) {
+    (&table.schema, &table.table, column)
+}
+
+/// Looks for `value` in a column: as it is, then in any case, and as the
+/// person's own words. Nothing of it goes to a model.
+pub(super) async fn look(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    place: (&Name, &str),
+    (value, words): (&str, &str),
+    cx: &mut AsyncApp,
+) -> Look {
+    let why = "to check a value is there";
+    let probe = value_probe(at(place), value);
+    match read_for(this, session, (&probe, 1, why), cx).await {
+        Ok(rows) if !rows.rows.is_empty() => return Look::There(value.into()),
+        Ok(_) => {}
+        Err(_) => return Look::Unread,
+    }
+    let probe = spelled_probe(at(place), &[value, bare(words)]);
+    match read_for(this, session, (&probe, 1, why), cx).await {
+        Ok(rows) => match first(&rows) {
+            Some(spelled) => Look::There(spelled.into()),
+            // Withheld is not the same as none.
+            None if rows.rows.is_empty() && rows.withheld.is_empty() => Look::Nowhere,
+            None => Look::Unread,
+        },
+        Err(_) => Look::Unread,
+    }
+}
+
+fn first(rows: &sequelizer_pg::Rows) -> Option<&str> {
+    rows.rows.first()?.first()?.as_deref()
+}
+
+/// The answer when the words of a condition stand for a value no row has:
+/// every value they could mean was looked for, and none was found.
+pub(super) async fn no_value(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    (reading, proposals): (&ask::Reading, &[ask::Proposal]),
+    refuted: &[&ask::Proposal],
+    cx: &mut AsyncApp,
+) -> Option<Nothing> {
+    let proposal = refuted.iter().find(|one| {
+        let filter = reading
+            .parts
+            .get(one.part)
+            .is_some_and(|part| part.role == Role::Filter && part.outcome == Outcome::Missing);
+        let of = |p: &&ask::Proposal| p.part == one.part;
+        filter && proposals.iter().filter(of).count() == refuted.iter().copied().filter(of).count()
+    })?;
+    let words = &reading.parts.get(proposal.part)?.words;
+    let place = (&proposal.table, &*proposal.column);
+    let value = proposal.value.as_deref()?;
+    let why = with_held(this, session, place, (value, words), cx).await;
+    asked_instead(this, why, Some(proposal.part), cx)
+}
+
+/// `Why::NoValue`, with some of what the column does hold.
+async fn with_held(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    (table, column): (&Name, &str),
+    (value, words): (&str, &str),
+    cx: &mut AsyncApp,
+) -> Why {
+    // One more than is shown, to know whether there are others.
+    let probe = held_probe(at((table, column)), BESIDE + 1);
+    let read = read_for(this, session, (&probe, 4, "to say what is there"), cx).await;
+    let held: Vec<Box<str>> = read.map_or_else(
+        |_| Vec::new(),
+        |rows| {
+            let mut cells = rows
+                .rows
+                .into_iter()
+                .filter_map(|row| row.into_iter().next()?);
+            cells.by_ref().collect()
+        },
+    );
+    Why::NoValue {
+        table: table.clone(),
+        column: column.into(),
+        words: words.into(),
+        value: value.into(),
+        more: held.len() > BESIDE,
+        held: held.into_iter().take(BESIDE).collect(),
+    }
+}
+
+/// The reason with the questions it leaves, in the person's own words.
+fn asked_instead(
+    this: &WeakEntity<Assistant>,
+    why: Why,
+    part: Option<usize>,
+    cx: &AsyncApp,
+) -> Option<Nothing> {
+    let next = this
+        .read_with(cx, |assistant, _| {
+            Some(why.next(&assistant.turns.last()?.question))
+        })
+        .ok()
+        .flatten()?;
+    Some(Nothing { why, next, part })
+}
+
+/// No rows, or one row of figures that are all zero or empty.
+pub(super) fn found_none(ran: &Ran) -> bool {
+    let rows = &ran.listed.rows;
+    let zero = |cell: &Option<Box<str>>| {
+        cell.as_deref()
+            .is_none_or(|text| text.trim().parse::<f64>().is_ok_and(|n| n == 0.))
+    };
+    ran.withheld.is_empty()
+        && (rows.is_empty()
+            || (matches!(ran.shape, Shape::Figures(_)) && rows.iter().flatten().all(zero)))
+}
+
+/// Why the newest question's query found nothing: each value and time it
+/// was read as, looked for on its own.
+pub(super) async fn why(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    cx: &mut AsyncApp,
+) -> Option<Nothing> {
+    let (parts, sql) = this
+        .read_with(cx, |assistant, _| {
+            let asking = assistant.turns.last()?.ask.as_ref()?;
+            // The task's own copies: the turn may change while it reads.
+            Some((asking.reading.parts.clone(), asking.sql.clone()?))
+        })
+        .ok()
+        .flatten()?;
+    let mut met: Vec<Box<str>> = Vec::new();
+    for part in &parts {
+        let Some(meaning) = part.meaning() else {
+            continue;
+        };
+        match &meaning.source {
+            Source::Value {
+                table,
+                column,
+                value,
+                ..
+            }
+            | Source::Code {
+                table,
+                column,
+                value,
+            } => {
+                let place = (table, &**column);
+                match look(this, session, place, (value, value), cx).await {
+                    Look::There(_) => met.push(part.words.clone()),
+                    Look::Nowhere => {
+                        let looked = (&**value, &*part.words);
+                        let why = with_held(this, session, place, looked, cx).await;
+                        return asked_instead(this, why, None, cx);
+                    }
+                    Look::Unread => {}
+                }
+            }
+            Source::Period(period) => {
+                match span(this, session, (period, &part.words), &sql, cx).await {
+                    Some(Span::Within) => met.push(part.words.clone()),
+                    Some(Span::Outside(why)) => return asked_instead(this, why, None, cx),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    (met.len() > 1)
+        .then(|| asked_instead(this, Why::Apart(met), None, cx))
+        .flatten()
+}
+
+enum Span {
+    /// Some rows are from the time asked about.
+    Within,
+    Outside(Why),
+}
+
+/// Where the rows are in time, by the column the query holds the period
+/// against. `None` where it can't be told, or it lies between rows.
+async fn span(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    (period, words): (&Period, &str),
+    sql: &str,
+    cx: &mut AsyncApp,
+) -> Option<Span> {
+    let dialect = this
+        .read_with(cx, |assistant, _| assistant.dialect())
+        .ok()?;
+    let schemas: Vec<&str> = session
+        .catalog
+        .tables()
+        .iter()
+        .map(|table: &Table| &*table.name.schema)
+        .collect();
+    let (from, until) = (period.from.iso(), period.until.iso());
+    let (table, column) =
+        sequelizer_sql::blanks::held_against(dialect, sql, &from, &session.catalog, &schemas)?;
+    let probe = span_probe(at((&table.name, &column.name)), (&from, &until));
+    let asked = (&*probe, 1, "to see when there are rows");
+    let rows = read_for(this, session, asked, cx).await.ok()?;
+    let [first, last, within] = &**rows.rows.first()? else {
+        return None;
+    };
+    if within.as_deref() == Some("t") {
+        return Some(Span::Within);
+    }
+    let day = |cell: &Option<Box<str>>| Day::said(cell.as_deref()?, today());
+    let (first, last) = (day(first)?, day(last)?);
+    let ended = outside(period, first, last)?;
+    Some(Span::Outside(Why::NoTime {
+        table: table.name.clone(),
+        words: words.into(),
+        first,
+        last,
+        ended,
+    }))
+}
+
+/// Says it as the newest turn's answer.
+pub(super) fn say(this: &WeakEntity<Assistant>, nothing: Nothing, cx: &mut AsyncApp) {
+    this.update(cx, |assistant, cx| {
+        let told = assistant.asking_mut().map(|asking| {
+            let told = told(asking.written.as_deref(), &nothing.why.told());
+            asking.nothing = Some(nothing);
+            asking.phase = Phase::Done;
+            told
+        });
+        if let Some(told) = told {
+            assistant.answered(&told);
+        }
+        cx.notify();
+    })
+    // The window closed meanwhile.
+    .ok();
+}

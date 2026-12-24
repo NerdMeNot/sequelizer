@@ -149,6 +149,26 @@ impl Day {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
+    /// Its month in full: "October".
+    #[must_use]
+    pub fn month_name(self) -> &'static str {
+        const NAMES: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        NAMES.get(usize::from(self.month) - 1).unwrap_or(&"")
+    }
+
     /// As a sentence has it: "1 Oct".
     #[must_use]
     pub fn short(self) -> String {

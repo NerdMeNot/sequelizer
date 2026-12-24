@@ -6296,6 +6296,52 @@ async fn a_columns_values_are_listed_from_statistics_and_read_bounded() {
         .unwrap();
 }
 
+/// A value in another case is found as it is written, one nobody has
+/// isn't, and what is there, and when, is said.
+#[tokio::test]
+async fn probes_say_what_is_there() {
+    use sequelizer_pg::values::{held_probe, span_probe, spelled_probe};
+    let setup = &admin().await;
+    setup
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS sqz_probes CASCADE;
+             CREATE SCHEMA sqz_probes;
+             CREATE TABLE sqz_probes.categories (name text);
+             INSERT INTO sqz_probes.categories
+                 VALUES ('Clothing'), ('Clothing'), ('Kids'' wear'), ('Kids'' wear'), ('Shoes'), (NULL);
+             CREATE TABLE sqz_probes.days (at timestamptz);
+             INSERT INTO sqz_probes.days VALUES ('2026-09-02 12:00'), ('2026-10-03 12:00')",
+        )
+        .await
+        .unwrap();
+    let name = ("sqz_probes", "categories", "name");
+    let one = |sql: String| async move {
+        let rows = setup.query(&sql, &[]).await.unwrap();
+        rows.iter()
+            .map(|row| row.get::<_, String>(0))
+            .collect::<Vec<_>>()
+    };
+    let found = one(spelled_probe(name, &["none", "KIDS' WEAR"])).await;
+    assert_eq!(found, ["Kids' wear"]);
+    assert_eq!(one(spelled_probe(name, &["hats"])).await.len(), 0);
+    let held = one(held_probe(name, 2)).await;
+    assert_eq!(held, ["Clothing", "Kids' wear"], "as many of each");
+
+    let days = ("sqz_probes", "days", "at");
+    for (between, within) in [
+        (("2026-10-01", "2026-11-01"), "t"),
+        (("2026-11-01", "2026-12-01"), "f"),
+    ] {
+        let sql = span_probe(days, between);
+        let sql = format!("SELECT concat_ws(' ', first, last, within) FROM ({sql}) AS span");
+        assert_eq!(one(sql).await, [format!("2026-09-02 2026-10-03 {within}")]);
+    }
+    setup
+        .batch_execute("DROP SCHEMA sqz_probes CASCADE")
+        .await
+        .unwrap();
+}
+
 /// What a person says is held against the rows, as the AI's read-only
 /// session: how many a rule drops (NULL with them), whether values
 /// repeat, and the dates a code's rows have.

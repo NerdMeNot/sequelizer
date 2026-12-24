@@ -189,6 +189,10 @@ impl Shell {
         self.optimise
             .view
             .update(cx, |view, _| view.leave_room(slow));
+        let monitor = self.monitor_came_bar(palette, cx).is_some();
+        self.monitor
+            .view
+            .update(cx, |view, _| view.leave_room(monitor));
     }
 
     /// Shows conversation `id` in Converse.

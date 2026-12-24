@@ -67,6 +67,11 @@ for v in $versions; do
     # Admin's Health reads pg_stat_statements, which loads only at start.
     docker exec "$name" psql -U postgres -qAt \
         -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" >/dev/null
+    # The tests make dozens of databases: without this their log alone may
+    # take a gigabyte a server.
+    docker exec "$name" psql -U postgres -qAt \
+        -c "ALTER SYSTEM SET max_wal_size = '64MB'" \
+        -c "ALTER SYSTEM SET min_wal_size = '32MB'" >/dev/null
     docker restart "$name" >/dev/null
     until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
     echo "$name: $(docker exec "$name" psql -U postgres -qAt -c 'SHOW server_version') on 127.0.0.1:55$v, ssl $(docker exec "$name" psql -U postgres -qAt -c 'SHOW ssl')"

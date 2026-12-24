@@ -233,3 +233,19 @@ fn only_the_querys_own_tables_can_be_narrowed() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn a_literal_names_the_column_it_is_held_against() {
+    let catalog = catalog();
+    let of = |sql: &str, value: &str| {
+        held_against(PG, sql, value, &catalog, &["sales"])
+            .map(|(table, column)| format!("{}.{}", table.name, column.name))
+    };
+    let sql = "SELECT count(*) FROM refunds r JOIN orders o ON o.id = r.order_id \
+               WHERE r.refunded_at >= DATE '2026-11-01' AND r.refunded_at < '2026-12-01' \
+               AND o.country = 'NO'";
+    assert_eq!(of(sql, "2026-11-01").unwrap(), "sales.refunds.refunded_at");
+    assert_eq!(of(sql, "2026-12-01").unwrap(), "sales.refunds.refunded_at");
+    assert_eq!(of(sql, "NO").unwrap(), "sales.orders.country");
+    assert_eq!(of(sql, "SE"), None);
+}

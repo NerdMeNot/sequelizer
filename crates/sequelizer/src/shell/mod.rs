@@ -2160,6 +2160,14 @@ impl Shell {
             assistant::Going::Saved => {
                 self.show_query_list(QueryList::Saved, window, cx);
             }
+            assistant::Going::Monitor => {
+                self.monitor.came = self.came_from(None, cx);
+                self.open_monitor(window, cx);
+            }
+            assistant::Going::Optimise => {
+                self.optimise.came = self.came_from(None, cx);
+                self.open_optimise(window, cx);
+            }
             assistant::Going::Table {
                 schema,
                 table,
@@ -4336,7 +4344,8 @@ impl Shell {
         if self.monitor_shown() {
             // An entity handle is a cheap reference.
             let view = self.monitor.view.clone();
-            return row.child(div().flex_1().min_w_0().h_full().child(view));
+            let bar = self.monitor_came_bar(palette, cx);
+            return row.child(came::over_page(bar, self.list_open, view));
         }
         if self.questions_shown() {
             // Entity handles are cheap references.

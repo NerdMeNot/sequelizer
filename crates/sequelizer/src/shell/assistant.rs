@@ -132,6 +132,8 @@ pub enum Going {
     Query,
     Overview,
     Saved,
+    Monitor,
+    Optimise,
     Table {
         schema: Box<str>,
         table: Box<str>,
@@ -1168,6 +1170,8 @@ impl Assistant {
             To::Query => Some(Going::Query),
             To::Overview => Some(Going::Overview),
             To::Saved => Some(Going::Saved),
+            To::Monitor => Some(Going::Monitor),
+            To::Optimise => Some(Going::Optimise),
             To::Admin(page) => self
                 .place
                 .as_ref()

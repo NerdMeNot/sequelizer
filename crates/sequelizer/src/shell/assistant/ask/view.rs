@@ -18,7 +18,7 @@ mod overview;
 
 pub(in crate::shell::assistant) use card::{asked, card_name, mark_of, title_of};
 
-use super::{Asking, Guess, Phase, Step, taken_as};
+use super::{Asking, Guess, Nothing, Phase, Step, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::Assistant;
@@ -93,6 +93,12 @@ pub(in crate::shell::assistant) fn asking_view(
         .when(!asking.summary.is_empty(), |d| {
             d.child(markdown::view(&asking.summary, 0, palette))
         })
+        .children(
+            asking
+                .nothing
+                .as_ref()
+                .map(|nothing| none(this, key, (nothing, newest), palette)),
+        )
         .children(put_right(asking, palette))
         .children(remembered(this, key, (asking, newest), palette))
         .children(shown.then(|| guess(this, key, asking, palette)).flatten())
@@ -131,6 +137,7 @@ pub(in crate::shell::assistant) fn asking_view(
                     && ran.sent == 0
                     && !ran.listed.rows.is_empty()
                     && asking.summary.is_empty()
+                    && asking.nothing.is_none()
                     && assistant.session.is_some()
             })
             .map(|ran| card::only_you(this, index, ran, palette)),
@@ -144,6 +151,59 @@ pub(in crate::shell::assistant) fn asking_view(
             .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
             .child(div().flex_1().min_w_0().child(why.to_string()))
     }))
+}
+
+/// Why nothing was found, what is there instead, and what to ask next.
+fn none(
+    this: &WeakEntity<Assistant>,
+    key: usize,
+    (nothing, newest): (&Nothing, bool),
+    palette: &Palette,
+) -> Div {
+    let said = [Some(nothing.why.said()), nothing.why.beside()];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    let next = nothing.next.iter().enumerate().map(|(at, question)| {
+        let this = WeakEntity::clone(this);
+        // Owned by the handler, which outlives this frame.
+        let asked: SharedString = question.to_string().into();
+        Button::new(("ask-next", key + at), asked.clone())
+            .icon(Icon::ArrowUp)
+            .small()
+            .render(palette)
+            .debug_selector(move || format!("ask-next-{at}"))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |assistant, cx| assistant.ask(&asked, cx))
+                    // The window closed meanwhile.
+                    .ok();
+            })
+    });
+    let other = WeakEntity::clone(this);
+    let other = (newest && nothing.part.is_some()).then(|| {
+        Button::new(("ask-mean-other", key), "I mean something else")
+            .kind(Kind::Quiet)
+            .small()
+            .render(palette)
+            .debug_selector(|| "ask-mean-other".into())
+            .on_click(move |_, _, cx| {
+                other
+                    .update(cx, Assistant::mean_other)
+                    // The window closed meanwhile.
+                    .ok();
+            })
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S3))
+        .child(markdown::view(&said.join(" "), 0, palette))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(S2))
+                .children(newest.then_some(next).into_iter().flatten())
+                .children(other),
+        )
 }
 
 /// Over a query that waits: who runs it.

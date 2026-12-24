@@ -508,11 +508,6 @@ impl Optimise {
         self.turn_to(Page::Finding(key), cx);
     }
 
-    /// Whether a conversation's answer is shown.
-    pub(super) const fn has_answer(&self) -> bool {
-        self.answer.is_some()
-    }
-
     /// The answer's query and a faster one, once both gave the same rows.
     pub(super) fn faster(&self) -> Option<(&str, &str)> {
         let answer = self.answer.as_ref()?;

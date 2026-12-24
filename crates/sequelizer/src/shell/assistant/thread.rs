@@ -60,13 +60,15 @@ impl Turn {
         let Some(asking) = self.ask.as_ref().filter(|_| self.answer.trim().is_empty()) else {
             return self.answer.clone();
         };
-        let summary = Some(asking.summary.trim()).filter(|s| !s.is_empty());
+        let summary = Some(asking.summary.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| asking.nothing.as_ref().map(|nothing| nothing.why.told()));
         let sql = asking
             .written
             .as_deref()
             .map(|sql| format!("```sql\n{sql}\n```"));
         let said = summary
-            .map(str::to_owned)
             .into_iter()
             .chain(sql)
             .collect::<Vec<_>>()
@@ -80,6 +82,9 @@ impl Turn {
             .and_then(|profiled| profiled.overview.table.as_ref())
         {
             return format!("An overview of {table}.");
+        }
+        if let Some(nothing) = &asking.nothing {
+            return nothing.why.told();
         }
         // Nothing written yet: where it stopped, so the thread shows it.
         let open = asking

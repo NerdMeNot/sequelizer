@@ -427,8 +427,10 @@ fn names(said: &[String], name: &str) -> bool {
         && (said.iter().any(|w| name_words.contains(w)) || normal(name) == said.join(" "))
 }
 
-/// A measure: the team's terms first; else number columns whose name or
-/// meaning has its words; else tables named by them, to count rows.
+/// A measure: the team's terms first; else the table the words are the
+/// name of, its rows counted ("how many orders"); else number columns
+/// whose name or meaning has its words, never a key, which adds up to
+/// nothing; else tables named by some of them.
 fn measures(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
     let said = words(words_said);
     let terms: Vec<Meaning> = ground.about.map_or_else(Vec::new, |about| {
@@ -461,8 +463,15 @@ fn measures(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
     if !terms.is_empty() {
         return terms;
     }
+    let whole = said.join(" ");
+    let mut called = tables_named(&said, ground, words_said);
+    called.retain(|meaning| normal(&meaning.chip.replace('_', " ")) == whole);
+    if !called.is_empty() {
+        return called;
+    }
     let columns = columns_where(ground, |table, column| {
         holds_number(&column.type_name)
+            && !is_key(table, &column.name)
             && !said.iter().any(|w| w == "id")
             && (names(&said, &column.name)
                 || ground
@@ -631,6 +640,16 @@ fn columns_where(
         .collect()
 }
 
+/// Whether a column only says which row, here or in another table.
+fn is_key(table: &Table, column: &str) -> bool {
+    column.eq_ignore_ascii_case("id")
+        || column.to_ascii_lowercase().ends_with("_id")
+        || table
+            .references
+            .iter()
+            .any(|reference| reference.columns.iter().any(|c| **c == *column))
+}
+
 fn tables_named(said: &[String], ground: &Ground<'_>, words_said: &str) -> Vec<Meaning> {
     ground
         .catalog
@@ -702,6 +721,39 @@ mod tests {
             by: Vec::new(),
             shape: Some("a total".into()),
         }
+    }
+
+    /// "How many orders" counts orders: it isn't a choice among the keys
+    /// that point at them.
+    #[test]
+    fn a_table_the_words_name_is_counted_and_keys_never_are() {
+        let table = |name: &str, columns: &[(&str, &str)]| {
+            let columns = columns.iter().map(|(n, t)| Column::new(n, t));
+            Table::new(Name::new("sales", name), columns.collect())
+        };
+        let catalog = Catalog::new(vec![
+            table("orders", &[("id", "bigint"), ("total", "numeric")]),
+            table(
+                "order_items",
+                &[("order_id", "bigint"), ("quantity", "int")],
+            ),
+            table("refunds", &[("order_id", "bigint"), ("amount", "numeric")]),
+        ]);
+        let values = Values::new(Vec::new());
+        let ground = Ground {
+            catalog: &catalog,
+            facts: &[],
+            about: None,
+            values: &values,
+            today: Day::new(2026, 12, 25).unwrap(),
+        };
+        let chips = |words: &str| -> Vec<String> {
+            let found = measures(words, &ground);
+            found.iter().map(|m| m.chip.to_string()).collect()
+        };
+        assert_eq!(chips("orders"), ["orders"]);
+        assert_eq!(chips("order items"), ["order_items"]);
+        assert_eq!(chips("amount"), ["refunds.amount"]);
     }
 
     #[test]

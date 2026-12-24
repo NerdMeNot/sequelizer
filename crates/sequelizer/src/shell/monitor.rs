@@ -30,7 +30,7 @@ use super::questions::reader::{self, Reader};
 use crate::ai_switch;
 use crate::local::Local;
 use crate::theme;
-use crate::theme::size::LIST;
+use crate::theme::size::{LIST, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::ui::Button;
 
@@ -104,6 +104,9 @@ pub(in crate::shell) struct Monitor {
     /// This Mac's offset from UTC, for the clock.
     offset: i64,
     list_open: bool,
+    /// Room over the page for the window's bar, which says where it was
+    /// opened from: set as the window is drawn.
+    room: f32,
     page: Page,
     which: Which,
     picked: Option<i32>,
@@ -148,6 +151,7 @@ impl Monitor {
             place: None,
             offset: 0,
             list_open: true,
+            room: 0.,
             page: Page::default(),
             which: Which::default(),
             picked: None,
@@ -197,6 +201,11 @@ impl Monitor {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Leaves room over the page for the window's bar, or takes it back.
+    pub(super) const fn leave_room(&mut self, barred: bool) {
+        self.room = if barred { TOOLBAR } else { 0. };
     }
 
     /// ⌘B hides or shows the list beside the rail.
@@ -498,7 +507,14 @@ impl Render for Monitor {
                         .child(self.sections(palette, cx)),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().child(page))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pt(px(self.room))
+                    .child(page),
+            )
             .children(self.explained(palette, cx))
     }
 }

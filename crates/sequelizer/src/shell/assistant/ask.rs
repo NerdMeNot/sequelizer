@@ -225,6 +225,8 @@ pub(super) struct Asking {
     pub(super) face: Option<Face>,
     /// The months, after "Our year starts in…" was picked.
     pub(super) year_open: bool,
+    /// Why nothing was found, where the data showed it.
+    pub(super) nothing: Option<Nothing>,
     /// Why it stopped, when it failed.
     pub(super) why: Option<Box<str>>,
     /// A table's overview, when that was asked for: laid out by code.
@@ -239,6 +241,16 @@ pub(super) struct Asking {
     pub(super) kept: Option<(i64, Box<str>)>,
     /// The dashboard that question is on, and its name.
     pub(super) board: Option<(i64, gpui::SharedString)>,
+}
+
+/// Why an answer found nothing, and what could be asked instead.
+#[derive(Debug, Clone)]
+pub(super) struct Nothing {
+    pub(super) why: ask::nothing::Why,
+    pub(super) next: Vec<Box<str>>,
+    /// The part of the question nothing stands for, when no query was
+    /// written for it: the person may mean something else by it.
+    pub(super) part: Option<usize>,
 }
 
 /// A table's overview as read, and the questions it suggests next.
@@ -285,6 +297,7 @@ impl Asking {
             sql_open: false,
             face: None,
             year_open: false,
+            nothing: None,
             why: None,
             overview: None,
             doubted: Vec::new(),
@@ -750,8 +763,20 @@ impl Assistant {
         asking.sql = None;
         asking.written = None;
         asking.ran = None;
+        asking.nothing = None;
         asking.summary.clear();
         asking.why = None;
+        self.settle_reading(cx);
+    }
+
+    /// The person means something else by the word nothing has: their own
+    /// words are asked for.
+    pub(super) fn mean_other(&mut self, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking_mut() else {
+            return;
+        };
+        let part = asking.nothing.take().and_then(|nothing| nothing.part);
+        asking.doubted.extend(part);
         self.settle_reading(cx);
     }
 
@@ -940,6 +965,13 @@ impl Assistant {
                 self.open_asked(self.turns.len().saturating_sub(1), cx);
             }
         }
+    }
+
+    /// Why the first answer found nothing, and what it offers to ask.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn first_nothing(&self) -> Option<(String, Vec<Box<str>>)> {
+        let nothing = self.turns.first()?.ask.as_ref()?.nothing.as_ref()?;
+        Some((nothing.why.said(), nothing.next.clone()))
     }
 
     /// The SQL dialect answers are drawn in: the connection's own.

@@ -21,6 +21,8 @@ use crate::units::clock;
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct MonitorHold {
     pub view: Entity<Monitor>,
+    /// The conversation whose link led here, until gone back to.
+    pub came: Option<came::CameFrom>,
     _events: Subscription,
 }
 
@@ -35,6 +37,7 @@ impl MonitorHold {
         let events = cx.subscribe_in(&view, window, Shell::on_monitor);
         Self {
             view,
+            came: None,
             _events: events,
         }
     }
@@ -179,6 +182,20 @@ impl Shell {
                 .ok();
         })
         .detach();
+    }
+
+    /// The bar over Monitor when an answer's link led here.
+    pub(in crate::shell) fn monitor_came_bar(
+        &self,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let came = self.monitor.came.as_ref()?;
+        self.way_back(came, palette, cx, |shell, window, cx| {
+            if let Some(came) = shell.monitor.came.take() {
+                shell.back_to(&came, window, cx);
+            }
+        })
     }
 
     /// The bar over a tab whose SQL came from Monitor.

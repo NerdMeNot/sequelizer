@@ -27,8 +27,9 @@ use crate::units::clock;
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct OptimiseHold {
     pub view: Entity<Optimise>,
-    /// The conversation whose slow answer is shown.
-    came: Option<came::CameFrom>,
+    /// The conversation whose slow answer or link led here, until gone
+    /// back to.
+    pub came: Option<came::CameFrom>,
     _events: Subscription,
 }
 
@@ -313,14 +314,11 @@ impl Shell {
             .update(cx, |view, cx| view.show(super::Page::ToDo, cx));
     }
 
-    /// The bar over a conversation's slow answer: the way back, and once
+    /// The bar over what a conversation led to: the way back, and once
     /// there is a faster query with the same rows, back with it.
     pub(in crate::shell) fn slow_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let came = self.optimise.came.as_ref()?;
         let view = self.optimise.view.read(cx);
-        if !view.has_answer() {
-            return None;
-        }
         let bar = self.way_back(came, palette, cx, |shell, window, cx| {
             if let Some(came) = shell.optimise.came.take() {
                 shell.leave_slow(cx);

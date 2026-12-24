@@ -13,7 +13,7 @@ use sequelizer_engine::plan::Explain;
 use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Asking, Grounds, Phase, Ran, Session, Step, environment_of, taken_as};
+use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
 use crate::charts::Listed;
 use crate::io::Io;
@@ -26,6 +26,7 @@ use crate::shell::questions::answer_of;
 use crate::units;
 
 mod compare;
+mod nothing;
 mod profile;
 
 /// The most times a query the planner refused goes back to be put right.
@@ -96,7 +97,17 @@ pub(in crate::shell::assistant) async fn begin(
         return None;
     };
     let reading = ask::read(&split, &session.grounds.ground(&session.catalog));
-    let reading = propose(this, &session, reading, cx).await;
+    let (reading, nothing) = propose(this, &session, reading, cx).await;
+    if let Some(nothing) = nothing {
+        this.update(cx, |assistant, _| {
+            if let Some(asking) = assistant.asking_mut() {
+                asking.reading = reading;
+            }
+        })
+        .ok()?;
+        nothing::say(this, nothing, cx);
+        return Some(State::Done);
+    }
     let phase = this
         .update(cx, |assistant, cx| {
             let missing = reading
@@ -172,13 +183,14 @@ fn session_of(
 /// names a column (and a value, for a condition) from the catalog; each is
 /// checked against the catalog, and a value against the data where reads
 /// are allowed. The first that holds is assumed, shown as an assumption;
-/// a part nothing holds for stays unmatched, and the person is asked.
+/// a part nothing holds for stays unmatched, and the person is asked,
+/// unless every value it could mean is one no row has: that answers it.
 async fn propose(
     this: &WeakEntity<Assistant>,
     session: &Session,
     mut reading: ask::Reading,
     cx: &mut AsyncApp,
-) -> ask::Reading {
+) -> (ask::Reading, Option<Nothing>) {
     let ground = session.grounds.ground(&session.catalog);
     let missing: Vec<(usize, &ask::Part)> = reading
         .parts
@@ -187,7 +199,7 @@ async fn propose(
         .filter(|(_, part)| part.outcome == Outcome::Missing)
         .collect();
     if missing.is_empty() {
-        return reading;
+        return (reading, None);
     }
     this.update(cx, |assistant, cx| {
         assistant.update_turn(cx, |turn| {
@@ -199,7 +211,7 @@ async fn propose(
     let request = ask::propose_request(&session.question, &missing, &ground);
     let (_, stepped) = one_shot(session, ask::PROPOSE_RULES, asking(&request), None, cx).await;
     let Ok(stepped) = stepped else {
-        return reading;
+        return (reading, None);
     };
     let proposals = ask::read_proposals(&stepped.text, &missing, &ground);
     record(
@@ -212,33 +224,36 @@ async fn propose(
     )
     .await;
     let mut kept: Vec<(usize, ask::Meaning)> = Vec::new();
+    let mut refuted: Vec<&ask::Proposal> = Vec::new();
     for proposal in &proposals {
-        let checked = match &proposal.value {
-            Some(value) if session.runs() => {
-                let probe = sequelizer_pg::values::value_probe(
-                    (
-                        &proposal.table.schema,
-                        &proposal.table.table,
-                        &proposal.column,
-                    ),
-                    value,
-                );
-                match probe_found(this, session, &probe, cx).await {
-                    Some(true) => true,
-                    // Not there, or it couldn't be read: not proposed.
-                    Some(false) | None => continue,
-                }
-            }
-            Some(_) => false,
-            None => true,
-        };
         let words = reading
             .parts
             .get(proposal.part)
             .map_or("", |part| &*part.words);
-        let meaning = proposal.meaning(words, checked);
+        let meaning = match &proposal.value {
+            Some(value) if session.runs() => {
+                let place = (&proposal.table, &*proposal.column);
+                match nothing::look(this, session, place, (value, words), cx).await {
+                    nothing::Look::There(spelled) => ask::Proposal {
+                        table: proposal.table.clone(),
+                        column: proposal.column.clone(),
+                        value: Some(spelled),
+                        ..*proposal
+                    }
+                    .meaning(words, true),
+                    nothing::Look::Nowhere => {
+                        refuted.push(proposal);
+                        continue;
+                    }
+                    // It couldn't be read: neither proposed nor said.
+                    nothing::Look::Unread => continue,
+                }
+            }
+            value => proposal.meaning(words, value.is_none()),
+        };
         kept.push((proposal.part, meaning));
     }
+    let nothing = nothing::no_value(this, session, (&reading, &proposals), &refuted, cx).await;
     for (at, part) in reading.parts.iter_mut().enumerate() {
         let mut mine = kept
             .iter()
@@ -251,26 +266,7 @@ async fn propose(
             };
         }
     }
-    reading
-}
-
-/// Whether a proposed value is in the data: one row or none, through the
-/// AI's read-only session, audited. Nothing of it goes to a model.
-async fn probe_found(
-    this: &WeakEntity<Assistant>,
-    session: &Session,
-    sql: &str,
-    cx: &mut AsyncApp,
-) -> Option<bool> {
-    read_for(
-        this,
-        session,
-        (sql, 1, "to check a proposed value is there"),
-        cx,
-    )
-    .await
-    .ok()
-    .map(|rows| !rows.rows.is_empty())
+    (reading, nothing)
 }
 
 /// What the model is sent to write the query.
@@ -441,6 +437,13 @@ async fn answered(
         by_you,
         ..Ran::of(listed, ms)
     };
+    if nothing::found_none(&ran)
+        && let Some(why) = nothing::why(this, session, cx).await
+    {
+        landed(this, session, ran, cx);
+        nothing::say(this, why, cx);
+        return State::Done;
+    }
     let before = compare::before(this, session, &ran, cx).await;
     let ran = Ran { before, ..ran };
     let most = sent_now(this, session, cx);

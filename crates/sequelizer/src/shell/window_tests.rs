@@ -1376,9 +1376,13 @@ fn describes_the_shop(asked: &str) -> String {
     } else if asked.contains("Split the person's question") {
         if asked.contains("How much sales") {
             "data: yes\nmeasure: sales\nshape: a total\n".to_owned()
+        } else if asked.contains("from Norway") {
+            "data: yes\nmeasure: orders\nfilter: from Norway\nshape: a total\n".to_owned()
         } else {
             "data: no\n".to_owned()
         }
+    } else if asked.contains("The parts that match nothing") {
+        "2: sales.orders.note = Norway\n".to_owned()
     } else if asked.contains("Write this query another way") {
         "```sql\nSELECT customer, count(*) FROM sales.visits WHERE at >= '2026-03-01' \
          AND at < '2026-04-01' GROUP BY customer\n```"
@@ -2554,6 +2558,37 @@ fn a_guess_agreed_with_is_kept_and_not_made_again(cx: &mut TestAppContext) {
     );
 }
 
+/// A value nobody has answers the question: said with what there is, and
+/// a model is never told that; the person may mean something else by it.
+#[gpui::test]
+fn a_value_nobody_has_is_the_answer(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_none", cx);
+    asks(&shell, "How many orders from Norway?", cx);
+    until(cx, "why there are none", |cx| {
+        cx.debug_bounds("ask-next-0").is_some()
+    });
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    assert_eq!(
+        assistant.read_with(cx, |a, _| a.first_nothing()),
+        Some((
+            "None, because **nothing in orders has note “Norway”**.".to_owned(),
+            vec![Box::from("How many orders from marker-zq?")]
+        ))
+    );
+    assert!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .all(|asked| !asked.contains("marker-zq")),
+        "what is there instead stays on this Mac"
+    );
+    assert!(cx.debug_bounds("converse-made-0").is_none(), "no query");
+
+    click("ask-mean-other", cx);
+    assert!(cx.debug_bounds("ask-next-0").is_none());
+    assert_eq!(assistant.read_with(cx, |a, _| a.first_nothing()), None);
+}
+
 /// Shows the Meaning tab of the table just opened.
 fn show_meaning(cx: &mut VisualTestContext) {
     until(cx, "the table's tabs", |cx| {
@@ -2866,6 +2901,17 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
         assistant.read_with(cx, |a, _| a.thread() == thread)
             && shell.read_with(cx, |s, _| s.converse_shown())
     });
+    // The sections it can lead to say so too, and lead back.
+    for (place, page) in [(To::Monitor, "monitor"), (To::Optimise, "optimise")] {
+        let there = assistant.read_with(cx, |a, _| a.going(place)).unwrap();
+        assistant.update(cx, |_, cx| {
+            cx.emit(super::assistant::AssistantEvent::Go(there));
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.converse_shown()), "{page}");
+        click("came-back", cx);
+        assert!(shell.read_with(cx, |s, _| s.converse_shown()), "{page}");
+    }
     // Gone back once: the bar has said what it had to.
     assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
 }

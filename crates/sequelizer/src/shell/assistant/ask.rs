@@ -889,7 +889,7 @@ impl Assistant {
             .session
             .as_ref()
             .is_some_and(|session| session.rules.running() == Running::Reads);
-        if unasked && ready(self) {
+        if unasked && self.quiet.is_none() && ready(self) {
             self.start_run(Actor::Ai, cx);
         }
     }

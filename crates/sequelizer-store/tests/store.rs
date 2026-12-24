@@ -1131,6 +1131,87 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
     assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 2);
 }
 
+/// Only what can be asked again on its own is offered: a question that
+/// opened a conversation, answered by a query the AI wrote and that ran,
+/// each once.
+#[test]
+fn questions_answered_before_can_be_asked_again() {
+    use sequelizer_store::{AboutFrom, ThreadAbout, ThreadQuery, ThreadTurn, Whose};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let at = SystemTime::now();
+    let turn = |question: &str, sql: &str| ThreadTurn {
+        question: question.into(),
+        steps: Vec::new(),
+        answer: "Two.".into(),
+        model: "ollama/qwen3:8b".into(),
+        input_tokens: None,
+        output_tokens: None,
+        cost_usd: None,
+        query: Some(ThreadQuery {
+            sql: sql.into(),
+            name: "Late".into(),
+            whose: Whose::Written,
+            read_at: Some(at),
+        }),
+        about: None,
+    };
+    let keep = |store: &mut Store, turns: &[ThreadTurn]| {
+        let thread = store.start_thread(PROD, "Late", at).unwrap();
+        for turn in turns {
+            store.add_thread_turn(thread, turn).unwrap();
+        }
+    };
+    let written = turn("SELECT 9", "SELECT 9").query.unwrap();
+    keep(
+        &mut store,
+        &[ThreadTurn {
+            query: Some(ThreadQuery {
+                whose: Whose::Typed,
+                ..written.clone()
+            }),
+            ..turn("SELECT 9", "")
+        }],
+    );
+    keep(
+        &mut store,
+        &[ThreadTurn {
+            query: Some(ThreadQuery {
+                read_at: None,
+                ..written
+            }),
+            ..turn("Never run?", "")
+        }],
+    );
+    keep(
+        &mut store,
+        &[ThreadTurn {
+            about: Some(ThreadAbout {
+                name: "Returns".into(),
+                sql: "SELECT 8".into(),
+                from: AboutFrom::Query,
+            }),
+            ..turn("Why did it jump?", "SELECT 8")
+        }],
+    );
+    assert_eq!(store.asked_before(PROD, 5).unwrap(), []);
+
+    keep(
+        &mut store,
+        &[
+            turn("How many are late?", "SELECT 1"),
+            turn("And in May?", "SELECT 2"),
+        ],
+    );
+    keep(&mut store, &[turn("how many are late? ", "SELECT 3")]);
+    keep(&mut store, &[turn("Who is late?", "SELECT 4")]);
+    let late = ("how many are late? ".into(), "SELECT 3".into());
+    let who = ("Who is late?".into(), "SELECT 4".into());
+    assert_eq!(store.asked_before(PROD, 1).unwrap().len(), 1);
+    assert_eq!(store.asked_before(PROD, 5).unwrap(), [who, late]);
+    assert_eq!(store.asked_before(DEV, 5).unwrap(), []);
+}
+
 #[test]
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     use sequelizer_store::{

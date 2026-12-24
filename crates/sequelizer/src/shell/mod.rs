@@ -2127,12 +2127,10 @@ impl Shell {
         }
         self.show_page(window, cx);
         if let Some(hold) = &self.meaning {
-            hold.view.update(cx, |meaning, cx| {
-                if matches!(place, Known::History) {
-                    meaning.open_past(cx);
-                } else {
-                    meaning.close_past(cx);
-                }
+            hold.view.update(cx, |meaning, cx| match place {
+                Known::History => meaning.open_past(cx),
+                Known::Asked => meaning.open_asked(cx),
+                _ => meaning.close_pages(cx),
             });
         }
     }
@@ -2371,7 +2369,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Entity<Assistant>, Subscription) {
-        let assistant = cx.new(|cx| Assistant::new(window, cx));
+        let assistant = cx.new(Assistant::new);
         let assistant_events = cx.subscribe_in(
             &assistant,
             window,

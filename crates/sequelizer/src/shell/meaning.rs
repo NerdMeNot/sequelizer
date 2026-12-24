@@ -14,6 +14,7 @@
 //! the database, through the AI's read-only session, audited (`run`).
 
 mod against;
+mod asked;
 mod asking;
 mod converse;
 mod data;
@@ -88,6 +89,8 @@ pub(super) enum Stage {
     History,
     /// What this environment speaks against.
     Fitting,
+    /// The person's questions, asked again.
+    Asked,
 }
 
 impl Stage {
@@ -95,7 +98,7 @@ impl Stage {
     pub(super) const fn is_whole(self) -> bool {
         matches!(
             self,
-            Self::Setup | Self::Running | Self::History | Self::Fitting
+            Self::Setup | Self::Running | Self::History | Self::Fitting | Self::Asked
         )
     }
 }
@@ -134,6 +137,8 @@ pub(super) struct Meaning {
     past: Option<Past>,
     /// How this environment differs, while open.
     fitting: Option<fitting::Fitting>,
+    /// The person's questions asked again, while open.
+    asked: Option<asked::Asked>,
     /// Conversations that asked for a description.
     waiting: Waiting,
     /// The server was asked for its statistics, and hasn't said or
@@ -175,6 +180,7 @@ impl Meaning {
             missed: None,
             past: None,
             fitting: None,
+            asked: None,
             waiting: Waiting::default(),
             comparing: false,
             checking: false,
@@ -221,6 +227,8 @@ impl Meaning {
             Stage::History
         } else if self.fitting.is_some() {
             Stage::Fitting
+        } else if self.asked.is_some() {
+            Stage::Asked
         } else if self.known.as_ref().and_then(Known::described).is_some() {
             Stage::Described
         } else {
@@ -523,9 +531,9 @@ impl Meaning {
     }
 
     /// For development, never in normal use: `SEQUELIZER_DEV_MEANING=
-    /// setup|names|start|ask|history|differs` shows the setup (with names only picked),
+    /// setup|names|start|ask|history|differs|asked` shows the setup (with names only picked),
     /// starts it (which calls the answers model: point it at a local
-    /// server), shows the first question, History or how this environment differs;
+    /// server), shows the first question, History, how this environment differs or your questions asked again;
     /// `schema:<name>` opens that schema's page, `word:<name>`
     /// asks about that word, a new one if nobody uses it; once, after the catalog is
     /// read. Use a scratch `SEQUELIZER_STORE`.
@@ -551,6 +559,12 @@ impl Meaning {
             "ask" => self.ask(cx),
             "history" => self.open_past(cx),
             "differs" => self.open_fitting(cx),
+            "asked" | "asked!" => {
+                self.open_asked(cx);
+                if let Some(asked) = &mut self.asked {
+                    asked.dev_ask = press.ends_with('!');
+                }
+            }
             press => {
                 if let Some(name) = press.strip_prefix("word:") {
                     self.open_word(Some(name), cx);

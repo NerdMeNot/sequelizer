@@ -251,6 +251,29 @@ impl Store {
         rows.map(|row| Ok(row?)).collect()
     }
 
+    /// The newest questions of `scope` that opened a conversation and were
+    /// answered by a query the AI wrote and that ran: each once, with that
+    /// query. A follow-up means nothing on its own, nor does one asked
+    /// about something shown beside it.
+    pub fn asked_before(&self, scope: Scope<'_>, limit: u32) -> Result<Vec<(Box<str>, Box<str>)>> {
+        let mut statement = self.db.prepare(
+            "SELECT u.question, u.sql, max(u.id) AS newest
+             FROM thread_turn u JOIN thread t ON t.id = u.thread
+             WHERE t.connection = ?1 AND t.database = ?2
+               AND u.sql IS NOT NULL AND u.read_at IS NOT NULL
+               AND coalesce(u.whose, 'written') = 'written'
+               AND NOT EXISTS (SELECT 1 FROM thread_turn e
+                               WHERE e.thread = u.thread AND e.id < u.id)
+               AND NOT EXISTS (SELECT 1 FROM thread_about a WHERE a.turn = u.id)
+             GROUP BY lower(trim(u.question))
+             ORDER BY newest DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![scope.connection, scope.database, limit], |r| {
+            Ok((r.get::<_, String>(0)?.into(), r.get::<_, String>(1)?.into()))
+        })?;
+        rows.map(|row| Ok(row?)).collect()
+    }
+
     /// Thread `thread`'s turns, in order.
     pub fn thread(&self, thread: i64) -> Result<Vec<ThreadTurn>> {
         let rows = self.thread_rows(thread)?;

@@ -16,7 +16,7 @@ mod pick;
 pub(super) mod reader;
 pub(super) mod save;
 pub(super) mod sheet;
-mod versions;
+pub(super) mod versions;
 pub(super) mod window;
 mod write;
 

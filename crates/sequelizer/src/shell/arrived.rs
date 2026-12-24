@@ -569,6 +569,7 @@ impl ArrivedView {
                     .debug_selector(|| "page-ask".to_owned())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Ask)))
             }))
+            .children(self.what_changed(palette, cx))
             .children(self.describes(palette, cx))
             .child(
                 icon_button("page-refresh", Icon::Retry, palette.muted, palette)
@@ -580,6 +581,22 @@ impl ArrivedView {
     /// Whether AI is on for this connection.
     fn ai_on(&self, cx: &gpui::App) -> bool {
         crate::ai_switch::on(self.saved.as_ref().map(|saved| saved.id), cx)
+    }
+
+    /// "What it changed", once it is described: the person's questions,
+    /// asked again with what is known now.
+    fn what_changed(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
+        (self.ai_on(cx) && self.stage(cx) == Stage::Described).then(|| {
+            Button::new("page-changed", "What it changed")
+                .icon(Icon::Scales)
+                .render(palette)
+                .debug_selector(|| "page-changed".to_owned())
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some((meaning, _)) = &view.meaning {
+                        meaning.update(cx, Meaning::open_asked);
+                    }
+                }))
+        })
     }
 
     /// Describe it, or Describe again; not while the offer below says it.

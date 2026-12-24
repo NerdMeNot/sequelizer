@@ -406,6 +406,10 @@ impl Render for Meaning {
                 .fitting
                 .as_ref()
                 .map(|fitting| self.fitting_page(fitting, palette, cx)),
+            (Stage::Asked, ..) => self
+                .asked
+                .as_ref()
+                .map(|asked| self.asked_page(asked, palette, cx)),
             (Stage::Described, _, _, Some(known)) => known
                 .described()
                 .map(|described| self.described_page(known, described, palette, cx)),

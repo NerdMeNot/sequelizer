@@ -235,7 +235,7 @@ fn foot(
                 this,
                 ("described-changed", turn),
                 ("What it changed", Icon::Scales),
-                Known::History,
+                Known::Asked,
                 palette,
             ))
         })

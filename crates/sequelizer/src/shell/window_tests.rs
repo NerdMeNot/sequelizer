@@ -2491,6 +2491,102 @@ fn how_an_environment_differs_is_a_page(cx: &mut TestAppContext) {
     });
 }
 
+/// "What it changed" asks the questions answered before again, only once
+/// pressed: each is written afresh from what is known now, both queries run
+/// as the person, and nothing of it becomes a conversation or sends a row.
+#[gpui::test]
+fn questions_asked_before_are_asked_again(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_asked";
+    let (shell, sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    click("meaning-cancel", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    let scope = Scope {
+        connection: NAME,
+        database: NAME,
+    };
+    // Oldest first: the page lists the newest first.
+    let asked = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            for (question, sql) in [
+                ("What is it like?", "SELECT 1"),
+                ("How much sales?", "SELECT sum(amount) FROM sales.refunds"),
+                (
+                    "How much sales, all told?",
+                    "SELECT sum(amount) FROM sales.refunds WHERE status = 1",
+                ),
+            ] {
+                let at = std::time::SystemTime::now();
+                let thread = store.start_thread(scope, question, at).unwrap();
+                let turn = sequelizer_store::ThreadTurn {
+                    question: question.into(),
+                    steps: Vec::new(),
+                    answer: "It is.".into(),
+                    model: "ollama/none".into(),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_usd: None,
+                    query: Some(sequelizer_store::ThreadQuery {
+                        sql: sql.into(),
+                        name: "Sales".into(),
+                        whose: sequelizer_store::Whose::Written,
+                        read_at: Some(at),
+                    }),
+                    about: None,
+                };
+                store.add_thread_turn(thread, &turn).unwrap();
+            }
+        })
+    });
+    wait(asked).unwrap();
+    let before = sent.lock().unwrap().len();
+    let meaning = shell.read_with(cx, |s, _| Entity::clone(&s.meaning.as_ref().unwrap().view));
+    meaning.update(cx, super::meaning::Meaning::open_asked);
+    until(cx, "the questions", |cx| {
+        cx.debug_bounds("asked-ask").is_some()
+    });
+    assert_eq!(sent.lock().unwrap().len(), before, "only once pressed");
+    click("asked-ask", cx);
+    until(cx, "all three", |cx| {
+        meaning.read_with(cx, |m, _| m.asked_again().is_some())
+    });
+    let (changed, said) = meaning.read_with(cx, |m, _| m.asked_again()).unwrap();
+    assert_eq!(changed, [Some(true), Some(false), None]);
+    assert_eq!(
+        said,
+        "Same words, same model. 1 of 2 answers changed. 1 couldn\u{2019}t be answered now."
+    );
+    assert!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .skip(before)
+            .all(|asked| !asked.contains("Answer the question from these rows")),
+        "no row is sent"
+    );
+    let (threads, log) = wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            (
+                store.threads(scope, 10).unwrap().len(),
+                store.audit_log(scope, 50).unwrap(),
+            )
+        })
+    }))
+    .unwrap();
+    assert_eq!(threads, 3, "none of it is a conversation");
+    let theirs = log
+        .iter()
+        .filter(|entry| &*entry.outcome == "ok, asked again by the person")
+        .count();
+    assert_eq!(theirs, 5, "three as they were, two written now");
+    click("asked-close", cx);
+    assert!(cx.debug_bounds("asked-close").is_none());
+}
+
 /// The shop's window, in Converse, nothing described and its tables read.
 fn shop_converse<'a>(
     name: &'static str,
@@ -2520,7 +2616,7 @@ fn asks(shell: &Entity<Shell>, question: &str, cx: &mut VisualTestContext) {
 
 /// The whole database is described from a conversation, which ends on
 /// what came of it: what only a person knows is answered in place, and
-/// its buttons lead to the page and History.
+/// its buttons lead to the page and to the questions asked before.
 #[gpui::test]
 fn a_conversation_describes_the_database_and_asks_in_place(cx: &mut TestAppContext) {
     let (shell, sent, cx) = shop_converse("sqz_window_converse_describe", cx);
@@ -2546,7 +2642,7 @@ fn a_conversation_describes_the_database_and_asks_in_place(cx: &mut TestAppConte
     shell.read_with(cx, |shell, cx| {
         assert!(!shell.converse_shown());
         let meaning = shell.meaning.as_ref().unwrap().view.read(cx);
-        assert_eq!(meaning.stage(), super::meaning::Stage::History);
+        assert_eq!(meaning.stage(), super::meaning::Stage::Asked);
     });
     shell.update_in(cx, Shell::open_converse);
     cx.run_until_parked();

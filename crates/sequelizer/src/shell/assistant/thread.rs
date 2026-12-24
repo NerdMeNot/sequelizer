@@ -210,6 +210,9 @@ impl Assistant {
     /// Keeps the newest turn, if it came to an answer, starting a thread
     /// for it if the panel has none yet. Resolves once it is written.
     pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {
+        if self.quiet.is_some() {
+            return None;
+        }
         let place = self.place.as_ref()?;
         let turn = self.turns.last()?;
         let kept = turn.kept(card_name(&self.turns, self.turns.len() - 1));

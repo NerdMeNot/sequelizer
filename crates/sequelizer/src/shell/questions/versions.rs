@@ -217,7 +217,7 @@ fn sides(open: &Open, beside: u32, dialect: Dialect, palette: &Palette) -> Div {
 }
 
 /// Which lines of each are not in the other, in order.
-fn changed_lines(before: &str, after: &str) -> (Vec<bool>, Vec<bool>) {
+pub(in crate::shell) fn changed_lines(before: &str, after: &str) -> (Vec<bool>, Vec<bool>) {
     let mut sides = (Vec::new(), Vec::new());
     for line in diff(before, after).lines {
         match line {

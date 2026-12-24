@@ -24,6 +24,7 @@ pub mod edit;
 mod keep;
 mod noticed;
 mod own;
+mod quiet;
 mod settle;
 pub(super) use own::{Slow, changed_said};
 mod setup;
@@ -41,7 +42,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::settings::Page;
 use gpui::{
     AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    WeakEntity,
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Spend, Tool, Trouble};
 use sequelizer_context::fits::{self, Choice};
@@ -593,6 +594,8 @@ pub struct Assistant {
     meaning: Option<ask::Meaning>,
     /// "Choose a model to start", while no model answers questions.
     setup: Option<(Entity<setup::Setup>, Subscription)>,
+    /// Set for one out of sight, which only writes queries.
+    quiet: Option<quiet::Quiet>,
     /// The window's Meaning, and its run followed.
     known: Option<(WeakEntity<super::meaning::Meaning>, Subscription)>,
     _events: Subscription,
@@ -601,25 +604,21 @@ pub struct Assistant {
 impl EventEmitter<AssistantEvent> for Assistant {}
 
 impl Assistant {
-    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let composer =
             cx.new(|cx| TextArea::new("", cx).with_placeholder("Ask about this database…"));
-        let events = cx.subscribe_in(
-            &composer,
-            window,
-            |assistant, _, event: &FieldEvent, _, cx| {
-                if matches!(event, FieldEvent::Changed) {
-                    if assistant.too_long.is_some() {
-                        assistant.too_long = None;
-                        cx.notify();
-                    }
-                    assistant.glance(cx);
+        let events = cx.subscribe(&composer, |assistant, _, event: &FieldEvent, cx| {
+            if matches!(event, FieldEvent::Changed) {
+                if assistant.too_long.is_some() {
+                    assistant.too_long = None;
+                    cx.notify();
                 }
-                if matches!(event, FieldEvent::Submit) {
-                    assistant.submit(cx);
-                }
-            },
-        );
+                assistant.glance(cx);
+            }
+            if matches!(event, FieldEvent::Submit) {
+                assistant.submit(cx);
+            }
+        });
         Self {
             place: None,
             catalog: Arc::default(),
@@ -667,6 +666,7 @@ impl Assistant {
             setup: None,
             asking_task: None,
             meaning: None,
+            quiet: None,
             known: None,
             _events: events,
         }
@@ -752,6 +752,10 @@ impl Assistant {
     pub(super) fn ended(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
         self.started = None;
+        if let Some(quiet) = &mut self.quiet {
+            quiet.ended();
+            return;
+        }
         cx.emit(AssistantEvent::Kept);
         self.dev_write(cx);
         self.dev_go(cx);
@@ -1322,13 +1326,17 @@ impl Assistant {
         let (place, catalog) = (place.clone(), Arc::clone(&self.whole));
         let own = self.turns.last().and_then(|turn| turn.own.as_ref());
         let told = own.map(|own| own.told());
+        let quiet = self.quiet.is_some();
         let describe = match told {
             Some(_) => None,
             None => self.asks_to_describe(&question),
         };
         self.answering = Some(cx.spawn(async move |this, cx| {
             let rules = compared(reading.await, &place, catalog, cx).await;
-            if let Some(told) = told {
+            if quiet {
+                let rules = rules.map(Rules::only_suggest);
+                answer(&this, rules, &question, cx).await;
+            } else if let Some(told) = told {
                 answer(&this, rules, told, cx).await;
             } else if let Some(what) = describe {
                 describe::describe(&this, rules, what, &question, cx).await;
@@ -1932,6 +1940,14 @@ async fn answer(
             assistant.dev_run_asked(cx);
         })
         .ok();
+        return;
+    }
+    // Not a question for figures: a quiet one goes no further.
+    if this
+        .read_with(cx, |assistant, _| assistant.quiet.is_some())
+        .unwrap_or(true)
+    {
+        set_state(this, cx, State::Done);
         return;
     }
     this.update(cx, |assistant, _| {

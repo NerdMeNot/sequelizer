@@ -34,7 +34,7 @@ use self::edit::Edit;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
 use super::questions::reader::Reader;
 use super::questions::sheet::{Missing, Sheet, Value, Values, value_said};
-use super::questions::{Answered, Questions, answer_of, today};
+use super::questions::{Answered, Questions, absent, answer_of, today};
 use super::value::ValuePicker;
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -727,9 +727,18 @@ impl Dashboards {
             return;
         }
         let id = open.id;
+        let (connection, source) = (self.connection, self.source.clone());
         open.reading = Some(cx.spawn(async move |view, cx| {
             for (asked, tiles) in wanted {
-                let read = answer_of(&reader, &asked.0, asked.1.as_deref(), cx).await;
+                let read = match answer_of(&reader, &asked.0, asked.1.as_deref(), cx).await {
+                    Ok(read) => Ok(read),
+                    Err(reason) => {
+                        // Each look is the store's own; the catalog is shared.
+                        let at = (connection, source.clone());
+                        let absent = absent::look(at.0, at.1, &asked.0, &reason, cx).await;
+                        Err(absent.map_or(reason, |absent| absent.said()))
+                    }
+                };
                 let on = view.update(cx, |view, cx| {
                     view.tiles_read(id, &asked, &tiles, read, cx);
                 });

@@ -203,7 +203,7 @@ impl Questions {
                             ),
                         )
                     })
-                    .child(Self::answer(open, true, palette, cx)),
+                    .child(self.answer(open, true, palette, cx)),
             )
             .into_any_element()
     }

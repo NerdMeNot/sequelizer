@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 use sequelizer_engine::{
     AiAccess, AiPrivacy, AiScope, Engine, Hue, ObjectKind, Personal, Protection, Route,
     SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
@@ -264,6 +264,12 @@ fn catalog() -> Catalog {
             Name::new("public", "customers"),
             vec![Column::new("id", "bigint")],
         ),
+        Table::new(
+            Name::new("public", "daily_orders"),
+            vec![Column::new("day", "date")],
+        )
+        .with_kind(TableKind::View),
+        Table::new(Name::new("public", "kept_orders"), vec![]).with_kind(TableKind::Kept),
     ])
 }
 

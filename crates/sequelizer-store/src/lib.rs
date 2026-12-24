@@ -765,7 +765,8 @@ impl Store {
             return Ok(None);
         }
         let count: i64 = self.db.query_row(
-            "SELECT count(*) FROM ctx_table WHERE connection = ?1 AND database = ?2",
+            "SELECT count(*) FROM ctx_table
+             WHERE connection = ?1 AND database = ?2 AND kind = 0",
             params![scope.connection, scope.database],
             |row| row.get(0),
         )?;
@@ -799,7 +800,8 @@ impl Store {
     ) -> Result<Vec<(Box<str>, Box<str>)>> {
         let mut statement = self.db.prepare(
             "SELECT DISTINCT schema, tbl FROM ctx_table
-             WHERE connection = ?1 AND database = ?2 AND instr(lower(tbl), lower(?3)) > 0
+             WHERE connection = ?1 AND database = ?2 AND kind = 0
+                   AND instr(lower(tbl), lower(?3)) > 0
              ORDER BY length(tbl), tbl, schema LIMIT ?4",
         )?;
         let found = statement

@@ -7,20 +7,20 @@
 use std::iter::Peekable;
 use std::slice;
 
-use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 use tokio_postgres::{Client, Row};
 
 use crate::{Result, Server};
 
-/// The tables Sequelizer describes: ordinary and partitioned tables, not
-/// the partitions under them, outside the system schemas.
+/// What Sequelizer describes: ordinary and partitioned tables, not the
+/// partitions under them, and views, outside the system schemas.
 macro_rules! rels {
     () => {
         "WITH rels AS (
-            SELECT c.oid, n.nspname, c.relname, c.reltuples
+            SELECT c.oid, n.nspname, c.relname, c.reltuples, c.relkind::text AS kind
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
+            WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition
               AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
         ) "
     };
@@ -29,7 +29,7 @@ macro_rules! rels {
 const TABLES: &str = concat!(
     rels!(),
     "SELECT r.nspname, r.relname, pg_catalog.obj_description(r.oid, 'pg_class'),
-            CASE WHEN r.reltuples < 0 THEN NULL ELSE r.reltuples::int8 END
+            CASE WHEN r.reltuples < 0 OR r.kind = 'v' THEN NULL ELSE r.reltuples::int8 END, r.kind
      FROM rels r
      ORDER BY r.nspname COLLATE \"C\", r.relname COLLATE \"C\""
 );
@@ -61,10 +61,13 @@ const REFERENCES: &str = concat!(
 /// Changes whenever a table, column, foreign key or comment does: every
 /// change to those writes a new catalog row with a new `xmin`. ANALYZE
 /// updates row estimates in place, so estimates alone do not change it.
+/// Refreshing a kept view writes its row again: it goes by its name.
 const FINGERPRINT: &str = concat!(
     rels!(),
     "SELECT pg_catalog.md5(coalesce(string_agg(x, ',' ORDER BY x), '')) FROM (
-        SELECT 'c' || r.oid || '.' || c.xmin::text
+        SELECT 'c' || r.oid || '.' || CASE r.kind
+               WHEN 'm' THEN pg_catalog.format('%I.%I', r.nspname, r.relname)
+               ELSE c.xmin::text END
           FROM rels r JOIN pg_catalog.pg_class c ON c.oid = r.oid
         UNION ALL
         SELECT 'n' || n.oid || '.' || n.xmin::text FROM pg_catalog.pg_namespace n
@@ -82,7 +85,7 @@ const FINGERPRINT: &str = concat!(
 );
 
 impl Server {
-    /// Every table's name, columns, foreign keys, comments and row estimate.
+    /// Every table's and view's name, columns, foreign keys, comments and row estimate.
     pub async fn catalog(&self) -> Result<Catalog> {
         read(&self.client).await
     }
@@ -119,7 +122,14 @@ async fn read(client: &Client) -> Result<Catalog> {
                 .collect::<Result<Vec<_>>>()?;
             let comment: Option<&str> = row.try_get(2)?;
             let rows: Option<i64> = row.try_get(3)?;
-            let built = Table::new(Name::new(schema, table), columns).with_references(references);
+            let kind = match row.try_get::<_, &str>(4)? {
+                "v" => TableKind::View,
+                "m" => TableKind::Kept,
+                _ => TableKind::Table,
+            };
+            let built = Table::new(Name::new(schema, table), columns)
+                .with_references(references)
+                .with_kind(kind);
             let built = match comment {
                 Some(comment) => built.with_comment(comment),
                 None => built,

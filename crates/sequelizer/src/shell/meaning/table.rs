@@ -15,7 +15,7 @@ use gpui::{
 use sequelizer_context::facts::Facts;
 use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine, Standing};
-use sequelizer_context::{Catalog, Name, Table};
+use sequelizer_context::{Catalog, Name, Table, TableKind};
 
 use super::data::{self, Known};
 use super::differs::{Differs, DiffersEvent, Fits, tag};
@@ -35,6 +35,7 @@ use crate::units;
 const DIALOG: f32 = 460.;
 const WHY: f32 = 380.;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::shell) enum TableMeaningEvent {
     /// No model answers yet: where one is picked.
     ChooseModel,
@@ -186,6 +187,16 @@ impl TableMeaning {
     }
 
     /// Whether AI is on for the window's connection.
+    /// Whether marking a column personal keeps it from the AI: a plain
+    /// view's columns are its tables', which is where the mark works.
+    fn can_keep_from_ai(&self, cx: &gpui::App) -> bool {
+        let known = self.owner.read(cx).known.as_ref();
+        let catalog = known.and_then(|known| known.catalog.as_ref());
+        catalog
+            .and_then(|catalog| catalog.get(&self.name))
+            .is_none_or(|table| table.kind != TableKind::View)
+    }
+
     pub(in crate::shell) fn ai_on(&self, cx: &gpui::App) -> bool {
         self.owner.read(cx).ai_on(cx)
     }
@@ -347,7 +358,8 @@ impl TableMeaning {
         let others = owner
             .alone_here()
             .and_then(|here| others(&known.environments, &here));
-        let personal = now.personal && !known.not_personal(&self.name, column);
+        let marked = here.column(column).is_some_and(|c| c.personal);
+        let personal = marked && !known.not_personal(&self.name, column);
         let type_name = table
             .columns
             .iter()
@@ -443,7 +455,7 @@ impl TableMeaning {
         let edit = ColumnEdit {
             means: editing.means.read(cx).text().to_owned(),
             points_to: editing.points_to.read(cx).text().to_owned(),
-            personal: editing.personal,
+            personal: (editing.personal != editing.was_personal).then_some(editing.personal),
         };
         let alone = editing.others.as_ref().is_some_and(|o| !o.shared);
         // The task's own copies.
@@ -945,7 +957,11 @@ impl TableMeaning {
             .child(head)
             .child(labelled("It means", &editing.means))
             .child(labelled("Points to", &editing.points_to))
-            .child(personal(editing, alone.as_deref(), palette, cx))
+            // A view shows its tables' columns: the mark belongs there.
+            .children(
+                self.can_keep_from_ai(cx)
+                    .then(|| personal(editing, alone.as_deref(), palette, cx)),
+            )
             .children(confirm.map(|field| {
                 let on = alone.as_deref().unwrap_or("this connection");
                 labelled(

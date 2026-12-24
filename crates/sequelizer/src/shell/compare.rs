@@ -26,6 +26,7 @@ use sequelizer_engine::compare::{self, Columns, Differs, KeyOrder, Line, Tally};
 use sequelizer_pg::Cell;
 use sequelizer_store::SavedConnection;
 
+use super::Pending;
 use super::flat::card;
 use crate::db::{Connection, Credentials};
 use crate::field::{FieldEvent, TextField};
@@ -420,7 +421,7 @@ impl CompareView {
             match &self.what {
                 What::Table { schema, name } => {
                     let table = (schema.clone(), name.clone());
-                    cx.defer(move |cx| windows::open_saved_table(saved, table, cx));
+                    cx.defer(move |cx| windows::open_saved_at(saved, Pending::Table(table), cx));
                 }
                 // This window already has it.
                 What::Query(_) if saved.id == self.here => {}

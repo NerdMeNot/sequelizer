@@ -12,7 +12,7 @@ use sequelizer_context::atlas::{Ledger, Mark, Source};
 use sequelizer_context::facts::{self, Facts};
 use sequelizer_context::renamed::{self, Likely, Names};
 use sequelizer_context::{Catalog, Name, Table, knowledge};
-use sequelizer_store::{Environment, Error, Scope, Store};
+use sequelizer_store::{Environment, Error, SavedConnection, Scope, Store};
 
 use super::Meaning;
 use super::fit::keep_here;
@@ -24,16 +24,21 @@ use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind};
 
 /// The database on another environment, as last read on this Mac.
-struct Other {
-    name: Box<str>,
+pub(in crate::shell) struct Other {
+    pub name: Box<str>,
     /// Further on in the pipeline than this window's.
-    later: bool,
-    catalog: Catalog,
+    pub later: bool,
+    pub catalog: Catalog,
+    pub saved: SavedConnection,
 }
 
 /// The database's other environments that were ever opened here, in
 /// pipeline order.
-fn others(store: &Store, group: i64, here: &Environment) -> Result<Vec<Other>, Error> {
+pub(in crate::shell) fn others(
+    store: &Store,
+    group: i64,
+    here: &Environment,
+) -> Result<Vec<Other>, Error> {
     let order = store.environments()?;
     let at = |id: i64| order.iter().position(|e| e.id == id);
     let mut saved = store.connections()?;
@@ -48,8 +53,10 @@ fn others(store: &Store, group: i64, here: &Environment) -> Result<Vec<Other>, E
         if let Some((_, catalog)) = store.load_catalog(scope)? {
             all.push(Other {
                 later: at(one.environment.id) > at(here.id),
-                name: one.environment.name,
+                // Named by it wherever it is said.
+                name: one.environment.name.clone(),
                 catalog,
+                saved: one,
             });
         }
     }

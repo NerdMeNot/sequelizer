@@ -1,7 +1,7 @@
 //! The page of a view, kept (materialized) view, function, sequence or
 //! type, as the Explorer's boards draw them. A view
 //! has tabs, as a table does: Structure (its columns, then the few facts
-//! that matter), Data and DDL. The others are one page: the source or the
+//! that matter), Data, Meaning and DDL. The others are one page: the source or the
 //! values, then the facts. Something that needs a person is said at the
 //! top, with the statement that puts it right.
 //!
@@ -13,8 +13,10 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, Window, div, prelude::*, px, rgb,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
+    rgb,
 };
+use sequelizer_context::Name;
 use sequelizer_engine::{
     Calls, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo, TypeDetails,
     TypeShape, ViewColumn, ViewDetails, Volatility,
@@ -22,6 +24,8 @@ use sequelizer_engine::{
 
 use super::explorer::first_rows;
 use super::flat::{code, fixed, flat_table, grow, right, words};
+use super::meaning::Meaning;
+use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::table::page_tab;
 use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
@@ -50,6 +54,10 @@ pub(super) enum ObjectEvent {
         name: Box<str>,
         kind: ObjectKind,
     },
+    /// A question about it.
+    Ask,
+    /// What its Meaning tab asks.
+    Meaning(TableMeaningEvent),
 }
 
 /// The head of an object's page: its name, and under it what is said of
@@ -90,16 +98,18 @@ pub(super) fn object_head(title: String, said: String, palette: &Palette) -> Div
 enum Sub {
     Structure,
     Data,
+    Meaning,
     Ddl,
 }
 
 impl Sub {
-    const ALL: [Self; 3] = [Self::Structure, Self::Data, Self::Ddl];
+    const ALL: [Self; 4] = [Self::Structure, Self::Data, Self::Meaning, Self::Ddl];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Structure => "Structure",
             Self::Data => "Data",
+            Self::Meaning => "Meaning",
             Self::Ddl => "DDL",
         }
     }
@@ -139,6 +149,8 @@ pub(super) struct ObjectView {
     rows_read: bool,
     security_invoker: bool,
     read: Read,
+    /// What is known of a view, once the window has it.
+    meaning: Option<(Entity<TableMeaning>, Subscription)>,
     /// The definition or source, read-only: select and copy.
     editor: Entity<SqlEditor>,
 }
@@ -156,6 +168,11 @@ impl ObjectView {
     /// What kind of object it shows, for its tab's mark.
     pub(super) fn names(&self) -> (&str, &str) {
         (&self.schema, &self.name)
+    }
+
+    /// It, by its schema and name.
+    pub(super) fn qualified(&self) -> Name {
+        Name::new(&self.schema, &self.name)
     }
 
     pub(super) const fn kind(&self) -> ObjectKind {
@@ -196,6 +213,7 @@ impl ObjectView {
             rows_read: false,
             security_invoker,
             read: Read::Missing,
+            meaning: None,
             editor,
         }
     }
@@ -235,6 +253,27 @@ impl ObjectView {
         self.read = read;
         self.read_rows(cx);
         cx.notify();
+    }
+
+    /// Shows what `meaning` knows of a view on its Meaning tab.
+    pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
+        let has = self.meaning.as_ref();
+        if !self.tabbed() || has.is_some_and(|(view, _)| view.read(cx).draws(&meaning)) {
+            return;
+        }
+        let name = Name::new(&self.schema, &self.name);
+        let view = cx.new(|cx| TableMeaning::new(meaning, name, cx));
+        let events = cx.subscribe(&view, |_, _, event: &TableMeaningEvent, cx| {
+            // The event's own copy.
+            cx.emit(ObjectEvent::Meaning(event.clone()));
+        });
+        self.meaning = Some((view, events));
+        cx.notify();
+    }
+
+    /// Shows a view's Meaning tab.
+    pub(super) fn show_meaning(&mut self, cx: &mut Context<Self>) {
+        self.show(Sub::Meaning, cx);
     }
 
     /// Whether it has tabs: it holds rows to show.
@@ -301,12 +340,30 @@ impl ObjectView {
             format!("{}.{title}", self.schema)
         };
         let said = match screen {
-            Some(screen) => format!("{}. {}", kind_word(self.kind), screen.said()),
+            // "A view: orders and revenue for each day."
+            Some(screen) => {
+                let joined = if screen.comment.is_some() { ":" } else { "." };
+                format!("{}{joined} {}", kind_word(self.kind), screen.said())
+            }
             None if self.reading() => "Reading…".to_owned(),
             None => String::new(),
         };
+        // Only a view has what is known of it, and only that is asked about.
+        let ai = self
+            .meaning
+            .as_ref()
+            .is_some_and(|(view, _)| view.read(cx).ai_on(cx));
         let head = object_head(title, said, palette)
             .children(screen.map(|s| Self::buttons(s, At::Head, palette, cx)))
+            .when(ai, |d| {
+                d.child(
+                    Button::new("object-ask", "Ask about it")
+                        .icon(Icon::Chat)
+                        .render(palette)
+                        .debug_selector(|| "object-ask".to_owned())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ObjectEvent::Ask))),
+                )
+            })
             .when(!self.tabbed(), |d| d.child(self.again(palette, cx)));
         if !self.tabbed() {
             return head;
@@ -517,6 +574,9 @@ impl Render for ObjectView {
         // Entity handles are cheap references.
         let room = || div().flex_1().min_h_0().w_full();
         match (&self.grid, self.shown) {
+            (Some(_), Sub::Meaning) => {
+                base.child(room().children(self.meaning.as_ref().map(|(view, _)| view.clone())))
+            }
             (Some(grid), Sub::Data) => base.child(room().child(grid.clone())),
             (Some(_), Sub::Ddl) => base
                 .child(

@@ -5,7 +5,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::chart::Chart;
 use sequelizer_engine::question::CameFrom;
 
-use super::{asks, click, shop_converse, until};
+use super::{asks, click, saved_to, shop_converse, until, wait};
+use crate::io::Io;
+use crate::local::Local;
 use crate::shell::Shell;
 use crate::shell::questions::Questions;
 
@@ -285,4 +287,83 @@ fn a_dropped_objects_tab_leads_to_the_databases_page(cx: &mut TestAppContext) {
         click("gone-back", cx);
         assert_eq!(super::own_pages(&shell, cx), (1, true), "{kind:?}");
     }
+}
+
+/// A question that reads a column this environment doesn't have says so,
+/// names where it is, and leads there; once the column is here, it is
+/// answered with nothing to change. One refused for anything else says
+/// what the server said.
+#[gpui::test]
+fn a_question_whose_column_isnt_here_says_where_it_is(cx: &mut TestAppContext) {
+    use sequelizer_context::{Catalog, Column, Name, Table};
+    use sequelizer_engine::question::Asks;
+    use sequelizer_store::{Joining, NewQuestion, Scope};
+
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_absent", cx);
+    let there = "sqz_window_q_absent_there";
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let other = cx.read(|cx| saved_to(cx.global::<Local>(), there).id);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let all = store.environments().unwrap();
+            let production = all.iter().find(|e| e.is_protected()).unwrap().id;
+            store.move_connection(other, production).unwrap();
+            store
+                .move_to_group(other, Joining::Group(group), false)
+                .unwrap();
+            let columns = ["id", "status", "approved_by"].map(|c| Column::new(c, "integer"));
+            let table = Table::new(Name::new("sales", "refunds"), columns.to_vec());
+            let read = Scope {
+                connection: there,
+                database: there,
+            };
+            let at = std::time::SystemTime::now();
+            store
+                .note_catalog(read, "print", &Catalog::new(vec![table]), at)
+                .unwrap();
+        })
+    }))
+    .unwrap();
+    let view = questions(&shell, cx);
+    let ask = |name: &str, sql: &str, cx: &mut VisualTestContext| {
+        let new = NewQuestion {
+            name: name.into(),
+            asks: Asks {
+                sql: sql.into(),
+                ..Asks::default()
+            },
+            ..NewQuestion::default()
+        };
+        view.update(cx, |view, cx| view.save_new(new, |_, _, _| {}, cx));
+        until(cx, "it kept", |cx| {
+            view.read_with(cx, |view, _| view.all().iter().any(|q| *q.name == *name))
+        });
+        let id = view.read_with(cx, |view, _| {
+            view.all().iter().find(|q| *q.name == *name).unwrap().id
+        });
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.show_question(id, window, cx)));
+    };
+    ask(
+        "Waiting",
+        "SELECT id FROM sales.refunds WHERE approved_by IS NULL",
+        cx,
+    );
+    until(cx, "where the column is", |cx| {
+        cx.debug_bounds("absent-there").is_some()
+    });
+
+    let io = cx.read(|cx| super::open(cx.global::<Io>(), "sqz_window_q_absent"));
+    wait(io.run("ALTER TABLE sales.refunds ADD approved_by int", 1)).unwrap();
+    click("absent-again", cx);
+    assert_eq!(answer(&shell, cx).len(), 20);
+
+    ask(
+        "Broken",
+        "SELECT id FROM sales.refunds WHERE nowhere = 1",
+        cx,
+    );
+    until(cx, "the server's reason", |cx| {
+        view.read_with(cx, |view, _| view.failed().is_some())
+    });
+    assert!(cx.debug_bounds("question-absent").is_none());
 }

@@ -332,7 +332,7 @@ pub(super) fn keep_table(
     let names = Names::of_table(&kept, table);
     let before = names.facts(name, &kept);
     let ledger = names.ledger(&store.ledger(scope)?);
-    let after = meaning::described(name, &before, &written.draft, &ledger);
+    let after = meaning::described(table, &before, &written.draft, &ledger);
     if !facts::changes(&before, &after).is_empty() {
         keep_here(
             store,
@@ -809,10 +809,11 @@ fn keep_personal(
     place: &Place,
     catalog: &Catalog,
     (name, column): (&Name, &str),
-    (before, personal): (&Facts, bool),
+    (before, personal): (&Facts, Option<bool>),
 ) -> Result<(), Error> {
     let marked = before.column(column).is_some_and(|c| c.personal);
-    let Some(here) = place.alone().filter(|_| marked) else {
+    // Neither marked nor unmarked by this edit, nothing changes.
+    let (Some(here), Some(personal)) = (place.alone().filter(|_| marked), personal) else {
         return Ok(());
     };
     let (at, key) = ((place.scope(), here.id), fits::personal_key(column));

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, Transaction, params};
-use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 
 use crate::{Error, Result, Scope, non_negative};
 
@@ -24,6 +24,15 @@ fn name_of(qualifier: &str, schema: &str, table: &str) -> Name {
         name
     } else {
         name.with_database(qualifier)
+    }
+}
+
+/// What a catalog's `kind` column holds.
+const fn kind_kept(kind: TableKind) -> i64 {
+    match kind {
+        TableKind::Table => 0,
+        TableKind::View => 1,
+        TableKind::Kept => 2,
     }
 }
 
@@ -66,8 +75,8 @@ pub fn save(
         params![c, d, fingerprint, read_at],
     )?;
     let mut table = tx.prepare(
-        "INSERT INTO ctx_table (connection, database, qualifier, schema, tbl, comment, row_estimate, uses)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO ctx_table (connection, database, qualifier, schema, tbl, comment, row_estimate, uses, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     let mut column = tx.prepare(
         "INSERT INTO ctx_column (connection, database, qualifier, schema, tbl, position, name, type_name, comment)
@@ -78,7 +87,7 @@ pub fn save(
                                     target_qualifier, target_schema, target_tbl, target_col)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
-    for t in catalog.tables() {
+    for t in catalog.readable() {
         let (part, schema, name) = (qualifier(&t.name), &*t.name.schema, &*t.name.table);
         let rows = t
             .row_estimate
@@ -93,7 +102,8 @@ pub fn save(
             name,
             t.comment.as_deref(),
             rows,
-            t.uses
+            t.uses,
+            kind_kept(t.kind)
         ])?;
         for (position, col) in (0_i64..).zip(t.columns.iter()) {
             column.execute(params![
@@ -221,7 +231,7 @@ pub fn load(db: &Connection, scope: Scope<'_>) -> Result<Catalog> {
     }
 
     let mut statement = db.prepare(
-        "SELECT qualifier, schema, tbl, comment, row_estimate, uses FROM ctx_table
+        "SELECT qualifier, schema, tbl, comment, row_estimate, uses, kind FROM ctx_table
          WHERE connection = ?1 AND database = ?2 ORDER BY qualifier, schema, tbl",
     )?;
     let rows = statement.query_map(scope_params, |r| {
@@ -234,11 +244,12 @@ pub fn load(db: &Connection, scope: Scope<'_>) -> Result<Catalog> {
             r.get::<_, Option<String>>(3)?,
             r.get::<_, Option<i64>>(4)?,
             r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
         ))
     })?;
     let tables = rows
         .map(|row| {
-            let (key, comment, rows, uses) = row?;
+            let (key, comment, rows, uses, kind) = row?;
             let table = Table {
                 name: name_of(&key.0, &key.1, &key.2),
                 comment: comment.map(String::into_boxed_str),
@@ -250,6 +261,11 @@ pub fn load(db: &Connection, scope: Scope<'_>) -> Result<Catalog> {
                     .into_boxed_slice(),
                 uses: u32::try_from(uses)
                     .map_err(|_| Error::Unreadable(format!("use count {uses}").into()))?,
+                kind: match kind {
+                    1 => TableKind::View,
+                    2 => TableKind::Kept,
+                    _ => TableKind::Table,
+                },
             };
             Ok(table)
         })

@@ -1,10 +1,9 @@
 //! The app's windows (`frame`). Each holds one database connection
 //! completely, as an IDE's window holds one project; a window holding none
-//! is Home, where connections are made and kept. Opening a saved
+//! is Connections, where they are made and kept. Opening a saved
 //! connection that already has a window brings that window forward;
-//! otherwise it gets a window of its own, and a Home window that was only
-//! waiting closes. Settings comes over the
-//! window in front.
+//! otherwise it gets a window of its own, and a Connections window that
+//! was only waiting closes. Settings comes over the window in front.
 //!
 //! The windows' handles are app state, changed only from the UI thread
 //! through `cx.update_global`; each drops out when GPUI says it closed.
@@ -22,7 +21,7 @@ use crate::db::{Connection, Credentials, Target};
 use crate::frame::Frame;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
-use crate::shell::Shell;
+use crate::shell::{Pending, Shell};
 use crate::theme;
 
 /// How a work window gets its connection.
@@ -287,12 +286,13 @@ pub fn connection_of(saved: i64, cx: &App) -> Option<Connection> {
     handle.read(cx).ok()?.connection(cx)
 }
 
-/// Opens (or brings forward) `saved`'s window, with `table` opened in it
-/// once it is connected: a table ⌘P found on another environment.
-pub fn open_saved_table(saved: SavedConnection, table: (Box<str>, Box<str>), cx: &mut App) {
+/// Opens (or brings forward) `saved`'s window, with `what` opened in it
+/// once it is connected: a table ⌘P found on another environment, a
+/// question that can't be answered on this one.
+pub fn open_saved_at(saved: SavedConnection, what: Pending, cx: &mut App) {
     let id = saved.id;
     if let Some(handle) = find(cx, |frame, _| frame.saved() == Some(id)) {
-        in_frame(handle, cx, |frame, _, cx| frame.open_table(table, cx));
+        in_frame(handle, cx, |frame, _, cx| frame.open_pending(what, cx));
         return;
     }
     let credentials = Credentials::of(&saved);
@@ -310,10 +310,10 @@ pub fn open_saved_table(saved: SavedConnection, table: (Box<str>, Box<str>), cx:
         let Some(shell) = cx.update(|cx| open_work(opening, cx)) else {
             return;
         };
-        // A window closed meanwhile has no table to open.
+        // A window closed meanwhile has nothing to open.
         shell
             .update(cx, |shell, _, cx| {
-                shell.open_table_when_connected(table, cx);
+                shell.open_when_connected(what, cx);
             })
             .ok();
     })

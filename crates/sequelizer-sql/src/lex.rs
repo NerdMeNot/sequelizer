@@ -181,10 +181,15 @@ pub fn highlights_in(
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
     let text_of = |t: &Token| line.get(t.range.clone()).unwrap_or("");
+    let blanks = blanks_at(&significant, &text_of);
     // Index of the current token among the significant ones.
     let mut here = 0_usize;
     list.iter()
         .filter_map(|token| {
+            if blanks.contains(&token.range.start) {
+                here += 1;
+                return Some((token.range.clone(), Highlight::Parameter));
+            }
             let colour = match token.kind {
                 TokenKind::Whitespace => return None,
                 TokenKind::Comment => return Some((token.range.clone(), Highlight::Comment)),
@@ -224,6 +229,29 @@ pub fn highlights_in(
             Some((token.range.clone(), colour))
         })
         .collect()
+}
+
+/// Where the pieces of each `:name` start, a question's filter where the
+/// dialect has no such parameter of its own: the colon and its word. Not
+/// in `[1:n]`, a slice.
+fn blanks_at<'t>(significant: &[&Token], text_of: &impl Fn(&Token) -> &'t str) -> Vec<usize> {
+    let mut brackets = 0_usize;
+    let mut starts = Vec::new();
+    for pair in significant.windows(2) {
+        let [colon, word] = pair else { continue };
+        match text_of(colon) {
+            "[" => brackets += 1,
+            "]" => brackets = brackets.saturating_sub(1),
+            ":" if brackets == 0
+                && colon.range.end == word.range.start
+                && matches!(word.kind, TokenKind::Keyword | TokenKind::Identifier) =>
+            {
+                starts.extend([colon.range.start, word.range.start]);
+            }
+            _ => {}
+        }
+    }
+    starts
 }
 
 /// Whether `word` is one of `words`, in any case.

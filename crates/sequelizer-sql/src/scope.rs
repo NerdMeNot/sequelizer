@@ -706,14 +706,10 @@ fn keyword_step(clause: Clause, word: &str) -> Option<Clause> {
     })
 }
 
-/// The catalog table named exactly `schema.table`: a binary search, as the
+/// The catalog's table or view named exactly `schema.table`: a binary search, as the
 /// catalog is sorted.
 pub(crate) fn find_exact<'c>(catalog: &'c Catalog, schema: &str, table: &str) -> Option<&'c Table> {
-    let tables = catalog.tables();
-    tables
-        .binary_search_by(|t| (&*t.name.schema, &*t.name.table).cmp(&(schema, table)))
-        .ok()
-        .and_then(|i| tables.get(i))
+    catalog.exact(schema, table)
 }
 
 /// A catalog table by name, without allocating: the catalog is sorted, so
@@ -726,11 +722,10 @@ pub(crate) fn find<'c>(
     schema: Option<&str>,
     table: &str,
 ) -> Option<&'c Table> {
-    let tables = catalog.tables();
     let lookup = |schema: &str| {
         find_exact(catalog, schema, table).or_else(|| {
-            tables
-                .iter()
+            catalog
+                .readable()
                 .find(|t| rules.same(&t.name.schema, schema) && rules.same(&t.name.table, table))
         })
     };

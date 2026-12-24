@@ -5,6 +5,7 @@
 //! just now is its [`Sheet`], and answers are read through the section's
 //! own read-only session ([`reader`]).
 
+pub(super) mod absent;
 mod blank;
 mod build;
 pub(super) mod column;
@@ -34,8 +35,9 @@ use sequelizer_engine::chart::{Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom};
 use sequelizer_pg::Cell;
 use sequelizer_sql::put_back;
-use sequelizer_store::{KeptAs, NewQuestion, Question, Scope, Version};
+use sequelizer_store::{KeptAs, NewQuestion, Question, SavedConnection, Scope, Version};
 
+use self::absent::Absent;
 use self::reader::{MOST, Reader};
 use self::sheet::{Missing, Sheet};
 use super::assistant::about::{About, Origin};
@@ -79,6 +81,8 @@ pub(super) enum QuestionsEvent {
     Put(i64, Option<i64>),
     /// Show this dashboard.
     Dashboard(i64),
+    /// Show question `0` in this connection's window.
+    Elsewhere(i64, Box<SavedConnection>),
     /// The list was read again.
     Listed,
     /// What was saved from another section is question `0` now, in this
@@ -138,6 +142,8 @@ enum Answer {
     /// This filter needs a value first.
     Needs(SharedString),
     Failed(SharedString),
+    /// What it reads isn't on this environment.
+    Absent(Box<Absent>),
     Read(Box<Read>),
 }
 
@@ -210,6 +216,8 @@ pub(super) struct Questions {
     list: Vec<Question>,
     /// It has been read.
     loaded: bool,
+    /// Asked for before the list was read: shown once it is.
+    to_show: Option<i64>,
     /// Sequelizer's own file couldn't be opened: nothing can be kept.
     unavailable: bool,
     /// `SEQUELIZER_DEV_QUESTION`'s steps still to take, the next last.
@@ -272,6 +280,7 @@ impl Questions {
             connection: None,
             list: Vec::new(),
             loaded: false,
+            to_show: None,
             unavailable: false,
             dev: dev::steps(),
             search,
@@ -388,6 +397,15 @@ impl Questions {
         self.open.as_ref()?.kept.as_ref().map(|kept| kept.id)
     }
 
+    /// Why the question on its page couldn't be answered.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn failed(&self) -> Option<&SharedString> {
+        match &self.open.as_ref()?.answer {
+            Answer::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// How the answer on its page is drawn, and its rows, once nothing more
     /// is being read.
     #[cfg(all(test, feature = "server-tests"))]
@@ -461,6 +479,9 @@ impl Questions {
                     view.listed(list);
                 }
                 then(view, done, cx);
+                if let Some(id) = view.to_show.take() {
+                    view.show(id, cx);
+                }
                 cx.emit(QuestionsEvent::Listed);
                 cx.notify();
             })
@@ -581,6 +602,7 @@ impl Questions {
     /// Shows question `id` and answers it.
     pub(super) fn show(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(question) = self.list.iter().find(|q| q.id == id) else {
+            self.to_show = (!self.loaded).then_some(id);
             return;
         };
         opened(KeptAs::Question(id), cx);
@@ -759,8 +781,17 @@ impl Questions {
             .flatten();
         let reader = self.reader.downgrade();
         let kept = open.kept.as_ref().map(|q| q.id);
+        let connection = self.connection;
         open.reading = Some(cx.spawn(async move |view, cx| {
-            let answer = answer_of(&reader, &sql, before.as_deref(), cx).await;
+            let answer = match answer_of(&reader, &sql, before.as_deref(), cx).await {
+                Ok(read) => Ok(read),
+                Err(reason) => {
+                    let absent = absent::look(connection, source, &sql, &reason, cx).await;
+                    Err(absent.map_or(Answer::Failed(reason), |absent| {
+                        Answer::Absent(Box::new(absent))
+                    }))
+                }
+            };
             view.update(cx, |view, cx| {
                 view.answered(kept, answer, cx);
             })
@@ -773,7 +804,7 @@ impl Questions {
     fn answered(
         &mut self,
         kept: Option<i64>,
-        read: Result<Answered, SharedString>,
+        read: Result<Answered, Answer>,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &mut self.open else {
@@ -781,7 +812,7 @@ impl Questions {
         };
         open.reading = None;
         open.answer = match read {
-            Err(reason) => Answer::Failed(reason),
+            Err(instead) => instead,
             Ok(Answered {
                 listed,
                 more,

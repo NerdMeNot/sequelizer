@@ -1,6 +1,6 @@
 //! Completion scenarios, cursor marked with `|`.
 
-use sequelizer_context::{Catalog, Column, Name, Reference, Table};
+use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 use sequelizer_sql::{CompletionKind, Completions, Dialect, complete};
 
 const PATH: &[&str] = &["public"];
@@ -373,4 +373,39 @@ fn a_large_catalog_and_script_still_complete() {
         Some(CompletionKind::Join)
     );
     assert!(script.len() > 45_000);
+}
+
+/// A view is offered as one, by its name and by its columns.
+#[test]
+fn views_are_completed_beside_tables() {
+    let view = |name: &str, kind: TableKind| {
+        let columns = vec![
+            Column::new("day", "date"),
+            Column::new("revenue", "numeric"),
+        ];
+        Table::new(Name::new("public", name), columns).with_kind(kind)
+    };
+    let catalog = Catalog::new(vec![
+        view("daily_orders", TableKind::View),
+        view("daily_kept", TableKind::Kept),
+        view("daily_rows", TableKind::Table),
+    ]);
+    let at = |sql: &str| {
+        let found = complete(Dialect::Postgres, sql, sql.len(), &catalog, PATH, 20);
+        let items = found.items.into_iter();
+        items.map(|c| (c.label, c.kind)).collect::<Vec<_>>()
+    };
+    let named = at("SELECT * FROM daily");
+    for (name, kind) in [
+        ("daily_orders", CompletionKind::View),
+        ("daily_kept", CompletionKind::View),
+        ("daily_rows", CompletionKind::Table),
+    ] {
+        assert!(named.contains(&(name.into(), kind)), "{named:?}");
+    }
+    let columns = at("SELECT * FROM daily_orders d WHERE d.rev");
+    assert_eq!(
+        columns.first().unwrap(),
+        &("revenue".into(), CompletionKind::Column)
+    );
 }

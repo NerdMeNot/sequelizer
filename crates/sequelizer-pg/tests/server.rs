@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use sequelizer_context::Name;
+use sequelizer_context::{Name, TableKind};
 use sequelizer_engine::{
     AiAccess, AiScope, ConnectProblem, Level, Marked, MarkedColumn, ObjectKind, Personal, Step,
     Transaction, Version,
@@ -166,6 +166,9 @@ async fn reads_tables_columns_keys_and_comments() {
          CREATE TABLE sqz_cat.events (at date NOT NULL) PARTITION BY RANGE (at);
          CREATE TABLE sqz_cat.events_2026 PARTITION OF sqz_cat.events
              FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         CREATE VIEW sqz_cat.totals AS SELECT region, sum(total) AS total
+             FROM sqz_cat.orders GROUP BY 1;
+         CREATE MATERIALIZED VIEW sqz_cat.kept AS SELECT id FROM sqz_cat.orders;
          INSERT INTO sqz_cat.customers SELECT g, 'eu' FROM generate_series(1, 500) g;
          ANALYZE sqz_cat.customers;",
     )
@@ -225,6 +228,13 @@ async fn reads_tables_columns_keys_and_comments() {
         "never analysed: unknown, not zero"
     );
 
+    let totals = catalog.get(&Name::new("sqz_cat", "totals")).unwrap();
+    assert_eq!((totals.kind, totals.columns.len()), (TableKind::View, 2));
+    assert_eq!(totals.row_estimate, None, "a view has no rows of its own");
+    let kept = catalog.get(&Name::new("sqz_cat", "kept")).unwrap();
+    assert_eq!(kept.kind, TableKind::Kept);
+    assert!(catalog.tables().iter().all(|t| t.kind == TableKind::Table));
+
     assert!(catalog.get(&Name::new("sqz_cat", "events")).is_some());
     assert!(
         catalog.get(&Name::new("sqz_cat", "events_2026")).is_none(),
@@ -277,6 +287,20 @@ async fn the_fingerprint_changes_with_the_catalog_and_not_with_analyze() {
         .await
         .unwrap();
     assert_ne!(server.fingerprint().await.unwrap(), commented);
+
+    // A view counts; a kept one read again is still the same view.
+    db.batch_execute("CREATE MATERIALIZED VIEW sqz_fp.kept AS SELECT id FROM sqz_fp.t")
+        .await
+        .unwrap();
+    let viewed = server.fingerprint().await.unwrap();
+    db.batch_execute("REFRESH MATERIALIZED VIEW sqz_fp.kept")
+        .await
+        .unwrap();
+    assert_eq!(server.fingerprint().await.unwrap(), viewed);
+    db.batch_execute("CREATE VIEW sqz_fp.v AS SELECT id FROM sqz_fp.t")
+        .await
+        .unwrap();
+    assert_ne!(server.fingerprint().await.unwrap(), viewed);
 }
 
 #[tokio::test]

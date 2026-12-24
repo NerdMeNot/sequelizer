@@ -1,7 +1,7 @@
 //! Which tables a statement reads.
 
 use sequelizer_context::{Catalog, Column, Name, Table};
-use sequelizer_sql::{Dialect, tables_in};
+use sequelizer_sql::{Dialect, absent, tables_in};
 
 fn read(sql: &str) -> Vec<String> {
     let table = |schema, name| {
@@ -84,4 +84,30 @@ fn what_is_not_a_known_table_is_left_out() {
         read("SELECT 'FROM orders' -- FROM customers"),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn what_another_environment_has_and_this_one_lacks_is_named() {
+    let table = |name: &str, columns: &[&str]| {
+        let columns = columns.iter().map(|c| Column::new(c, "text")).collect();
+        Table::new(Name::new("sales", name), columns)
+    };
+    let here = Catalog::new(vec![table("refunds", &["id", "status"])]);
+    let there = Catalog::new(vec![
+        table("refunds", &["id", "status", "approved_by"]),
+        table("staff", &["id"]),
+    ]);
+    let gone = |sql: &str| absent(Dialect::Postgres, sql, (&here, &there), &["public"]);
+    let refunds = Name::new("sales", "refunds");
+    assert_eq!(
+        gone("SELECT id FROM sales.refunds r WHERE r.Approved_By IS NULL"),
+        [(refunds, Some("approved_by".into()))]
+    );
+    assert_eq!(
+        gone("SELECT id FROM sales.staff"),
+        [(Name::new("sales", "staff"), None)]
+    );
+    // Only said of what it reads, never of words in a text.
+    let quoted = gone("SELECT id FROM sales.refunds WHERE status = 'approved_by'");
+    assert_eq!(quoted, Vec::new());
 }

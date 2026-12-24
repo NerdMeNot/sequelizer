@@ -866,6 +866,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE question ADD COLUMN opened_at INTEGER;
     ALTER TABLE dashboard ADD COLUMN opened_at INTEGER;
     ",
+    // Views are in a cached catalog too: 1 is one, 2 one that is kept.
+    "
+    ALTER TABLE ctx_table ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

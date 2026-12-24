@@ -17,7 +17,7 @@ use gpui::{
 use crate::assets::Icon;
 use crate::connect::{Ask, Connections};
 use crate::settings::{self, Settings};
-use crate::shell::Shell;
+use crate::shell::{Pending, Shell};
 use crate::theme::size::{S3, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -237,9 +237,9 @@ impl Frame {
     }
 
     /// Opens `table` in this window's workspace once it is connected.
-    pub fn open_table(&self, table: (Box<str>, Box<str>), cx: &mut Context<Self>) {
+    pub fn open_pending(&self, what: Pending, cx: &mut Context<Self>) {
         if let Some(shell) = self.shell() {
-            shell.update(cx, |shell, cx| shell.open_table_when_connected(table, cx));
+            shell.update(cx, |shell, cx| shell.open_when_connected(what, cx));
         }
     }
 

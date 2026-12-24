@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use sequelizer_context::TableKind;
 use sequelizer_engine::{
     ColumnDefault, ConstraintKind, DdlOptions, DdlSection, Privileges, Script, TriggerState,
 };
@@ -245,18 +246,23 @@ fn literal(text: &str) -> String {
 /// comment) as the comments of `schema.table`, one a statement.
 #[must_use]
 pub fn comment_on(
-    schema: &str,
-    table: &str,
+    (schema, table): (&str, &str),
+    kind: TableKind,
     about: Option<&str>,
     columns: &[(Box<str>, String)],
 ) -> String {
     let qualified = format!("{}.{}", name(schema), name(table));
     let mut sql = String::new();
+    let kind = match kind {
+        TableKind::Table => "TABLE",
+        TableKind::View => "VIEW",
+        TableKind::Kept => "MATERIALIZED VIEW",
+    };
     // Writing to a String can't fail.
     if let Some(about) = about {
         writeln!(
             sql,
-            "COMMENT ON TABLE {qualified} IS\n  {};",
+            "COMMENT ON {kind} {qualified} IS\n  {};",
             literal(about)
         )
         .ok();

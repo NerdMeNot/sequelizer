@@ -99,8 +99,7 @@ fn seeds<'c>(
             .map(|(_, words)| *words)
     };
     let mut scored: Vec<(u32, &Table)> = catalog
-        .tables()
-        .iter()
+        .readable()
         .map(|t| (score_with(t, words, facts_of(t)), t))
         .filter(|&(s, _)| s > 0)
         .collect();

@@ -325,3 +325,24 @@ fn a_table_being_named_is_no_call_and_primary_key_is_one_thing() {
     );
     assert_eq!(coloured("SELECT key FROM t", "key"), name);
 }
+
+/// A question's filter is coloured whole, a word like `status` too; a
+/// slice and a cast are not filters.
+#[test]
+fn a_questions_filters_are_coloured_as_parameters() {
+    let parameters = |line: &str| {
+        let (spans, _) = lex_line(Dialect::Postgres, line, &LineState::Normal);
+        let found = spans
+            .into_iter()
+            .filter(|(_, h)| *h == Highlight::Parameter);
+        found
+            .map(|(range, _)| line[range].to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        parameters("WHERE at >= :since AND status = :status"),
+        [":", "since", ":", "status"]
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(parameters("SELECT tags[1:n], at::date, ':since'"), none);
+}

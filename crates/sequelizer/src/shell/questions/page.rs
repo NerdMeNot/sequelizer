@@ -79,12 +79,12 @@ impl Questions {
                                 .pt(px(S4))
                                 .flex()
                                 .flex_col()
-                                .child(Self::answer(open, true, palette, cx)),
+                                .child(self.answer(open, true, palette, cx)),
                         )
                         .child(self.side(open, palette, cx)),
                 ),
             Mode::Building => page.child(self.build_page(open, window, palette, cx)),
-            Mode::Writing { editor, .. } => page.child(Self::write_page(open, editor, palette, cx)),
+            Mode::Writing { editor, .. } => page.child(self.write_page(open, editor, palette, cx)),
         }
         .into_any_element()
     }
@@ -450,6 +450,7 @@ impl Questions {
     /// What was found, drawn, with how it is drawn at its right; `whole`
     /// says it in a figure over the chart too.
     pub(super) fn answer(
+        &self,
         open: &Open,
         whole: bool,
         palette: &Palette,
@@ -486,6 +487,7 @@ impl Questions {
                 Some(why.clone()),
                 palette.danger,
             ),
+            Answer::Absent(absent) => self.absent(open, absent, palette, cx),
             Answer::Read(read) => Self::read(open, read, whole, palette, cx),
         }
     }

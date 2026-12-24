@@ -209,7 +209,7 @@ impl Brief<'_> {
                         && !known.text.trim().is_empty()
                 })?;
                 let known = self.knowledge.get(at)?;
-                let now = catalog.tables().iter().find(|t| t.name == table.name);
+                let now = catalog.get(&table.name);
                 let sent = self.sent(known, &selection.question, now);
                 if sent.trim().is_empty() {
                     return None;
@@ -349,7 +349,7 @@ impl Brief<'_> {
             let Some(known) = self.knowledge.get(one.at) else {
                 continue;
             };
-            let now = catalog.tables().iter().find(|t| t.name == *known.table);
+            let now = catalog.get(known.table);
             let sent = self.sent(known, &selection.question, now);
             let (sent, _) = knowledge::within(&sent);
             writeln!(
@@ -544,8 +544,7 @@ pub fn describe(catalog: &Catalog, name: &str) -> Result<String, String> {
         None => (None, name),
     };
     let found: Vec<&Table> = catalog
-        .tables()
-        .iter()
+        .readable()
         .filter(|t| {
             t.name.table.eq_ignore_ascii_case(table)
                 && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))

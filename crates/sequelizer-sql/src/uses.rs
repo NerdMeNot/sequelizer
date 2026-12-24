@@ -8,6 +8,7 @@ use sequelizer_context::{Catalog, Name};
 use crate::Dialect;
 use crate::blanks::with_blanks;
 use crate::dialect::rules;
+use crate::lex::TokenKind;
 use crate::scope::{Cte, Statement};
 
 /// The tables of `catalog` that `sql` reads, each once, by name. What isn't
@@ -21,6 +22,47 @@ pub fn tables_in(
 ) -> Vec<Name> {
     let sigs = with_blanks(dialect, sql);
     tables_read(&Statement::new(rules(dialect), sigs, catalog, search_path))
+}
+
+/// What `sql` reads that is `there` but not `here`: a table, or a column
+/// of one both have.
+#[must_use]
+pub fn absent(
+    dialect: Dialect,
+    sql: &str,
+    (here, there): (&Catalog, &Catalog),
+    search_path: &[&str],
+) -> Vec<(Name, Option<Box<str>>)> {
+    let sigs = with_blanks(dialect, sql);
+    let named: Vec<String> = sigs
+        .iter()
+        .filter(|sig| {
+            matches!(
+                sig.kind,
+                TokenKind::Identifier | TokenKind::QuotedIdentifier | TokenKind::Keyword
+            )
+        })
+        .map(|sig| sig.name.to_string())
+        .collect();
+    let mut gone = Vec::new();
+    for name in tables_in(dialect, sql, there, search_path) {
+        let Some(own) = here.get(&name) else {
+            gone.push((name, None));
+            continue;
+        };
+        let columns = there
+            .get(&name)
+            .into_iter()
+            .flat_map(|table| &table.columns);
+        gone.extend(
+            columns
+                .filter(|column| !own.columns.iter().any(|c| c.name == column.name))
+                .filter(|column| named.iter().any(|word| **word == *column.name))
+                // The answer's own names.
+                .map(|column| (name.clone(), Some(column.name.clone()))),
+        );
+    }
+    gone
 }
 
 /// The same, of a statement already taken apart.

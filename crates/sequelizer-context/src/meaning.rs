@@ -8,7 +8,7 @@ use crate::atlas::{Check, Ledger, Planned, Probe, Seen, Source, judge, merged, w
 use crate::facts::{
     ColumnFacts, DatabaseFacts, Facts, Field, Join, Line, Term, Unit, Whole, fields,
 };
-use crate::{Catalog, Name, Table};
+use crate::{Catalog, Name, Table, TableKind};
 
 /// Why a schema is left out of a description unless it is ticked: its
 /// name says it holds raw files, or copies.
@@ -43,22 +43,29 @@ fn by_ai(ledger: &Ledger, table: &Name, key: &str) -> bool {
 /// stays word for word, what the AI wrote before gives way, and what a
 /// person dropped doesn't come back.
 #[must_use]
-pub fn described(table: &Name, before: &Facts, draft: &Facts, ledger: &Ledger) -> Facts {
+pub fn described(table: &Table, before: &Facts, draft: &Facts, ledger: &Ledger) -> Facts {
+    let name = &table.name;
     let yours = fields(before)
         .into_iter()
         // Only a person takes a personal mark away, whoever made it.
         .filter(|(field, _)| !matches!(field, Field::Personal(_)))
-        .filter(|(field, _)| by_ai(ledger, table, &field.key()))
+        .filter(|(field, _)| by_ai(ledger, name, &field.key()))
         .fold(before.clone(), |facts, (field, _)| without(&facts, &field));
     let fresh = fields(draft)
         .into_iter()
         .filter(|(field, _)| {
             ledger
-                .mark(table, &format!("dropped:{}", field.key()))
+                .mark(name, &format!("dropped:{}", field.key()))
                 .is_some()
         })
         .fold(draft.clone(), |facts, (field, _)| without(&facts, &field));
     let mut after = merged(&yours, &fresh);
+    // A view shows its tables' columns: a mark on it would keep nothing.
+    if table.kind == TableKind::View {
+        for column in &mut after.columns {
+            column.personal &= before.column(&column.name).is_some_and(|c| c.personal);
+        }
+    }
     // A column written again is still the one with the other names.
     for said in before.columns.iter().filter(|c| !c.also.is_empty()) {
         if let Some(column) = after.columns.iter_mut().find(|c| c.name == said.name) {
@@ -418,6 +425,8 @@ pub struct Comments {
     pub table: Option<String>,
     /// Each column, and its comment.
     pub columns: Vec<(Box<str>, String)>,
+    /// What the comments are on.
+    pub kind: TableKind,
 }
 
 impl Comments {
@@ -475,6 +484,7 @@ pub fn comments(table: &Table, facts: &Facts) -> Comments {
         (!words.is_empty() && words != now).then(|| (column.name.clone(), words))
     });
     Comments {
+        kind: table.kind,
         table: row
             .filter(|row| table.comment.as_deref() != Some(*row))
             .map(str::to_owned),
@@ -652,7 +662,9 @@ pub struct ColumnEdit {
     pub means: String,
     /// The column it points to: `sales.orders.id`; empty for none.
     pub points_to: String,
-    pub personal: bool,
+    /// Marked personal, or unmarked, by this edit. Where the person changed
+    /// neither, a mark made meanwhile stays.
+    pub personal: Option<bool>,
 }
 
 /// Where `column` points: what was said, else its foreign key.
@@ -688,7 +700,7 @@ impl ColumnEdit {
                 .map_or_default(ToString::to_string),
             points_to: pointed(table, facts, column)
                 .map_or_default(|(to, target)| format!("{to}.{target}")),
-            personal: said.is_some_and(|s| s.personal),
+            personal: None,
         }
     }
 
@@ -717,11 +729,11 @@ impl ColumnEdit {
         let mut after = facts.clone();
         if let Some(said) = after.columns.iter_mut().find(|c| *c.name == *column) {
             said.means = means;
-            said.personal = self.personal;
+            said.personal = self.personal.unwrap_or(said.personal);
         } else {
             after.columns.push(ColumnFacts {
                 means,
-                personal: self.personal,
+                personal: self.personal == Some(true),
                 ..ColumnFacts::named(column)
             });
         }
@@ -899,7 +911,7 @@ mod tests {
             column("amount", "dropped before"),
         ]);
         let ledger = ai(&["means:reason", "dropped:means:amount"]);
-        let after = described(&refunds(), &before, &draft, &ledger);
+        let after = described(&Table::new(refunds(), Vec::new()), &before, &draft, &ledger);
         let means = |name: &str| Some(after.column(name)?.means.as_ref()?.as_str().to_owned());
         assert_eq!(means("status").as_deref(), Some("said by a person"));
         assert_eq!(means("reason").as_deref(), Some("a better draft"));
@@ -932,10 +944,26 @@ mod tests {
         let before = of(vec![column("email", "an old draft")]).marked_personal("email");
         let draft = of(vec![column("email", "a better draft")]);
         let ledger = ai(&["means:email", "personal:email"]);
-        let after = described(&refunds(), &before, &draft, &ledger);
+        let after = described(&Table::new(refunds(), Vec::new()), &before, &draft, &ledger);
         let email = after.column("email").unwrap();
         assert_eq!(email.means.as_ref().unwrap().as_str(), "a better draft");
         assert!(email.personal);
+    }
+
+    /// A plain view shows its tables' columns, so a mark on it keeps
+    /// nothing from the AI: a description makes none there. A kept view
+    /// holds rows of its own.
+    #[test]
+    fn a_plain_view_gets_no_personal_mark() {
+        let draft = of(vec![column("email", "who")]).marked_personal("email");
+        let marked = |kind: TableKind| {
+            let view = Table::new(refunds(), Vec::new()).with_kind(kind);
+            let after = described(&view, &Facts::default(), &draft, &Ledger::default());
+            after.column("email").unwrap().personal
+        };
+        assert!(!marked(TableKind::View));
+        assert!(marked(TableKind::Kept));
+        assert!(marked(TableKind::Table));
     }
 
     #[test]
@@ -1193,7 +1221,7 @@ mod tests {
         let edit = ColumnEdit {
             means: "Who said yes".to_owned(),
             points_to: "staff.id".to_owned(),
-            personal: true,
+            personal: Some(true),
         };
         let after = edit.kept(&table, &facts, "by", &catalog).unwrap();
         let by = after.column("by").unwrap();
@@ -1203,7 +1231,14 @@ mod tests {
         assert_eq!(after.joins.len(), 1);
         let again = ColumnEdit::of(&table, &after, "by");
         assert_eq!(again.points_to, "sales.staff.id");
+        // Marked personal by someone else meanwhile, it stays marked.
         assert_eq!(again.kept(&table, &after, "by", &catalog).unwrap(), after);
+        let unmarked = ColumnEdit {
+            personal: Some(false),
+            ..again
+        };
+        let unmarked = unmarked.kept(&table, &after, "by", &catalog).unwrap();
+        assert!(!unmarked.column("by").unwrap().personal);
 
         // A foreign key is shown, and never written down again.
         let key = ColumnEdit::of(&table, &facts, "order_id");

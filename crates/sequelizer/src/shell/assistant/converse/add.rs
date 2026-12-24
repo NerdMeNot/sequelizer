@@ -107,8 +107,7 @@ impl ConverseView {
         let assistant = self.assistant.read(cx);
         let tables = assistant
             .catalog
-            .tables()
-            .iter()
+            .readable()
             .map(|table| format!("{}.{}", table.name.schema, table.name.table))
             .filter(|name| holds(name) && !self.attached.iter().any(|t| **t == **name))
             .take(TABLES)
@@ -255,15 +254,21 @@ impl ConverseView {
         });
         // Entity handles are cheap references.
         let field = finding.field.clone();
-        Some(deferred(
-            anchored()
-                .anchor(gpui::Anchor::BottomLeft)
-                .snap_to_window()
-                .child(
+        let below = self.opens_below(cx);
+        let anchor = if below {
+            gpui::Anchor::TopLeft
+        } else {
+            gpui::Anchor::BottomLeft
+        };
+        let hung = div().absolute().left_0();
+        let hung = if below { hung.top_full() } else { hung.top_0() };
+        Some(
+            hung.child(deferred(
+                anchored().anchor(anchor).snap_to_window().child(
                     menu_panel(palette)
                         .occlude()
                         .w(px(WIDTH))
-                        .mb(px(S1))
+                        .my(px(S1))
                         .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                             view.finding = None;
                             cx.notify();
@@ -282,7 +287,14 @@ impl ConverseView {
                             )
                         }),
                 ),
-        ))
+            )),
+        )
+    }
+
+    /// Whether what the question box opens hangs under it: before the
+    /// first question the box is mid-page, its heading over it.
+    pub(super) fn opens_below(&self, cx: &gpui::App) -> bool {
+        self.assistant.read(cx).turns.is_empty()
     }
 }
 

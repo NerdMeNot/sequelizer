@@ -3,10 +3,11 @@
 //! database by itself. A bar over the tab leads back to the table.
 
 use gpui::{Context, Div, SharedString, Window};
-use sequelizer_context::Name;
 use sequelizer_context::meaning::Comments;
+use sequelizer_context::{Name, TableKind};
 use sequelizer_engine::ObjectKind;
 
+use super::object::ObjectView;
 use super::table::TableView;
 use super::{Shell, Shown, came};
 use crate::assets::Icon;
@@ -15,8 +16,8 @@ use crate::theme::Palette;
 /// The SQL that writes `comments`, with who may run it said over it.
 fn sql_of(name: &Name, comments: &Comments) -> String {
     let sql = sequelizer_pg::ddl::comment_on(
-        &name.schema,
-        &name.table,
+        (&name.schema, &name.table),
+        comments.kind,
         comments.table.as_deref(),
         &comments.columns,
     );
@@ -55,29 +56,44 @@ impl Shell {
         Some(came::bar_back(Icon::Table, said, palette, cx, back))
     }
 
-    /// Table `name`, on its Meaning tab.
+    /// Whether `name` is a table or a view, as the catalog was read last.
+    pub(super) fn kind_of(&self, name: &Name, cx: &Context<Self>) -> ObjectKind {
+        let catalog = self.explorer.read(cx).shared_catalog();
+        match catalog.and_then(|catalog| Some(catalog.get(name)?.kind)) {
+            Some(TableKind::View) => ObjectKind::View,
+            Some(TableKind::Kept) => ObjectKind::MaterializedView,
+            Some(TableKind::Table) | None => ObjectKind::Table,
+        }
+    }
+
+    /// Table or view `name`, on its Meaning tab.
     pub(super) fn show_meaning_of(
         &mut self,
         name: &Name,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let table = ObjectKind::Table;
-        self.open_object(&name.schema, &name.table, table, true, true, window, cx);
+        let kind = self.kind_of(name, cx);
+        self.open_object(&name.schema, &name.table, kind, true, true, window, cx);
         let tab = self.active_tab().and_then(|tab| tab.object.as_ref());
-        if let Some(Shown::Table(view)) = tab.map(|object| &object.view) {
-            view.update(cx, TableView::show_meaning);
+        match tab.map(|object| &object.view) {
+            Some(Shown::Table(view)) => view.update(cx, TableView::show_meaning),
+            Some(Shown::Other(view)) => view.update(cx, ObjectView::show_meaning),
+            _ => {}
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use sequelizer_context::TableKind;
+
     use super::*;
 
     #[test]
     fn the_sql_says_what_it_is_and_quotes_what_it_must() {
         let comments = Comments {
+            kind: TableKind::Table,
             table: Some("One refund".to_owned()),
             columns: vec![(
                 "Who".into(),

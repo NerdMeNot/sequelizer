@@ -88,6 +88,7 @@ use export_rows::{Closed, ExportRows};
 use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
 use import::{Import, ImportInto};
+use meaning::table::TableMeaningEvent;
 use meaning::{Meaning, MeaningEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
@@ -310,10 +311,19 @@ pub struct Shell {
     /// The hold on the connection: getting it back once it drops, and its
     /// card over the status bar.
     moving: moving::Moving,
-    /// A table ⌘P picked in another window, opened here once connected.
-    pending_table: Option<(Box<str>, Box<str>)>,
+    /// What another window asked to see here, opened once connected.
+    pending: Option<Pending>,
     /// `SEQUELIZER_DEV_COMPARE`'s table, compared at the next frame.
     pending_compare: Option<compare::What>,
+}
+
+/// What another window asked to see in this one.
+#[derive(Debug, Clone)]
+pub enum Pending {
+    /// A table, by its schema and name.
+    Table((Box<str>, Box<str>)),
+    /// A question of the database's.
+    Question(i64),
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -778,7 +788,7 @@ impl Shell {
         let monitor = monitor::window::MonitorHold::new(&optimise, window, cx);
         let mut shell = Self {
             _switched: switched,
-            pending_table: None,
+            pending: None,
             pending_compare: None,
             moving: moving::Moving {
                 since: matches!(link, Link::Open { .. }).then(SystemTime::now),
@@ -1559,17 +1569,8 @@ impl Shell {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
                 TableEvent::Ask(column) => {
-                    let (table, begun) = {
-                        let (schema, name) = view.read(cx).names();
-                        let begun = column.as_ref().map(|c| format!("{name}.{c}: "));
-                        (format!("{schema}.{name}"), begun)
-                    };
-                    shell.ask_about(Some(&table), window, cx);
-                    if let Some(begun) = begun.filter(|_| shell.converse_shown()) {
-                        shell
-                            .assistant
-                            .update(cx, |assistant, cx| assistant.compose(&begun, cx));
-                    }
+                    let name = view.read(cx).qualified();
+                    shell.ask_about_column(&name, column.as_deref(), window, cx);
                 }
                 TableEvent::Filtered => {
                     if let Some(connection) = shell.link.connection() {
@@ -1587,12 +1588,7 @@ impl Shell {
                 }
                 // Converse asks who answers while no model does.
                 TableEvent::ChooseModel => shell.open_converse(window, cx),
-                TableEvent::History => {
-                    shell.show_page(window, cx);
-                    if let Some(hold) = &shell.meaning {
-                        hold.view.update(cx, Meaning::open_past);
-                    }
-                }
+                TableEvent::History => shell.show_meaning_history(window, cx),
                 TableEvent::Comments(name, comments) => {
                     // The tab keeps where it came from.
                     shell.open_comments(name.clone(), comments, window, cx);
@@ -1694,6 +1690,10 @@ impl Shell {
         };
         let view = cx.new(|cx| {
             let mut view = ObjectView::new(opened, cx);
+            if let Some(hold) = &self.meaning {
+                // Entity handles are cheap references.
+                view.set_meaning(Entity::clone(&hold.view), cx);
+            }
             view.load(connection, cx);
             view
         });
@@ -1712,6 +1712,24 @@ impl Shell {
                 ObjectEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 ObjectEvent::Open { schema, name, kind } => {
                     shell.open_object(schema, name, *kind, true, true, window, cx);
+                }
+                ObjectEvent::Ask => {
+                    let name = view.read(cx).qualified();
+                    shell.ask_about_column(&name, None, window, cx);
+                }
+                ObjectEvent::Meaning(asked) => {
+                    let name = view.read(cx).qualified();
+                    match asked {
+                        TableMeaningEvent::ChooseModel => shell.open_converse(window, cx),
+                        TableMeaningEvent::History => shell.show_meaning_history(window, cx),
+                        TableMeaningEvent::Ask(column) => {
+                            shell.ask_about_column(&name, Some(column), window, cx);
+                        }
+                        // The tab keeps where it came from.
+                        TableMeaningEvent::Comments(name, comments) => {
+                            shell.open_comments(name.clone(), comments, window, cx);
+                        }
+                    }
                 }
             },
         );
@@ -2043,6 +2061,9 @@ impl Shell {
                 Some(Shown::Schema(page)) => {
                     page.update(cx, |page, cx| page.set_meaning(meaning, cx));
                 }
+                Some(Shown::Other(page)) => {
+                    page.update(cx, |page, cx| page.set_meaning(meaning, cx));
+                }
                 Some(Shown::Changed(page)) => {
                     page.update(cx, |page, cx| page.set_meaning(meaning, cx));
                 }
@@ -2329,7 +2350,7 @@ impl Shell {
                 let other = finder.read(cx).place(*id).cloned();
                 let table = (schema.clone(), name.clone());
                 if let Some(other) = other {
-                    cx.defer(move |cx| windows::open_saved_table(other, table, cx));
+                    cx.defer(move |cx| windows::open_saved_at(other, Pending::Table(table), cx));
                 }
             }
             FinderEvent::Command(index) => {
@@ -2491,6 +2512,31 @@ impl Shell {
             self.converse
                 .view
                 .update(cx, |view, cx| view.attach(table, window, cx));
+        }
+    }
+
+    /// A new conversation about table or view `name`, the question begun
+    /// with its `column` where there is one.
+    fn ask_about_column(
+        &mut self,
+        name: &sequelizer_context::Name,
+        column: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_about(Some(&name.to_string()), window, cx);
+        if let Some(column) = column.filter(|_| self.converse_shown()) {
+            let begun = format!("{}.{column}: ", name.table);
+            self.assistant
+                .update(cx, |assistant, cx| assistant.compose(&begun, cx));
+        }
+    }
+
+    /// Every change to what is known, on the database's page.
+    fn show_meaning_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(window, cx);
+        if let Some(hold) = &self.meaning {
+            hold.view.update(cx, Meaning::open_past);
         }
     }
 
@@ -3135,25 +3181,24 @@ impl Shell {
     }
 
     /// Opens `table` once the window is connected: now, if it is.
-    pub fn open_table_when_connected(
-        &mut self,
-        table: (Box<str>, Box<str>),
-        cx: &mut Context<Self>,
-    ) {
-        self.pending_table = Some(table);
+    pub fn open_when_connected(&mut self, what: Pending, cx: &mut Context<Self>) {
+        self.pending = Some(what);
         cx.notify();
     }
 
-    /// A table asked for before the connection opened, opened at the first
-    /// frame after it did.
-    fn open_pending_table(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// What was asked for before the connection opened, opened at the
+    /// first frame after it did.
+    fn open_pending(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.link.connection().is_none() {
             return;
         }
         self.open_pending_compare(window, cx);
-        if let Some((schema, name)) = self.pending_table.take() {
-            cx.defer_in(window, move |shell, window, cx| {
-                shell.open_object(&schema, &name, ObjectKind::Table, false, false, window, cx);
+        if let Some(what) = self.pending.take() {
+            cx.defer_in(window, move |shell, window, cx| match what {
+                Pending::Table((schema, name)) => {
+                    shell.open_object(&schema, &name, ObjectKind::Table, false, false, window, cx);
+                }
+                Pending::Question(id) => shell.show_question(id, window, cx),
             });
         }
     }
@@ -4491,7 +4536,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dev_edit_now(window, cx);
-        self.open_pending_table(window, cx);
+        self.open_pending(window, cx);
         if self.has_waiting() {
             cx.defer_in(window, Self::open_waiting);
         }

@@ -1223,7 +1223,7 @@ impl Assistant {
             None => (None, name),
         };
         let table = table.trim_matches('"');
-        let mut found = self.catalog.tables().iter().filter(|t| {
+        let mut found = self.catalog.readable().filter(|t| {
             t.name.table.eq_ignore_ascii_case(table)
                 && schema.is_none_or(|schema| t.name.schema.eq_ignore_ascii_case(schema))
         });

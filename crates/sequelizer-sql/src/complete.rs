@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use sequelizer_context::{Catalog, Name, Table};
+use sequelizer_context::{Catalog, Name, Table, TableKind};
 
 use crate::Dialect;
 use crate::dialect::{Rules, rules};
@@ -45,6 +45,14 @@ pub enum CompletionKind {
     Join,
     Alias,
     Snippet,
+}
+
+/// What `table` is offered as.
+const fn kind_of(table: &Table) -> CompletionKind {
+    match table.kind {
+        TableKind::Table => CompletionKind::Table,
+        TableKind::View | TableKind::Kept => CompletionKind::View,
+    }
 }
 
 // How well a choice fits where the cursor is; higher first.
@@ -503,7 +511,7 @@ impl<'a> Scope<'_, 'a> {
         }
         let catalog = self.catalog();
         let mut schemas: Vec<&str> = Vec::new();
-        for table in catalog.tables() {
+        for table in catalog.readable() {
             let in_path = self.visible(table);
             let weight = if related.iter().any(|r| r.name == table.name) {
                 W_RELATED
@@ -516,7 +524,7 @@ impl<'a> Scope<'_, 'a> {
                 let (label, insert) = self.table_label(table, in_path);
                 Completion {
                     label: label.into(),
-                    kind: CompletionKind::Table,
+                    kind: kind_of(table),
                     detail: table.comment.clone(),
                     insert: insert.into(),
                     // The choice outlives the catalog it came from.
@@ -527,6 +535,7 @@ impl<'a> Scope<'_, 'a> {
                 schemas.push(&table.name.schema);
             }
         }
+        schemas.sort_unstable();
         schemas.dedup();
         for schema in schemas {
             out.offer(schema, W_SCHEMA, 0, || Completion {
@@ -774,15 +783,14 @@ impl<'a> Scope<'_, 'a> {
                 }
                 let schema_tables: Vec<&Table> = self
                     .catalog()
-                    .tables()
-                    .iter()
+                    .readable()
                     .filter(|t| self.rules().same(&t.name.schema, q))
                     .collect();
                 if !schema_tables.is_empty() {
                     for t in schema_tables {
                         out.offer(&t.name.table, W_TABLE, t.uses, || Completion {
                             label: t.name.table.clone(),
-                            kind: CompletionKind::Table,
+                            kind: kind_of(t),
                             detail: t.comment.clone(),
                             insert: self.rules().quote_name(&t.name.table).into(),
                             // The choice outlives the catalog it came from.

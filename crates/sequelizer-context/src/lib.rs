@@ -134,6 +134,17 @@ impl Reference {
     }
 }
 
+/// What holds the rows a name stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TableKind {
+    #[default]
+    Table,
+    /// Worked out from other tables each time it is read.
+    View,
+    /// A view whose rows are kept until it is refreshed.
+    Kept,
+}
+
 /// One table (or view) as the catalog describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
@@ -146,6 +157,7 @@ pub struct Table {
     /// How many statements in the workload statistics touched it. Zero when
     /// the engine keeps no such statistics.
     pub uses: u32,
+    pub kind: TableKind,
 }
 
 impl Table {
@@ -158,7 +170,13 @@ impl Table {
             columns: columns.into_boxed_slice(),
             references: Box::new([]),
             uses: 0,
+            kind: TableKind::Table,
         }
+    }
+
+    #[must_use]
+    pub fn with_kind(self, kind: TableKind) -> Self {
+        Self { kind, ..self }
     }
 
     #[must_use]
@@ -191,26 +209,42 @@ impl Table {
     }
 }
 
-/// Every table of one database, sorted by name so that lookups and output
-/// are deterministic.
+/// Every table and view of one database, sorted by name so that lookups
+/// and output are deterministic. The views are kept apart: what counts,
+/// ranks or compares tables never meets one, while a name finds either.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Catalog {
     tables: Box<[Table]>,
+    views: Box<[Table]>,
 }
 
 impl Catalog {
     /// Takes ownership: the catalog keeps the tables for as long as the
     /// connection's context is cached.
     #[must_use]
-    pub fn new(tables: Vec<Table>) -> Self {
+    pub fn new(all: Vec<Table>) -> Self {
         let sorted = {
-            let mut tables = tables;
-            tables.sort_by(|a, b| a.name.cmp(&b.name));
-            tables
+            let mut all = all;
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            all
         };
+        let (tables, views): (Vec<_>, Vec<_>) =
+            sorted.into_iter().partition(|t| t.kind == TableKind::Table);
         Self {
-            tables: sorted.into_boxed_slice(),
+            tables: tables.into_boxed_slice(),
+            views: views.into_boxed_slice(),
         }
+    }
+
+    /// The views, kept ones too.
+    #[must_use]
+    pub fn views(&self) -> &[Table] {
+        &self.views
+    }
+
+    /// The tables, then the views: all a query can read from.
+    pub fn readable(&self) -> impl Iterator<Item = &Table> {
+        self.tables.iter().chain(&self.views)
     }
 
     #[must_use]
@@ -220,10 +254,16 @@ impl Catalog {
 
     #[must_use]
     pub fn get(&self, name: &Name) -> Option<&Table> {
-        self.tables
-            .binary_search_by(|t| t.name.cmp(name))
-            .ok()
-            .and_then(|i| self.tables.get(i))
+        let find = |all| find_in(all, |of| of.cmp(name));
+        find(&self.tables).or_else(|| find(&self.views))
+    }
+
+    /// The table or view named exactly `schema.table`, without a [`Name`]
+    /// made for it.
+    #[must_use]
+    pub fn exact(&self, schema: &str, table: &str) -> Option<&Table> {
+        let find = |all| find_in(all, |of| (&*of.schema, &*of.table).cmp(&(schema, table)));
+        find(&self.tables).or_else(|| find(&self.views))
     }
 
     #[must_use]
@@ -241,10 +281,8 @@ impl Catalog {
     /// database. A copy, since the whole catalog stays for the person.
     #[must_use]
     pub fn within(&self, keep: impl Fn(&Name) -> bool) -> Self {
-        Self {
-            tables: self
-                .tables
-                .iter()
+        let kept = |all: &[Table]| -> Box<[Table]> {
+            all.iter()
                 .filter(|table| keep(&table.name))
                 .map(|table| Table {
                     name: table.name.clone(),
@@ -258,8 +296,19 @@ impl Catalog {
                         .cloned()
                         .collect(),
                     uses: table.uses,
+                    kind: table.kind,
                 })
-                .collect(),
+                .collect()
+        };
+        Self {
+            tables: kept(&self.tables),
+            views: kept(&self.views),
         }
     }
+}
+
+/// The one of `all`, sorted by name, whose name `is` equal.
+fn find_in(all: &[Table], is: impl Fn(&Name) -> std::cmp::Ordering) -> Option<&Table> {
+    let at = all.binary_search_by(|t| is(&t.name)).ok()?;
+    all.get(at)
 }

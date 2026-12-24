@@ -109,6 +109,7 @@ impl Questions {
     }
 
     pub(super) fn write_page(
+        &self,
         open: &Open,
         editor: &Entity<SqlEditor>,
         palette: &Palette,
@@ -182,7 +183,7 @@ impl Questions {
                                     .overflow_y_scroll()
                                     .px(px(PAGE))
                                     .pt(px(S4))
-                                    .child(Self::answer(open, true, palette, cx)),
+                                    .child(self.answer(open, true, palette, cx)),
                             ),
                     )
                     .child(side_ground(palette).child(match &open.side {

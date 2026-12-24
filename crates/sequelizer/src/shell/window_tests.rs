@@ -3024,6 +3024,15 @@ fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
     assert_eq!(value(read(note, cx)).as_deref(), Some("marker-zq"));
 }
 
+/// Whether the window knows `sales.orders.note` as personal.
+fn note_is_personal(shell: &Entity<Shell>, cx: &VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        let meaning = s.meaning.as_ref().unwrap().view.read(cx);
+        let used = meaning.used_here(&Name::new("sales", "orders"));
+        used.is_some_and(|(_, facts, _)| facts.column("note").is_some_and(|c| c.personal))
+    })
+}
+
 /// Letting the AI read a personal column counts for this environment
 /// alone; a protected one takes the database's name first.
 #[gpui::test]
@@ -3072,9 +3081,9 @@ fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) 
         });
     });
     show_meaning(cx);
-    until(cx, "a line for every column", |cx| {
-        cx.debug_bounds("meaning-column-1").is_some()
-    });
+    // Its mark was written behind the window: read once it has moved.
+    until(cx, "the column marked", |cx| note_is_personal(&shell, cx));
+    cx.run_until_parked();
     click("meaning-column-1", cx);
     until(cx, "the line's dialog", |cx| {
         cx.debug_bounds("meaning-edit-keep").is_some()
@@ -3377,6 +3386,49 @@ fn show_meaning(cx: &mut VisualTestContext) {
         cx.debug_bounds("sub-Meaning").is_some()
     });
     click("sub-Meaning", cx);
+}
+
+/// A view says what its columns mean as a table does, by hand too, and is
+/// asked about; a plain view's columns can't be marked personal, since
+/// that is said on the table they come from.
+#[gpui::test]
+fn a_view_has_what_is_known_of_it(cx: &mut TestAppContext) {
+    let name = "sqz_window_view_meaning";
+    let (shell, _sent, cx) = shop_window(name, sequelizer_engine::AiAccess::Read, cx);
+    let io = cx.read(|cx| open(cx.global::<Io>(), name));
+    let sql = "CREATE VIEW sales.by_status AS SELECT status, count(*) AS n \
+               FROM sales.refunds GROUP BY 1";
+    wait(io.run(sql, 1)).unwrap();
+    click("refresh-explorer", cx);
+    let view = Name::new("sales", "by_status");
+    until(cx, "the view in the catalog", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let catalog = s.explorer.read(cx).shared_catalog();
+            catalog.is_some_and(|catalog| catalog.get(&view).is_some())
+        })
+    });
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.show_meaning_of(&view, window, cx)));
+    until(cx, "its lines", |cx| {
+        cx.debug_bounds("meaning-column-0").is_some()
+    });
+    click("meaning-column-0", cx);
+    until(cx, "the line to change", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    assert!(cx.debug_bounds("meaning-personal-0").is_none());
+    cx.simulate_input("Where the refund is");
+    click("meaning-edit-keep", cx);
+    until(cx, "it kept", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let meaning = s.meaning.as_ref().unwrap().view.read(cx);
+            meaning.used_here(&view).is_some_and(|(_, facts, _)| {
+                let said = facts.column("status").and_then(|c| c.means.as_ref());
+                said.is_some_and(|means| means.as_str() == "Where the refund is")
+            })
+        })
+    });
+    click("object-ask", cx);
+    shell.read_with(cx, |s, _| assert!(s.converse_shown()));
 }
 
 /// Turns AI on or off for the window's connection, as its switch does.

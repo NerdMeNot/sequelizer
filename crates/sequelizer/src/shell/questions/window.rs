@@ -9,15 +9,16 @@ use sequelizer_engine::Surface;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{Asks, CameFrom};
 use sequelizer_sql::build;
-use sequelizer_store::{NewQuestion, Question};
+use sequelizer_store::{NewQuestion, Question, SavedConnection};
 
 use super::reader::{self, Reader};
 use super::save::{Found, QuestionSheet, QuestionSheetEvent};
 use super::{Faster, KeptFrom, Questions, QuestionsEvent};
 use crate::assets::Icon;
 use crate::shell::table::TableView;
-use crate::shell::{Link, ObjectTab, Shell, came};
+use crate::shell::{Link, ObjectTab, Pending, Shell, came};
 use crate::theme::Palette;
+use crate::windows;
 
 /// What led to a question.
 enum Way {
@@ -159,6 +160,11 @@ impl Shell {
                 self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
             }
             QuestionsEvent::Put(id, on) => self.put_question(*id, &(*on).into(), window, cx),
+            QuestionsEvent::Elsewhere(id, saved) => {
+                // The other window's own copy; opened once this is drawn.
+                let (saved, id) = (SavedConnection::clone(saved), *id);
+                cx.defer(move |cx| windows::open_saved_at(saved, Pending::Question(id), cx));
+            }
             QuestionsEvent::Dashboard(id) => self.show_dashboard(*id, window, cx),
             QuestionsEvent::Listed => self.questions_listed(cx),
             QuestionsEvent::Kept(id, folder, from) => {

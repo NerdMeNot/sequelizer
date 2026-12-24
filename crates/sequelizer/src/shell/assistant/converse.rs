@@ -443,12 +443,19 @@ impl ConverseView {
     /// The controls, over the buttons that open them.
     fn panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         (!self.controls.read(cx).is_dialog()).then(|| {
-            div().absolute().top_0().right_0().child(deferred(
+            let below = self.opens_below(cx);
+            let hung = div().absolute().right_0();
+            let (hung, anchor) = if below {
+                (hung.top_full(), gpui::Anchor::TopRight)
+            } else {
+                (hung.top_0(), gpui::Anchor::BottomRight)
+            };
+            hung.child(deferred(
                 anchored()
-                    .anchor(gpui::Anchor::BottomRight)
+                    .anchor(anchor)
                     .snap_to_window()
                     // Entity handles are cheap references.
-                    .child(div().pb(px(S1)).child(self.controls.clone())),
+                    .child(div().py(px(S1)).child(self.controls.clone())),
             ))
         })
     }

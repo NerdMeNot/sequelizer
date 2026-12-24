@@ -1778,6 +1778,12 @@ impl Shell {
             ArrivedEvent::OpenTable { schema, name } => {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
+            ArrivedEvent::ShowSchema(name) => {
+                self.list_open = true;
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.show_schema(name, cx));
+                cx.notify();
+            }
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
             ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),

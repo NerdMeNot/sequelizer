@@ -22,7 +22,15 @@ pub struct Arrival {
     /// With no table at all: the other databases on this server the login
     /// may connect to, largest first. The wrong one is the usual reason.
     pub elsewhere: Vec<Elsewhere>,
+    /// With more than [`MANY`] tables, the schemas they are in: the first of
+    /// them, in the tables' order. A list of tables says little there.
+    pub schemas: Vec<Held>,
+    /// How many schemas have tables, when `schemas` says any.
+    pub schemas_in_all: u64,
 }
+
+/// More tables than a person reads through.
+pub const MANY: u32 = 500;
 
 impl Arrival {
     /// Whether the server has counted any read, so that the tables are in
@@ -30,6 +38,13 @@ impl Arrival {
     #[must_use]
     pub fn by_use(&self) -> bool {
         self.listed.iter().any(|table| table.reads > 0)
+    }
+
+    /// The schemas to say instead of every table: many tables, in more than
+    /// one.
+    #[must_use]
+    pub fn by_schema(&self) -> Option<&[Held]> {
+        (self.schemas.len() > 1).then_some(&self.schemas)
     }
 }
 
@@ -45,6 +60,21 @@ pub struct Listed {
     /// Scans of it and of its indexes since the statistics began.
     pub reads: u64,
     pub readable: bool,
+}
+
+/// A schema and what its tables come to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub name: Box<str>,
+    pub tables: u64,
+    /// Those of them this login may open.
+    pub readable: u64,
+    /// The planner's estimates together; none while a table isn't analysed.
+    pub rows: Option<u64>,
+    pub bytes: u64,
+    /// Those of its busiest table: making a key scans a table once, which
+    /// in hundreds of idle ones would add up to more than real use.
+    pub reads: u64,
 }
 
 /// Another database on the same server.

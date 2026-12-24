@@ -13,7 +13,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
     prelude::*, px, rgb,
 };
-use sequelizer_engine::arrival::{Arrival, Elsewhere, Listed};
+use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed};
 use sequelizer_engine::{AiAccess, Protection};
 use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
 
@@ -42,6 +42,8 @@ pub(super) enum ArrivedEvent {
     ChooseModel,
     /// A table pressed: its tab.
     OpenTable { schema: Box<str>, name: Box<str> },
+    /// A schema pressed: its tables in the list beside.
+    ShowSchema(Box<str>),
     /// Another database on this server pressed.
     Switch(Box<str>),
     /// The saved connection was renamed or moved: the window's copy.
@@ -546,6 +548,21 @@ impl ArrivedView {
                 } else {
                     "Largest first"
                 };
+                if let Some(schemas) = arrival.by_schema() {
+                    // Far too many to list: the busiest, then where the rest are.
+                    let first = arrival.listed.iter().filter(|table| table.readable);
+                    let first: Vec<_> = first.take(BUSIEST).collect();
+                    let tables = (!first.is_empty())
+                        .then(|| table_list(head, &first, 0, arrival, palette, cx));
+                    let more = arrival
+                        .schemas_in_all
+                        .saturating_sub(u64::try_from(schemas.len()).unwrap_or(u64::MAX));
+                    return band
+                        .into_iter()
+                        .chain(tables)
+                        .chain([schema_list(schemas, more, palette, cx)])
+                        .collect();
+                }
                 let (open, shut): (Vec<_>, Vec<_>) =
                     arrival.listed.iter().partition(|table| table.readable);
                 let head = if shut.is_empty() {
@@ -946,9 +963,13 @@ fn declined(key: &(Box<str>, Box<str>)) -> String {
 
 /// The figures' columns: "1.9 M", "1.1 GB".
 const FIGURE: f32 = 70.;
+/// Tables named over the schemas, where there are far too many to list.
+const BUSIEST: usize = 8;
 
 /// A schema's column beside the table's name.
 const SCHEMA: f32 = 96.;
+/// "1,240 of 2,400 tables".
+const HELD: f32 = 150.;
 
 /// Cancel: back to what it was saved as.
 fn back(id: &'static str, palette: &Palette, cx: &Context<ArrivedView>) -> impl IntoElement {
@@ -1079,6 +1100,12 @@ fn table_list(
     palette: &Palette,
     cx: &Context<ArrivedView>,
 ) -> AnyElement {
+    // In line with the schemas, when they are said under it.
+    let beside = if arrival.by_schema().is_some() {
+        HELD
+    } else {
+        SCHEMA
+    };
     let by_use = arrival.by_use();
     let measure = |table: &Listed| if by_use { table.reads } else { table.bytes };
     let most = arrival
@@ -1116,26 +1143,13 @@ fn table_list(
             )
             .child(
                 div()
-                    .w(px(SCHEMA))
+                    .w(px(beside))
                     .flex_none()
                     .truncate()
                     .text_color(rgb(palette.muted))
                     .child(SharedString::from(table.schema.to_string())),
             )
-            .child(
-                div().flex_1().min_w_0().child(
-                    div()
-                        .h(px(7.))
-                        .min_w(px(2.))
-                        .rounded_r(px(S1))
-                        .bg(rgb(match (table.readable, first) {
-                            (false, _) => palette.border,
-                            (true, true) => palette.accent,
-                            (true, false) => palette.bar,
-                        }))
-                        .w(gpui::relative(share)),
-                ),
-            )
+            .child(bar(share, table.readable, first, palette))
             .child(figure(
                 table.rows.map_or_else(|| "–".to_owned(), units::compact),
             ))
@@ -1156,18 +1170,109 @@ fn table_list(
                 row.text_color(rgb(palette.muted))
             }
         }))
-        .when(more > 0, |list| {
-            list.child(
-                div()
-                    .px(px(S4))
-                    .py(px(S2))
-                    .border_t_1()
-                    .border_color(rgb(palette.line))
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(format!("and {} more, in the list", units::grouped(more))),
-            )
-        })
+        .children((more > 0).then(|| and_more(more, palette)))
+        .into_any_element()
+}
+
+/// How much something is used, beside the most used.
+fn bar(share: f32, readable: bool, first: bool, palette: &Palette) -> Div {
+    div().flex_1().min_w_0().child(
+        div()
+            .h(px(7.))
+            .min_w(px(2.))
+            .rounded_r(px(S1))
+            .bg(rgb(match (readable, first) {
+                (false, _) => palette.border,
+                (true, true) => palette.accent,
+                (true, false) => palette.bar,
+            }))
+            .w(gpui::relative(share)),
+    )
+}
+
+fn and_more(more: u64, palette: &Palette) -> Div {
+    div()
+        .px(px(S4))
+        .py(px(S2))
+        .border_t_1()
+        .border_color(rgb(palette.line))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(format!("and {} more, in the list", units::grouped(more)))
+}
+
+/// "412 tables", or "40 of 412 tables" where the login may not open all.
+fn tables_held(schema: &Held) -> String {
+    let all = units::count(schema.tables, "table", "tables");
+    if schema.readable < schema.tables {
+        format!("{} of {all}", units::grouped(schema.readable))
+    } else {
+        all
+    }
+}
+
+/// The schemas, each leading to its tables in the list beside.
+fn schema_list(
+    schemas: &[Held],
+    more: u64,
+    palette: &Palette,
+    cx: &Context<ArrivedView>,
+) -> AnyElement {
+    let by_use = schemas.iter().any(|schema| schema.reads > 0);
+    let measure = |schema: &Held| if by_use { schema.reads } else { schema.bytes };
+    let most = schemas.iter().map(measure).max().unwrap_or(1).max(1);
+    card(palette)
+        .child(list_head("By schema", true, palette))
+        .children(schemas.iter().enumerate().map(|(i, schema)| {
+            let open = schema.readable > 0;
+            let row = list_row(("schema", i), palette)
+                .child(icon(
+                    if open { Icon::Folder } else { Icon::Lock },
+                    ICON,
+                    palette.muted,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .mono()
+                        .child(SharedString::from(schema.name.to_string())),
+                )
+                .child(
+                    div()
+                        .w(px(HELD))
+                        .flex_none()
+                        .truncate()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .child(tables_held(schema)),
+                )
+                .child(bar(
+                    units::fraction(measure(schema), most),
+                    open,
+                    i == 0,
+                    palette,
+                ))
+                .child(figure(
+                    schema.rows.map_or_else(|| "–".to_owned(), units::compact),
+                ))
+                .child(figure(units::bytes(schema.bytes)));
+            if open {
+                // The event's own copy of the name.
+                let name = Box::clone(&schema.name);
+                row.debug_selector(move || format!("page-schema-{i}"))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(palette.hover)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ArrivedEvent::ShowSchema(Box::clone(&name)));
+                    }))
+            } else {
+                // The list beside doesn't have one the login may not use.
+                row.text_color(rgb(palette.muted))
+            }
+        }))
+        .children((more > 0).then(|| and_more(more, palette)))
         .into_any_element()
 }
 
@@ -1182,7 +1287,24 @@ fn guessed_from(host: &str, database: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{declined, guessed_from};
+    use sequelizer_engine::arrival::Held;
+
+    use super::{declined, guessed_from, tables_held};
+
+    #[test]
+    fn a_schema_says_how_many_of_its_tables_the_login_may_open() {
+        let held = |tables, readable| Held {
+            name: "sales".into(),
+            tables,
+            readable,
+            rows: None,
+            bytes: 0,
+            reads: 0,
+        };
+        assert_eq!(tables_held(&held(1, 1)), "1 table");
+        assert_eq!(tables_held(&held(2400, 1240)), "1,240 of 2,400 tables");
+        assert_eq!(tables_held(&held(3, 0)), "0 of 3 tables");
+    }
 
     #[test]
     fn the_environment_is_said_to_be_guessed_from_the_word_that_says_it() {

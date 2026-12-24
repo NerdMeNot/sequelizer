@@ -376,11 +376,20 @@ impl Explorer {
         matches!(self.state, State::Ready)
     }
 
-    /// Shows `schema`'s objects, as picking it in the menu does.
+    /// Lists `schema`'s tables, whatever kind was shown or looked for.
     pub(super) fn show_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
         if let Some(schema) = self.listing.schema(schema) {
+            self.kind = ObjectKind::Table;
+            self.filter.update(cx, |field, cx| field.set_text("", cx));
             self.pick_schema(schema, cx);
         }
+    }
+
+    /// Types `text` into the filter.
+    #[cfg(test)]
+    #[cfg(feature = "server-tests")]
+    pub(super) fn look_for(&self, text: &str, cx: &mut Context<Self>) {
+        self.filter.update(cx, |field, cx| field.set_text(text, cx));
     }
 
     /// The objects listed, by name.

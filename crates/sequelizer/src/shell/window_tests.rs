@@ -1049,6 +1049,66 @@ fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
     }
 }
 
+/// Far too many tables to list are said by schema, and a schema pressed
+/// lists its tables beside, the list shown again if it was hidden.
+#[gpui::test]
+fn many_tables_are_said_by_schema(cx: &mut TestAppContext) {
+    const MANY: &str = "sqz_window_many";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {MANY} WITH (FORCE)"),
+        format!("CREATE DATABASE {MANY}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, MANY);
+    for sql in [
+        "CREATE SCHEMA small",
+        "CREATE TABLE small.lonely AS SELECT 1 AS id",
+        "DO $$ BEGIN FOR i IN 1..500 LOOP
+           EXECUTE format('CREATE TABLE public.t%s (id int)', i);
+         END LOOP; END $$",
+    ] {
+        wait(setup.run(sql, 1)).unwrap();
+    }
+    drop(setup);
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, MANY);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    let (shell, cx) = reopen(&saved, cx);
+    until(cx, "the schemas", |cx| {
+        cx.debug_bounds("page-schema-1").is_some()
+    });
+    assert!(cx.debug_bounds("page-table-7").is_some());
+    assert!(cx.debug_bounds("page-table-8").is_none(), "eight, no more");
+    until(cx, "the list", |cx| {
+        shell.read_with(cx, |s, cx| s.explorer.read(cx).is_listed())
+    });
+    shell.update(cx, |s, cx| {
+        s.list_open = false;
+        s.explorer.update(cx, |explorer, cx| {
+            explorer.look_for("t49", cx);
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Never read, the larger is first: the one table with a row in it.
+    click("page-schema-0", cx);
+    shell.read_with(cx, |s, cx| {
+        assert!(s.list_open);
+        assert_eq!(s.explorer.read(cx).shown(), ["small.lonely"]);
+    });
+    close(shell, cx);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {MANY} WITH (FORCE)"), 1)).unwrap();
+}
+
 /// Opens `saved`'s workspace, as a window of its own.
 fn reopen<'a>(
     saved: &sequelizer_store::SavedConnection,

@@ -4965,6 +4965,82 @@ async fn first_sight(server: &Server, db: &tokio_postgres::Client) {
         .unwrap();
 }
 
+/// More tables than a person reads through come with the schemas they are
+/// in, those the login may open first; fewer come without.
+#[tokio::test]
+async fn many_tables_come_by_schema() {
+    let admin = admin_of("postgres").await;
+    for sql in [
+        "DROP DATABASE IF EXISTS sqz_many_tables WITH (FORCE)",
+        "DROP ROLE IF EXISTS sqz_many_ro",
+        "CREATE DATABASE sqz_many_tables",
+        "CREATE ROLE sqz_many_ro LOGIN PASSWORD 'sqz'",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+    let db = admin_of("sqz_many_tables").await;
+    db.batch_execute(
+        "CREATE SCHEMA big; CREATE SCHEMA small; CREATE SCHEMA hollow;
+         GRANT USAGE ON SCHEMA small TO sqz_many_ro;
+         CREATE TABLE small.one AS SELECT 1 AS id; ANALYZE small.one;
+         CREATE TABLE small.two (id int);
+         GRANT SELECT ON small.one TO sqz_many_ro;
+         DO $$ BEGIN FOR i IN 1..498 LOOP
+           EXECUTE format('CREATE TABLE big.t%s (id int PRIMARY KEY)', i);
+         END LOOP; END $$",
+    )
+    .await
+    .unwrap();
+    let as_login = |login: &'static str| async move {
+        let options = sequelizer_pg::ConnectOptions::new("127.0.0.1", login, "sqz_many_tables")
+            .with_port(setup::port())
+            .with_password("sqz")
+            .with_tls(Tls::Off);
+        Server::connect(&options).await.unwrap()
+    };
+    let server = as_login("postgres").await;
+    let arrival = server.arrival().await.unwrap();
+    assert_eq!(arrival.tables, 500);
+    assert_eq!(arrival.schemas, [], "a list still does");
+    db.batch_execute("CREATE TABLE big.last (id int)")
+        .await
+        .unwrap();
+    let held = |arrival: &sequelizer_engine::arrival::Arrival| -> Vec<(String, u64, u64)> {
+        let schemas = arrival.schemas.iter();
+        schemas
+            .map(|s| (s.name.to_string(), s.tables, s.readable))
+            .collect()
+    };
+    let arrival = server.arrival().await.unwrap();
+    let mut all = held(&arrival);
+    all.sort();
+    assert_eq!(
+        all,
+        [("big".to_owned(), 499, 499), ("small".to_owned(), 2, 2)],
+        "one with no table isn't said"
+    );
+    assert_eq!(arrival.schemas_in_all, 2);
+    let big = arrival.schemas.iter().find(|s| &*s.name == "big").unwrap();
+    assert!(big.reads < 498, "the scans that made its keys don't add up");
+    assert_eq!(arrival.listed.len(), 30);
+
+    let limited = as_login("sqz_many_ro").await;
+    let arrival = limited.arrival().await.unwrap();
+    assert_eq!(
+        held(&arrival),
+        [("small".to_owned(), 2, 1), ("big".to_owned(), 499, 0)]
+    );
+    let small = arrival.schemas.first().unwrap();
+    assert_eq!(small.rows, None, "one of its tables was never analysed");
+    drop((server, limited, db));
+    for sql in [
+        "DROP DATABASE sqz_many_tables WITH (FORCE)",
+        "DROP ROLE sqz_many_ro",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+}
+
 /// With no table, the server's other databases are named: the wrong one
 /// was probably opened.
 #[tokio::test]

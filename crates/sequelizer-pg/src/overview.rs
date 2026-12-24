@@ -14,7 +14,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use sequelizer_engine::Distinct;
-use sequelizer_engine::arrival::{Arrival, Elsewhere, Listed};
+use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed, MANY};
 use sequelizer_engine::overview::{
     Blocker, Busy, Cache, DeadRows, Overview, Replica, SchemaSize, Sessions, Standby, TableSize,
     TopStatement, UnusedIndex, UnusedIndexes, XidAge,
@@ -156,7 +156,8 @@ const TROUBLE: &str = "
 /// The database at first sight: how many tables it has and how many of
 /// them this login may read, the first of them (`t` rows), and, with none
 /// at all, the server's other databases (`d` rows; their sizes are asked
-/// for only then). A table another session has locked is sized from the
+/// for only then). With more tables than `$1`, the schemas they are in too
+/// (`g` rows). A table another session has locked is sized from the
 /// catalog, so the read never waits.
 const ARRIVAL: &str = concat!(
     "WITH ",
@@ -193,13 +194,24 @@ const ARRIVAL: &str = concat!(
             (SELECT pg_catalog.count(*) FROM roots)::int8,
             (SELECT pg_catalog.count(*) FROM roots WHERE readable)::int8,
             NULL::bool,
-            (SELECT pg_catalog.array_agg(DISTINCT s ORDER BY s) FROM roots WHERE NOT readable)
+            (SELECT pg_catalog.array_agg(DISTINCT s ORDER BY s) FROM roots WHERE NOT readable),
+            NULL::int8, NULL::int8, NULL::int8
      UNION ALL
-     (SELECT 't', s, t, bytes, tuples, reads, readable, NULL FROM roots
+     (SELECT 't', s, t, bytes, tuples, reads, readable, NULL, NULL, NULL, NULL FROM roots
       ORDER BY readable DESC, reads DESC, bytes DESC, s, t LIMIT 30)
      UNION ALL
+     (SELECT 'g', s, NULL, pg_catalog.sum(bytes)::int8,
+             CASE WHEN pg_catalog.bool_and(tuples IS NOT NULL)
+               THEN pg_catalog.sum(tuples)::int8 END,
+             pg_catalog.max(reads)::int8, NULL, NULL,
+             pg_catalog.count(*)::int8, pg_catalog.count(*) FILTER (WHERE readable)::int8,
+             pg_catalog.count(*) OVER ()::int8
+      FROM roots WHERE (SELECT pg_catalog.count(*) FROM roots) > $1
+      GROUP BY s
+      ORDER BY pg_catalog.bool_or(readable) DESC, 6 DESC, 4 DESC, 2 LIMIT 100)
+     UNION ALL
      (SELECT 'd', d.datname::text, NULL, pg_catalog.pg_database_size(d.oid)::int8,
-             NULL, NULL, NULL, NULL
+             NULL, NULL, NULL, NULL, NULL, NULL, NULL
       FROM pg_catalog.pg_database d
       WHERE (SELECT pg_catalog.count(*) FROM roots) = 0
         AND d.datallowconn AND NOT d.datistemplate
@@ -441,9 +453,15 @@ impl Server {
     /// The database at first sight: one round trip, catalog and activity
     /// statistics only.
     pub async fn arrival(&self) -> Result<Arrival> {
-        let no: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 0] = [];
+        let many = i64::from(MANY);
         let rows = self
-            .guarded(async { Ok(self.client.query_typed(ARRIVAL, &no).await?) })
+            .guarded(async {
+                let many: &(dyn tokio_postgres::types::ToSql + Sync) = &many;
+                Ok(self
+                    .client
+                    .query_typed(ARRIVAL, &[(many, Type::INT8)])
+                    .await?)
+            })
             .await?;
         read_arrival(&rows)
     }
@@ -547,6 +565,20 @@ fn read_arrival(rows: &[Row]) -> Result<Arrival> {
                     reads: unsigned(row.try_get(5)?).unwrap_or(0),
                     readable: row.try_get::<_, Option<bool>>(6)?.unwrap_or(false),
                 }),
+                "g" => {
+                    let figure = |column| -> Result<u64> {
+                        Ok(unsigned(row.try_get(column)?).unwrap_or_default())
+                    };
+                    arrival.schemas_in_all = figure(10)?;
+                    arrival.schemas.push(Held {
+                        name: name(1)?,
+                        tables: figure(8)?,
+                        readable: figure(9)?,
+                        rows: unsigned(row.try_get(4)?),
+                        bytes,
+                        reads: figure(5)?,
+                    });
+                }
                 _ => arrival.elsewhere.push(Elsewhere {
                     name: name(1)?,
                     bytes,

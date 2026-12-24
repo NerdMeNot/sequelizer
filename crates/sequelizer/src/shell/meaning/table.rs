@@ -291,7 +291,7 @@ impl TableMeaning {
         cx.notify();
     }
 
-    fn edit(&mut self, column: &str, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn edit(&mut self, column: &str, cx: &mut Context<Self>) {
         let empty = Facts::default();
         let owner = self.owner.read(cx);
         let Some(known) = &owner.known else { return };
@@ -489,7 +489,7 @@ impl TableMeaning {
                                 })),
                         )
                     })
-                    .children(self.comments_button(known, table, palette, cx))
+                    .children(self.comments_button(palette, cx))
                     .children(self.owner.read(cx).ai_on(cx).then_some(describe)),
             )
     }
@@ -498,20 +498,11 @@ impl TableMeaning {
     /// own comments don't say; what isn't used here isn't written here.
     fn comments_button(
         &self,
-        known: &Known,
-        table: &Table,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let facts = known.facts.get(&self.name)?;
-        let comments = match known.compared.fits.get(&self.name) {
-            Some(fit) => {
-                let here = self.owner.read(cx).environment();
-                let used = fits::in_use(facts, &fit.differences, &fit.choices, &here);
-                meaning::comments(table, &used)
-            }
-            None => meaning::comments(table, facts),
-        };
+        let (table, used, _) = self.owner.read(cx).used_here(&self.name)?;
+        let comments = meaning::comments(table, &used);
         if comments.is_empty() {
             return None;
         }

@@ -67,6 +67,9 @@ pub struct ResultColumn {
     pub type_name: Box<str>,
     /// Numbers are right-aligned in the grid.
     pub numeric: bool,
+    /// The table's column it is, by the catalog's numbers; `None` for a
+    /// computed one.
+    pub from: Option<crate::Origin>,
 }
 
 /// What running a statement gave.
@@ -381,6 +384,7 @@ fn result_columns(described: &Statement) -> Box<[ResultColumn]> {
             name: c.name().into(),
             type_name: c.type_().name().into(),
             numeric: numeric(c.type_()),
+            from: c.table_oid().zip(c.column_id()),
         })
         .collect()
 }
@@ -761,6 +765,7 @@ impl Server {
                 // The simple protocol does not say; shown as text.
                 type_name: "text".into(),
                 numeric: false,
+                from: None,
             })
             .collect();
         let first = page_of(&messages, 0, columns.len())?;

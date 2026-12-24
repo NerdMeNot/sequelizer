@@ -325,6 +325,19 @@ impl TableView {
         cx.notify();
     }
 
+    /// The table, by its schema and name.
+    pub(super) fn qualified(&self) -> sequelizer_context::Name {
+        sequelizer_context::Name::new(&self.schema, &self.name)
+    }
+
+    /// Shows the Meaning tab, changing what `column` means.
+    pub(super) fn edit_meaning(&mut self, column: &str, cx: &mut Context<Self>) {
+        if let Some((meaning, _)) = &self.meaning {
+            meaning.update(cx, |meaning, cx| meaning.edit(column, cx));
+        }
+        self.show_meaning(cx);
+    }
+
     /// Shows the Meaning tab.
     pub(super) fn show_meaning(&mut self, cx: &mut Context<Self>) {
         self.shown = Sub::Meaning;

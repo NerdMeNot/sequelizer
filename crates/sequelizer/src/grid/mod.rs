@@ -10,9 +10,11 @@ mod editing;
 mod element;
 mod menu;
 mod selection;
+mod told;
 
 pub use editing::{Editable, Unchangeable};
 pub use menu::CopyAs;
+pub use told::Told;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -473,6 +475,8 @@ pub enum ResultEvent {
     },
     /// ⌘S: review the pending edits and commit them.
     Review,
+    /// Change what this column of a table means.
+    Meaning(sequelizer_context::Name, Box<str>),
     /// "Explain this error": ask the assistant about the error shown.
     ExplainError,
     /// "Use another connection": one whose login may do it.
@@ -508,6 +512,10 @@ pub struct ResultGrid {
     dev_edits: Option<String>,
     /// The right-click menu is open, there in the window.
     menu: Option<Point<Pixels>>,
+    /// What is known of each of the result's columns, by its place.
+    told: Vec<Option<Told>>,
+    /// The column whose card is open under its header.
+    telling: Option<usize>,
 }
 
 impl Focusable for ResultGrid {
@@ -552,6 +560,8 @@ impl ResultGrid {
             // use.
             dev_edits: std::env::var("SEQUELIZER_DEV_EDIT").ok(),
             menu: None,
+            told: Vec::new(),
+            telling: None,
         }
     }
 
@@ -711,6 +721,9 @@ impl ResultGrid {
         self.edits.clear();
         self.editing = None;
         self.menu = None;
+        // Of the columns before; the new ones are told once they come.
+        self.told = Vec::new();
+        self.telling = None;
         // Kept to place the server's error in the editor.
         let text: Arc<str> = sql.into();
         self.asked = Some(Arc::clone(&text));
@@ -1569,7 +1582,7 @@ impl ResultGrid {
             .on_action(cx.listener(|grid, _: &Unselect, window, cx| {
                 // Esc drops what is being typed, else stops a read of
                 // the table again, else unselects.
-                if grid.menu.take().is_some() {
+                if grid.menu.take().is_some() || grid.telling.take().is_some() {
                     cx.notify();
                 } else if grid.editing.is_some() {
                     grid.finish_edit(false, window, cx);
@@ -1670,7 +1683,8 @@ impl Render for ResultGrid {
                         .map(|started| reload_note(started, palette)),
                 )
                 .children(self.edit_overlays(palette))
-                .children(self.menu_overlay(palette, cx)),
+                .children(self.menu_overlay(palette, cx))
+                .children(self.told_card(palette, cx)),
         }
     }
 }

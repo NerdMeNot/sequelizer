@@ -10,6 +10,7 @@ mod came;
 mod carried;
 mod changed;
 mod chrome;
+mod columns;
 mod comments;
 mod compare;
 mod conversations;
@@ -271,6 +272,8 @@ pub struct Shell {
     uses: Entity<uses::Uses>,
     /// When the structure is looked at again.
     look: Look,
+    /// Whose the columns of the results shown so far are.
+    origins: columns::Origins,
     /// The rail's History list: the connection's, not a tab's.
     history: Entity<HistoryList>,
     _history_events: Subscription,
@@ -461,6 +464,7 @@ fn watch_grid(
                     failed: error.is_some(),
                 };
                 shell.finished(number, index, last, error.as_ref(), window, cx);
+                shell.tell_columns(number, index, cx);
                 shell.dev_second_tab(number, window, cx);
                 // `SEQUELIZER_DEV_FIX=1` presses "Fix it" on a failure.
                 if let Some((message, _)) = error.as_ref().filter(|_| {
@@ -479,6 +483,9 @@ fn watch_grid(
             ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
             ResultEvent::ExplainError => {
                 shell.ask_assistant("Explain this error", window, cx);
+            }
+            ResultEvent::Meaning(table, column) => {
+                shell.edit_meaning(table, column, window, cx);
             }
             ResultEvent::FixError(words) => shell.fix_error(words, window, cx),
             ResultEvent::OtherConnection => windows::show_launcher(Ask::List, cx),
@@ -833,6 +840,7 @@ impl Shell {
             changed,
             uses,
             look: Look::default(),
+            origins: columns::Origins::new(),
         };
         shell.begin(first_sight.unwrap_or(false), window, cx);
         shell.place_assistant(cx);
@@ -1282,7 +1290,11 @@ impl Shell {
             let catalog = Arc::new(catalog);
             let kept = Arc::clone(&catalog);
             shell
-                .update(cx, |shell, _| shell.look.read(&fingerprint))
+                .update(cx, |shell, _| {
+                    shell.look.read(&fingerprint);
+                    // Its numbers may name something else by now.
+                    shell.origins.clear();
+                })
                 .ok();
             let noting = cx.update(|cx| {
                 cx.global::<Local>().ask(move |store| {
@@ -1962,6 +1974,9 @@ impl Shell {
             let events = cx.subscribe(&view, |shell, view, event, cx| {
                 if let MeaningEvent::Compare(asked) = event {
                     shell.compare_meaning(&view, asked, cx);
+                }
+                if let MeaningEvent::Read = event {
+                    shell.tell_all(cx);
                 }
                 if let MeaningEvent::Changed = event {
                     shell

@@ -20,6 +20,7 @@ fn column(name: &str, type_name: &str) -> ResultColumn {
         name: name.into(),
         type_name: type_name.into(),
         numeric: false,
+        from: None,
     }
 }
 

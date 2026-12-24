@@ -216,6 +216,8 @@ impl ResultGrid {
             return false;
         };
         let extend = event.modifiers.shift;
+        // The column's last row is chosen with it, not gone to.
+        let scroll = rows.scroll;
         self.select(cx, |selection, bounds| match selection {
             Some(s) if extend => Some(Selection::column(s.head().column, bounds).extended_to(
                 selection::At {
@@ -225,6 +227,11 @@ impl ResultGrid {
             )),
             _ => Some(Selection::column(column, bounds)),
         });
+        if let State::Rows(rows) = &mut self.state {
+            rows.scroll = scroll;
+        }
+        // What the column means, where anyone said.
+        self.telling = (!extend && self.told_of(column).is_some()).then_some(column);
         true
     }
 

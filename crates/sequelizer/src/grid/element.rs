@@ -240,6 +240,12 @@ impl Layout {
         })
     }
 
+    /// The point under `column`'s header, at its left, in the window.
+    pub fn under_header(&self, column: usize, scroll: Point<Pixels>) -> Point<Pixels> {
+        let cell = At { row: 0, column };
+        point(self.below(cell, scroll).x, self.body.origin.y)
+    }
+
     /// The point just under `cell`'s bottom-left corner, in the window:
     /// where a peek at it opens.
     pub fn below(&self, cell: At, scroll: Point<Pixels>) -> Point<Pixels> {
@@ -360,6 +366,13 @@ fn fit(text: &str, room: usize) -> SharedString {
 
 fn px_of(n: usize) -> f32 {
     crate::units::px_of(n)
+}
+
+/// Whether a column's values are codes with names: they read from the
+/// left, each with its name after it.
+fn coded(grid: &ResultGrid, column: usize) -> bool {
+    grid.told_of(column)
+        .is_some_and(|told| !told.codes.is_empty())
 }
 
 /// A column's heading in characters: its name, and its type after it.
@@ -559,7 +572,7 @@ impl Element for GridElement {
             let shaped = text_system.shape_line(words, font_size, &runs, None);
             let x = body.origin.x + left - scroll.x;
             // A numeric column's name sits over its right-aligned numbers.
-            let name_x = if column.numeric {
+            let name_x = if column.numeric && !coded(grid, index) {
                 x + width - px(PAD) - shaped.width
             } else {
                 x + px(PAD)
@@ -718,10 +731,30 @@ impl Element for GridElement {
                         wavy: false,
                     });
                 }
-                let shaped = text_system.shape_line(value, font_size, &[cell_run], None);
+                // A code's name follows it, quieter, where there is room.
+                let called = match shown {
+                    Some(Cell::Text { text, cut: false }) => {
+                        grid.told_of(index).and_then(|told| told.called(text))
+                    }
+                    _ => None,
+                };
+                let left_over = room.saturating_sub(value.chars().count() + 1);
+                // Whole or not at all: a name cut short says little.
+                let called = called.filter(|called| called.chars().count() <= left_over);
+                let (value, runs) = match called {
+                    Some(called) => {
+                        let word = styled_run(called.len() + 1, muted, font(ty::UI), ty::REGULAR);
+                        (
+                            SharedString::from(format!("{value} {called}")),
+                            vec![cell_run, word],
+                        )
+                    }
+                    None => (value, vec![cell_run]),
+                };
+                let shaped = text_system.shape_line(value, font_size, &runs, None);
                 let x = body.origin.x + left - scroll.x;
                 let numeric = rows.columns.get(index).is_some_and(|c| c.numeric);
-                let at = if numeric {
+                let at = if numeric && !coded(grid, index) {
                     x + width - px(PAD) - shaped.width
                 } else {
                     x + px(PAD)

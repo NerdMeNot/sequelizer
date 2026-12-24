@@ -505,6 +505,7 @@ fn editing_with<'a>(
         name: name.into(),
         type_name: "text".into(),
         numeric: false,
+        from: None,
     };
     let page = Page::from_cells(
         0,
@@ -1048,6 +1049,7 @@ fn the_rows_scroll_bar_shows_where_the_view_is_and_drags(cx: &mut TestAppContext
             name: "n".into(),
             type_name: "int4".into(),
             numeric: true,
+            from: None,
         };
         grid.hold(Box::new([n]), page, None, cx);
     });

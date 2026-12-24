@@ -6084,6 +6084,50 @@ async fn column_statistics_tell_cents_from_euros() {
         .unwrap();
 }
 
+/// The server says whose column each of a result's is: under another name
+/// and beside a dropped one too, never a computed one's, and in the
+/// person's open transaction.
+#[tokio::test]
+async fn a_results_columns_are_known_by_their_table() {
+    let mut server = server().await;
+    for sql in [
+        "DROP TABLE IF EXISTS public.sqz_origins",
+        "CREATE TABLE public.sqz_origins (gone int, status int, note text)",
+        "ALTER TABLE public.sqz_origins DROP COLUMN gone",
+        "BEGIN",
+    ] {
+        server.run(sql, 1).await.unwrap();
+    }
+    let sql = "SELECT note AS status, status AS s, status + 1 AS note FROM public.sqz_origins";
+    let Outcome::Rows(rows) = server.run(sql, 1).await.unwrap() else {
+        panic!("no rows");
+    };
+    let from: Vec<_> = rows.columns.iter().map(|c| c.from).collect();
+    assert_eq!(from[2], None, "computed");
+    let asked: Vec<_> = from.iter().copied().flatten().collect();
+    let mut found = server.origins(&asked).await.unwrap();
+    found.sort_by_key(|(origin, ..)| *origin);
+    let found: Vec<_> = found
+        .iter()
+        .map(|(origin, table, column)| (*origin, table.to_string(), &**column))
+        .collect();
+    let table = "public.sqz_origins".to_owned();
+    assert_eq!(
+        found,
+        [
+            (asked[1], table.clone(), "status"),
+            (asked[0], table, "note")
+        ]
+    );
+    server.run("ROLLBACK", 1).await.unwrap();
+    server
+        .run("DROP TABLE public.sqz_origins", 1)
+        .await
+        .unwrap();
+    assert_eq!(server.origins(&asked).await.unwrap(), Vec::new());
+    assert_eq!(server.origins(&[]).await.unwrap(), Vec::new());
+}
+
 /// A login refused is told apart from a wrong statement, and who owns
 /// what it may not touch can be asked, in an open transaction too.
 #[tokio::test]

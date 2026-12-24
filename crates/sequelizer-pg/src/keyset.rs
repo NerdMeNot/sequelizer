@@ -505,6 +505,7 @@ impl Server {
                 name: c.name().into(),
                 type_name: c.type_().name().into(),
                 numeric: numeric(c.type_()),
+                from: c.table_oid().zip(c.column_id()),
             })
             .collect();
         let key_at = key

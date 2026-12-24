@@ -108,7 +108,9 @@ pub struct ImportPlan {
 pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
-use sequelizer_pg::{Canceller, ConnectOptions, Error, Outcome, Page, Server, Tested, Tls};
+use sequelizer_pg::{
+    Canceller, ConnectOptions, Error, Named, Origin, Outcome, Page, Server, Tested, Tls,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::io::Io;
@@ -362,6 +364,10 @@ enum Request {
     },
     Arrival {
         reply: oneshot::Sender<Result<Arrival, Error>>,
+    },
+    Origins {
+        origins: Box<[Origin]>,
+        reply: oneshot::Sender<Result<Vec<Named>, Error>>,
     },
     OwnerOf {
         name: Box<str>,
@@ -1243,6 +1249,16 @@ impl Connection {
         self.request(move |reply| Request::ReadOnlyRows { sql, count, reply })
     }
 
+    /// The table and column each of `origins` is, those still there.
+    pub fn origins(
+        &self,
+        origins: &[Origin],
+    ) -> impl Future<Output = Result<Vec<Named>, Error>> + 'static {
+        // The request's own copy: it outlives this borrow.
+        let origins = origins.into();
+        self.request(move |reply| Request::Origins { origins, reply })
+    }
+
     /// Whose the table named `name` is, and who the session acts as: who to
     /// ask when this login may not touch it.
     pub fn owner_of(&self, name: &str) -> impl Future<Output = Result<Owner, Error>> + 'static {
@@ -1953,6 +1969,9 @@ async fn answer_table(server: &mut Server, request: Request) {
             reply
                 .send(import(server, &plan, file, commit, &progress).await)
                 .ok();
+        }
+        Request::Origins { origins, reply } => {
+            reply.send(server.origins(&origins).await).ok();
         }
         Request::OwnerOf { name, reply } => {
             reply.send(server.owner_of(&name).await).ok();

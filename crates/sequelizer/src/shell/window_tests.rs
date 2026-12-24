@@ -2067,6 +2067,82 @@ fn told(
     wait(asking).unwrap()
 }
 
+/// A query's rows say what their columns mean, whatever it calls them:
+/// pressed, a header has a card, with the way to change it; a computed
+/// column has none.
+#[gpui::test]
+fn a_querys_columns_say_what_they_mean(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_columns";
+    let (shell, _sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    cx.update(|_, cx| crate::grid::bind_keys(cx));
+    let group = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().group.id);
+    let key = sequelizer_store::database_key(group);
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let text = "columns:\n  status:\n    means: \"How far it is\"\n    codes:\n      \
+                        \"1\": \"asked\"\n      \"9\": \"test, leave out\"\n";
+            let facts = sequelizer_context::facts::read_table(text).unwrap();
+            let write = sequelizer_store::Write {
+                text: &facts.to_yaml(),
+                shape: None,
+                by_ai: false,
+                what: "Said",
+                at: std::time::SystemTime::now(),
+            };
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let name = Name::new("sales", "refunds");
+            store.write_knowledge(scope, Some(&name), write).unwrap();
+        })
+    }))
+    .unwrap();
+    let sql = "SELECT status AS s, status + 1 AS status, amount FROM sales.refunds ORDER BY id";
+    shell.update_in(cx, |shell, window, cx| {
+        let meaning = shell.meaning.as_ref().unwrap().view.clone();
+        meaning.update(cx, super::meaning::Meaning::refresh);
+        shell.new_tab(sql, window, cx);
+    });
+    cx.dispatch_action(crate::editor::RunAll);
+    let header = |column: usize, cx: &mut VisualTestContext| {
+        shell
+            .read_with(cx, |s, cx| {
+                let grid = s.active_tab()?.results.read(cx);
+                grid.centres(0, column)
+            })
+            .map(|(_, header)| header)
+    };
+    let press = |column: usize, cx: &mut VisualTestContext| {
+        if let Some(at) = header(column, cx) {
+            cx.simulate_click(at, Modifiers::none());
+        }
+    };
+    until(cx, "the rows", |cx| header(0, cx).is_some());
+    let top = header(0, cx);
+    until(cx, "the card", |cx| {
+        press(0, cx);
+        cx.debug_bounds("told").is_some()
+    });
+    assert_eq!(header(0, cx), top, "a header pressed leaves the rows there");
+    press(1, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("told").is_none(), "computed: nobody's");
+    press(0, cx);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("told").is_none(), "closed by esc");
+    press(0, cx);
+    cx.run_until_parked();
+    click("told-edit", cx);
+    until(cx, "its line, to change", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+}
+
 /// What is known of a table is put in the database as SQL the person runs:
 /// opened unrun with the way back, and once run nothing is left to write.
 #[gpui::test]

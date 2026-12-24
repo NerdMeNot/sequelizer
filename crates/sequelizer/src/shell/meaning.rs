@@ -28,15 +28,17 @@ mod steps;
 pub(super) mod table;
 pub(super) mod telling;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity, prelude::*,
 };
+use sequelizer_context::atlas::Ledger;
 use sequelizer_context::facts::Facts;
-use sequelizer_context::fits::{Choice, Stats, UnknownCode, unknown_codes};
-use sequelizer_context::{Catalog, Name};
+use sequelizer_context::fits::{self, Choice, Stats, UnknownCode, unknown_codes};
+use sequelizer_context::{Catalog, Name, Table};
 use sequelizer_store::{Error, Store};
 
 pub(super) use self::against::{mine_label, says_otherwise};
@@ -57,6 +59,8 @@ use kept::Place;
 pub(super) enum MeaningEvent {
     /// What is known changed: answers read it again.
     Changed,
+    /// What is known was read, the first time or again.
+    Read,
     /// No model answers yet: where one is picked.
     ChooseModel,
     /// Ask the server's statistics about these columns, to compare what
@@ -196,6 +200,33 @@ impl Meaning {
         self.known.as_ref()?.facts.get(name)
     }
 
+    /// Whether anything is said of any table: here, or in its comments.
+    pub(super) fn knows_a_table(&self) -> bool {
+        self.known.as_ref().is_some_and(|known| {
+            let commented = |table: &Table| table.columns.iter().any(|c| c.comment.is_some());
+            let catalog = known.catalog.as_ref();
+            !known.facts.is_empty() || catalog.is_some_and(|c| c.tables().iter().any(commented))
+        })
+    }
+
+    /// Table `name`, what of what is known of it is used on this
+    /// environment, and who said each line.
+    pub(super) fn used_here(&self, name: &Name) -> Option<(&Table, Cow<'_, Facts>, &Ledger)> {
+        let known = self.known.as_ref()?;
+        let table = known.catalog.as_ref()?.get(name)?;
+        let used = known.facts.get(name).map_or_else(
+            || Cow::Owned(Facts::default()),
+            |facts| match known.compared.fits.get(name) {
+                Some(fit) => {
+                    let here = self.environment();
+                    Cow::Owned(fits::in_use(facts, &fit.differences, &fit.choices, &here))
+                }
+                None => Cow::Borrowed(facts),
+            },
+        );
+        Some((table, used, &known.ledger))
+    }
+
     /// Values coded columns hold on this environment that nobody has said
     /// the meaning of, from the statistics read last.
     pub(super) fn unknown_codes(&self) -> Vec<(Name, UnknownCode)> {
@@ -264,6 +295,7 @@ impl Meaning {
                     match read {
                         Some(Ok(known)) => {
                             meaning.known = Some(known);
+                            cx.emit(MeaningEvent::Read);
                             meaning.compare(cx);
                             meaning.tell_waiting(cx);
                         }

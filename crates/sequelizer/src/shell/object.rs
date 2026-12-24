@@ -38,6 +38,8 @@ use crate::units;
 pub(super) enum ObjectEvent {
     /// Read the object again.
     Refresh,
+    /// It is gone: show what the database has now.
+    Gone,
     /// Read its rows into the tab's grid, from the top.
     Rows,
     /// Open this text in a new query tab.
@@ -373,8 +375,7 @@ impl ObjectView {
             ),
             Read::Missing => (
                 format!("{} isn’t there any more", self.name),
-                "It was dropped or renamed after the list was read. Refresh the explorer to \
-                 see what is there now."
+                "It was dropped or renamed since. The database’s page has what is there now."
                     .to_owned(),
                 false,
             ),
@@ -400,6 +401,16 @@ impl ObjectView {
                 )
             })
             .child(div().body().text_color(rgb(palette.muted)).child(words))
+            .when(matches!(self.read, Read::Missing), |d| {
+                d.child(
+                    div().pt(px(S2)).child(
+                        Button::new("gone-back", "Show the database")
+                            .render(palette)
+                            .debug_selector(|| "gone-back".to_owned())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ObjectEvent::Gone))),
+                    ),
+                )
+            })
             .when(retry, |d| {
                 d.child(
                     div().pt(px(S2)).child(

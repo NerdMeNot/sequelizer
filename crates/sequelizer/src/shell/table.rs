@@ -127,6 +127,8 @@ pub(super) enum TableEvent {
     Refresh,
     /// Read the table's statistics for its Profile.
     ReadProfile,
+    /// It is gone: show what the database has now.
+    Gone,
     /// Open this text in a new query tab.
     OpenSql(String),
     /// Keep Data, as filtered, as a question.
@@ -1002,8 +1004,7 @@ impl TableView {
             ),
             Read::Missing => (
                 format!("{} isn’t there any more", self.name),
-                "It was dropped or renamed after the list was read. Refresh the explorer to \
-                 see what is there now."
+                "It was dropped or renamed since. The database’s page has what is there now."
                     .to_owned(),
                 false,
             ),
@@ -1029,6 +1030,16 @@ impl TableView {
                         )
                     })
                     .child(div().body().text_color(rgb(palette.muted)).child(words))
+                    .when(matches!(self.read, Read::Missing), |d| {
+                        d.child(
+                            div().pt(px(S2)).child(
+                                Button::new("gone-back", "Show the database")
+                                    .render(palette)
+                                    .debug_selector(|| "gone-back".to_owned())
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Gone))),
+                            ),
+                        )
+                    })
                     .when(retry, |d| {
                         d.child(
                             div().pt(px(S2)).child(

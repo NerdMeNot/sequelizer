@@ -1534,6 +1534,7 @@ impl Shell {
                         meaning.view.update(cx, Meaning::refresh);
                     }
                 }
+                TableEvent::Gone => shell.leave_gone(window, cx),
                 TableEvent::ReadProfile => {
                     if let Some(connection) = shell.link.connection() {
                         view.update(cx, |view, cx| view.read_profile(connection, cx));
@@ -1685,6 +1686,7 @@ impl Shell {
                         view.update(cx, |view, cx| view.load(connection, cx));
                     }
                 }
+                ObjectEvent::Gone => shell.leave_gone(window, cx),
                 ObjectEvent::Rows => shell
                     .run_own_statement(|shown| matches!(shown, Shown::Other(v) if v == view), cx),
                 ObjectEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
@@ -1760,6 +1762,14 @@ impl Shell {
             Some(index) => self.show_tab(index, window, cx),
             None => self.open_arrived(false, window, cx),
         }
+    }
+
+    /// From the tab of something dropped or renamed to the database's page,
+    /// it and the list read again.
+    fn leave_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_structure(cx);
+        self.show_page(window, cx);
+        self.reload_page(cx);
     }
 
     fn arrived(&mut self, event: &ArrivedEvent, window: &mut Window, cx: &mut Context<Self>) {

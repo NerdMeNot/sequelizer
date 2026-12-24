@@ -266,3 +266,23 @@ fn a_table_names_what_uses_it_and_the_list_what_was_opened_lately(cx: &mut TestA
     click("used-lately-0", cx);
     assert!(shell.read_with(cx, |s, _| s.questions_shown()));
 }
+
+/// The tab of a table or a view dropped since says so and leads to the
+/// database's page.
+#[gpui::test]
+fn a_dropped_objects_tab_leads_to_the_databases_page(cx: &mut TestAppContext) {
+    use sequelizer_engine::ObjectKind;
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_gone", cx);
+    for kind in [ObjectKind::Table, ObjectKind::View] {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_object("sales", "dropped", kind, true, true, window, cx);
+            });
+        });
+        until(cx, "it is said", |cx| {
+            cx.debug_bounds("gone-back").is_some()
+        });
+        click("gone-back", cx);
+        assert_eq!(super::own_pages(&shell, cx), (1, true), "{kind:?}");
+    }
+}

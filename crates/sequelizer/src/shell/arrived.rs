@@ -215,6 +215,12 @@ impl ArrivedView {
         cx.notify();
     }
 
+    /// What the window's connection was saved as, now.
+    pub(super) fn set_saved(&mut self, saved: Option<SavedConnection>, cx: &mut Context<Self>) {
+        self.saved = saved;
+        cx.notify();
+    }
+
     /// Shows what `meaning` knows.
     pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
         let seen = cx.observe(&meaning, |_, _, cx| cx.notify());

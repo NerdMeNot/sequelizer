@@ -130,6 +130,8 @@ actions!(
         ShowExplorer,
         ShowQuery,
         ShowConverse,
+        NewConversation,
+        GoBack,
         ShowQuestions,
         ShowDashboards,
         ShowOptimise,
@@ -153,6 +155,8 @@ enum Dock {
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-n", NewConversation, None),
+        KeyBinding::new("cmd-[", GoBack, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
@@ -259,8 +263,9 @@ pub struct Shell {
     finding: bool,
     _finder_events: Subscription,
     _explorer_events: Subscription,
-    /// The connection's environment, which marks the window.
-    environment: Option<Environment>,
+    /// What `SEQUELIZER_DEV_ENV` marks a connection that isn't saved with:
+    /// a saved one's environment is its own.
+    dev_environment: Option<Environment>,
     /// The section's list beside the rail; Cmd-B hides it.
     list_open: bool,
     /// While the divider between editor and results is held.
@@ -840,11 +845,7 @@ impl Shell {
             source: unread_source(),
             link,
             cursor_owner: None,
-            // The window keeps its own: a saved connection's is read once.
-            environment: saved
-                .as_ref()
-                .map(|s| s.environment.clone())
-                .or_else(dev_environment),
+            dev_environment: dev_environment(),
             saved,
             group_suggestion: None,
             misfit: None,
@@ -1122,16 +1123,17 @@ impl Shell {
 
     /// The connection's environment, when it is a saved one; it decides
     /// the colour the window is marked with.
-    const fn environment(&self) -> Option<&Environment> {
-        self.environment.as_ref()
+    fn environment(&self) -> Option<&Environment> {
+        self.saved
+            .as_ref()
+            .map(|saved| &saved.environment)
+            .or(self.dev_environment.as_ref())
     }
 
     /// Whether the window's connection is protected. Unknown is not: an
     /// unsaved connection marked by nothing asks nothing extra.
     fn protected(&self) -> bool {
-        self.environment
-            .as_ref()
-            .is_some_and(Environment::is_protected)
+        self.environment().is_some_and(Environment::is_protected)
     }
 
     fn connect(
@@ -1851,13 +1853,73 @@ impl Shell {
         }
     }
 
+    /// Saved connections or environments changed somewhere: what the
+    /// window's own is now. Where it goes stays as it was opened, until
+    /// the person connects again.
+    pub fn saved_again(&self, cx: &Context<Self>) {
+        let (Some(own), Some(local)) = (&self.saved, cx.try_global::<Local>()) else {
+            return;
+        };
+        let id = own.id;
+        let asked = local.ask(move |store| {
+            let all = store.connections()?;
+            Ok::<_, sequelizer_store::Error>(all.into_iter().find(|c| c.id == id))
+        });
+        cx.spawn(async move |shell, cx| {
+            // Not read, the window goes on as it is.
+            let Some(Ok(Some(now))) = asked.await else {
+                return;
+            };
+            shell
+                .update(cx, |shell, cx| {
+                    let Some(own) = &shell.saved else { return };
+                    let same = own.ai_access == now.ai_access
+                        && (&own.environment, &own.group) == (&now.environment, &now.group);
+                    if same {
+                        // Its name or place among the others may differ.
+                        shell.load_siblings(cx);
+                        return;
+                    }
+                    let now = SavedConnection {
+                        environment: now.environment,
+                        group: now.group,
+                        ai_access: now.ai_access,
+                        // The rest of the window's own.
+                        ..own.clone()
+                    };
+                    shell.moved_to(now, cx);
+                    cx.defer(windows::refresh_menus);
+                })
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
+    }
+
     /// The window's saved connection is in another environment or another
     /// database now: all that is kept by either follows it.
     fn moved_to(&mut self, saved: SavedConnection, cx: &mut Context<Self>) {
-        // The window's own copy of what is drawn.
-        self.environment = Some(saved.environment.clone());
         self.saved = Some(saved);
-        self.place_assistant(cx);
+        if let Some(place) = self.place_here() {
+            self.assistant.update(cx, |assistant, cx| {
+                assistant.moved(place, cx);
+                assistant.refresh(cx);
+            });
+        }
+        let confirm = self.typed_name();
+        for tab in &self.tabs {
+            match tab.object.as_ref().map(|object| &object.view) {
+                // A cheap shared string.
+                Some(Shown::Table(view)) => view.update(cx, |view, _| {
+                    view.set_confirm(confirm.clone());
+                }),
+                // The page's own copy.
+                Some(Shown::Arrived(view)) => view.update(cx, |view, cx| {
+                    view.set_saved(self.saved.clone(), cx);
+                }),
+                _ => {}
+            }
+        }
         self.place_questions(cx);
         self.place_meaning(cx);
         self.load_siblings(cx);
@@ -1918,10 +1980,7 @@ impl Shell {
             label: label.into(),
             database: connection.database().into(),
             // The place's own copy.
-            environment: own
-                .map(|saved| &saved.environment)
-                .or(self.environment.as_ref())
-                .cloned(),
+            environment: self.environment().cloned(),
             dialect: connection.capabilities().dialect,
         }
     }
@@ -2608,6 +2667,12 @@ impl Shell {
             .focus(window, cx);
     }
 
+    /// A conversation with nothing asked yet, in Converse.
+    fn new_conversation(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant.update(cx, Assistant::forget);
+        self.converse_afresh(window, cx);
+    }
+
     /// Converse's list, and what its clicks do: a conversation is shown;
     /// one forgotten while shown is left.
     fn conversation_view(
@@ -2644,10 +2709,7 @@ impl Shell {
                         .view
                         .update(cx, |view, cx| view.set_threads(threads, cx));
                 }
-                ConversationEvent::New => {
-                    shell.assistant.update(cx, Assistant::forget);
-                    shell.converse_afresh(window, cx);
-                }
+                ConversationEvent::New => shell.new_conversation(window, cx),
                 ConversationEvent::Forgot(id) => {
                     let id = *id;
                     shell.assistant.update(cx, |assistant, cx| {
@@ -3782,7 +3844,7 @@ impl Shell {
             )
             .into(),
             // The assistant's place outlives this borrow of the window.
-            environment: self.environment.clone(),
+            environment: self.environment().cloned(),
             saved: self.saved.clone(),
             knowledge: self.knowledge_key(label, connection.database()),
             connection: Connection::clone(connection),
@@ -4148,6 +4210,9 @@ impl Shell {
         .on_action(cx.listener(|shell, _: &ShowChanged, window, cx| {
             shell.open_changed(window, cx);
         }))
+        .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
+            shell.go_back(window, cx);
+        }))
     }
 
     fn assistant_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
@@ -4156,6 +4221,12 @@ impl Shell {
         }))
         .on_action(cx.listener(|shell, _: &EditWithAi, window, cx| {
             shell.edit_with_ai(window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &NewConversation, window, cx| {
+            if shell.ai_on(cx) {
+                shell.open_converse(window, cx);
+                shell.new_conversation(window, cx);
+            }
         }))
     }
 

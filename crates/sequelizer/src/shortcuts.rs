@@ -4,8 +4,8 @@
 //! the keymap the app runs with, so this can't drift from the bindings.
 
 use gpui::{
-    Action, App, Context, IntoElement, Keystroke, ParentElement as _, Render, Styled, Window, div,
-    prelude::*, px, rgb,
+    Action, App, Context, IntoElement, Keystroke, ParentElement as _, Render, Styled, Subscription,
+    Window, div, prelude::*, px, rgb,
 };
 
 use crate::settings::{row, sheet, title};
@@ -23,7 +23,11 @@ fn sections() -> [Section; 6] {
             "Connections and windows",
             vec![
                 ("New connection", Box::new(crate::NewConnection)),
-                ("Home, or a new window", Box::new(crate::ShowConnections)),
+                (
+                    "All connections, or a new window",
+                    Box::new(crate::ShowConnections),
+                ),
+                ("Settings", Box::new(crate::ShowSettings)),
                 ("Close window", Box::new(crate::CloseWindow)),
                 ("Minimise", Box::new(crate::Minimize)),
             ],
@@ -32,6 +36,8 @@ fn sections() -> [Section; 6] {
             "Tabs and panels",
             vec![
                 ("New query tab", Box::new(shell::NewTab)),
+                ("New conversation", Box::new(shell::NewConversation)),
+                ("Back where you came from", Box::new(shell::GoBack)),
                 ("Close tab", Box::new(shell::CloseTab)),
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),
@@ -119,6 +125,7 @@ pub fn is_ai(action: &dyn Action) -> bool {
     action.is::<shell::ToggleAssistant>()
         || action.is::<shell::EditWithAi>()
         || action.is::<shell::ShowConverse>()
+        || action.is::<shell::NewConversation>()
 }
 
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a
@@ -141,6 +148,8 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("The database's own page", Box::new(shell::ShowDatabase)),
         ("What changed in the database", Box::new(shell::ShowChanged)),
         ("New query tab", Box::new(shell::NewTab)),
+        ("New conversation", Box::new(shell::NewConversation)),
+        ("Back where you came from", Box::new(shell::GoBack)),
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),
         ("Show or hide the list", Box::new(shell::ToggleList)),
@@ -198,7 +207,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(crate::CycleWindows),
         ),
         ("New connection", Box::new(crate::NewConnection)),
-        ("Home, or a new window", Box::new(crate::ShowConnections)),
+        (
+            "All connections, or a new window",
+            Box::new(crate::ShowConnections),
+        ),
         ("Settings", Box::new(crate::ShowSettings)),
         ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
         ("Licences", Box::new(crate::ShowLicences)),
@@ -269,19 +281,18 @@ pub fn chord(keystroke: &Keystroke) -> String {
 fn first() -> Vec<(&'static str, Box<dyn Action>)> {
     vec![
         ("Go to anything", Box::new(shell::GoToObject)),
+        ("Back where you came from", Box::new(shell::GoBack)),
         ("Run the statement", Box::new(editor::RunStatement)),
         ("New query tab", Box::new(shell::NewTab)),
-        ("Commands\u{2026}", Box::new(shell::Commands)),
+        ("New conversation", Box::new(shell::NewConversation)),
         (
             "Same query on the next environment",
             Box::new(shell::NextEnvironment),
         ),
-        ("Show or hide the list", Box::new(shell::ToggleList)),
         (
             "All connections, or a new window",
             Box::new(crate::ShowConnections),
         ),
-        ("Settings", Box::new(crate::ShowSettings)),
     ]
 }
 
@@ -293,13 +304,25 @@ type Group = (&'static str, Vec<Row>);
 /// Settings › Shortcuts: the few to learn first, then all the others by
 /// where they work.
 pub struct Shortcuts {
-    /// Read once from the keymap as the page opens; the first has no
-    /// heading.
+    /// Read from the keymap as the page opens, and again as AI is turned
+    /// on or off; the first has no heading.
     groups: Vec<Group>,
+    _switched: Subscription,
 }
 
 impl Shortcuts {
-    pub fn new(cx: &App) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let switched = cx.observe_global::<crate::ai_switch::Switches>(|page, cx| {
+            page.groups = Self::read(cx);
+            cx.notify();
+        });
+        Self {
+            groups: Self::read(cx),
+            _switched: switched,
+        }
+    }
+
+    fn read(cx: &App) -> Vec<Group> {
         let ai = crate::ai_switch::in_app(cx);
         let learn = first();
         let told = |action: &dyn Action| learn.iter().any(|(_, one)| one.partial_eq(action));
@@ -329,9 +352,11 @@ impl Shortcuts {
             .filter(|(_, rows): &Group| !rows.is_empty())
             .collect();
         if let Some((_, learn)) = groups.first_mut() {
-            learn.splice(2.min(learn.len())..2.min(learn.len()), rail);
+            // After going, going back and running.
+            let at = 3.min(learn.len());
+            learn.splice(at..at, rail);
         }
-        Self { groups }
+        groups
     }
 }
 
@@ -379,7 +404,7 @@ impl Render for Shortcuts {
 mod tests {
     use gpui::Keystroke;
 
-    use super::{chord, commands, sections};
+    use super::{Shortcuts, chord, commands, sections};
 
     fn written(source: &'static str) -> String {
         chord(&Keystroke::parse(source).unwrap())
@@ -394,6 +419,40 @@ mod tests {
         assert_eq!(written("cmd-d"), "⌘D");
         assert_eq!(written("space"), "Space");
         assert_eq!(written("ctrl-space"), "⌃Space");
+    }
+
+    /// The page may open before the switch is read: the AI's keys come and
+    /// go with it.
+    #[gpui::test]
+    fn the_ais_keys_follow_its_switch(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        use crate::ai_switch::{self, in_app};
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            cx.set_global(crate::local::Local::start(None).unwrap());
+            ai_switch::start(cx);
+        });
+        let page = cx.new(Shortcuts::new);
+        let listed = |cx: &gpui::TestAppContext| {
+            page.read_with(cx, |page, _| {
+                let mut rows = page.groups.iter().flat_map(|(_, rows)| rows);
+                rows.any(|(label, _)| *label == "New conversation")
+            })
+        };
+        assert!(!cx.read(in_app) && !listed(cx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !cx.read(in_app) {
+            assert!(std::time::Instant::now() < deadline, "the switch read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!(listed(cx));
+        cx.update(|cx| ai_switch::turn_app(false, cx));
+        cx.run_until_parked();
+        assert!(!listed(cx));
     }
 
     #[test]

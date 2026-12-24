@@ -431,8 +431,10 @@ impl Monitor {
     }
 
     /// How new what is shown is.
-    fn how_new(&self) -> String {
-        if self.paused() {
+    pub(super) fn how_new(&self) -> String {
+        if self.place.is_none() {
+            "What the server is doing shows here once it connects.".to_owned()
+        } else if self.paused() {
             "Paused: this is how it was when you pressed.".to_owned()
         } else if let Some(why) = &self.failed {
             format!("Couldn\u{2019}t be read just now, and is tried again: {why}")

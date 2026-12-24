@@ -3024,6 +3024,47 @@ fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
     assert_eq!(value(read(note, cx)).as_deref(), Some("marker-zq"));
 }
 
+/// An environment made protected in Settings is protected in a window
+/// already open on it, its table tabs included, and what was read for
+/// the assistant stays read.
+#[gpui::test]
+fn an_environment_made_protected_is_so_in_open_windows(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, _, cx) = shop_window("sqz_window_protected", access, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    let own = shell.read_with(cx, |s, _| {
+        assert!(!s.protected());
+        s.saved.as_ref().unwrap().environment.clone()
+    });
+    cx.update(|window, cx| {
+        let table = sequelizer_engine::ObjectKind::Table;
+        shell.update(cx, |s, cx| {
+            s.open_object("sales", "orders", table, true, true, window, cx);
+        });
+    });
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let protected = sequelizer_engine::Protection::Protected;
+            let changed = store.change_environment(own.id, "Live", protected, own.hue);
+            changed.unwrap().unwrap();
+        })
+    }))
+    .unwrap();
+    shell.update(cx, |shell, cx| shell.saved_again(cx));
+    until(cx, "it protected", |cx| {
+        shell.read_with(cx, |s, _| s.protected())
+    });
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(&*s.environment().unwrap().name, "Live");
+        let object = s.active_tab().unwrap().object.as_ref().unwrap();
+        assert!(object.table().unwrap().read(cx).asks_to_confirm());
+        assert!(!s.assistant.read(cx).reading_tables());
+    });
+}
+
 /// Whether the window knows `sales.orders.note` as personal.
 fn note_is_personal(shell: &Entity<Shell>, cx: &VisualTestContext) -> bool {
     shell.read_with(cx, |s, cx| {
@@ -3033,15 +3074,13 @@ fn note_is_personal(shell: &Entity<Shell>, cx: &VisualTestContext) -> bool {
     })
 }
 
-/// Letting the AI read a personal column counts for this environment
-/// alone; a protected one takes the database's name first.
-#[gpui::test]
-fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) {
-    let access = sequelizer_engine::AiAccess::Read;
-    let (shell, _, cx) = shop_window("sqz_window_unmark", access, cx);
-    let saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
-    let (id, group) = (saved.id, saved.group.id);
-    let (moved, open) = wait(cx.read(|cx| {
+/// Marks `note` personal and moves the window's connection to a protected
+/// environment, both behind the window; and one that isn't.
+fn note_marked(
+    (id, group): (i64, i64),
+    cx: &VisualTestContext,
+) -> (sequelizer_store::SavedConnection, i64) {
+    wait(cx.read(|cx| {
         cx.global::<Local>().ask(move |store| {
             let key = sequelizer_store::database_key(group);
             let scope = Scope {
@@ -3064,7 +3103,69 @@ fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) 
             (store.connections().unwrap().pop().unwrap(), open)
         })
     }))
+    .unwrap()
+}
+
+/// What was said of single lines on one environment of `group`.
+fn choices(
+    (group, environment): (i64, i64),
+    cx: &VisualTestContext,
+) -> std::collections::BTreeMap<Name, sequelizer_context::fits::Choices> {
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let key = sequelizer_store::database_key(group);
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            store.fit_choices(scope, environment).unwrap()
+        })
+    }))
+    .unwrap()
+}
+
+/// Lets the AI read `note` on environment `here`, behind the window.
+fn let_through((group, here): (i64, i64), cx: &VisualTestContext) {
+    wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let key = sequelizer_store::database_key(group);
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let (line, off) = (
+                sequelizer_context::fits::personal_key("note"),
+                sequelizer_context::fits::Choice::NotPersonal,
+            );
+            let orders = Name::new("sales", "orders");
+            store.choose_fit(scope, here, &orders, &line, &off).unwrap();
+        })
+    }))
     .unwrap();
+}
+
+fn note_dialog(cx: &mut VisualTestContext) {
+    click("meaning-column-1", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+}
+
+fn dialog_gone(cx: &mut VisualTestContext) {
+    until(cx, "the line kept", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
+}
+
+/// Letting the AI read a personal column counts for this environment
+/// alone; a protected one takes the database's name first.
+#[gpui::test]
+fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, _, cx) = shop_window("sqz_window_unmark", access, cx);
+    let saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
+    let (id, group) = (saved.id, saved.group.id);
+    let (moved, open) = note_marked((id, group), cx);
     let here = moved.environment.id;
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -3084,10 +3185,7 @@ fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) 
     // Its mark was written behind the window: read once it has moved.
     until(cx, "the column marked", |cx| note_is_personal(&shell, cx));
     cx.run_until_parked();
-    click("meaning-column-1", cx);
-    until(cx, "the line's dialog", |cx| {
-        cx.debug_bounds("meaning-edit-keep").is_some()
-    });
+    note_dialog(cx);
     assert!(cx.debug_bounds("meaning-unmark").is_none());
     click("meaning-personal-1", cx);
     until(cx, "the name asked for", |cx| {
@@ -3102,44 +3200,36 @@ fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) 
     click("meaning-unmark", cx);
     cx.simulate_input("sqz_window_unmark");
     click("meaning-edit-keep", cx);
-    until(cx, "the line kept", |cx| {
-        cx.debug_bounds("meaning-edit-keep").is_none()
-    });
+    dialog_gone(cx);
 
     let orders = Name::new("sales", "orders");
     let (facts, _) = kept(&shell, &orders, cx);
     assert!(facts.column("note").unwrap().personal, "still so for all");
-    let choices = |environment: i64, cx: &VisualTestContext| {
-        wait(cx.read(|cx| {
-            cx.global::<Local>().ask(move |store| {
-                let key = sequelizer_store::database_key(group);
-                let scope = Scope {
-                    connection: &key,
-                    database: "",
-                };
-                store.fit_choices(scope, environment).unwrap()
-            })
-        }))
-        .unwrap()
-    };
-    let said = choices(here, cx);
+    let said = choices((group, here), cx);
     assert!(sequelizer_context::fits::not_personal(
         &said[&orders],
         "note"
     ));
-    assert!(choices(open, cx).is_empty());
+    let elsewhere = choices((group, open), cx);
+    assert!(elsewhere.is_empty(), "{here}, not {open}: {elsewhere:?}");
 
     // Personal here again, with nothing to type.
-    click("meaning-column-1", cx);
-    until(cx, "the line's dialog again", |cx| {
-        cx.debug_bounds("meaning-edit-keep").is_some()
-    });
+    note_dialog(cx);
     click("meaning-personal-0", cx);
     click("meaning-edit-keep", cx);
-    until(cx, "the line kept again", |cx| {
-        cx.debug_bounds("meaning-edit-keep").is_none()
-    });
-    assert!(choices(here, cx).is_empty());
+    dialog_gone(cx);
+    assert!(choices((group, here), cx).is_empty());
+
+    // Let through behind an open dialog that says it is on: pressing On
+    // there keeps it on all the same.
+    until(cx, "the mark back", |cx| note_is_personal(&shell, cx));
+    note_dialog(cx);
+    let_through((group, here), cx);
+    assert!(!choices((group, here), cx).is_empty());
+    click("meaning-personal-0", cx);
+    click("meaning-edit-keep", cx);
+    dialog_gone(cx);
+    assert!(choices((group, here), cx).is_empty());
 }
 
 /// Opens `sales.refunds` where production, as last read on this Mac,
@@ -3736,18 +3826,42 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
             && shell.read_with(cx, |s, _| s.converse_shown())
     });
     // The sections it can lead to say so too, and lead back.
-    for (place, page) in [(To::Monitor, "monitor"), (To::Optimise, "optimise")] {
+    // By the bar's button and by ⌘[ alike.
+    let pages = [
+        (To::Monitor, "monitor", false),
+        (To::Monitor, "monitor", true),
+        (To::Optimise, "optimise", false),
+        (To::Optimise, "optimise", true),
+        (To::Table("sales.refunds"), "a table", true),
+    ];
+    for (place, page, by_key) in pages {
         let there = assistant.read_with(cx, |a, _| a.going(place)).unwrap();
         assistant.update(cx, |_, cx| {
             cx.emit(super::assistant::AssistantEvent::Go(there));
         });
         cx.run_until_parked();
         assert!(!shell.read_with(cx, |s, _| s.converse_shown()), "{page}");
-        click("came-back", cx);
+        if by_key {
+            cx.dispatch_action(super::GoBack);
+            cx.run_until_parked();
+        } else {
+            click("came-back", cx);
+        }
         assert!(shell.read_with(cx, |s, _| s.converse_shown()), "{page}");
     }
     // Gone back once: the bar has said what it had to.
     assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
+
+    // ⌘[ with nothing to go back to stays; ⌘N, from a tab, is a new one.
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab("", window, cx)));
+    cx.run_until_parked();
+    cx.dispatch_action(super::GoBack);
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, _| s.converse_shown()));
+    cx.dispatch_action(super::NewConversation);
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+    assert_eq!(assistant.read_with(cx, |a, _| a.thread()), None);
 }
 
 /// SQL typed where a question goes runs as it is; opened in Query and

@@ -360,7 +360,7 @@ impl Settings {
     fn open(&mut self, page: Page, cx: &mut Context<Self>) {
         match page {
             // Made each time: the AI's keys are listed only while it is on.
-            Page::Shortcuts => self.shortcuts = Some(cx.new(|cx| Shortcuts::new(cx))),
+            Page::Shortcuts => self.shortcuts = Some(cx.new(Shortcuts::new)),
             Page::Licences if self.licences.is_none() => {
                 self.licences = Some(cx.new(Licences::new));
             }

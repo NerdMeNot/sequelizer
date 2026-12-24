@@ -287,8 +287,12 @@ impl Frame {
         self.home.update(cx, |home, cx| home.set_open(open, cx));
     }
 
-    /// Home reads the saved list again: a workspace changed one.
+    /// A saved connection or an environment changed: the list, and the
+    /// workspace's own, are read again.
     pub fn reread(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(shell) = self.shell() {
+            shell.update(cx, |shell, cx| shell.saved_again(cx));
+        }
         self.home
             .update(cx, |_, cx| Connections::reread(window, cx));
     }

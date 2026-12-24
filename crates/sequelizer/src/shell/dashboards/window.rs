@@ -335,11 +335,18 @@ impl Shell {
         if self.dashboards.view.read(cx).shown() != Some(*id) {
             return None;
         }
-        self.way_back(came, palette, cx, |shell, window, cx| {
-            if let Some((_, came)) = shell.dashboards.came.take() {
-                shell.back_to(&came, window, cx);
-            }
-        })
+        self.way_back(came, palette, cx, Self::leave_dashboard)
+    }
+
+    /// Back to the conversation that led to the dashboard shown.
+    pub(in crate::shell) fn leave_dashboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, came)) = self.dashboards.came.take() {
+            self.back_to(&came, window, cx);
+        }
     }
 
     /// The box over the page.

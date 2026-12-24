@@ -53,7 +53,8 @@ struct Editing {
     type_name: Box<str>,
     means: Entity<TextField>,
     points_to: Entity<TextField>,
-    personal: bool,
+    /// On or Off, as pressed here.
+    said_personal: Option<bool>,
     /// Personal here until now: what turning it off is asked about.
     was_personal: bool,
     /// The database's name, typed to unmark it on a protected environment.
@@ -79,10 +80,21 @@ struct Others {
 }
 
 impl Editing {
+    fn personal(&self) -> bool {
+        self.said_personal.unwrap_or(self.was_personal)
+    }
+
+    /// The mark to keep. On counts though it was on already: it may have
+    /// been turned off since the dialog opened. Off counts only where the
+    /// dialog knew the mark, and so asked for the database's name.
+    fn kept_personal(&self) -> Option<bool> {
+        self.said_personal.filter(|on| *on || self.was_personal)
+    }
+
     /// Whether it can be kept: letting the AI read a personal column on a
     /// protected environment takes the database's name.
     fn allowed(&self, database: &str, cx: &gpui::App) -> bool {
-        let confirm = self.confirm.as_ref().filter(|_| !self.personal);
+        let confirm = self.confirm.as_ref().filter(|_| !self.personal());
         confirm.is_none_or(|field| field.read(cx).text().trim() == database)
     }
 }
@@ -400,7 +412,7 @@ impl TableMeaning {
             type_name,
             means,
             points_to,
-            personal,
+            said_personal: None,
             was_personal: personal,
             confirm,
             wrong: None,
@@ -455,7 +467,7 @@ impl TableMeaning {
         let edit = ColumnEdit {
             means: editing.means.read(cx).text().to_owned(),
             points_to: editing.points_to.read(cx).text().to_owned(),
-            personal: (editing.personal != editing.was_personal).then_some(editing.personal),
+            personal: editing.kept_personal(),
         };
         let alone = editing.others.as_ref().is_some_and(|o| !o.shared);
         // The task's own copies.
@@ -900,7 +912,7 @@ impl TableMeaning {
     fn dialog(&self, editing: &Editing, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let owner = self.owner.read(cx);
         let (alone, database) = (owner.alone(), owner.database_name());
-        let confirm = editing.confirm.as_ref().filter(|_| !editing.personal);
+        let confirm = editing.confirm.as_ref().filter(|_| !editing.personal());
         let head = div()
             .flex()
             .items_center()
@@ -1090,7 +1102,7 @@ fn personal(
     palette: &Palette,
     cx: &Context<TableMeaning>,
 ) -> Div {
-    let on = editing.personal;
+    let on = editing.personal();
     let words: SharedString = match alone {
         Some(here) if editing.was_personal && !on => {
             format!("Not on {here}. Kept from the AI everywhere else").into()
@@ -1114,7 +1126,7 @@ fn personal(
             cx,
             |view: &mut TableMeaning, personal, _, cx| {
                 if let Some(editing) = &mut view.editing {
-                    editing.personal = personal;
+                    editing.said_personal = Some(personal);
                     cx.notify();
                 }
             },

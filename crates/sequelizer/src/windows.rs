@@ -395,8 +395,8 @@ pub fn tell_homes(cx: &mut App) {
     }
 }
 
-/// A saved connection changed in a workspace (its database renamed, its
-/// environment changed): every Home reads the list again.
+/// A saved connection or an environment changed (renamed, moved, made
+/// protected): every window reads what it shows of them again.
 pub fn saved_changed(cx: &mut App) {
     for handle in frames(cx) {
         handle

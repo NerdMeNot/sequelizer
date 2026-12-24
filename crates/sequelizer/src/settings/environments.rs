@@ -136,8 +136,13 @@ impl Settings {
             };
             settings
                 .update(cx, |settings, cx| {
+                    let changed = problem.is_none();
                     settings.environments.problem = problem;
                     Self::reload(cx);
+                    if changed {
+                        // An open window's writes ask by its environment.
+                        cx.defer(crate::windows::saved_changed);
+                    }
                     cx.notify();
                 })
                 .ok();

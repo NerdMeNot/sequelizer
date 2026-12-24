@@ -129,7 +129,11 @@ impl Optimise {
             Got::Found(found) => found,
             Got::Failed(why) => return self.not_read(why, palette, cx),
             Got::Nothing => {
-                let said = format!("Reading {}\u{2019}s own statistics\u{2026}", self.here());
+                let said = if self.place.is_none() {
+                    "What is slow shows here once the database connects.".to_owned()
+                } else {
+                    format!("Reading {}\u{2019}s own statistics\u{2026}", self.here())
+                };
                 return page(
                     "optimise",
                     "Optimise",

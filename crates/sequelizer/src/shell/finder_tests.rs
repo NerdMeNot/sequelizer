@@ -358,7 +358,10 @@ fn where_ai_is_off_nothing_offers_to_ask() {
         .into_iter()
         .filter(|(_, action)| crate::shortcuts::is_ai(action.as_ref()))
         .count();
-    assert_eq!(its, 3, "the assistant, its edit and Converse");
+    assert_eq!(
+        its, 4,
+        "the assistant, its edit, Converse and a new conversation"
+    );
 }
 
 #[test]

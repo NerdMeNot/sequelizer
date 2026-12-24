@@ -281,6 +281,15 @@ impl Shell {
             .update(cx, |view, cx| view.use_faster(question, said.into(), cx));
     }
 
+    /// Back to what led to the question shown.
+    pub(in crate::shell) fn leave_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.questions.came.take() {
+            Some((_, Way::Answer(came))) => self.back_to(&came, window, cx),
+            Some((_, Way::Finding(key, _))) => self.back_to_finding(&key, window, cx),
+            None => {}
+        }
+    }
+
     /// The bar over a question another section led to.
     pub(in crate::shell) fn question_came_bar(
         &self,
@@ -291,15 +300,7 @@ impl Shell {
         if self.questions.view.read(cx).shown() != Some(*id) {
             return None;
         }
-        let back = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| match shell
-            .questions
-            .came
-            .take()
-        {
-            Some((_, Way::Answer(came))) => shell.back_to(&came, window, cx),
-            Some((_, Way::Finding(key, _))) => shell.back_to_finding(&key, window, cx),
-            None => {}
-        };
+        let back = Self::leave_question;
         match came {
             Way::Answer(came) => self.way_back(came, palette, cx, back),
             Way::Finding(_, sql) => {

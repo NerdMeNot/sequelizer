@@ -6,11 +6,13 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::Surface;
 use sequelizer_pg::{Cell, Outcome};
 
-use super::{click, open, shop_converse, until};
-use crate::db::Connection;
+use super::{click, open, shop_converse, target, until};
 use crate::db::server_tests::wait;
+use crate::db::{Connection, Credentials, Password};
 use crate::io::Io;
-use crate::shell::Shell;
+use crate::local::Local;
+use crate::shell::{Link, Shell};
+use crate::windows::Opening;
 
 /// A session that changed a row and left its transaction open, and one
 /// that waits on it.
@@ -184,4 +186,40 @@ fn a_wait_on_a_table_just_read_is_noticed(cx: &mut TestAppContext) {
     assert_eq!(wait(look.now()).unwrap().activity.waiting(), 1);
     wait(look.run(&format!("SELECT pg_terminate_backend({pid})"), 1)).unwrap();
     assert!(waiter.join().unwrap());
+}
+
+/// The rail is whole from the start: a window that couldn't connect has
+/// Monitor on it, which doesn't claim to be reading.
+#[gpui::test]
+fn monitor_is_there_before_the_server_answers(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let local = Local::start(None).unwrap();
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+    });
+    let mut nowhere = target();
+    nowhere.database = "sqz_not_there".into();
+    let opening = Opening::Connect {
+        target: nowhere,
+        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
+        label: "dev".into(),
+        saved: None,
+    };
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    until(cx, "it refused", |cx| {
+        shell.read_with(cx, |s, _| matches!(s.link, Link::Failed { .. }))
+    });
+    // Converse joins the rail once its switch is read, over Monitor.
+    until(cx, "the AI switch", |cx| cx.read(crate::ai_switch::in_app));
+    cx.run_until_parked();
+    click("rail-monitor", cx);
+    assert_eq!(shown(&shell, cx), Surface::Monitor);
+    let said = shell.read_with(cx, |s, cx| s.monitor.view.read(cx).how_new());
+    assert_eq!(
+        said,
+        "What the server is doing shows here once it connects."
+    );
 }

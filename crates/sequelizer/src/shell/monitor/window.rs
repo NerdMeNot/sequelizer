@@ -201,11 +201,14 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let came = self.monitor.came.as_ref()?;
-        self.way_back(came, palette, cx, |shell, window, cx| {
-            if let Some(came) = shell.monitor.came.take() {
-                shell.back_to(&came, window, cx);
-            }
-        })
+        self.way_back(came, palette, cx, Self::leave_monitor)
+    }
+
+    /// Back to the conversation that led to Monitor.
+    pub(in crate::shell) fn leave_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(came) = self.monitor.came.take() {
+            self.back_to(&came, window, cx);
+        }
     }
 
     /// The bar over a tab whose SQL came from Monitor.

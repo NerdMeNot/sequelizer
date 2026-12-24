@@ -237,7 +237,9 @@ impl Shell {
                 || Box::new(ShowOptimise),
             ))
             .children(
-                self.has_monitor()
+                // There until the server says it has none: every one there
+                // is so far has.
+                (self.link.connection().is_none() || self.has_monitor())
                     .then(|| self.rail_monitor(front == Section::Monitor, palette)),
             )
             .child(div().flex_1())

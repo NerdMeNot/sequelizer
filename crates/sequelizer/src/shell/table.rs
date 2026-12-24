@@ -306,6 +306,17 @@ impl TableView {
 }
 
 impl TableView {
+    /// What is typed to commit edits, where the environment asks for it.
+    pub(super) fn set_confirm(&mut self, confirm: Option<SharedString>) {
+        self.confirm = confirm;
+    }
+
+    /// Whether committing edits asks for something typed.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn asks_to_confirm(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// Shows what `meaning` knows of the table on its Meaning tab.
     pub(super) fn set_meaning(&mut self, meaning: Entity<Meaning>, cx: &mut Context<Self>) {
         let has = self.meaning.as_ref();

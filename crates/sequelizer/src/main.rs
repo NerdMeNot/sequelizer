@@ -255,7 +255,7 @@ fn bind_app(cx: &mut App) {
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-.", Cancel, None),
-        KeyBinding::new("cmd-n", NewConnection, None),
+        KeyBinding::new("cmd-alt-n", NewConnection, None),
         KeyBinding::new("cmd-shift-h", ShowConnections, None),
         KeyBinding::new("cmd-shift-n", ShowConnections, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
@@ -295,6 +295,7 @@ fn view_menu(ai: bool) -> Menu {
     let rest = [
         MenuItem::action("Go to Anything…", shell::GoToObject),
         MenuItem::action("Commands…", shell::Commands),
+        MenuItem::action("Back Where You Came From", shell::GoBack),
         MenuItem::action("Show or Hide the List", shell::ToggleList),
         MenuItem::action("Saved SQL", shell::ShowSaved),
         MenuItem::action("Database", shell::ShowDatabase),
@@ -354,13 +355,18 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::action("New Connection…", NewConnection),
                 MenuItem::separator(),
                 MenuItem::action("New Query Tab", shell::NewTab),
+            ]
+            .into_iter()
+            .chain(ai.then(|| MenuItem::action("New Conversation", shell::NewConversation)))
+            .chain([
                 MenuItem::separator(),
                 MenuItem::action("Save", shell::SaveSql),
                 MenuItem::action("Save As…", shell::SaveSqlAs),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", shell::CloseTab),
                 MenuItem::action("Close Window", CloseWindow),
-            ],
+            ])
+            .collect(),
         },
         Menu {
             name: "Edit".into(),

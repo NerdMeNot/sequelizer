@@ -712,6 +712,20 @@ impl Assistant {
         self.load_values(cx);
     }
 
+    /// The same database is another environment now, or another database's:
+    /// its tables are as they were read. What was said of one database
+    /// isn't carried to another.
+    pub fn moved(&mut self, place: Place, cx: &mut Context<Self>) {
+        let own = self.place.as_ref().map(|place| &place.knowledge);
+        let same = own == Some(&place.knowledge);
+        self.place = Some(place);
+        if !same {
+            self.forget(cx);
+        }
+        self.load_recent(cx);
+        self.load_values(cx);
+    }
+
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
         self.whole = catalog;
         self.narrow();

@@ -335,17 +335,20 @@ impl Shell {
             .update(cx, |view, cx| view.show(super::Page::ToDo, cx));
     }
 
+    /// Back to the conversation whose answer was looked into.
+    pub(in crate::shell) fn back_from_slow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(came) = self.optimise.came.take() {
+            self.leave_slow(cx);
+            self.back_to(&came, window, cx);
+        }
+    }
+
     /// The bar over what a conversation led to: the way back, and once
     /// there is a faster query with the same rows, back with it.
     pub(in crate::shell) fn slow_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let came = self.optimise.came.as_ref()?;
         let view = self.optimise.view.read(cx);
-        let bar = self.way_back(came, palette, cx, |shell, window, cx| {
-            if let Some(came) = shell.optimise.came.take() {
-                shell.leave_slow(cx);
-                shell.back_to(&came, window, cx);
-            }
-        })?;
+        let bar = self.way_back(came, palette, cx, Self::back_from_slow)?;
         let take = view.faster().map(|_| {
             Button::new("use-faster", "Use it in the conversation")
                 .kind(Kind::Primary)
@@ -403,7 +406,11 @@ impl Shell {
             .update(cx, |view, cx| view.show_finding(key, cx));
     }
 
-    fn back_to_optimise(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn back_to_optimise(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let from = self.active_tab().and_then(|tab| tab.from.as_ref());
         let made = from.is_some_and(|from| from.ran.is_some());
         let key = from.and_then(|from| from.key.clone()); // looked up as it is shown

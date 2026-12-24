@@ -31,7 +31,7 @@ impl AdminView {
             .enumerate()
             .map(|(index, area)| area_row(index, area, palette));
         page.child(
-            crate::shell::table::card(palette)
+            crate::shell::flat::card(palette)
                 .debug_selector(|| "admin-access".to_owned())
                 .flex()
                 .flex_col()

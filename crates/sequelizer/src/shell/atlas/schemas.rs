@@ -18,7 +18,7 @@ use super::known::Schema;
 use super::{AtlasView, Read};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::shell::table::card;
+use crate::shell::flat::card;
 use crate::theme::Palette;
 use crate::theme::size::{CARD_ROW, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;

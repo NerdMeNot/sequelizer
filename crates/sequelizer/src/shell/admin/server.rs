@@ -221,7 +221,7 @@ impl AdminView {
             .child(div().flex_1().min_w_0().child("Setting"))
             .child(div().w(px(EFFECT)).flex_none().child("Takes effect"))
             .child(div().w(px(ACTIONS)).flex_none());
-        crate::shell::table::card(palette)
+        crate::shell::flat::card(palette)
             .debug_selector(|| "admin-settings".to_owned())
             .flex()
             .flex_col()

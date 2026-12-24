@@ -14,7 +14,7 @@ use gpui::{
 use sequelizer_context::facts::Facts;
 use sequelizer_context::fits;
 use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine, Standing};
-use sequelizer_context::{Name, Table};
+use sequelizer_context::{Catalog, Name, Table};
 
 use super::data::{self, Known};
 use super::differs::{Differs, DiffersEvent, Fits, tag};
@@ -141,6 +141,16 @@ impl TableMeaning {
     pub(in crate::shell) fn row(&self, cx: &gpui::App) -> Option<String> {
         let facts = self.owner.read(cx).known.as_ref()?.facts.get(&self.name)?;
         Some(facts.row.as_ref()?.as_str().to_owned())
+    }
+
+    /// What is known of the table, once anything is.
+    pub(in crate::shell) fn facts<'a>(&self, cx: &'a gpui::App) -> Option<&'a Facts> {
+        self.owner.read(cx).known.as_ref()?.facts.get(&self.name)
+    }
+
+    /// The database's tables as last listed, once read.
+    pub(in crate::shell) fn catalog<'a>(&self, cx: &'a gpui::App) -> Option<&'a Catalog> {
+        self.owner.read(cx).known.as_ref()?.catalog.as_deref()
     }
 
     /// Whether AI is on for the window's connection.

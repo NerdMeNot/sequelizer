@@ -218,8 +218,8 @@ const KINDS: Kinds = Kinds {
     schema: 0x003E_7BD6,
 };
 
-/// The SQL editor's inks, from the Editor board (keywords violet, strings
-/// green, numbers amber, comments grey italic) and their dark steps.
+/// The SQL editor's inks, from the Editor board (keywords pine, strings
+/// rust, numbers amber, comments grey italic) and their dark steps.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Code {
     pub text: u32,
@@ -300,10 +300,10 @@ pub const SLATE_LIGHT: Palette = Palette {
     chart: CHART_LIGHT,
     code: Code {
         text: 0x001B_2526,
-        keyword: 0x007B_61C9,
+        keyword: 0x0000_604F,
         type_name: 0x0016_529A,
         function: 0x0000_604F,
-        string: 0x001F_7A45,
+        string: 0x009A_4221,
         number: 0x00C0_7A2C,
         comment: 0x007A_8490,
         operator: 0x005A_6869,
@@ -377,10 +377,10 @@ pub const SLATE_DARK: Palette = Palette {
     chart: CHART_DARK,
     code: Code {
         text: 0x00E6_ECEA,
-        keyword: 0x00B8_A6F0,
+        keyword: 0x006F_D3B7,
         type_name: 0x009D_C8F7,
         function: 0x0086_D5DA,
-        string: 0x00A9_D89A,
+        string: 0x00F0_A98A,
         number: 0x00E8_A94B,
         comment: 0x0090_A19C,
         operator: 0x00A7_B7B3,

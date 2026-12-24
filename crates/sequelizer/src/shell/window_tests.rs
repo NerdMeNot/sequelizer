@@ -474,6 +474,11 @@ fn work_window(cx: &mut TestAppContext, io: Io) -> (Entity<Shell>, &mut VisualTe
     until(cx, "the connection", |cx| {
         shell.read_with(cx, |s, _| s.link.connection().is_some())
     });
+    // The window reads its connection's rules again once the AI switches
+    // are read: a test that sets rules of its own must come after.
+    until(cx, "the AI switches", |cx| {
+        cx.read(crate::ai_switch::in_app)
+    });
     cx.run_until_parked();
     (shell, cx)
 }
@@ -1734,6 +1739,7 @@ fn a_table_is_described_and_changed_on_its_meaning_tab(cx: &mut TestAppContext) 
             );
         });
     });
+    show_meaning(cx);
     until(cx, "a line for every column", |cx| {
         cx.debug_bounds("meaning-column-3").is_some()
     });
@@ -2188,6 +2194,7 @@ fn what_the_rows_speak_against_is_kept_for_here_alone(cx: &mut TestAppContext) {
             shell.open_object("sales", "refunds", table, true, true, window, cx);
         });
     });
+    show_meaning(cx);
     until(cx, "the lines", |cx| {
         cx.debug_bounds("meaning-column-3").is_some()
     });
@@ -2404,6 +2411,7 @@ fn paid_on_production((shell, there): (&Entity<Shell>, &'static str), cx: &mut V
             shell.open_object("sales", "refunds", table, true, true, window, cx);
         });
     });
+    show_meaning(cx);
     until(cx, "the question", |cx| {
         cx.debug_bounds("renamed-same").is_some()
     });
@@ -2513,6 +2521,14 @@ fn a_guess_agreed_with_is_kept_and_not_made_again(cx: &mut TestAppContext) {
     );
 }
 
+/// Shows the Meaning tab of the table just opened.
+fn show_meaning(cx: &mut VisualTestContext) {
+    until(cx, "the table's tabs", |cx| {
+        cx.debug_bounds("sub-Meaning").is_some()
+    });
+    click("sub-Meaning", cx);
+}
+
 /// Turns AI on or off for the window's connection, as its switch does.
 fn turn_ai(shell: &Entity<Shell>, on: bool, cx: &mut VisualTestContext) {
     let saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
@@ -2581,6 +2597,7 @@ fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
     shell.update_in(cx, |shell, window, cx| {
         shell.open_object("sales", "refunds", table, true, true, window, cx);
     });
+    show_meaning(cx);
     until(cx, "the lines", |cx| {
         cx.debug_bounds("meaning-column-3").is_some()
     });

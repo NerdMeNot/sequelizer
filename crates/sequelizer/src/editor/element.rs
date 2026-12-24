@@ -431,7 +431,7 @@ impl Element for EditorElement {
             let top = top_of(row);
             if added.contains(&line) {
                 quads.push(fill(full_row(top), rgb(palette.added)));
-            } else if cursor_lines.contains(&line) {
+            } else if !view.read_only && cursor_lines.contains(&line) {
                 quads.push(fill(full_row(top), rgb(code.current_line)));
             }
             quads.extend(selection_quads(
@@ -454,7 +454,7 @@ impl Element for EditorElement {
             let number = shape_number(
                 text_system,
                 line + 1,
-                gutter_ink(code, cursor_lines.contains(&line)),
+                gutter_ink(code, !view.read_only && cursor_lines.contains(&line)),
                 font_size,
             );
             let x = bounds.origin.x + gutter_width - px(GUTTER_RIGHT) - number.width;

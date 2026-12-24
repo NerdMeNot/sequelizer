@@ -13,7 +13,7 @@ use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, Task, div, prelu
 use sequelizer_engine::profile::{ColumnProfile, Histogram, Profile, Spread};
 use sequelizer_engine::{Distinct, Shape, TableDetails};
 
-use super::table::{card, code, fixed, grow, right, table_card, words};
+use super::flat::{card, code, fixed, flat_table, grow, right, words};
 use crate::theme::Palette;
 use crate::theme::size::{CARD_HEAD, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -440,7 +440,7 @@ fn list(profile: &Profile, palette: &Palette) -> AnyElement {
             ]
         })
         .collect();
-    table_card(&cols, rows, None, palette)
+    flat_table(&cols, rows, None, palette)
 }
 
 fn footnote(analysed: &str, shown: usize, details: &TableDetails, palette: &Palette) -> AnyElement {

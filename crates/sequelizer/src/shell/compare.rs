@@ -25,7 +25,7 @@ use sequelizer_engine::compare::{self, Columns, Differs, KeyOrder, Line, Tally};
 use sequelizer_pg::Cell;
 use sequelizer_store::SavedConnection;
 
-use super::table::card;
+use super::flat::card;
 use crate::db::{Connection, Credentials};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;

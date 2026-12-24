@@ -18,7 +18,7 @@ use gpui::{
 use sequelizer_engine::overview::{Busy, Growth, Level, Overview, Signal, Standby};
 use sequelizer_store::Scope;
 
-use super::table::card;
+use super::flat::card;
 use crate::db::Connection;
 use crate::local::Local;
 use crate::theme::size::{CARD_HEAD, CARD_ROW, RADIUS, S1, S2, S3, S4, S6};

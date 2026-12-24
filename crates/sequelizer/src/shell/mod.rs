@@ -16,6 +16,7 @@ mod database;
 mod explorer;
 mod filters;
 mod finder;
+mod flat;
 mod grouping;
 mod history;
 mod left_off;
@@ -1407,7 +1408,6 @@ impl Shell {
             name,
             // Entity handles are cheap references.
             grid: tab.results.clone(),
-            index_last_used: connection.capabilities().index_last_used,
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
             // Typed to commit edits on production.
@@ -1442,6 +1442,9 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::Open { schema, name } => {
+                    shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                }
                 TableEvent::Ask => {
                     let table = {
                         let (schema, name) = view.read(cx).names();

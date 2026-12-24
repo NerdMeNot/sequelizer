@@ -294,3 +294,34 @@ fn a_line_inside_a_comment_continues_and_closes() {
     assert_eq!(spans.first().map(|s| s.1), Some(Highlight::Comment));
     assert_eq!(spans.last().map(|s| s.1), Some(Highlight::Keyword));
 }
+
+#[test]
+fn a_table_being_named_is_no_call_and_primary_key_is_one_thing() {
+    let coloured = |line: &str, word: &str| {
+        let (spans, _) = lex_line(PG, line, &LineState::default());
+        spans
+            .into_iter()
+            .find(|(range, _)| line.get(range.clone()) == Some(word))
+            .map(|(_, colour)| colour)
+    };
+    let name = Some(Highlight::Identifier);
+    assert_eq!(coloured("CREATE TABLE sales.orders (", "orders"), name);
+    assert_eq!(
+        coloured("create table if not exists orders (", "orders"),
+        name
+    );
+    assert_eq!(coloured("INSERT INTO orders (id)", "orders"), name);
+    assert_eq!(
+        coloured("REFERENCES sales.customers(id)", "customers"),
+        name
+    );
+    assert_eq!(
+        coloured("SELECT sales.refund(1)", "refund"),
+        Some(Highlight::Function)
+    );
+    assert_eq!(
+        coloured("PRIMARY KEY (id)", "KEY"),
+        Some(Highlight::Keyword)
+    );
+    assert_eq!(coloured("SELECT key FROM t", "key"), name);
+}

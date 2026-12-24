@@ -82,7 +82,7 @@ impl AdminView {
     }
 
     fn todo_card(todo: &[Todo], palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        crate::shell::table::card(palette)
+        crate::shell::flat::card(palette)
             .debug_selector(|| "admin-todo".to_owned())
             .flex()
             .flex_col()

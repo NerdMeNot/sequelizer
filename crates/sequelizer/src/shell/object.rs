@@ -17,11 +17,11 @@ use sequelizer_engine::{
     TypeShape, ViewDetails, Volatility,
 };
 
-use super::table::{card, code, fixed, grow, right, table_card, words};
+use super::flat::{card, code, fixed, flat_table, grow, right, words};
 use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
 use crate::editor::{Source, SqlEditor};
-use crate::theme::size::{CARD_HEAD, S2, S3, S4, S6};
+use crate::theme::size::{CARD_HEAD, PAGE, S2, S3, S4, S6};
 use crate::theme::ty::{self, Type as _};
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon_button, tip};
@@ -47,8 +47,9 @@ pub(super) enum ObjectEvent {
 pub(super) fn object_head(title: String, said: String, palette: &Palette) -> Div {
     div()
         .flex_none()
-        .px(px(S6))
+        .px(px(PAGE))
         .pt(px(S4))
+        .pb(px(S3))
         .flex()
         .items_center()
         .gap(px(S2))
@@ -58,7 +59,7 @@ pub(super) fn object_head(title: String, said: String, palette: &Palette) -> Div
                 .min_w_0()
                 .child(
                     div()
-                        .headline()
+                        .heading()
                         .text_color(rgb(palette.work_text))
                         .truncate()
                         .child(title),
@@ -1349,7 +1350,7 @@ fn rows_card(title: &'static str, note: &'static str, rows: Rows, palette: &Pale
         .collect();
     card(palette)
         .child(card_head(title, note, palette))
-        .child(table_card(&columns, cells, None, palette))
+        .child(flat_table(&columns, cells, None, palette))
         .into_any_element()
 }
 

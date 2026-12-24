@@ -29,6 +29,8 @@ pub const SMALL: f32 = 12.;
 pub const BODY: f32 = 13.;
 /// A card's or section's title.
 pub const TITLE: f32 = 15.;
+/// A page's name over it: a table's, a question's.
+pub const HEADING: f32 = 18.;
 /// A screen's one headline: "Connected in 290 ms", a connection's name.
 pub const HEADLINE: f32 = 22.;
 /// The SQL editor's text: the same size as data, so a value reads the
@@ -46,6 +48,7 @@ pub const LH_SMALL: f32 = 16.;
 /// One line of `BODY`: the window's line.
 pub const LH: f32 = 18.;
 pub const LH_TITLE: f32 = 20.;
+pub const LH_HEADING: f32 = 24.;
 /// One line of `BODY` in something to read rather than scan: an answer,
 /// a table's description. Room between lines so a paragraph reads easily.
 pub const LH_PROSE: f32 = 20.;
@@ -96,6 +99,12 @@ pub trait Type: Styled + Sized {
     fn title(self) -> Self {
         self.text_size(px(TITLE))
             .line_height(px(LH_TITLE))
+            .font_weight(SEMIBOLD)
+    }
+    /// A page's name over it.
+    fn heading(self) -> Self {
+        self.text_size(px(HEADING))
+            .line_height(px(LH_HEADING))
             .font_weight(SEMIBOLD)
     }
     fn headline(self) -> Self {

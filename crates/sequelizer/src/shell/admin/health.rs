@@ -283,7 +283,7 @@ impl AdminView {
                 cx,
                 Self::pick_span,
             ));
-        let card = crate::shell::table::card(palette)
+        let card = crate::shell::flat::card(palette)
             .debug_selector(|| "admin-statements".to_owned())
             .flex()
             .flex_col()
@@ -977,7 +977,7 @@ fn lines(lines: &[Line], palette: &Palette) -> Div {
 }
 
 fn side_card(title: &'static str, body: Div, palette: &Palette) -> Div {
-    crate::shell::table::card(palette)
+    crate::shell::flat::card(palette)
         .flex()
         .flex_col()
         .child(div().px(px(S4)).py(px(S3)).body().semibold().child(title))
@@ -990,7 +990,7 @@ fn install_card(
     sql: &'static str,
     palette: &Palette,
 ) -> Div {
-    crate::shell::table::card(palette)
+    crate::shell::flat::card(palette)
         .debug_selector(|| "admin-statements".to_owned())
         .p(px(S4))
         .flex()

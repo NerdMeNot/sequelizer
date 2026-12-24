@@ -334,7 +334,7 @@ impl AdminView {
             .child(div().flex_1().child("SQL"))
             .child(div().flex_1().child("Lock and impact"))
             .child(div().w(px(ACTIONS)));
-        crate::shell::table::card(palette)
+        crate::shell::flat::card(palette)
             .debug_selector(|| "admin-jobs".to_owned())
             .flex()
             .flex_col()

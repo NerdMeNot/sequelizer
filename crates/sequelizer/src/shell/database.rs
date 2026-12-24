@@ -18,7 +18,7 @@ use sequelizer_context::Name;
 use sequelizer_context::drift::{Cell, Drift, Standing, drift};
 use sequelizer_store::{Error, SavedConnection, Scope, Store};
 
-use super::table::card;
+use super::flat::card;
 use crate::local::Local;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;

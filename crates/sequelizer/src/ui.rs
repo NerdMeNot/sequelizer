@@ -228,15 +228,17 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
 }
 
 /// An environment's name on a tint of its colour. The ink stays the
-/// text's own, so every hue reads as well as the next.
+/// text's own, so every hue reads as well as the next, and the tint lies
+/// on the page's own colour, so it stays clean on any bar.
 pub fn environment_pill(name: impl Into<SharedString>, hue: u32, palette: &Palette) -> Div {
     let tint: Hsla = rgb(hue).into();
+    let ground: Hsla = rgb(palette.page).into();
     div()
         .flex_none()
         .px(px(S2))
         .py(px(2.))
         .rounded_full()
-        .bg(tint.opacity(0.18))
+        .bg(ground.blend(tint.opacity(0.18)))
         .caption()
         .medium()
         .text_color(rgb(palette.work_text))

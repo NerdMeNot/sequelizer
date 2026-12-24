@@ -4,12 +4,18 @@
 /// The bars, top to bottom.
 pub const TITLE_BAR: f32 = 40.;
 pub const TABS: f32 = 36.;
+/// The tabs under a page's name.
+pub const PAGE_TABS: f32 = 38.;
 pub const TOOLBAR: f32 = 40.;
 /// The results panel's header: its tabs and the run's summary.
 pub const PANEL_HEAD: f32 = 32.;
 /// A row of a card's table (Structure, Indexes, Grants…), and its head.
 pub const CARD_ROW: f32 = 36.;
 pub const CARD_HEAD: f32 = 32.;
+/// A row of a list of facts drawn straight on the page, and its head.
+pub const FLAT_ROW: f32 = 34.;
+/// A page's margin at the sides, its name and its tabs included.
+pub const PAGE: f32 = 20.;
 pub const STATUS: f32 = 26.;
 
 /// The section rail, wide enough for the longest section's name on one

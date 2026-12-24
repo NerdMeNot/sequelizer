@@ -17,7 +17,7 @@ use sequelizer_engine::admin::{
 use sequelizer_pg::admin::Signalled;
 
 use super::{Action, AdminView, Got, Link, Page, Read};
-use crate::shell::table::{code, fixed, grow, table_card, words};
+use crate::shell::flat::{code, fixed, flat_table, grow, words};
 use crate::theme::Palette;
 use crate::theme::size::{CARD_HEAD, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
@@ -527,7 +527,7 @@ impl AdminView {
         div()
             .id("admin-sessions")
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| view.set_hovering(*hovered, cx)))
-            .child(table_card(&cols, rows, Some(list_note(activity)), palette))
+            .child(flat_table(&cols, rows, Some(list_note(activity)), palette))
             .into_any_element()
     }
 
@@ -585,7 +585,7 @@ impl AdminView {
 
 pub(super) fn figures_card(figures: &[Figure], palette: &Palette) -> AnyElement {
     let count = figures.len();
-    crate::shell::table::card(palette)
+    crate::shell::flat::card(palette)
         .flex()
         .children(figures.iter().enumerate().map(|(i, f)| {
             div()

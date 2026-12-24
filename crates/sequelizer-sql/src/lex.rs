@@ -199,7 +199,24 @@ pub fn highlights_in(
                     let before = here.checked_sub(1).and_then(|i| significant.get(i));
                     let after = significant.get(here + 1);
                     let after_cast = before.is_some_and(|t| text_of(t) == "::");
-                    let called = after.is_some_and(|t| text_of(t) == "(");
+                    let said = |back: usize| {
+                        here.checked_sub(back)
+                            .and_then(|i| significant.get(i))
+                            .map_or("", |t| text_of(t))
+                    };
+                    // PRIMARY KEY is one thing, though `key` alone is
+                    // usually a column.
+                    if text_of(token).eq_ignore_ascii_case("key")
+                        && is_any(said(1), &["primary", "foreign"])
+                    {
+                        here += 1;
+                        return Some((token.range.clone(), Highlight::Keyword));
+                    }
+                    // `orders (` is a table, not a call, where the
+                    // statement names one: past its schema, if it has one.
+                    let naming = said(if said(1) == "." { 3 } else { 1 });
+                    let called = after.is_some_and(|t| text_of(t) == "(")
+                        && !is_any(naming, &["table", "into", "references", "exists"]);
                     word_colour(rules, token.kind, text_of(token), after_cast, called)
                 }
             };
@@ -207,6 +224,11 @@ pub fn highlights_in(
             Some((token.range.clone(), colour))
         })
         .collect()
+}
+
+/// Whether `word` is one of `words`, in any case.
+fn is_any(word: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
 fn word_colour(

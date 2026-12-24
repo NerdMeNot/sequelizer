@@ -17,7 +17,7 @@ use sequelizer_engine::roles::{Flag, Role, Roles, RowSecurity, SecuredTable, Who
 use super::sessions::note_card;
 use super::{AdminEvent, AdminView, Got, got};
 use crate::field::{FieldEvent, TextField};
-use crate::shell::table::card;
+use crate::shell::flat::card;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;

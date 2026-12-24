@@ -13,7 +13,7 @@ use sequelizer_pg::roles::{RolePlan, plan_role};
 
 use super::{Action, AdminView};
 use crate::field::{FieldEvent, TextField};
-use crate::shell::table::card;
+use crate::shell::flat::card;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;

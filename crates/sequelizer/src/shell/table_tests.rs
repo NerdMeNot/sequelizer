@@ -1,11 +1,13 @@
 //! The table view driven as a person would, in GPUI's test window:
-//! sub-tabs clicked, the DDL's options toggled, copied and opened, the
-//! lists under it switched, an unused index's DROP drafted.
+//! sub-tabs clicked, the DDL copied and opened, a neighbour on Relations
+//! pressed, an unused index's DROP drafted.
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
-use sequelizer_engine::{About, ColumnDetail, Dependency, Index, IndexKind, Shape, TableDetails};
+use sequelizer_engine::{
+    About, ColumnDetail, Dependency, Index, IndexKind, Reference, Shape, TableDetails,
+};
 
-use super::{Opened, Read, Sub, TableEvent, TableView, Uses};
+use super::{Opened, Read, Sub, TableEvent, TableView, relations};
 use crate::db::TableRead;
 use crate::grid::ResultGrid;
 
@@ -42,6 +44,19 @@ fn dependency(kind: &str, name: &str, via: &str) -> Dependency {
         kind: kind.into(),
         name: name.into(),
         via: via.into(),
+    }
+}
+
+/// A key of `name` that points to the orders table.
+fn pointing(name: &str) -> Reference {
+    Reference {
+        constraint: format!("{name}_order_id_fkey").into(),
+        table: name.into(),
+        other_schema: "shop".into(),
+        other_name: name.into(),
+        columns: vec!["id".into()],
+        other_columns: vec!["order_id".into()],
+        indexed: true,
     }
 }
 
@@ -82,7 +97,7 @@ fn orders_with(
             index("orders_code_key", IndexKind::Unique, true, 0),
         ],
         points_to: Vec::new(),
-        pointed_from: Vec::new(),
+        pointed_from: vec![pointing("refunds"), pointing("shipments")],
         triggers: Vec::new(),
         row_security: false,
         writes: sequelizer_engine::Writes {
@@ -139,15 +154,14 @@ fn bench_with<'a>(
                 schema: "shop",
                 name: "orders",
                 grid,
-                index_last_used: true,
                 source: crate::editor::Source::default(),
                 confirm: confirm.map(Into::into),
             },
             window,
             cx,
         );
-        // A table opens on Knowledge; these benches test Data.
-        assert_eq!(view.shown, Sub::Meaning);
+        // A table opens on its columns; these benches test Data.
+        assert_eq!(view.shown, Sub::Structure);
         view.read = Read::Ready(Box::new(table));
         view.shown = Sub::Data;
         view
@@ -180,7 +194,6 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
         ("sub-Structure", Sub::Structure),
         ("sub-Indexes", Sub::Indexes),
         ("sub-Relations", Sub::Relations),
-        ("sub-Grants", Sub::Grants),
         ("sub-DDL", Sub::Ddl),
         ("sub-Meaning", Sub::Meaning),
         ("sub-Data", Sub::Data),
@@ -188,75 +201,33 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
         click(selector, cx);
         assert_eq!(view.read_with(cx, |view, _| view.shown), sub, "{selector}");
     }
+    // The rest are under More, which then says which one is shown.
+    click("sub-More", cx);
+    click("sub-Grants", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Grants);
+    assert_eq!(view.read_with(cx, |view, _| view.menu), None);
 }
 
 #[gpui::test]
-fn the_ddl_follows_its_options_and_is_copied_and_opened_whole(cx: &mut TestAppContext) {
+fn the_ddl_is_copied_and_opened_whole(cx: &mut TestAppContext) {
     let (view, events, cx) = bench(cx);
     click("sub-DDL", cx);
-    let script = |cx: &VisualTestContext| {
-        view.read_with(cx, |view, _| {
-            view.ddl
-                .script
-                .as_ref()
-                .map_or_default(|script| script.text.clone())
-        })
-    };
-    assert!(script(cx).contains("CREATE INDEX orders_status_idx"));
-
-    click("ddl-Indexes", cx);
-    assert!(!view.read_with(cx, |view, _| view.ddl.options.indexes));
-    assert!(!script(cx).contains("CREATE INDEX"), "indexes left out");
-    click("ddl-Indexes", cx);
-    assert!(script(cx).contains("CREATE INDEX orders_status_idx"));
-
-    click("ddl-IF NOT EXISTS", cx);
-    assert!(script(cx).contains("CREATE TABLE IF NOT EXISTS shop.orders"));
+    let script = view.read_with(cx, |view, _| {
+        view.ddl
+            .script
+            .as_ref()
+            .map_or_default(|script| script.text.clone())
+    });
+    assert!(script.contains("CREATE INDEX orders_status_idx"));
 
     click("ddl-copy", cx);
     let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
-    assert_eq!(copied, Some(script(cx)));
+    assert_eq!(copied.as_ref(), Some(&script));
 
     click("ddl-open", cx);
     assert_eq!(
         events.read_with(cx, |events, _| events.clone()),
-        [TableEvent::OpenSql(script(cx))]
-    );
-}
-
-#[gpui::test]
-fn what_the_table_uses_and_what_uses_it_show_under_the_ddl(cx: &mut TestAppContext) {
-    let (view, _, cx) = bench(cx);
-    click("sub-DDL", cx);
-    assert_eq!(
-        view.read_with(cx, |view, _| view.uses),
-        Some(Uses::DependsOn)
-    );
-    click("uses-Used by", cx);
-    assert_eq!(view.read_with(cx, |view, _| view.uses), Some(Uses::UsedBy));
-    click("close-uses", cx);
-    assert_eq!(view.read_with(cx, |view, _| view.uses), None);
-}
-
-#[gpui::test]
-fn a_section_jumps_the_script_to_where_it_starts(cx: &mut TestAppContext) {
-    let (view, _, cx) = bench(cx);
-    click("sub-DDL", cx);
-    let indexes = view.read_with(cx, |view, _| {
-        view.ddl.script.as_ref().and_then(|script| {
-            script
-                .sections
-                .iter()
-                .find(|(section, _, _)| *section == sequelizer_engine::DdlSection::Indexes)
-                .map(|(_, lines, _)| lines.start)
-        })
-    });
-    click("section-Indexes", cx);
-    let cursor = view.read_with(cx, |view, cx| view.ddl.editor.read(cx).cursor());
-    assert_eq!(
-        Some(cursor.0),
-        indexes.map(|line| line + 1),
-        "on its first line"
+        [TableEvent::OpenSql(script)]
     );
 }
 
@@ -275,27 +246,6 @@ fn only_an_unused_index_no_constraint_needs_gets_a_drafted_drop(cx: &mut TestApp
             "DROP INDEX CONCURRENTLY shop.orders_status_idx;".to_owned()
         )]
     );
-}
-
-#[test]
-fn the_facts_read_as_the_board_writes_them() {
-    let read = orders();
-    let facts = super::facts(read.details(), 1_000_000);
-    let fact = |label: &str| {
-        facts
-            .iter()
-            .find(|(l, _)| *l == label)
-            .map(|(_, value)| value.as_str())
-    };
-    assert_eq!(fact("TYPE"), Some("table · heap"));
-    assert_eq!(fact("ROWS"), Some("~979 live"));
-    assert_eq!(fact("DEAD ROWS"), Some("2 %"));
-    assert_eq!(fact("TABLESPACE"), Some("pg_default"));
-    assert_eq!(fact("LAST VACUUM"), Some("never"));
-    assert_eq!(super::share(3, 1_000), "0.3 %");
-    assert_eq!(super::share(1, 1_000_000), "0.1 %");
-    assert_eq!(super::share(0, 10), "0 %");
-    assert_eq!(super::share(21, 1_000), "2 %");
 }
 
 #[gpui::test]
@@ -1144,6 +1094,7 @@ fn profile_asks_for_the_statistics_once_and_draws_them_when_they_come(cx: &mut T
     use super::Profiled;
 
     let (view, events, cx) = bench(cx);
+    click("sub-More", cx);
     click("sub-Profile", cx);
     assert_eq!(view.read_with(cx, |view, _| view.shown), Sub::Profile);
     assert_eq!(
@@ -1168,6 +1119,7 @@ fn profile_asks_for_the_statistics_once_and_draws_them_when_they_come(cx: &mut T
     cx.run_until_parked();
     // Away and back: read already, so not asked again.
     click("sub-Structure", cx);
+    click("sub-More", cx);
     click("sub-Profile", cx);
     assert_eq!(events.read_with(cx, |e, _| e.len()), 1);
 }
@@ -1232,9 +1184,9 @@ fn a_table_reads_no_rows_until_data_is_shown(cx: &mut TestAppContext) {
 }
 
 /// A narrow window (the assistant open beside the table) doesn't cut the
-/// structure's last columns off: the card scrolls sideways to them.
+/// structure's last columns off: the list scrolls sideways to them.
 #[gpui::test]
-fn a_narrow_structure_card_scrolls_sideways(cx: &mut TestAppContext) {
+fn a_narrow_structure_scrolls_sideways(cx: &mut TestAppContext) {
     let (view, _, cx) = bench(cx);
     view.update(cx, |view, cx| {
         view.shown = Sub::Structure;
@@ -1243,11 +1195,11 @@ fn a_narrow_structure_card_scrolls_sideways(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(700.)));
     cx.run_until_parked();
     let comment = |cx: &mut VisualTestContext| {
-        cx.debug_bounds("col-Comment")
-            .unwrap_or_else(|| panic!("the Comment column isn't drawn"))
+        cx.debug_bounds("col-means")
+            .unwrap_or_else(|| panic!("the last column isn't drawn"))
     };
     let before = comment(cx);
-    let window = cx.debug_bounds("col-#").unwrap();
+    let window = cx.debug_bounds("col-column").unwrap();
     // Past the window's right edge: cut off until scrolled to.
     assert!(before.right() > gpui::px(700.), "{before:?}");
     cx.simulate_event(gpui::ScrollEvent {
@@ -1261,4 +1213,27 @@ fn a_narrow_structure_card_scrolls_sideways(cx: &mut TestAppContext) {
     let after = comment(cx);
     assert!(after.left() < before.left(), "{before:?} → {after:?}");
     assert!(after.right() <= gpui::px(700.), "{after:?}");
+}
+
+#[gpui::test]
+fn a_neighbour_lights_its_line_and_opens_when_pressed(cx: &mut TestAppContext) {
+    let (view, events, cx) = bench(cx);
+    click("sub-Relations", cx);
+    let shipments = cx
+        .debug_bounds("relation-shipments")
+        .expect("on the map")
+        .center();
+    cx.simulate_mouse_move(shipments, None, Modifiers::none());
+    assert_eq!(
+        view.read_with(cx, |view, _| view.over),
+        Some(relations::Over::PointsHere(1))
+    );
+    click("relation-shipments", cx);
+    assert_eq!(
+        events.read_with(cx, |events, _| events.clone()),
+        [TableEvent::Open {
+            schema: "shop".into(),
+            name: "shipments".into(),
+        }]
+    );
 }

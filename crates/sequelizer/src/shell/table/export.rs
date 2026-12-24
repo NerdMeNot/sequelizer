@@ -138,12 +138,9 @@ impl TableView {
             // The dialog's own copies of the names it lists.
             .map(|c| c.name.clone())
             .collect();
-        let appearance = self.appearance;
         let reason = (!personal.is_empty()).then(|| {
             cx.new(|cx| {
-                TextField::new("", cx)
-                    .with_placeholder("Why: a support ticket, an audit request…")
-                    .with_appearance(appearance)
+                TextField::new("", cx).with_placeholder("Why: a support ticket, an audit request…")
             })
         });
         let typed = reason.as_ref().map(|field| {

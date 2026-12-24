@@ -215,12 +215,10 @@ impl ResultGrid {
             .column_name(at.column)
             .and_then(|name| self.edits.value(&key, name))
             .unwrap_or(value);
-        let appearance = self.appearance;
         let field = cx.new(|cx| {
             TextField::new(shown.unwrap_or_default(), cx)
                 .mono()
                 .with_placeholder("NULL")
-                .with_appearance(appearance)
         });
         let submitted = cx.subscribe_in(&field, window, |grid, _, event, window, cx| {
             if *event == FieldEvent::Submit {

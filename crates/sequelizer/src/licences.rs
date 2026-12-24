@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::theme::size::{S4, S6};
 use crate::theme::ty::{LH_SMALL, Type as _};
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 
 /// The notices of this platform's build, as `scripts/licences.py` wrote them.
 #[cfg(not(windows))]
@@ -24,15 +24,13 @@ const TEXT: &str = include_str!("../assets/licences.txt");
 const TEXT: &str = include_str!("../assets/licences-windows.txt");
 
 pub struct Licences {
-    appearance: Appearance,
     /// The text's lines, found once as the window opens.
     lines: Vec<&'static str>,
 }
 
 impl Licences {
-    pub fn new(appearance: Appearance) -> Self {
+    pub fn new() -> Self {
         Self {
-            appearance,
             lines: TEXT.lines().collect(),
         }
     }
@@ -59,7 +57,7 @@ impl Licences {
 
 impl Render for Licences {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette: &Palette = self.appearance.palette();
+        let palette: &Palette = theme::palette(cx);
         let view = cx.entity();
         div()
             .ui()
@@ -71,7 +69,7 @@ impl Render for Licences {
             .child(
                 uniform_list("licences", self.lines.len(), move |range, _, cx| {
                     let licences = view.read(cx);
-                    licences.rows(range, licences.appearance.palette())
+                    licences.rows(range, theme::palette(cx))
                 })
                 .flex_1()
                 .pb(px(S4)),

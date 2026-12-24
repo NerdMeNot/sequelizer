@@ -4,10 +4,10 @@
 //! type table, so the same thing looks the same everywhere.
 
 use gpui::{
-    AnyView, App, AppContext as _, BoxShadow, Context, Div, ElementId, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, Window, div, point, prelude::FluentBuilder as _,
-    px, rgb, rgba, svg,
+    AnyView, App, AppContext as _, BoxShadow, Context, Deferred, Div, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Point,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Window, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px, rgb, rgba, svg,
 };
 
 use crate::assets::Icon;
@@ -15,7 +15,7 @@ use crate::theme::size::{
     CONTROL, CONTROL_SMALL, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
 };
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 
 /// An icon in `color`, `size` px square.
 pub fn icon(icon: Icon, size: f32, color: u32) -> Svg {
@@ -227,6 +227,22 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
+/// An environment's name on a tint of its colour. The ink stays the
+/// text's own, so every hue reads as well as the next.
+pub fn environment_pill(name: impl Into<SharedString>, hue: u32, palette: &Palette) -> Div {
+    let tint: Hsla = rgb(hue).into();
+    div()
+        .flex_none()
+        .px(px(S2))
+        .py(px(2.))
+        .rounded_full()
+        .bg(tint.opacity(0.18))
+        .caption()
+        .medium()
+        .text_color(rgb(palette.work_text))
+        .child(name.into())
+}
+
 /// A coloured dot: a state at a glance, always beside words saying it.
 pub fn dot(color: u32, size: f32) -> Div {
     div()
@@ -274,12 +290,11 @@ pub fn popover_shadow(palette: &Palette) -> Vec<BoxShadow> {
 pub struct Tip {
     text: SharedString,
     keys: Option<&'static str>,
-    appearance: Appearance,
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
         div()
             .ui()
             .flex()
@@ -304,7 +319,6 @@ impl Render for Tip {
 pub fn tip(
     text: impl Into<SharedString>,
     keys: Option<&'static str>,
-    appearance: Appearance,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_, cx| {
@@ -312,7 +326,6 @@ pub fn tip(
             // A cheap reference: each showing gets its own.
             text: text.clone(),
             keys,
-            appearance,
         })
         .into()
     }
@@ -333,6 +346,33 @@ pub fn menu_panel(palette: &Palette) -> Div {
         .shadow(popover_shadow(palette))
         .body()
         .text_color(rgb(palette.work_text))
+}
+
+/// What lies under an open menu: the whole window, so a press anywhere
+/// else, the button that opened it included, only closes it. The menu is
+/// drawn over it, with a higher priority.
+pub fn backdrop<V: 'static>(
+    window: &Window,
+    cx: &Context<V>,
+    close: impl Fn(&mut V, &mut Context<V>) + Copy + 'static,
+) -> Deferred {
+    let size = window.viewport_size();
+    let pressed = || {
+        cx.listener(move |view: &mut V, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            close(view, cx);
+        })
+    };
+    deferred(
+        anchored().position(Point::default()).child(
+            div()
+                .occlude()
+                .w(size.width)
+                .h(size.height)
+                .on_mouse_down(MouseButton::Left, pressed())
+                .on_mouse_down(MouseButton::Right, pressed()),
+        ),
+    )
 }
 
 /// One thing a menu does, with its shortcut at the right when it has
@@ -367,7 +407,7 @@ pub fn menu_rule(palette: &Palette) -> Div {
 
 /// A row of choices, one picked: the picked one is raised on the track.
 /// A choice with a colour (an environment) shows it as a dot, and the
-/// picked one takes it for its edge and words. `id` names the track, so
+/// picked one takes it for its words. `id` names the track, so
 /// several on one screen keep their choices apart.
 pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString>>(
     palette: &Palette,
@@ -385,12 +425,11 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
     div()
         .id(id)
         .flex()
+        .flex_none()
         .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.input))
+        .p(px(2.))
+        .rounded(px(RADIUS))
+        .bg(rgb(palette.hover_side))
         .children(
             choices
                 .into_iter()
@@ -401,26 +440,23 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
                     div()
                         .id(at)
                         .debug_selector(move || format!("{track}-{at}"))
-                        .h(px(26.))
+                        .h(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(6.))
-                        .px(px(S3))
-                        .rounded(px(RADIUS))
-                        .border_1()
+                        .px(px(10.))
+                        .rounded(px(RADIUS - 1.))
                         .cursor_pointer()
                         .small()
                         .medium()
                         .when(on, |d| {
-                            d.bg(rgb(palette.work))
-                                .border_color(rgb(color.unwrap_or(palette.border)))
+                            d.bg(rgb(palette.raised))
                                 .text_color(rgb(color.unwrap_or(strong)))
                                 .shadow(button_shadow(palette))
                         })
                         .when(!on, |d| {
-                            d.border_color(gpui::transparent_black())
-                                .text_color(rgb(muted))
+                            d.text_color(rgb(muted))
                                 .hover(move |s| s.text_color(rgb(strong)))
                         })
                         .children(color.map(|color| dot(color, 7.)))

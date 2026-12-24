@@ -215,7 +215,6 @@ pub(super) fn again_controls(
     turn: &Turn,
     palette: &Palette,
     may: bool,
-    appearance: crate::theme::Appearance,
 ) -> Div {
     let (count, place) = (turn.again.count(), turn.again.place());
     // A failed answer says Try again in its own words.
@@ -249,9 +248,7 @@ pub(super) fn again_controls(
                 may,
             ))
         })
-        .when(retry, |d| {
-            d.child(retry_button(this, turn.id, palette, appearance))
-        })
+        .when(retry, |d| d.child(retry_button(this, turn.id, palette)))
 }
 
 /// ‹ or ›: shows version `to`, greyed where there is none.
@@ -299,12 +296,7 @@ fn step_button(
         })
 }
 
-fn retry_button(
-    this: &WeakEntity<Assistant>,
-    id: u64,
-    palette: &Palette,
-    appearance: crate::theme::Appearance,
-) -> impl IntoElement {
+fn retry_button(this: &WeakEntity<Assistant>, id: u64, palette: &Palette) -> impl IntoElement {
     let hover = palette.hover_side;
     let this = WeakEntity::clone(this);
     div()
@@ -316,7 +308,7 @@ fn retry_button(
         .rounded(px(RADIUS))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(hover)))
-        .tooltip(tip("Ask again", None, appearance))
+        .tooltip(tip("Ask again", None))
         .child(icon(Icon::Retry, ICON_SMALL, palette.muted))
         .on_click(move |_, _, cx| {
             this.update(cx, |assistant, cx| assistant.retry(None, cx))
@@ -329,7 +321,6 @@ pub(super) fn edit_button(
     this: &WeakEntity<Assistant>,
     id: u64,
     palette: &Palette,
-    appearance: crate::theme::Appearance,
 ) -> impl IntoElement {
     let hover = palette.hover_side;
     let this = WeakEntity::clone(this);
@@ -343,7 +334,7 @@ pub(super) fn edit_button(
         .rounded(px(RADIUS))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(hover)))
-        .tooltip(tip("Ask it another way", None, appearance))
+        .tooltip(tip("Ask it another way", None))
         .child(icon(Icon::Edit, ICON_SMALL, palette.muted))
         .on_click(move |_, _, cx| {
             this.update(cx, Assistant::edit).ok();
@@ -424,7 +415,6 @@ pub(super) fn continuing_line(
                     .tooltip(tip(
                         "Start a new conversation: the next question stands alone",
                         None,
-                        assistant.appearance,
                     ))
                     .child(icon(Icon::Close, ICON_SMALL - 2., palette.muted))
                     .on_click(move |_, _, cx| {

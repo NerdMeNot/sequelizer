@@ -29,8 +29,10 @@ use sequelizer_engine::{
     Reference, Script, Shape, TableDetails, TriggerState,
 };
 
+use super::explorer::first_rows;
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
+use super::object::object_head;
 use super::profile::{self, Profiled};
 use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
@@ -41,8 +43,8 @@ use crate::theme::size::{
     CARD_HEAD, CARD_ROW, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TABS,
 };
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, badge, icon};
+use crate::theme::{self, Palette};
+use crate::ui::{Button, Kind, badge, icon, icon_button, tip};
 use crate::units;
 use sequelizer_engine::filter::{Filter, Test};
 
@@ -65,14 +67,14 @@ impl Sub {
     const ALL: [Self; 10] = [
         Self::Meaning,
         Self::Data,
-        Self::Profile,
         Self::Structure,
-        Self::Indexes,
         Self::Relations,
+        Self::Indexes,
+        Self::Ddl,
+        Self::Profile,
+        Self::Grants,
         Self::Triggers,
         Self::Policies,
-        Self::Grants,
-        Self::Ddl,
     ];
 
     const fn label(self) -> &'static str {
@@ -86,17 +88,26 @@ impl Sub {
             Self::Triggers => "Triggers",
             Self::Policies => "Policies",
             Self::Grants => "Grants",
-            Self::Ddl => "Info & DDL",
+            Self::Ddl => "DDL",
         }
     }
 
     /// `SEQUELIZER_DEV_SUBTAB`'s words for each.
     fn named(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|sub| {
-            let first = sub.label().split(' ').next().unwrap_or_default();
-            first.eq_ignore_ascii_case(word)
-                || (*sub == Self::Ddl && word.eq_ignore_ascii_case("ddl"))
-        })
+        Self::ALL
+            .into_iter()
+            .find(|sub| sub.label().eq_ignore_ascii_case(word))
+    }
+
+    /// Whether the tab is shown: triggers and policies only where there
+    /// are some. They come last, so nothing moves as the table is read.
+    fn applies(self, details: Option<&TableDetails>) -> bool {
+        match self {
+            Self::Triggers | Self::Policies => details
+                .and_then(|details| self.count(details))
+                .is_some_and(|count| count > 0),
+            _ => true,
+        }
     }
 
     /// How many the tab's label counts, once the table is read.
@@ -123,6 +134,8 @@ pub(super) enum TableEvent {
     ReadProfile,
     /// Open this text in a new query tab.
     OpenSql(String),
+    /// A new conversation with this table added to its question.
+    Ask,
     /// The table has no key to page by: show Data through the tab's own
     /// statement and the server cursor instead.
     NoKey,
@@ -165,12 +178,9 @@ struct Ddl {
 }
 
 pub(super) struct TableView {
-    appearance: Appearance,
     focus: FocusHandle,
     schema: SharedString,
     name: SharedString,
-    /// Where it is: "prod-orders · orders · public".
-    place: SharedString,
     read: Read,
     shown: Sub,
     /// Meaning: what is known about the table, once the window has it.
@@ -263,11 +273,9 @@ impl Focusable for TableView {
 pub(super) struct Opened<'a> {
     pub(super) schema: &'a str,
     pub(super) name: &'a str,
-    pub(super) place: String,
     pub(super) grid: Entity<ResultGrid>,
     pub(super) index_last_used: bool,
     pub(super) source: Source,
-    pub(super) appearance: Appearance,
     /// On production, the connection's name, typed to commit edits.
     pub(super) confirm: Option<SharedString>,
 }
@@ -287,8 +295,7 @@ impl TableView {
             return;
         }
         let name = sequelizer_context::Name::new(&self.schema, &self.name);
-        let appearance = self.appearance;
-        let view = cx.new(|cx| TableMeaning::new(meaning, name, appearance, cx));
+        let view = cx.new(|cx| TableMeaning::new(meaning, name, cx));
         let events = cx.subscribe(&view, |_, _, event, cx| match event {
             TableMeaningEvent::ChooseModel => cx.emit(TableEvent::ChooseModel),
             TableMeaningEvent::History => cx.emit(TableEvent::History),
@@ -310,20 +317,17 @@ impl TableView {
         let Opened {
             schema,
             name,
-            place,
             grid,
             index_last_used,
             source,
-            appearance,
             confirm,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
-            editor.set_appearance(appearance, cx);
             editor
         });
-        let filters = cx.new(|cx| FilterBar::new(appearance, cx));
+        let filters = cx.new(|cx| FilterBar::new(cx));
         let filter_events = cx.subscribe(&filters, |_, _, event: &FilterEvent, cx| match event {
             FilterEvent::Changed => cx.emit(TableEvent::Filtered),
         });
@@ -370,12 +374,10 @@ impl TableView {
                 }
             });
         Self {
-            appearance,
             focus: cx.focus_handle(),
             // The view's own copies, for its header and its reads.
             schema: SharedString::from(schema.to_owned()),
             name: SharedString::from(name.to_owned()),
-            place: place.into(),
             read: Read::Missing,
             shown,
             meaning: None,
@@ -454,12 +456,6 @@ impl TableView {
             .ok();
         });
         self.read = Read::Reading { _task: task };
-        cx.notify();
-    }
-
-    /// Where it is, after the window moved to another database.
-    pub(super) fn set_place(&mut self, label: &str, database: &str, cx: &mut Context<Self>) {
-        self.place = format!("{label} · {database} · {}", self.schema).into();
         cx.notify();
     }
 
@@ -595,19 +591,6 @@ impl TableView {
         cx.notify();
     }
 
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        if let Some((meaning, _)) = &self.meaning {
-            meaning.update(cx, |meaning, cx| meaning.set_appearance(appearance, cx));
-        }
-        self.filters
-            .update(cx, |bar, cx| bar.set_appearance(appearance, cx));
-        self.ddl
-            .editor
-            .update(cx, |editor, cx| editor.set_appearance(appearance, cx));
-        cx.notify();
-    }
-
     fn table(&self) -> Option<&TableRead> {
         match &self.read {
             Read::Ready(table) => Some(table),
@@ -699,63 +682,59 @@ impl TableView {
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let summary = self.table().map(|table| summary(table.details()));
         let reading = matches!(self.read, Read::Reading { .. });
+        // What a row is, once somebody said it, before how many there are.
+        let row = self
+            .meaning
+            .as_ref()
+            .and_then(|(view, _)| view.read(cx).row(cx));
+        let said = [row, summary]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let said = if said.is_empty() && reading {
+            "Reading…".to_owned()
+        } else {
+            said
+        };
+        let ai = self
+            .meaning
+            .as_ref()
+            .is_some_and(|(view, _)| view.read(cx).ai_on(cx));
         div()
             .flex_none()
             .bg(rgb(palette.work))
             .border_b_1()
             .border_color(rgb(palette.border))
             .child(
-                div()
-                    .px(px(S6))
-                    .pt(px(S4))
-                    .flex()
-                    .items_start()
-                    .gap(px(S4))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .body()
-                                    .text_color(rgb(palette.muted))
-                                    .truncate()
-                                    .child(self.place.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_end()
-                                    .gap(px(S6))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .mono_headline()
-                                            .text_color(rgb(palette.work_text))
-                                            .truncate()
-                                            .child(self.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .pb(px(3.))
-                                            .body()
-                                            .tabular()
-                                            .text_color(rgb(palette.muted))
-                                            .truncate()
-                                            .child(summary.unwrap_or_else(|| {
-                                                if reading { "Reading…" } else { "" }.to_owned()
-                                            })),
-                                    ),
-                            ),
-                    )
+                object_head(format!("{}.{}", self.schema, self.name), said, palette)
                     .children(self.known_line(palette, cx))
                     .child(
-                        Button::new("refresh-table", "Refresh")
-                            .kind(Kind::Quiet)
-                            .small()
-                            .disabled(reading)
+                        Button::new("table-query", "Query it")
+                            .icon(Icon::Code)
                             .render(palette)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Refresh))),
+                            .debug_selector(|| "table-query".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                let sql = first_rows(&view.schema, &view.name);
+                                cx.emit(TableEvent::OpenSql(sql));
+                            })),
+                    )
+                    .children(ai.then(|| {
+                        Button::new("table-ask", "Ask about it")
+                            .icon(Icon::Chat)
+                            .render(palette)
+                            .debug_selector(|| "table-ask".to_owned())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Ask)))
+                    }))
+                    .child(
+                        icon_button("refresh-table", Icon::Retry, palette.muted, palette)
+                            .when(reading, |d| d.opacity(0.5))
+                            .tooltip(tip("Read the table again", None))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if !matches!(view.read, Read::Reading { .. }) {
+                                    cx.emit(TableEvent::Refresh);
+                                }
+                            })),
                     ),
             )
             .child(self.sub_tabs(palette, cx))
@@ -775,10 +754,13 @@ impl TableView {
 
     fn sub_tabs(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let details = self.table().map(TableRead::details);
-        let tabs = Sub::ALL.into_iter().map(|sub| {
+        // The one shown stays, whatever was dropped since.
+        let shown = Sub::ALL
+            .into_iter()
+            .filter(|sub| *sub == self.shown || sub.applies(details));
+        let tabs = shown.map(|sub| {
             let here = sub == self.shown;
             let strong = palette.work_text;
-            let count = details.and_then(|d| sub.count(d));
             div()
                 .id(sub.label())
                 .debug_selector(|| format!("sub-{}", sub.label()))
@@ -790,7 +772,7 @@ impl TableView {
                 .gap(px(5.))
                 .cursor_pointer()
                 .when(here, |d| {
-                    d.semibold().text_color(rgb(strong)).child(
+                    d.medium().text_color(rgb(strong)).child(
                         div()
                             .absolute()
                             .bottom_0()
@@ -806,13 +788,6 @@ impl TableView {
                         .hover(move |s| s.text_color(rgb(strong)))
                 })
                 .child(sub.label())
-                .children(count.map(|n| {
-                    div()
-                        .small()
-                        .tabular()
-                        .text_color(rgb(palette.muted))
-                        .child(n.to_string())
-                }))
                 .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
         });
         div()
@@ -1700,13 +1675,13 @@ impl Render for TableView {
                 _ => {}
             });
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(palette.tabs))
+            .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .child(self.header(palette, cx))
             .child(self.body(palette, cx))
@@ -1736,22 +1711,15 @@ impl Render for TableView {
 
 // ---- The header's summary and the info strip ----
 
-/// "48.2 M rows (estimate) · 40.0 GB heap · 9.4 GB indexes · 614 MB TOAST".
+/// "48.2 M rows, about · 50.0 GB": where the bytes are is on DDL.
 fn summary(details: &TableDetails) -> String {
     let about = &details.about;
     let rows = about.rows.map_or_else(
-        || "rows not counted yet".to_owned(),
-        |n| format!("{} rows (estimate)", units::compact(n)),
+        || "Rows not counted yet".to_owned(),
+        |n| format!("About {} rows", units::compact(n)),
     );
-    let mut parts = vec![
-        rows,
-        format!("{} heap", units::bytes(about.heap_bytes)),
-        format!("{} indexes", units::bytes(about.index_bytes)),
-    ];
-    if about.toast_bytes > 0 {
-        parts.push(format!("{} TOAST", units::bytes(about.toast_bytes)));
-    }
-    parts.join(" · ")
+    let bytes = about.heap_bytes + about.index_bytes + about.toast_bytes;
+    format!("{rows} · {}", units::bytes(bytes))
 }
 
 fn seconds(at: SystemTime) -> u64 {
@@ -2751,7 +2719,6 @@ mod tests {
         assert_eq!(Sub::named("Indexes"), Some(Sub::Indexes));
         assert_eq!(Sub::named("indexes"), Some(Sub::Indexes));
         assert_eq!(Sub::named("ddl"), Some(Sub::Ddl));
-        assert_eq!(Sub::named("Info"), Some(Sub::Ddl));
         assert_eq!(Sub::named("nothing"), None);
     }
 }

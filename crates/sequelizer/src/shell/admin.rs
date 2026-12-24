@@ -46,7 +46,7 @@ use sequelizer_pg::settings::setting_sql;
 
 use crate::db::Connection;
 use crate::field::TextField;
-use crate::theme::Appearance;
+use crate::theme;
 
 pub(super) use link::{Own, Place};
 
@@ -219,7 +219,6 @@ enum Step {
     reason = "the live loop's independent conditions, each set by its own event"
 )]
 pub(super) struct AdminView {
-    appearance: Appearance,
     focus: FocusHandle,
     place: Place,
     page: Page,
@@ -281,9 +280,8 @@ impl Focusable for AdminView {
 impl AdminView {
     /// Admin for `place`: it looks up which login to sign in as, then
     /// opens its connection and reads.
-    pub(super) fn new(place: Place, appearance: Appearance, cx: &Context<Self>) -> Self {
+    pub(super) fn new(place: Place, cx: &Context<Self>) -> Self {
         let mut view = Self {
-            appearance,
             focus: cx.focus_handle(),
             place,
             page: Page::from_dev(std::env::var("SEQUELIZER_DEV_ADMIN").ok().as_deref()),
@@ -323,11 +321,6 @@ impl AdminView {
     /// Shows or hides the list of pages, with the window's ⌘B.
     pub(super) fn set_list(&mut self, list: bool, cx: &mut Context<Self>) {
         self.list = list;
-        cx.notify();
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
         cx.notify();
     }
 
@@ -635,7 +628,7 @@ impl Render for AdminView {
             self.ready_roles_fields(window, cx);
         }
         self.keep_live(cx);
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let page = match self.page {
             Page::Overview => self.overview_page(palette, cx),
             Page::Health => self.health_page(palette, cx),

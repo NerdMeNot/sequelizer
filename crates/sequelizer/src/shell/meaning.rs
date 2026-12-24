@@ -50,7 +50,6 @@ use super::assistant::Assistant;
 use super::atlas::data::Place;
 use crate::ai_switch;
 use crate::local::Local;
-use crate::theme::Appearance;
 
 /// What Meaning asks of the window.
 pub(super) enum MeaningEvent {
@@ -100,7 +99,6 @@ impl Setup {
 }
 
 pub(super) struct Meaning {
-    appearance: Appearance,
     place: Place,
     /// The window's assistant: it reads and writes through it.
     assistant: WeakEntity<Assistant>,
@@ -134,13 +132,11 @@ impl Meaning {
         place: Place,
         catalog: Option<Arc<Catalog>>,
         assistant: WeakEntity<Assistant>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let owner = cx.weak_entity();
-        let telling = cx.new(|cx| Telling::new(owner, None, appearance, cx));
+        let telling = cx.new(|cx| Telling::new(owner, None, cx));
         let mut meaning = Self {
-            appearance,
             place,
             assistant,
             catalog,
@@ -160,16 +156,6 @@ impl Meaning {
         };
         meaning.load(cx);
         meaning
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.telling
-            .update(cx, |telling, cx| telling.set_appearance(appearance, cx));
-        if let Some((asking, _)) = &self.asking {
-            asking.update(cx, |asking, cx| asking.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// The window's catalog was read (again).
@@ -386,8 +372,7 @@ impl Meaning {
         };
         // The dialog's own copies: they go as they are answered.
         let asks = known.asks.clone();
-        let appearance = self.appearance;
-        let asking = cx.new(|cx| Asking::new(asks, appearance, cx));
+        let asking = cx.new(|cx| Asking::new(asks, cx));
         let events = cx.subscribe(&asking, |meaning, _, event, cx| {
             if matches!(event, AskingEvent::Closed) {
                 meaning.asking = None;

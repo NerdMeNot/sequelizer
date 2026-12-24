@@ -18,7 +18,7 @@ use crate::db::{self, Credentials, Target};
 use crate::io::Io;
 use crate::theme::size::{RADIUS, S1, S2, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
 use crate::units;
 use crate::windows;
@@ -213,7 +213,6 @@ fn lower_first(text: &str) -> String {
 }
 
 pub struct Check {
-    appearance: Appearance,
     who: Who,
     steps: Vec<Checked>,
     outcome: Option<Outcome>,
@@ -233,12 +232,7 @@ impl std::fmt::Debug for Check {
 
 impl Check {
     /// Starts checking at once. Nothing is stored, whatever the password.
-    pub fn start(
-        target: Target,
-        credentials: Credentials,
-        appearance: Appearance,
-        cx: &Context<Self>,
-    ) -> Self {
+    pub fn start(target: Target, credentials: Credentials, cx: &Context<Self>) -> Self {
         let who = Who::of(&target);
         let ready = windows::prepared(target, cx);
         let task = cx.spawn(async move |check, cx| {
@@ -273,17 +267,11 @@ impl Check {
                 .ok();
         });
         Self {
-            appearance,
             who,
             steps: Vec::new(),
             outcome: None,
             _task: task,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// What stopped it, once it has stopped.
@@ -347,7 +335,7 @@ impl Check {
 
 impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let headline = self.problem().map(|problem| explain(problem).0);
         let rows = lines(
             &self.who,

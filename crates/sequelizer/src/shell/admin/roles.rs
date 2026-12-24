@@ -152,12 +152,10 @@ impl AdminView {
     }
 
     fn open_table_field(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let field = cx.new(|cx| {
             TextField::new("", cx)
                 .mono()
                 .with_placeholder("schema.table, then return")
-                .with_appearance(appearance)
         });
         let events = cx.subscribe_in(&field, window, |view, field, event, _, cx| {
             if *event == FieldEvent::Submit {

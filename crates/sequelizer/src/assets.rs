@@ -30,6 +30,9 @@ const ICONS: &[(&str, &str)] = &[
     icon!("sun.svg"),
     icon!("moon.svg"),
     icon!("sidebar.svg"),
+    icon!("gear-six.svg"),
+    icon!("folder-simple.svg"),
+    icon!("magnifying-glass.svg"),
     icon!("close.svg"),
     icon!("plus.svg"),
     icon!("chevron-down.svg"),
@@ -118,12 +121,17 @@ pub enum Icon {
     At,
     /// What else can be done with this.
     More,
+    Gear,
+    Search,
+    /// A schema: what holds a database's objects.
+    Folder,
 }
 
 impl Icon {
     pub const fn path(self) -> &'static str {
         match self {
             Self::Database => "icons/database.svg",
+            Self::Folder => "icons/folder-simple.svg",
             Self::Code => "icons/code.svg",
             Self::Sun => "icons/sun.svg",
             Self::Moon => "icons/moon.svg",
@@ -159,6 +167,8 @@ impl Icon {
             Self::Bars => "icons/chart-bar.svg",
             Self::At => "icons/at.svg",
             Self::More => "icons/dots-three.svg",
+            Self::Gear => "icons/gear-six.svg",
+            Self::Search => "icons/magnifying-glass.svg",
         }
     }
 }
@@ -261,6 +271,9 @@ mod tests {
             Icon::Bars,
             Icon::At,
             Icon::More,
+            Icon::Gear,
+            Icon::Search,
+            Icon::Folder,
         ];
         let paths: std::collections::BTreeSet<_> = all.iter().map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), ICONS.len(), "every file is named by an icon");

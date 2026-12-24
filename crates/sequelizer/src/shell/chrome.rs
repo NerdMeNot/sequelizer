@@ -5,23 +5,21 @@
 
 use gpui::{
     ClickEvent, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WindowControlArea,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea,
     div, prelude::*, px, relative, rgb, rgba,
 };
 
-use super::{
-    Dock, EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell, ShowAdmin, ShowAtlas,
-    ShowConverse, Side, ToggleAssistant, ToggleList,
-};
+use super::sections::{Section, go_to_anything};
+use super::{EditWithAi, LastRun, Link, NewTab, Panel, QueryTab, SaveSql, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
+use crate::theme::Palette;
 use crate::theme::size::{
-    ICON, ICON_RAIL, ICON_SMALL, LIST, PANEL_HEAD, RADIUS, RADIUS_SMALL, RAIL, S1, S2, S3, S4,
-    STATUS, TABS, TITLE_BAR, TOOLBAR,
+    ICON, ICON_SMALL, PANEL_HEAD, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TITLE_BAR,
+    TOOLBAR,
 };
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, badge, button_shadow, dot, icon, icon_button, keys_chip, tip};
+use crate::ui::{Button, Kind, dot, icon, icon_button, keys_chip, tip};
 use crate::units;
 
 /// A tab is no wider than this; its title is cut to fit.
@@ -34,59 +32,15 @@ const BLANK_TOP: f32 = 40.;
 const BLANK_LEFT: f32 = 44.;
 
 impl Shell {
-    /// The connection the window works on, across the top, with its
-    /// environment: a coloured strip along the bar's foot and the name.
-    /// The window drags by the bar; a double click zooms, as on any Mac
-    /// window.
-    pub(super) fn title_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let environment = self.environment();
-        let marked = environment.map(|e| palette.hue(e.hue));
-        let (name, database) = match &self.link {
-            Link::Connecting { label, .. } | Link::Failed { label, .. } => {
-                (Some(label.to_string()), None)
-            }
-            Link::Open {
-                label, connection, ..
-            } => {
-                // An unsaved connection's label already ends in its
-                // database: say it once.
-                let database = connection.database();
-                let named = !label.ends_with(&format!("/{database}"));
-                (Some(label.to_string()), named.then(|| database.to_owned()))
-            }
-        };
-        let switcher = div()
-            .id("switch-connection")
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(S2))
-            .pr(px(6.))
-            .rounded(px(RADIUS))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover_side)))
-            .when(!self.places.open, |d| {
-                d.tooltip(tip(
-                    "Open another database in its window, or close this one",
-                    None,
-                    self.appearance,
-                ))
-            })
-            .child(icon(Icon::Database, ICON, marked.unwrap_or(palette.accent)))
-            .child(match name {
-                Some(name) => div().body().semibold().child(name),
-                None => div()
-                    .body()
-                    .text_color(rgb(palette.muted))
-                    .child("No connection"),
-            })
-            .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_places(cx)));
-        let switcher = div()
-            .relative()
-            .child(switcher)
-            .when(self.places.open, |d| d.child(self.places_menu(palette, cx)));
+    /// Across the top: the database the window holds and its environment
+    /// in the middle, pressed to go to another; ⌘O at the end. The window
+    /// drags by the bar; a double click zooms, as on any Mac window.
+    pub(super) fn title_bar(
+        &self,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("title-bar")
             .window_control_area(WindowControlArea::Drag)
@@ -95,285 +49,30 @@ impl Shell {
                     window.titlebar_double_click();
                 }
             }))
-            .relative()
             .h(px(TITLE_BAR))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(S1))
-            // The traffic lights, which the system draws, and room after.
-            .pl(px(80.))
-            .pr(px(S3))
+            .px(px(S2))
             .bg(rgb(palette.title_bar))
             .border_b_1()
             .border_color(rgb(palette.border))
             .text_color(rgb(palette.title_text))
-            .child(switcher)
-            .children(database.map(|database| {
+            // The same width either side, so the name sits in the middle;
+            // the system draws its buttons over the first.
+            .child(div().flex_1().flex_basis(px(0.)))
+            .child(self.place(window, palette, cx))
+            .child(
                 div()
+                    .flex_1()
+                    .flex_basis(px(0.))
                     .flex()
-                    .items_center()
-                    .gap(px(S1))
-                    .body()
-                    .text_color(rgb(palette.muted))
-                    .child(div().text_color(rgb(palette.strong)).child("/"))
-                    .child(database)
-            }))
-            .children(environment.map(|e| {
-                div().ml(px(S2)).child(if self.switcher.siblings.len() > 1 {
-                    self.switcher(e, palette, cx)
-                } else {
-                    badge(e.name.to_string(), palette.hue(e.hue)).into_any_element()
-                })
-            }))
-            .child(div().flex_1())
-            // ⌘P, once there is something to go to.
-            .when(self.link.connection().is_some(), |bar| {
-                bar.child(Self::go_to_button(palette, cx))
-            })
-            // The assistant opens on the right, so its switch is here.
-            .children(self.ai_on(cx).then(|| self.assist_button(palette, cx)))
-            // The environment's strip, over the bar's own edge.
-            .children(marked.map(|color| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(-1.))
-                    .h(px(2.))
-                    .bg(rgb(color))
-            }))
-    }
-
-    /// The title bar's switch for the assistant's dock, lit while it is
-    /// open.
-    fn assist_button(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let open = self.dock == Dock::Assistant;
-        div()
-            .id("assist-toggle")
-            .debug_selector(|| "assist-toggle".to_owned())
-            .ml(px(S1))
-            .h(px(24.))
-            .px(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(S1))
-            .rounded(px(RADIUS))
-            .border_1()
-            .cursor_pointer()
-            .body()
-            .when(open, |d| {
-                d.bg(rgb(palette.dock))
-                    .border_color(rgb(palette.accent))
-                    .text_color(rgb(palette.accent))
-            })
-            .when(!open, |d| {
-                d.border_color(rgb(palette.border))
-                    .text_color(rgb(palette.muted))
-                    .hover(|s| s.bg(rgb(palette.hover_side)))
-            })
-            .tooltip(tip(
-                if open {
-                    "Hide the assistant"
-                } else {
-                    "The assistant"
-                },
-                Some("⌘I"),
-                self.appearance,
-            ))
-            .child(icon(
-                Icon::Sparkle,
-                ICON_SMALL,
-                if open { palette.accent } else { palette.muted },
-            ))
-            .child("Assist")
-            .on_click(cx.listener(|_, _, window, cx| {
-                window.dispatch_action(Box::new(ToggleAssistant), cx);
-            }))
-    }
-
-    /// The title bar's way into ⌘O: objects here, and other connections.
-    fn go_to_button(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id("go-to-object")
-            .debug_selector(|| "go-to-object".to_owned())
-            .h(px(24.))
-            .px(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover_side)))
-            .body()
-            .text_color(rgb(palette.muted))
-            .child("Go to anything")
-            .child(keys_chip("⌘O", palette, false))
-            .on_click(cx.listener(|shell, _, window, cx| {
-                shell.go_to_object("", window, cx);
-            }))
-    }
-
-    /// What you do, never objects: SQL, Saved, and Admin where the engine
-    /// has one. The switches for the appearance and the list sit at the
-    /// foot. The assistant isn't a section: it opens from the title bar.
-    /// The rail's Converse: conversations about the database.
-    fn rail_converse(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        section(
-            "rail-converse",
-            Icon::Chat,
-            "Converse",
-            self.converse_shown(),
-            palette,
-        )
-        .debug_selector(|| "rail-converse".to_owned())
-        .tooltip(tip(
-            "Converse: ask about this database",
-            None,
-            self.appearance,
-        ))
-        .on_click(cx.listener(|_, _, window, cx| {
-            window.dispatch_action(Box::new(ShowConverse), cx);
-        }))
-    }
-
-    /// The rail's Atlas: what is understood about the database.
-    fn rail_atlas(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        section(
-            "rail-atlas",
-            Icon::Database,
-            "Atlas",
-            self.atlas_shown(),
-            palette,
-        )
-        .tooltip(tip(
-            "Atlas: what is understood about this database, for every environment",
-            Some("⇧⌘U"),
-            self.appearance,
-        ))
-        .on_click(cx.listener(|_, _, window, cx| {
-            window.dispatch_action(Box::new(ShowAtlas), cx);
-        }))
-    }
-
-    /// Admin, with a dot while something on the server needs a person.
-    fn rail_admin(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let trouble = self.trouble();
-        section(
-            "rail-admin",
-            Icon::Wrench,
-            "Admin",
-            self.admin_shown(),
-            palette,
-        )
-        .relative()
-        // Over the icon's corner: nothing moves as it comes.
-        .children(trouble.is_some().then(|| {
-            div()
-                .debug_selector(|| "rail-trouble".to_owned())
-                .absolute()
-                .top(px(S1))
-                .right(px(S2))
-                .child(dot(palette.amber, 8.))
-        }))
-        .tooltip(tip(
-            trouble.unwrap_or_else(|| "Admin: sessions, locks and the server itself".to_owned()),
-            Some("⇧⌘A"),
-            self.appearance,
-        ))
-        .on_click(cx.listener(|_, _, window, cx| {
-            window.dispatch_action(Box::new(ShowAdmin), cx);
-        }))
-    }
-
-    pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let (look, look_label, look_tip) = match self.appearance {
-            Appearance::Light => (Icon::Moon, "Dark", "Switch to Slate dark"),
-            Appearance::Dark => (Icon::Sun, "Light", "Switch to Slate light"),
-        };
-        let work = !self.off_work();
-        let list_tip = if self.list_open {
-            "Hide the list"
-        } else {
-            "Show the list"
-        };
-        div()
-            .w(px(RAIL))
-            .flex_none()
-            .h_full()
-            .py(px(S2))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(S1))
-            .bg(rgb(palette.rail))
-            .border_r_1()
-            .border_color(rgb(palette.border))
-            .child(
-                section(
-                    "rail-sql",
-                    Icon::Code,
-                    "SQL",
-                    work && self.side == Side::Explorer,
-                    palette,
-                )
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.show_side(Side::Explorer, window, cx);
-                })),
+                    .justify_end()
+                    // Once there is something to go to.
+                    .when(self.link.connection().is_some(), |end| {
+                        end.child(go_to_anything(palette, cx))
+                    }),
             )
-            .children(self.ai_on(cx).then(|| self.rail_converse(palette, cx)))
-            .child(self.rail_atlas(palette, cx))
-            .children(
-                [
-                    (Side::Saved, "rail-saved", Icon::Bookmark, "Saved"),
-                    (Side::History, "rail-history", Icon::History, "History"),
-                ]
-                .map(|(side, id, which, label)| {
-                    let (said, keys) = match side {
-                        Side::Saved => ("Saved SQL", Some("⌘S saves")),
-                        Side::History => ("History: every statement run here", None),
-                        Side::Explorer => ("The database's objects", None),
-                    };
-                    section(id, which, label, work && self.side == side, palette)
-                        .tooltip(tip(said, keys, self.appearance))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.show_side(side, window, cx);
-                        }))
-                }),
-            )
-            .children(self.has_admin().then(|| self.rail_admin(palette, cx)))
-            .child(div().flex_1())
-            .child(
-                section("rail-look", look, look_label, false, palette)
-                    .tooltip(tip(look_tip, None, self.appearance))
-                    .on_click(cx.listener(|shell, _, _, cx| shell.toggle_appearance(cx))),
-            )
-            .child(
-                section("rail-list", Icon::Sidebar, "⌘B", false, palette)
-                    .tooltip(tip(list_tip, Some("⌘B"), self.appearance))
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(ToggleList), cx);
-                    })),
-            )
-    }
-
-    /// The SQL section's list: the explorer.
-    pub(super) fn list(&self, palette: &Palette) -> impl IntoElement {
-        div()
-            .w(px(LIST))
-            .flex_none()
-            .h_full()
-            .bg(rgb(palette.tree))
-            .border_r_1()
-            .border_color(rgb(palette.border))
-            // Entity handles are cheap references.
-            .map(|d| match self.side {
-                Side::Explorer => d.child(self.explorer.clone()),
-                Side::Saved => d.child(self.saved_sql.clone()),
-                Side::History => d.child(self.history.clone()),
-            })
     }
 
     /// Tabs, the toolbar, and the active tab's editor over its results.
@@ -490,14 +189,11 @@ impl Shell {
             .children(self.lost_banner(palette, cx))
     }
 
-    /// One tab per query. The active one joins the surface below it and
-    /// carries the environment's colour along its top.
+    /// The tabs of the section in front. The active one joins the surface
+    /// below it.
     fn tab_strip(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let edge = self
-            .environment()
-            .map_or(palette.accent, |e| palette.hue(e.hue));
-        let appearance = self.appearance;
-        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
+        let section = self.section();
+        let tabs = self.tabs_of(section).map(|(index, tab)| {
             let here = index == self.active;
             let group = SharedString::from(format!("tab-{}", tab.number));
             let hover = palette.hover_side;
@@ -516,17 +212,8 @@ impl Shell {
                 .cursor_pointer()
                 .when(here, |d| {
                     d.bg(rgb(palette.work))
-                        .semibold()
+                        .medium()
                         .text_color(rgb(palette.work_text))
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(rgb(edge)),
-                        )
                 })
                 .when(!here, |d| {
                     d.text_color(rgb(palette.muted))
@@ -557,7 +244,7 @@ impl Shell {
                         .invisible()
                         .group_hover(group, Styled::visible)
                         .hover(|s| s.bg(rgb(palette.line)))
-                        .tooltip(tip("Close tab", Some("⌘W"), appearance))
+                        .tooltip(tip("Close tab", Some("⌘W")))
                         .child(icon(Icon::Close, ICON_SMALL, palette.muted))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             cx.stop_propagation();
@@ -574,15 +261,17 @@ impl Shell {
             .border_b_1()
             .border_color(rgb(palette.border))
             .children(tabs)
-            .child(
-                div().px(px(6.)).child(
-                    icon_button("new-tab", Icon::Plus, palette.muted, palette)
-                        .tooltip(tip("New query tab", Some("⌘T"), appearance))
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(NewTab), cx);
-                        })),
-                ),
-            )
+            .when(section == Section::Query, |strip| {
+                strip.child(
+                    div().px(px(6.)).child(
+                        icon_button("new-tab", Icon::Plus, palette.muted, palette)
+                            .tooltip(tip("New query tab", Some("⌘T")))
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(NewTab), cx);
+                            })),
+                    ),
+                )
+            })
     }
 
     /// Run, or Cancel while running; then what Run will do, or why it
@@ -599,7 +288,7 @@ impl Shell {
             .flex_col()
             .items_start()
             .gap(px(S3))
-            .bg(rgb(palette.code.current_line))
+            .bg(rgb(palette.page))
             .text_color(rgb(palette.work_text))
             .child(div().headline().child(self.label()))
             .child(div().body().text_color(rgb(palette.muted)).child(said))
@@ -1141,46 +830,6 @@ fn tab_mark(tab: &QueryTab, palette: &Palette, cx: &gpui::App) -> gpui::AnyEleme
 /// A thin upright rule between status bar facts.
 fn separator(palette: &Palette) -> Div {
     div().w(px(1.)).h(px(12.)).bg(rgb(palette.strong))
-}
-
-/// A section on the rail: its icon over its name.
-fn section(
-    id: &'static str,
-    which: Icon,
-    label: &'static str,
-    active: bool,
-    palette: &Palette,
-) -> Stateful<Div> {
-    let ink = if active {
-        palette.chip_text
-    } else {
-        palette.muted
-    };
-    let hover = palette.rail_hover;
-    div()
-        .id(id)
-        .w(px(RAIL - 2. * S2))
-        .py(px(6.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(3.))
-        .rounded(px(RADIUS))
-        .cursor_pointer()
-        .micro()
-        .medium()
-        .text_color(rgb(ink))
-        // The active section is a raised card on the rail, as the boards draw it.
-        .when(active, |d| {
-            d.bg(rgb(palette.work)).shadow(button_shadow(palette))
-        })
-        .when(!active, |d| d.hover(move |s| s.bg(rgb(hover))))
-        .child(icon(
-            which,
-            ICON_RAIL,
-            if active { ink } else { palette.rail_ink },
-        ))
-        .child(label)
 }
 
 /// One of the results panel's tabs: the shown one semibold over an

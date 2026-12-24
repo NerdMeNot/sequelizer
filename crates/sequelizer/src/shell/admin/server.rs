@@ -59,12 +59,8 @@ impl AdminView {
     fn pick_shown(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.listing.shown = shown;
         if shown == Shown::All && self.listing.filter.is_none() {
-            let appearance = self.appearance;
-            let field = cx.new(|cx| {
-                TextField::new("", cx)
-                    .with_placeholder("Filter by name or description")
-                    .with_appearance(appearance)
-            });
+            let field = cx
+                .new(|cx| TextField::new("", cx).with_placeholder("Filter by name or description"));
             let events = cx.subscribe_in(&field, window, |_, _, event, _, cx| match event {
                 FieldEvent::Changed | FieldEvent::Submit => cx.notify(),
             });

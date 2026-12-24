@@ -262,21 +262,12 @@ impl TableView {
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let appearance = self.appearance;
         let suggested = column_name(name.rsplit_once('.').map_or(&*name, |(stem, _)| stem));
-        let new_name = cx.new(|cx| {
-            TextField::new(&suggested, cx)
-                .mono()
-                .with_appearance(appearance)
-        });
-        let confirm = self.confirm.as_ref().map(|name| {
-            cx.new(|cx| {
-                TextField::new("", cx)
-                    .mono()
-                    .with_placeholder(name.clone())
-                    .with_appearance(appearance)
-            })
-        });
+        let new_name = cx.new(|cx| TextField::new(&suggested, cx).mono());
+        let confirm = self
+            .confirm
+            .as_ref()
+            .map(|name| cx.new(|cx| TextField::new("", cx).mono().with_placeholder(name.clone())));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.import = Some(ImportDialog {

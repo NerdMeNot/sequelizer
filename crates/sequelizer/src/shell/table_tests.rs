@@ -8,7 +8,6 @@ use sequelizer_engine::{About, ColumnDetail, Dependency, Index, IndexKind, Shape
 use super::{Opened, Read, Sub, TableEvent, TableView, Uses};
 use crate::db::TableRead;
 use crate::grid::ResultGrid;
-use crate::theme::Appearance;
 
 fn column(name: &str, type_name: &str) -> ColumnDetail {
     ColumnDetail {
@@ -139,11 +138,9 @@ fn bench_with<'a>(
             Opened {
                 schema: "shop",
                 name: "orders",
-                place: "dev · shop_db · shop".to_owned(),
                 grid,
                 index_last_used: true,
                 source: crate::editor::Source::default(),
-                appearance: Appearance::default(),
                 confirm: confirm.map(Into::into),
             },
             window,
@@ -184,7 +181,7 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
         ("sub-Indexes", Sub::Indexes),
         ("sub-Relations", Sub::Relations),
         ("sub-Grants", Sub::Grants),
-        ("sub-Info & DDL", Sub::Ddl),
+        ("sub-DDL", Sub::Ddl),
         ("sub-Meaning", Sub::Meaning),
         ("sub-Data", Sub::Data),
     ] {
@@ -196,7 +193,7 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_ddl_follows_its_options_and_is_copied_and_opened_whole(cx: &mut TestAppContext) {
     let (view, events, cx) = bench(cx);
-    click("sub-Info & DDL", cx);
+    click("sub-DDL", cx);
     let script = |cx: &VisualTestContext| {
         view.read_with(cx, |view, _| {
             view.ddl
@@ -230,7 +227,7 @@ fn the_ddl_follows_its_options_and_is_copied_and_opened_whole(cx: &mut TestAppCo
 #[gpui::test]
 fn what_the_table_uses_and_what_uses_it_show_under_the_ddl(cx: &mut TestAppContext) {
     let (view, _, cx) = bench(cx);
-    click("sub-Info & DDL", cx);
+    click("sub-DDL", cx);
     assert_eq!(
         view.read_with(cx, |view, _| view.uses),
         Some(Uses::DependsOn)
@@ -244,7 +241,7 @@ fn what_the_table_uses_and_what_uses_it_show_under_the_ddl(cx: &mut TestAppConte
 #[gpui::test]
 fn a_section_jumps_the_script_to_where_it_starts(cx: &mut TestAppContext) {
     let (view, _, cx) = bench(cx);
-    click("sub-Info & DDL", cx);
+    click("sub-DDL", cx);
     let indexes = view.read_with(cx, |view, _| {
         view.ddl.script.as_ref().and_then(|script| {
             script

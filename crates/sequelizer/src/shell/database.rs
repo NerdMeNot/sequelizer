@@ -22,7 +22,7 @@ use super::table::card;
 use crate::local::Local;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot};
 use crate::windows;
 
@@ -59,7 +59,6 @@ enum Read {
 }
 
 pub(super) struct DatabaseView {
-    appearance: Appearance,
     focus: FocusHandle,
     /// The database, and the saved connection this window is on.
     group: (i64, SharedString),
@@ -122,14 +121,8 @@ fn read(store: &Store, group: i64) -> Result<Ready, Error> {
 }
 
 impl DatabaseView {
-    pub(super) fn new(
-        group: (i64, SharedString),
-        here: i64,
-        appearance: Appearance,
-        cx: &Context<Self>,
-    ) -> Self {
+    pub(super) fn new(group: (i64, SharedString), here: i64, cx: &Context<Self>) -> Self {
         let mut view = Self {
-            appearance,
             focus: cx.focus_handle(),
             group,
             here,
@@ -137,11 +130,6 @@ impl DatabaseView {
         };
         view.load(cx);
         view
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// Reads it again: after a catalog is read, or on Refresh.
@@ -468,7 +456,7 @@ fn head(title: &'static str, note: &'static str, palette: &Palette) -> Div {
 
 impl Render for DatabaseView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let base = div()
             .track_focus(&self.focus)
             .size_full()

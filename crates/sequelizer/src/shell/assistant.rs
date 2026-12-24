@@ -52,7 +52,6 @@ use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
 use crate::textarea::TextArea;
-use crate::theme::Appearance;
 use crate::windows;
 
 use super::meaning::fit::{self, Fitted, fitted};
@@ -433,7 +432,6 @@ struct Allowed {
 }
 
 pub struct Assistant {
-    appearance: Appearance,
     place: Option<Place>,
     /// The connection's catalog as the model is told it: only the tables
     /// the AI may read. The brief and the catalog tools read it.
@@ -526,12 +524,9 @@ pub struct Assistant {
 impl EventEmitter<AssistantEvent> for Assistant {}
 
 impl Assistant {
-    pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| {
-            TextArea::new("", cx)
-                .with_placeholder("Ask about this database…")
-                .with_appearance(appearance)
-        });
+    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let composer =
+            cx.new(|cx| TextArea::new("", cx).with_placeholder("Ask about this database…"));
         let events = cx.subscribe_in(
             &composer,
             window,
@@ -549,7 +544,6 @@ impl Assistant {
             },
         );
         Self {
-            appearance,
             place: None,
             catalog: Arc::default(),
             whole: Arc::default(),
@@ -596,21 +590,6 @@ impl Assistant {
         }
     }
 
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.composer
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        if let Some((setup, _)) = &self.setup {
-            setup.update(cx, |setup, cx| setup.set_appearance(appearance, cx));
-        }
-        for turn in &self.turns {
-            if let Some(asking) = turn.described.as_ref().and_then(|d| d.asking.as_ref()) {
-                asking.update(cx, |asking, cx| asking.set_appearance(appearance, cx));
-            }
-        }
-        cx.notify();
-    }
-
     /// Shows "Choose a model to start" while no model answers questions,
     /// and puts it away once one does.
     fn follow_setup(&mut self, cx: &mut Context<Self>) {
@@ -620,9 +599,8 @@ impl Assistant {
             .is_some_and(|rules| rules.model.is_none());
         match (unset, self.setup.is_some()) {
             (true, false) => {
-                let appearance = self.appearance;
                 let setup = cx.new(|cx| {
-                    let mut setup = setup::Setup::new(appearance, cx);
+                    let mut setup = setup::Setup::new(cx);
                     setup.dev_press(cx);
                     setup
                 });

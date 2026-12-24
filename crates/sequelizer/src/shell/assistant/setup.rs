@@ -16,7 +16,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind};
 
 /// A model is set up: the panel reads its rules again.
@@ -56,7 +56,6 @@ enum Checking {
 }
 
 pub(in crate::shell) struct Setup {
-    appearance: Appearance,
     who: Who,
     aim: Aim,
     /// The hosted provider the key is for.
@@ -100,7 +99,7 @@ pub(super) fn usual_address(vendor: &str) -> &'static str {
 }
 
 impl Setup {
-    pub(in crate::shell) fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
+    pub(in crate::shell) fn new(cx: &mut Context<Self>) -> Self {
         // Ollama first, as most people on a Mac have it.
         let local = on_this_mac()
             .find(|vendor| *vendor == "ollama")
@@ -109,9 +108,8 @@ impl Setup {
         let field = |placeholder: &'static str, secret: bool, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let field = TextField::new("", cx).with_placeholder(placeholder);
-                let mut field = if secret { field.secret() } else { field.mono() };
-                field.set_appearance(appearance, cx);
-                field
+
+                if secret { field.secret() } else { field.mono() }
             })
         };
         let key = field("Paste a key", true, cx);
@@ -128,7 +126,6 @@ impl Setup {
             })
         });
         Self {
-            appearance,
             who: Who::Known("anthropic"),
             aim: Aim::Start,
             vendor: "anthropic",
@@ -141,10 +138,10 @@ impl Setup {
     }
 
     /// The same for one more provider.
-    pub(in crate::shell) fn another(appearance: Appearance, cx: &mut Context<Self>) -> Self {
+    pub(in crate::shell) fn another(cx: &mut Context<Self>) -> Self {
         Self {
             aim: Aim::Add,
-            ..Self::new(appearance, cx)
+            ..Self::new(cx)
         }
     }
 
@@ -153,10 +150,9 @@ impl Setup {
     pub(in crate::shell) fn change(
         vendor: &'static str,
         address: Option<&str>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut setup = Self::new(appearance, cx);
+        let mut setup = Self::new(cx);
         setup.aim = Aim::Change;
         if sequelizer_ai::group(vendor) == Group::OnThisMac {
             setup.who = Who::OnThisMac;
@@ -179,18 +175,6 @@ impl Setup {
             Who::OnThisMac => &self.address,
             Who::Known(_) | Who::Others => &self.key,
         }
-    }
-
-    pub(in crate::shell) fn set_appearance(
-        &mut self,
-        appearance: Appearance,
-        cx: &mut Context<Self>,
-    ) {
-        self.appearance = appearance;
-        for field in [&self.key, &self.address] {
-            field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// `SEQUELIZER_DEV_SETUP=local|local!`: picks a model on this Mac,
@@ -510,7 +494,7 @@ impl Setup {
 
 impl Render for Setup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         // Entity handles are cheap references.
         let (label, field, pills) = match self.who {
             Who::OnThisMac => (

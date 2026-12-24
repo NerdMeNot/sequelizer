@@ -110,15 +110,10 @@ impl TableView {
             ),
         };
         let focus = cx.focus_handle();
-        let appearance = self.appearance;
-        let confirm = self.confirm.as_ref().map(|name| {
-            cx.new(|cx| {
-                TextField::new("", cx)
-                    .mono()
-                    .with_placeholder(name.clone())
-                    .with_appearance(appearance)
-            })
-        });
+        let confirm = self
+            .confirm
+            .as_ref()
+            .map(|name| cx.new(|cx| TextField::new("", cx).mono().with_placeholder(name.clone())));
         let typed = confirm.as_ref().map(|field| {
             cx.subscribe_in(field, window, |view, _, event, _, cx| match event {
                 FieldEvent::Submit => view.press_commit(cx),

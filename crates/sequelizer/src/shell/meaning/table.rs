@@ -25,7 +25,7 @@ use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::size::{CARD_ROW, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow, segmented, tip};
 
 /// The edit dialog, and the card that says why.
@@ -56,7 +56,6 @@ struct Editing {
 
 pub(in crate::shell) struct TableMeaning {
     owner: Entity<Meaning>,
-    appearance: Appearance,
     name: Name,
     telling: Entity<Telling>,
     why: Option<Box<str>>,
@@ -84,7 +83,6 @@ impl TableMeaning {
     pub(in crate::shell) fn new(
         owner: Entity<Meaning>,
         name: Name,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let seen = cx.observe(&owner, |view: &mut Self, _, cx| {
@@ -97,10 +95,9 @@ impl TableMeaning {
         let weak = owner.downgrade();
         // The box's own copy of what it is about.
         let about = name.clone();
-        let telling = cx.new(|cx| Telling::new(weak, Some(about), appearance, cx));
+        let telling = cx.new(|cx| Telling::new(weak, Some(about), cx));
         let mut view = Self {
             owner,
-            appearance,
             name,
             telling,
             why: None,
@@ -140,23 +137,15 @@ impl TableMeaning {
         }
     }
 
-    pub(in crate::shell) fn set_appearance(
-        &mut self,
-        appearance: Appearance,
-        cx: &mut Context<Self>,
-    ) {
-        self.appearance = appearance;
-        self.telling
-            .update(cx, |telling, cx| telling.set_appearance(appearance, cx));
-        if let Some((differs, _)) = &self.differs {
-            differs.update(cx, |differs, cx| differs.set_appearance(appearance, cx));
-        }
-        if let Some(editing) = &self.editing {
-            for field in [&editing.means, &editing.points_to] {
-                field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-            }
-        }
-        cx.notify();
+    /// What one row is, once it is known.
+    pub(in crate::shell) fn row(&self, cx: &gpui::App) -> Option<String> {
+        let facts = self.owner.read(cx).known.as_ref()?.facts.get(&self.name)?;
+        Some(facts.row.as_ref()?.as_str().to_owned())
+    }
+
+    /// Whether AI is on for the window's connection.
+    pub(in crate::shell) fn ai_on(&self, cx: &gpui::App) -> bool {
+        self.owner.read(cx).ai_on(cx)
     }
 
     /// "Described once, for Staging and Production.": whose it is too,
@@ -215,8 +204,8 @@ impl TableMeaning {
             return;
         };
         let here = owner.environment();
-        let drawn = (self.appearance, cx.focus_handle());
-        let dialog = Differs::new(known, facts, found, &here, drawn);
+        let focus = cx.focus_handle();
+        let dialog = Differs::new(known, facts, found, &here, focus);
         let dialog = cx.new(|_| dialog);
         let events = cx.subscribe(&dialog, |view, _, event, cx| {
             if let DiffersEvent::Kept(line, choice) = event {
@@ -286,12 +275,9 @@ impl TableMeaning {
             .iter()
             .find(|c| *c.name == *column)
             .map_or_default(|c| c.type_name.clone());
-        let appearance = self.appearance;
         let mut field = |text: &str, hint: &'static str, mono: bool| {
             let field = cx.new(|cx| {
-                let field = TextField::new(text, cx)
-                    .with_placeholder(hint)
-                    .with_appearance(appearance);
+                let field = TextField::new(text, cx).with_placeholder(hint);
                 if mono { field.mono() } else { field }
             });
             let events = cx.subscribe(&field, |view: &mut Self, _, event, cx| match event {
@@ -432,7 +418,7 @@ impl TableMeaning {
             .disabled(busy)
             .render(palette)
             .debug_selector(|| "table-describe".to_owned())
-            .tooltip(tip(reads, None, self.appearance));
+            .tooltip(tip(reads, None));
         let describe = if known.model.is_some() {
             describe.on_click(cx.listener(|view, _, _, cx| view.describe(cx)))
         } else {
@@ -854,7 +840,7 @@ fn note(words: String, palette: &Palette) -> Div {
 
 impl Render for TableMeaning {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         if let Some(editing) = self.editing.as_mut().filter(|e| e.fresh) {
             editing.fresh = false;
             let focus = editing.means.read(cx).focus_handle(cx);
@@ -930,7 +916,7 @@ impl Render for TableMeaning {
             .flex()
             .flex_col()
             // The database's own page's ground.
-            .bg(rgb(palette.code.current_line))
+            .bg(rgb(palette.page))
             .child(page)
             // Entity handles are cheap references.
             .when(tells, |d| d.child(self.telling.clone()))

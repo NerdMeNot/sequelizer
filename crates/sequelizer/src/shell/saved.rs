@@ -17,7 +17,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{icon_button, popover_shadow};
 use crate::units;
 
@@ -54,7 +54,6 @@ pub enum SavedEvent {
 }
 
 pub struct SavedList {
-    appearance: Appearance,
     /// The connection's label and database the list is for.
     scope: Option<(Box<str>, Box<str>)>,
     entries: Vec<SavedSql>,
@@ -67,20 +66,14 @@ pub struct SavedList {
 impl EventEmitter<SavedEvent> for SavedList {}
 
 impl SavedList {
-    pub const fn new(appearance: Appearance) -> Self {
+    pub const fn new() -> Self {
         Self {
-            appearance,
             scope: None,
             entries: Vec::new(),
             loading: None,
             saving: None,
             unavailable: false,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// Saved statements, newest first.
@@ -207,8 +200,12 @@ impl SavedList {
         cx.notify();
     }
 
-    fn rows(&self, range: Range<usize>, view: &Entity<Self>) -> Vec<gpui::AnyElement> {
-        let palette = self.appearance.palette();
+    fn rows(
+        &self,
+        range: Range<usize>,
+        view: &Entity<Self>,
+        palette: &Palette,
+    ) -> Vec<gpui::AnyElement> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -320,7 +317,7 @@ pub fn first_line(sql: &str) -> String {
 
 impl Render for SavedList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let base = div()
             .size_full()
             .flex()
@@ -367,7 +364,7 @@ impl Render for SavedList {
         let view = cx.entity();
         base.child(
             uniform_list("saved", self.entries.len(), move |range, _, cx| {
-                view.read(cx).rows(range, &view)
+                view.read(cx).rows(range, &view, theme::palette(cx))
             })
             .flex_1(),
         )
@@ -386,7 +383,6 @@ pub enum SheetEvent {
 
 /// The box that asks what to call the SQL being saved.
 pub struct SaveSheet {
-    appearance: Appearance,
     focus: FocusHandle,
     field: Entity<TextField>,
     /// The tab being saved.
@@ -412,15 +408,10 @@ impl SaveSheet {
         number: u32,
         name: &str,
         taken: impl Fn(&str, &App) -> bool + 'static,
-        appearance: Appearance,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| {
-            TextField::new(name, cx)
-                .with_placeholder("Name it")
-                .with_appearance(appearance)
-        });
+        let field = cx.new(|cx| TextField::new(name, cx).with_placeholder("Name it"));
         let replaces = taken(name, cx);
         let events = cx.subscribe(&field, move |sheet, field, event: &FieldEvent, cx| {
             let name = field.read(cx).text().trim();
@@ -438,7 +429,6 @@ impl SaveSheet {
         });
         field.read(cx).focus_handle(cx).focus(window, cx);
         Self {
-            appearance,
             focus: cx.focus_handle(),
             field,
             number,
@@ -450,7 +440,7 @@ impl SaveSheet {
 
 impl Render for SaveSheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         div()
             .id("save-sheet")
             .key_context(CONTEXT)
@@ -494,7 +484,6 @@ mod tests {
 
     use super::{SaveSheet, SavedEvent, SavedList, SheetEvent, first_line};
     use crate::local::Local;
-    use crate::theme::Appearance;
 
     /// What the list said, as words.
     fn noted(event: &SavedEvent) -> String {
@@ -536,7 +525,7 @@ mod tests {
     fn saved_sql_opens_on_a_click_and_is_forgotten_only_once_confirmed(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         cx.update(|cx| cx.set_global(Local::start(None).unwrap()));
-        let (list, cx) = cx.add_window_view(|_, _| SavedList::new(Appearance::default()));
+        let (list, cx) = cx.add_window_view(|_, _| SavedList::new());
         let events = cx.new(|_| Vec::<String>::new());
         cx.update(|_, cx| {
             // The handle the subscription keeps, to note each event.
@@ -586,7 +575,7 @@ mod tests {
         cx.executor().allow_parking();
         // A file that can't be opened: every save fails.
         cx.update(|cx| cx.set_global(Local::start(Some("/dev/null/nope.db".into())).unwrap()));
-        let (list, cx) = cx.add_window_view(|_, _| SavedList::new(Appearance::default()));
+        let (list, cx) = cx.add_window_view(|_, _| SavedList::new());
         let events = cx.new(|_| Vec::<String>::new());
         cx.update(|_, cx| {
             // The handle the subscription keeps, to note each event.
@@ -626,14 +615,7 @@ mod tests {
             super::bind_keys(cx);
         });
         let (sheet, cx) = cx.add_window_view(|window, cx| {
-            SaveSheet::new(
-                7,
-                "Query 7",
-                |name, _| name == "stuck orders",
-                Appearance::default(),
-                window,
-                cx,
-            )
+            SaveSheet::new(7, "Query 7", |name, _| name == "stuck orders", window, cx)
         });
         let events = cx.new(|_| Vec::<String>::new());
         cx.update(|_, cx| {

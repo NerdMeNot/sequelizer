@@ -1,4 +1,4 @@
-//! Drawing a result: a sticky header, rows striped every other one, the
+//! Drawing a result: a sticky header, a hairline under each row, the
 //! selection, and only the cells on screen, each shaped from at most what
 //! fits its column.
 
@@ -13,8 +13,8 @@ use sequelizer_pg::Cell;
 
 use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, Source, State};
-use crate::theme::Palette;
 use crate::theme::size::{SCROLL_THUMB, SCROLL_THUMB_MIN, SCROLL_TRACK};
+use crate::theme::{self, Palette};
 
 use crate::theme::ty;
 
@@ -437,7 +437,7 @@ impl Element for GridElement {
             .width;
 
         let grid = self.view.read(cx);
-        let palette: &Palette = grid.appearance.palette();
+        let palette: &Palette = theme::palette(cx);
         let State::Rows(rows) = &grid.state else {
             return None;
         };
@@ -498,7 +498,6 @@ impl Element for GridElement {
         let muted: Hsla = rgb(palette.muted).into();
         let line: Hsla = rgb(palette.line).into();
         let edge: Hsla = rgb(palette.border).into();
-        let stripe: Hsla = rgb(palette.stripe).into();
         // Selected cells: the editor's selection tint while the grid has
         // the keys, a quiet grey when it doesn't, as macOS lists do.
         let focused = grid.focus.is_focused(window);
@@ -526,7 +525,11 @@ impl Element for GridElement {
         let removed: Hsla = rgb(palette.removed).into();
         let changed: Hsla = rgb(palette.warning).into();
         let typing = grid.editing.as_ref().map(|editing| editing.at);
-        let mut quads = Vec::new();
+        // The header's quiet band.
+        let mut quads = vec![fill(
+            Bounds::new(bounds.origin, size(bounds.size.width, header_height)),
+            rgb(palette.tree),
+        )];
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
         let mut numbers = Vec::new();
@@ -541,7 +544,7 @@ impl Element for GridElement {
                 name.clone(),
                 font_size,
                 // Column names are the interface's words, not data.
-                &[styled_run(name.len(), text, font(ty::UI), ty::SEMIBOLD)],
+                &[styled_run(name.len(), muted, font(ty::UI), ty::MEDIUM)],
                 None,
             );
             let x = body.origin.x + left - scroll.x;
@@ -557,8 +560,9 @@ impl Element for GridElement {
             ));
             quads.push(fill(
                 Bounds::new(
-                    point(x + width - px(1.), bounds.origin.y),
-                    size(px(1.), bounds.size.height),
+                    // In the header only: where a column's width is dragged.
+                    point(x + width - px(1.), bounds.origin.y + px(8.)),
+                    size(px(1.), header_height - px(16.)),
                 ),
                 line,
             ));
@@ -585,17 +589,14 @@ impl Element for GridElement {
                 + row_height * px_of(usize::try_from(row).unwrap_or(usize::MAX))
                 - scroll.y;
             let held = rows.pages.row(row);
-            // Every other row striped, from the second, as the boards draw
-            // a result: the eye keeps its row across a wide table.
-            if row % 2 == 1 {
-                quads.push(fill(
-                    Bounds::new(
-                        point(bounds.origin.x, top),
-                        size(bounds.size.width, row_height),
-                    ),
-                    stripe,
-                ));
-            }
+            // A hairline under each row, as the boards draw a result.
+            quads.push(fill(
+                Bounds::new(
+                    point(bounds.origin.x, top + row_height - px(1.)),
+                    size(bounds.size.width, px(1.)),
+                ),
+                line,
+            ));
             let key: Option<Vec<&str>> = match (key_at, held) {
                 (Some(key_at), Some((page, within))) => key_at
                     .iter()

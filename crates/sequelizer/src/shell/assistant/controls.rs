@@ -26,7 +26,7 @@ use crate::local::Local;
 use crate::settings::{month, parse_limit, price, usd};
 use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, menu_panel, segmented};
 use crate::{ai, units};
 
@@ -101,7 +101,6 @@ struct Choice {
 }
 
 pub struct Controls {
-    appearance: Appearance,
     shown: Shown,
     /// Holds the keyboard while no field here does, so esc closes it.
     focus: FocusHandle,
@@ -124,13 +123,9 @@ pub struct Controls {
 impl EventEmitter<ControlsEvent> for Controls {}
 
 impl Controls {
-    pub fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let field = |placeholder: &'static str, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                TextField::new("", cx)
-                    .with_placeholder(placeholder)
-                    .with_appearance(appearance)
-            })
+            cx.new(|cx| TextField::new("", cx).with_placeholder(placeholder))
         };
         let typed = field("", cx);
         let find = field("Find a model", cx);
@@ -158,7 +153,6 @@ impl Controls {
             }),
         ];
         Self {
-            appearance,
             shown: Shown::Nothing,
             focus: cx.focus_handle(),
             place: None,
@@ -172,17 +166,6 @@ impl Controls {
             looking: None,
             _fields: events,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        for field in [&self.typed, &self.find, &self.limit] {
-            field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-        }
-        if let Shown::Provider { setup, .. } = &self.shown {
-            setup.update(cx, |setup, cx| setup.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// Opens the panel for `place`, or puts it away.
@@ -579,7 +562,6 @@ impl Controls {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let appearance = self.appearance;
         let address = vendor.and_then(|vendor| {
             let kept = self.kept.as_ref()?;
             let provider = kept.providers.iter().find(|p| *p.vendor == *vendor)?;
@@ -587,8 +569,8 @@ impl Controls {
             provider.address.clone()
         });
         let setup = cx.new(|cx| match vendor {
-            Some(vendor) => Setup::change(vendor, address.as_deref(), appearance, cx),
-            None => Setup::another(appearance, cx),
+            Some(vendor) => Setup::change(vendor, address.as_deref(), cx),
+            None => Setup::another(cx),
         });
         let ready = cx.subscribe(&setup, |view, _, _: &Ready, cx| {
             view.shown = Shown::Keys;
@@ -1258,7 +1240,7 @@ impl Controls {
 
 impl Render for Controls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         if matches!(self.shown, Shown::Panel | Shown::Keys)
             && !self.focus.contains_focused(window, cx)
         {

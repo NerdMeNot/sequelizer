@@ -18,11 +18,11 @@ use super::{
 };
 use crate::assets::Icon;
 use crate::settings::Page;
-use crate::theme::Palette;
 use crate::theme::size::{
     ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TABS,
 };
 use crate::theme::ty::Type;
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, tip};
 use crate::{markdown, units};
 use sequelizer_pg::Limits;
@@ -42,7 +42,7 @@ const EARLIER: usize = 5;
 
 impl Render for Assistant {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         // Words that arrived are drawn a share a frame until they catch up;
         // frames are asked for only while some wait.
         if self.reveal() {
@@ -98,7 +98,7 @@ impl Assistant {
             gpui::list(
                 self.list.clone(),
                 cx.processor(move |assistant, index: usize, _, cx| {
-                    let palette = assistant.appearance.palette();
+                    let palette = theme::palette(cx);
                     let runnable = assistant.may_run(cx);
                     let this = cx.entity().downgrade();
                     let turn = assistant.turns.get(index);
@@ -115,13 +115,13 @@ impl Assistant {
             .size_full(),
         )
         .when(!self.following, |d| {
-            d.child(self.jump_to_latest(palette, cx))
+            d.child(Self::jump_to_latest(palette, cx))
         })
     }
 
     /// A round button over the conversation's foot, while the person is
     /// scrolled up: back to the newest words.
-    fn jump_to_latest(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn jump_to_latest(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         div()
             .absolute()
             .bottom(px(S3))
@@ -145,7 +145,7 @@ impl Assistant {
                         .shadow_md()
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(palette.hover)))
-                        .tooltip(tip("Jump to the newest", None, self.appearance))
+                        .tooltip(tip("Jump to the newest", None))
                         .child(icon(Icon::ArrowDown, ICON_SMALL, palette.work_text))
                         .on_click(cx.listener(|assistant, _, _, cx| assistant.follow(cx))),
                 ),
@@ -188,17 +188,17 @@ impl Assistant {
             )
             .child(
                 icon_button("assistant-expand", Icon::Sidebar, palette.muted, palette)
-                    .tooltip(tip("Open it in Converse", None, self.appearance))
+                    .tooltip(tip("Open it in Converse", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Expand))),
             )
             .child(
                 icon_button("assistant-new", Icon::Plus, palette.muted, palette)
-                    .tooltip(tip("New conversation", None, self.appearance))
+                    .tooltip(tip("New conversation", None))
                     .on_click(cx.listener(|assistant, _, _, cx| assistant.forget(cx))),
             )
             .child(
                 icon_button("assistant-close", Icon::Close, palette.muted, palette)
-                    .tooltip(tip("Hide the assistant", None, self.appearance))
+                    .tooltip(tip("Hide the assistant", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Close))),
             )
     }
@@ -471,7 +471,7 @@ impl Assistant {
     /// Send or Stop, as Converse's question box shows it.
     pub(super) fn send(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
         let typed = !self.composer.read(cx).text().trim().is_empty();
-        self.send_button(palette, (typed, self.busy() && !typed), cx)
+        Self::send_button(palette, (typed, self.busy() && !typed), cx)
     }
 
     /// How far the AI goes here, in two words, said whole on hover; a
@@ -489,7 +489,7 @@ impl Assistant {
             .small()
             .render(palette)
             .debug_selector(|| "converse-reach".to_owned())
-            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
+            .tooltip(tip(promise(self.rules.as_ref()), None))
     }
 
     /// The model that answers; a press changes it.
@@ -501,21 +501,16 @@ impl Assistant {
             .menu()
             .render(palette)
             .debug_selector(|| "converse-model".to_owned())
-            .tooltip(tip("The model that answers", None, self.appearance))
+            .tooltip(tip("The model that answers", None))
     }
 
-    /// The question box, a card: the text on top, growing with it; under
-    /// it where questions go and as whom (what it may do there on hover),
-    /// the model, and the send button (Stop while an answer is written
-    /// and nothing is typed).
     /// Send, or Stop while an answer is written and nothing is typed.
     fn send_button(
-        &self,
         palette: &Palette,
         (typed, stop): (bool, bool),
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        send_disc("assistant-send", (typed, stop), palette, self.appearance).on_click(cx.listener(
+        send_disc("assistant-send", (typed, stop), palette).on_click(cx.listener(
             move |assistant, _, _, cx| {
                 if stop {
                     assistant.stop(cx);
@@ -533,7 +528,7 @@ impl Assistant {
         composer_card(
             self.composer.clone(),
             (self.scope_label("assistant-scope"), self.model_name()),
-            self.send_button(palette, (typed, stop), cx),
+            Self::send_button(palette, (typed, stop), cx),
             focused,
             palette,
         )
@@ -548,7 +543,7 @@ impl Assistant {
             .flex_1()
             .min_w_0()
             .truncate()
-            .tooltip(tip(promise(self.rules.as_ref()), None, self.appearance))
+            .tooltip(tip(promise(self.rules.as_ref()), None))
             .child(format!("{scope} · as your login"))
     }
 
@@ -651,7 +646,7 @@ impl Assistant {
                         )
                         .child(
                             icon_button("assistant-unqueue", Icon::Close, palette.muted, palette)
-                                .tooltip(tip("Don't ask it", None, self.appearance))
+                                .tooltip(tip("Don't ask it", None))
                                 .on_click(cx.listener(|assistant, _, _, cx| assistant.unqueue(cx))),
                         )
                 })),
@@ -888,7 +883,7 @@ fn again_of(
     (newest
         && ((may && !failed) || turn.again.count() > 1)
         && !matches!(turn.state, State::Working(_)))
-    .then(|| super::again::again_controls(this, turn, palette, may, assistant.appearance))
+    .then(|| super::again::again_controls(this, turn, palette, may))
 }
 
 /// The person's question, on the right; the newest offers Edit on hover,
@@ -912,12 +907,7 @@ fn question_row(
                 div()
                     .opacity(0.)
                     .group_hover(turn_group(turn.id), |s| s.opacity(1.))
-                    .child(super::again::edit_button(
-                        this,
-                        turn.id,
-                        palette,
-                        assistant.appearance,
-                    )),
+                    .child(super::again::edit_button(this, turn.id, palette)),
             )
         })
         .child(
@@ -1847,7 +1837,6 @@ fn send_disc(
     id: &'static str,
     (typed, stop): (bool, bool),
     palette: &Palette,
-    appearance: crate::theme::Appearance,
 ) -> gpui::Stateful<Div> {
     let (fill, ink, words) = if stop {
         (palette.work_text, palette.work, "Stop the answer")
@@ -1866,7 +1855,7 @@ fn send_disc(
         .justify_center()
         .bg(rgb(fill))
         .when(stop || typed, Styled::cursor_pointer)
-        .tooltip(tip(words, None, appearance))
+        .tooltip(tip(words, None))
         .child(icon(
             if stop { Icon::Stop } else { Icon::ArrowUp },
             ICON_SMALL,

@@ -1,36 +1,38 @@
-//! The explorer: the list beside the rail. A scope bar (database, schema),
-//! a filter, a tab per kind of object with its count, then one flat list:
-//! what is pinned, then every object of the kind in the schema, with a
-//! size bar on a log scale and the catalog's row estimate.
+//! The explorer: Explorer's list. A filter with a refresh beside it, the
+//! kinds (Tables, Views, the rest under More), the database and the schema
+//! being looked at, then one flat list: what is pinned, then every object
+//! of the kind in the schema with the catalog's row estimate.
 //!
 //! The listing is read in one catalog query when the connection opens
-//! (`Connection::objects`); filtering, counting and switching kind or
-//! schema are local and instant. Clicking an object always opens it; Peek
-//! and Insert are second, visible actions on the row (boards Nav,
-//! `ExplorerStates`, `ExplorerRules`).
+//! (`Connection::objects`), and again on refresh; filtering, counting and
+//! switching kind or schema are local and instant. Clicking an object
+//! opens it; what else can be done with it is in its right-click menu.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div, prelude::*, px,
-    rgb, uniform_list,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, actions, anchored, deferred, div, prelude::*, px, rgb,
+    uniform_list,
 };
 use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::{Capabilities, Care, Container, Listing, Object, ObjectKind, Surface};
 use sequelizer_store::{Pin, Scope};
 
+use super::kind_mark;
 use crate::assets::Icon;
 use crate::db::Connection;
-use crate::editor::DraggedText;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{ICON_SMALL, LIST, RADIUS, RADIUS_SMALL, S1, S2, S3, TABS};
-use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
-use crate::ui::{icon, popover_shadow, tip};
+use crate::theme::size::{ICON_SMALL, LIST, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::ty::Type;
+use crate::theme::{self, Palette};
+use crate::ui::{
+    backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, popover_shadow, segmented, tip,
+};
 use crate::units;
 
 actions!(
@@ -64,15 +66,15 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// One line of the list.
-const ROW: f32 = 22.;
-/// The longest size bar.
-const BAR: f32 = 36.;
+const ROW: f32 = 30.;
+/// The icon before a name.
+const MARK: f32 = 15.;
 /// Past this many lines the list draws only those in view.
 const VIRTUAL_FROM: usize = 300;
 /// Matches listed under "Elsewhere" while filtering.
 const ELSEWHERE: usize = 30;
 /// Kinds with a tab of their own; the rest are under More.
-const TABBED: [ObjectKind; 3] = [ObjectKind::Table, ObjectKind::View, ObjectKind::Function];
+const TABBED: [ObjectKind; 2] = [ObjectKind::Table, ObjectKind::View];
 /// Columns a peek shows before "+ N more".
 const PEEK_COLUMNS: usize = 8;
 
@@ -87,8 +89,10 @@ pub enum ExplorerEvent {
         keep: bool,
         beside: bool,
     },
-    /// Type this name into the script, where the cursor is.
-    Insert(Box<str>),
+    /// Open a new query with this SQL, unrun.
+    Query(Box<str>),
+    /// Read the catalog again.
+    Refresh,
     /// Connect to another database on the same server.
     Database(Box<str>),
     /// Show this database's Overview.
@@ -113,7 +117,8 @@ pub enum ExplorerEvent {
 enum State {
     /// No connection open in the window.
     Idle,
-    Reading(#[expect(dead_code, reason = "held so the read is not dropped")] Task<()>),
+    /// Nothing read yet. A refresh leaves what is listed in place.
+    Reading,
     Ready,
     Failed(Box<str>),
 }
@@ -144,20 +149,36 @@ enum Place {
     Elsewhere,
 }
 
-/// An open menu under the scope bar or the kind tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An open menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Menu {
     Database,
     Schema,
     Kinds,
+    /// What can be done with the object on `line`, where it was pressed.
+    Object {
+        line: usize,
+        at: Point<Pixels>,
+    },
+}
+
+/// What the kinds' switch picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Kind(ObjectKind),
+    /// A kind from More's menu.
+    More,
 }
 
 pub struct Explorer {
-    appearance: Appearance,
     focus: FocusHandle,
     filter: Entity<TextField>,
     _filter_events: Subscription,
     state: State,
+    /// The catalog being read, first or again.
+    reading: Option<Task<()>>,
+    /// When what is listed was read, as the Mac's clock says it.
+    read_at: SharedString,
     listing: Listing,
     /// Columns and comments, for peeking: completion's catalog, shared.
     catalog: Option<Arc<Catalog>>,
@@ -217,11 +238,11 @@ impl Focusable for Explorer {
 }
 
 impl Explorer {
-    pub fn new(appearance: Appearance, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
-            let mut field = TextField::new("", cx).with_placeholder("Filter");
-            field.set_appearance(appearance, cx);
-            field
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Filter")
         });
         let filter_events =
             cx.subscribe_in(&filter, window, |explorer, _, event, _, cx| match event {
@@ -229,11 +250,12 @@ impl Explorer {
                 FieldEvent::Submit => explorer.open_selected(false, false, cx),
             });
         Self {
-            appearance,
             focus: cx.focus_handle(),
             filter,
             _filter_events: filter_events,
             state: State::Idle,
+            reading: None,
+            read_at: SharedString::default(),
             listing: Listing::default(),
             catalog: None,
             kinds: vec![ObjectKind::Table],
@@ -255,13 +277,6 @@ impl Explorer {
         }
     }
 
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.filter
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        cx.notify();
-    }
-
     /// Reads what `connection` holds, and this database's pins.
     pub fn load(&mut self, connection: &Connection, label: &str, cx: &mut Context<Self>) {
         let capabilities = connection.capabilities();
@@ -279,6 +294,11 @@ impl Explorer {
         if !self.kinds.contains(&self.kind) && !self.database_kinds.contains(&self.kind) {
             self.kind = self.kinds.first().copied().unwrap_or(ObjectKind::Table);
         }
+        // The same database read again keeps its place, and its list until
+        // the new one is here.
+        let again = matches!(self.state, State::Ready)
+            && *self.database == *connection.database()
+            && *self.connection == *label;
         self.database = connection.database().into();
         self.connection = label.into();
         self.catalog = None;
@@ -308,25 +328,37 @@ impl Explorer {
             let databases = databases.await.unwrap_or_default();
             let (pins, recent) = pins.await.unwrap_or_default();
             this.update(cx, |explorer, cx| {
+                explorer.reading = None;
                 explorer.databases = databases;
                 explorer.pins = pins;
                 explorer.recent = recent;
                 match listed {
                     Ok(listing) => {
+                        let shown = explorer.schema.filter(|_| again);
+                        let kept = shown
+                            .and_then(|schema| explorer.listing.schema_at(schema))
+                            .and_then(|schema| listing.schema(&schema.name));
+                        explorer.schema = kept.or_else(|| default_schema(&listing));
                         explorer.listing = listing;
-                        explorer.schema = default_schema(&explorer.listing);
                         explorer.state = State::Ready;
+                        explorer.read_at = jiff::Zoned::now()
+                            .strftime("Read at %H:%M")
+                            .to_string()
+                            .into();
                     }
                     Err(error) => explorer.state = State::Failed(error.to_string().into()),
                 }
                 explorer.rebuild(cx);
-                if matches!(explorer.state, State::Ready) {
+                if !again && matches!(explorer.state, State::Ready) {
                     explorer.dev_switches(cx);
                 }
             })
             .ok();
         });
-        self.state = State::Reading(reading);
+        self.reading = Some(reading);
+        if !again {
+            self.state = State::Reading;
+        }
         self.rebuild(cx);
     }
 
@@ -338,9 +370,29 @@ impl Explorer {
         matches!(self.state, State::Ready)
     }
 
+    /// Shows `schema`'s objects, as picking it in the menu does.
+    #[cfg(test)]
+    #[cfg(feature = "server-tests")]
+    pub(super) fn look_at(&mut self, schema: &str, cx: &mut Context<Self>) {
+        if let Some(schema) = self.listing.schema(schema) {
+            self.pick_schema(schema, cx);
+        }
+    }
+
+    /// The objects listed, by name.
+    #[cfg(test)]
+    #[cfg(feature = "server-tests")]
+    pub(super) fn shown(&self) -> Vec<String> {
+        (0..self.lines.len())
+            .filter_map(|line| self.sql_name(line))
+            .collect()
+    }
+
     /// The window's connection closed or failed: nothing to list.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
+        self.reading = None;
+        self.menu = None;
         self.listing = Listing::default();
         self.peeked = Peeked::Nothing;
         self.source = None;
@@ -658,14 +710,11 @@ impl Explorer {
         cx.notify();
     }
 
-    fn insert(&self, line: usize, cx: &mut Context<Self>) {
-        if let Some((_, object)) = self.object_at(line)
-            && let Some(schema) = self.listing.schema_at(object.schema)
-        {
-            cx.emit(ExplorerEvent::Insert(
-                qualified(&schema.name, &object.name).into(),
-            ));
-        }
+    /// The name of the object on `line`, as SQL writes it.
+    fn sql_name(&self, line: usize) -> Option<String> {
+        let (_, object) = self.object_at(line)?;
+        let schema = self.listing.schema_at(object.schema)?;
+        Some(qualified(&schema.name, &object.name))
     }
 
     fn toggle_pin(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -721,6 +770,11 @@ impl Explorer {
         self.rebuild(cx);
     }
 
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
         cx.notify();
@@ -766,11 +820,22 @@ fn schema_kinds(capabilities: Capabilities) -> Vec<ObjectKind> {
         .collect()
 }
 
-/// `public` when there is one, else the first schema.
+/// The schema to start in: `public` when it has a table, else the one with
+/// the most tables, so the list never opens empty beside a full one.
 fn default_schema(listing: &Listing) -> Option<u32> {
-    listing
-        .schema("public")
-        .or_else(|| (!listing.schemas().is_empty()).then_some(0))
+    let tables = |schema: u32| listing.span(schema, ObjectKind::Table).len();
+    let public = listing.schema("public");
+    if public.is_some_and(|schema| tables(schema) > 0) {
+        return public;
+    }
+    let count = u32::try_from(listing.schemas().len()).unwrap_or(u32::MAX);
+    // The first of those with as many.
+    (0..count)
+        .rev()
+        .max_by_key(|schema| tables(*schema))
+        .filter(|schema| tables(*schema) > 0)
+        .or(public)
+        .or_else(|| (count > 0).then_some(0))
 }
 
 /// A name as it is typed into SQL: quoted only when it must be. A
@@ -833,9 +898,13 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
             let words = if count == 1 {
                 format!("1 {} in {schema_name}", kind.singular())
             } else {
-                format!("All {} {plural} in {schema_name}", grouped(count))
+                format!("{} {plural} in {schema_name}", grouped(count))
             };
-            std::iter::once(Line::Caption(words.into()))
+            // The schema's row over the list already counts its tables.
+            let caption = (kind != ObjectKind::Table || !pinned.is_empty())
+                .then(|| Line::Caption(words.into()));
+            caption
+                .into_iter()
                 .chain(span.map(|at| Line::Object {
                     at,
                     place: Place::Here,
@@ -886,39 +955,6 @@ fn grouped(n: usize) -> String {
     units::grouped(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// A kind's mark: its letter and colour.
-pub(super) fn mark(kind: ObjectKind, palette: &Palette) -> (&'static str, u32) {
-    let kinds = &palette.kinds;
-    match kind {
-        ObjectKind::Table => ("T", kinds.table),
-        ObjectKind::View => ("V", kinds.view),
-        ObjectKind::MaterializedView => ("M", kinds.view),
-        ObjectKind::Function => ("ƒ", kinds.function),
-        ObjectKind::Aggregate => ("Σ", kinds.function),
-        // An event trigger runs a function when DDL happens.
-        ObjectKind::EventTrigger => ("E", kinds.function),
-        ObjectKind::Sequence => ("#", kinds.sequence),
-        ObjectKind::Type => ("t", kinds.type_),
-        _ => ("F", kinds.foreign),
-    }
-}
-
-/// A small square with a white letter on it.
-pub(super) fn letter(text: &'static str, color: u32) -> gpui::Div {
-    div()
-        .size(px(14.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .bg(rgb(color))
-        .micro()
-        .semibold()
-        .text_color(rgb(0x00FF_FFFF))
-        .child(text)
-}
-
 /// What the row says about a table that wants care, for its tooltip.
 fn care_words(care: Care) -> String {
     match care {
@@ -933,15 +969,7 @@ fn care_words(care: Care) -> String {
 
 impl Explorer {
     fn draw_lines(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
-        let palette = self.appearance.palette();
-        let most = self.schema.map_or(0, |schema| {
-            self.listing
-                .of(schema, self.kind)
-                .iter()
-                .filter_map(|o| o.rows)
-                .max()
-                .unwrap_or(0)
-        });
+        let palette = theme::palette(cx);
         self.lines
             .get(range.clone())
             .unwrap_or_default()
@@ -951,64 +979,43 @@ impl Explorer {
                 Line::Caption(text) => div()
                     .h(px(ROW))
                     .flex()
-                    .items_end()
-                    .pb(px(3.))
+                    .items_center()
                     .px(px(S2))
                     .caption()
-                    .semibold()
                     .text_color(rgb(palette.muted))
-                    .truncate()
-                    .child(text.to_uppercase())
+                    // A cheap reference to the text.
+                    .child(div().min_w_0().truncate().child(text.clone()))
                     .into_any_element(),
                 Line::Note(text) => div()
                     .px(px(S2))
                     .py(px(S1))
                     .small()
                     .text_color(rgb(palette.muted))
-                    // A cheap reference to the text.
                     .child(text.clone())
                     .into_any_element(),
                 Line::Closest(at) => self.closest_line(*at, index, palette, cx),
                 Line::InDatabase(at) => self.database_object_line(*at, palette),
-                Line::Object { at, place } => {
-                    self.object_line(*at, *place, index, most, palette, cx)
-                }
+                Line::Object { at, place } => self.object_line(*at, *place, index, palette, cx),
             })
             .collect()
     }
 
-    /// A row for one of the database's own objects: its mark, name and
-    /// what it fires on. It opens nothing yet.
+    /// A row for one of the database's own objects: its name and what it
+    /// fires on. It opens nothing yet.
     fn database_object_line(&self, at: usize, palette: &Palette) -> AnyElement {
         let Some(object) = self.listing.in_database(self.kind).get(at) else {
             return div().into_any_element();
         };
-        let (letter_text, color) = mark(object.kind, palette);
-        div()
-            .h(px(ROW))
-            .pl(px(S2))
-            .pr(px(S1))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(letter(letter_text, color))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .mono()
-                    .text_color(rgb(palette.tree_text))
-                    .child(SharedString::from(object.name.to_string())),
+        let (which, _) = kind_mark(object.kind, palette);
+        row(palette)
+            .child(icon(which, MARK, palette.muted))
+            .child(named(None, &object.name, palette))
+            .children(
+                object
+                    .detail
+                    .as_deref()
+                    .map(|detail| aside(detail.to_owned(), palette).mono()),
             )
-            .children(object.detail.as_deref().map(|detail| {
-                div()
-                    .flex_none()
-                    .mono()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(SharedString::from(detail.to_owned()))
-            }))
             .into_any_element()
     }
 
@@ -1027,20 +1034,15 @@ impl Explorer {
             .schema_at(object.schema)
             .map_or("", |s| &*s.name);
         let selected = self.selected == Some(index);
-        div()
+        let (which, _) = kind_mark(object.kind, palette);
+        row(palette)
             .id(("closest", index))
-            .h(px(ROW))
-            .px(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(RADIUS_SMALL))
             .cursor_pointer()
-            .when(selected, |d| d.bg(rgb(palette.chip)))
-            .mono()
-            .text_color(rgb(palette.accent))
-            .child("Closest:")
-            .child(format!("{schema}.{}", object.name))
+            .when(selected, |d| d.bg(rgb(palette.selection)))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
+            .child(icon(which, MARK, palette.muted))
+            .child(named(Some(format!("{schema}.")), &object.name, palette))
+            .child(aside("closest".to_owned(), palette))
             .on_click(cx.listener(move |explorer, event: &ClickEvent, _, cx| {
                 explorer.open(
                     index,
@@ -1057,7 +1059,6 @@ impl Explorer {
         at: usize,
         place: Place,
         index: usize,
-        most: u64,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -1065,67 +1066,32 @@ impl Explorer {
             return div().into_any_element();
         };
         let selected = self.selected == Some(index);
-        let (letter_text, color) = mark(object.kind, palette);
-        let schema = self
-            .listing
-            .schema_at(object.schema)
-            .map_or("", |s| &*s.name);
+        let (which, _) = kind_mark(object.kind, palette);
         // Another schema's object says where it lives.
-        let prefix = (self.schema != Some(object.schema)).then(|| format!("{schema}."));
-        let empty = object.rows == Some(0);
-        let name_ink = if selected {
-            palette.chip_text
-        } else if empty {
-            palette.muted
-        } else {
-            palette.tree_text
-        };
-        let right = self.size_column(object, place, index, most, selected, palette);
-        let group = SharedString::new_static("explorer-row");
-        let hover = palette.hover_side;
-        // What dragging the row into the editor types: what Insert would.
-        let dragged = DraggedText {
-            text: qualified(schema, &object.name).into(),
-            appearance: self.appearance,
-        };
-        div()
+        let prefix = (self.schema != Some(object.schema))
+            .then(|| self.listing.schema_at(object.schema))
+            .flatten()
+            .map(|schema| format!("{}.", schema.name));
+        row(palette)
             .id(("object", index))
-            // The chip that follows the pointer is the drag's own copy.
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .group(group.clone())
-            .relative()
-            .w_full()
-            .h(px(ROW))
-            .pl(px(S2))
-            .pr(px(S1))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(RADIUS_SMALL))
+            .debug_selector(|| format!("object-{}", object.name))
             .cursor_pointer()
-            .when(selected, |d| d.bg(rgb(palette.chip)))
-            .when(!selected, |d| d.hover(move |s| s.bg(rgb(hover))))
-            .child(letter(letter_text, color))
-            .child(
+            .when(selected, |d| d.bg(rgb(palette.selection)))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
+            .child(icon(which, MARK, palette.muted))
+            .child(named(prefix, &object.name, palette).when(selected, Type::medium))
+            .children(object.care.map(|care| {
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .mono()
-                    .text_color(rgb(name_ink))
-                    .when(selected, crate::theme::ty::Type::semibold)
-                    .children(
-                        prefix.map(|p| div().flex_none().text_color(rgb(palette.muted)).child(p)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(object.name.to_string())),
-                    ),
-            )
-            .child(right)
-            .child(Self::row_actions(index, selected, group, palette, cx))
+                    .id(("care", index))
+                    .flex_none()
+                    .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                    .tooltip(tip(care_words(care), None))
+            }))
+            .children(self.said_beside(object, place).map(|text| {
+                aside(text, palette).when(object.care.is_some(), |d| {
+                    d.text_color(rgb(palette.warning))
+                })
+            }))
             .on_click(
                 cx.listener(move |explorer, event: &ClickEvent, window, cx| {
                     explorer.focus.focus(window, cx);
@@ -1139,136 +1105,75 @@ impl Explorer {
                 }),
             )
             .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |explorer, _, _, cx| {
+                MouseButton::Right,
+                cx.listener(move |explorer, event: &MouseDownEvent, _, cx| {
                     explorer.select(index, cx);
-                    explorer.toggle_pin(index, cx);
+                    explorer.toggle_menu(
+                        Menu::Object {
+                            line: index,
+                            at: event.position,
+                        },
+                        cx,
+                    );
                 }),
             )
             .into_any_element()
     }
 
-    /// Insert and Peek, over the size column while the pointer is on the
-    /// row, so they take no room from the name.
-    fn row_actions(
-        index: usize,
-        selected: bool,
-        group: SharedString,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(px(S1))
-            .pl(px(S1))
-            .flex()
-            .items_center()
-            .gap(px(S1))
-            .bg(rgb(if selected {
-                palette.chip
-            } else {
-                palette.hover_side
-            }))
-            .invisible()
-            .group_hover(group, Styled::visible)
-            .child(
-                row_action(("insert", index), "Insert", palette).on_click(cx.listener(
-                    move |explorer, _, _, cx| {
-                        cx.stop_propagation();
-                        explorer.insert(index, cx);
-                    },
-                )),
-            )
-            .child(
-                row_action(("peek", index), "Peek", palette).on_click(cx.listener(
-                    move |explorer, _, _, cx| {
-                        cx.stop_propagation();
-                        explorer.selected = Some(index);
-                        explorer.peek = true;
-                        explorer.read_peek(cx);
-                        cx.notify();
-                    },
-                )),
-            )
-    }
-
-    /// The right of a row: size bar and estimate, a function's result
-    /// type, or, for a match of another kind, what it is.
-    fn size_column(
-        &self,
-        object: &Object,
-        place: Place,
-        index: usize,
-        most: u64,
-        selected: bool,
-        palette: &Palette,
-    ) -> AnyElement {
+    /// The right of a row: about how many rows, a function's result type,
+    /// or, for a match of another kind, what it is.
+    fn said_beside(&self, object: &Object, place: Place) -> Option<String> {
         if place == Place::Elsewhere && object.kind != self.kind {
-            div()
-                .small()
-                .text_color(rgb(palette.muted))
-                .child(object.kind.singular())
-                .into_any_element()
-        } else if let Some(rows) = object.rows {
-            let share = units::bar_share(rows, most.max(rows));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .h(px(4.))
-                        .w(px(BAR * share))
-                        .rounded(px(2.))
-                        .bg(rgb(if selected {
-                            palette.accent
-                        } else {
-                            palette.strong
-                        })),
-                )
-                .when_some(object.care, |d, care| {
-                    d.child(
-                        div()
-                            .id(("care", index))
-                            .small()
-                            .text_color(rgb(palette.warning))
-                            .child("▲")
-                            .tooltip(tip(care_words(care), None, self.appearance)),
-                    )
-                })
-                .child(
-                    div()
-                        .min_w(px(38.))
-                        .flex()
-                        .justify_end()
-                        .mono()
-                        .small()
-                        .tabular()
-                        .text_color(rgb(if object.care.is_some() {
-                            palette.warning
-                        } else {
-                            palette.muted
-                        }))
-                        .child(units::approx_rows(rows)),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .mono()
-                .small()
-                .truncate()
-                .text_color(rgb(palette.muted))
-                .children(
-                    object
-                        .detail
-                        .as_deref()
-                        .map(|d| SharedString::from(d.to_owned())),
-                )
-                .into_any_element()
+            return Some(object.kind.singular().to_owned());
         }
+        object
+            .rows
+            .map(units::compact)
+            .or_else(|| object.detail.as_deref().map(str::to_owned))
     }
+}
+
+/// A row of the list, to be filled from the left.
+fn row(palette: &Palette) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(ROW))
+        .flex_none()
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .rounded(px(RADIUS))
+        .text_color(rgb(palette.tree_text))
+}
+
+/// A row's name in the code face, after the schema it lives in when that
+/// isn't the one shown.
+fn named(prefix: Option<String>, name: &str, palette: &Palette) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .mono()
+        .children(prefix.map(|p| div().flex_none().text_color(rgb(palette.muted)).child(p)))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(name.to_owned())),
+        )
+}
+
+/// What a row says at its right, quietly.
+fn aside(text: String, palette: &Palette) -> gpui::Div {
+    div()
+        .flex_none()
+        .max_w(px(110.))
+        .truncate()
+        .caption()
+        .tabular()
+        .text_color(rgb(palette.muted))
+        .child(text)
 }
 
 /// The peek's middle: the columns and their types, or why there are none.
@@ -1337,7 +1242,7 @@ fn menu_caption(text: &str, palette: &Palette) -> AnyElement {
         .caption()
         .semibold()
         .text_color(rgb(palette.muted))
-        .child(text.to_uppercase())
+        .child(text.to_owned())
         .into_any_element()
 }
 
@@ -1408,6 +1313,30 @@ fn database_lines(listing: &Listing, database: &str, kind: ObjectKind, query: &s
         .collect()
 }
 
+/// A menu hanging under what was pressed.
+fn under(items: Vec<AnyElement>, left: f32, palette: &Palette) -> impl IntoElement {
+    div().absolute().top_full().left(px(left)).child(
+        deferred(
+            anchored().child(
+                menu_panel(palette)
+                    .id("explorer-menu")
+                    .occlude()
+                    .w(px(LIST - 2. * S2))
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .children(items),
+            ),
+        )
+        .with_priority(1),
+    )
+}
+
+/// The statement a new query about an object starts with.
+pub(super) fn first_rows(schema: &str, name: &str) -> String {
+    let name = qualified(schema, name);
+    format!("SELECT *\nFROM {name}\nLIMIT 100")
+}
+
 /// One choice in a menu: a tick for the current one, its name, a count.
 fn menu_item(
     id: (&'static str, usize),
@@ -1439,161 +1368,133 @@ fn menu_item(
         )
 }
 
-/// A small action on a row, shown while the pointer is over it.
-fn row_action(
-    id: (&'static str, usize),
-    text: &'static str,
-    palette: &Palette,
-) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(16.))
-        .px(px(5.))
-        .flex()
-        .items_center()
-        .rounded(px(RADIUS_SMALL))
-        .border_1()
-        .border_color(rgb(palette.strong))
-        .bg(rgb(palette.work))
-        .caption()
-        .text_color(rgb(palette.accent))
-        .child(text)
-}
-
 impl Explorer {
-    /// The database and schema chips.
-    fn scope_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let schema = self
-            .schema
-            .and_then(|s| self.listing.schema_at(s))
-            .map_or("—", |s| &*s.name);
-        let chip = |id: &'static str, mark: &'static str, color: u32, text: String| {
-            div()
-                .id(id)
-                .h(px(24.))
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .px(px(6.))
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.work))
-                .cursor_pointer()
-                .debug_selector(move || id.to_owned())
-                .child(letter(mark, color))
-                .child(div().min_w_0().truncate().body().semibold().child(text))
-                .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-        };
+    /// The filter, and reading the catalog again beside it.
+    fn head(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let reading = self.reading.is_some();
         div()
-            .h(px(TABS))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(S1))
             .px(px(S2))
+            .pt(px(S3))
+            // An entity handle is a cheap reference.
             .child(
-                chip(
-                    "scope-database",
-                    "D",
-                    palette.kinds.database,
-                    self.database.to_string(),
-                )
-                .on_click(
-                    cx.listener(|explorer, _, _, cx| explorer.toggle_menu(Menu::Database, cx)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.filter.clone()),
             )
-            .child(div().text_color(rgb(palette.muted)).child("/"))
             .child(
-                chip("scope-schema", "§", palette.kinds.schema, schema.to_owned()).on_click(
-                    cx.listener(|explorer, _, _, cx| explorer.toggle_menu(Menu::Schema, cx)),
-                ),
+                icon_button("refresh-explorer", Icon::Retry, palette.muted, palette)
+                    .debug_selector(|| "refresh-explorer".to_owned())
+                    .when(reading, |d| d.opacity(0.5))
+                    .tooltip(tip("Read the catalog again", None))
+                    .on_click(cx.listener(|explorer, _, _, cx| {
+                        if explorer.reading.is_none() {
+                            cx.emit(ExplorerEvent::Refresh);
+                        }
+                    })),
             )
     }
 
-    /// A tab per kind with its count in this schema, the rest under More.
-    fn kind_tabs(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let count = |kind| self.count(kind);
-        let tab = |kind: ObjectKind| {
-            let active = kind == self.kind;
-            div()
-                .id(kind.key())
-                .h(px(22.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(5.))
-                .rounded(px(RADIUS_SMALL))
-                .cursor_pointer()
-                .small()
-                .when(active, |d| {
-                    d.bg(rgb(palette.work))
-                        .semibold()
-                        .text_color(rgb(palette.work_text))
-                })
-                .when(!active, |d| d.text_color(rgb(palette.muted)))
-                .child(kind.plural())
-                .child(
-                    div()
-                        .tabular()
-                        .text_color(rgb(palette.muted))
-                        .child(grouped(count(kind))),
-                )
-        };
-        let tabbed: Vec<ObjectKind> = TABBED
-            .iter()
-            .copied()
-            .filter(|kind| self.kinds.contains(kind))
-            .collect();
+    /// Tables, Views, and the rest under More.
+    fn kinds_switch(
+        &self,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tabbed = TABBED.iter().filter(|kind| self.kinds.contains(kind));
         let others = self
             .kinds
             .iter()
             .chain(&self.database_kinds)
-            .any(|kind| !tabbed.contains(kind));
-        // A kind chosen under More lights More itself; the caption over
-        // the list names it. Its own name in the row ("Materialized views
-        // 1") would not fit beside the others.
-        let chosen_other = !tabbed.contains(&self.kind);
+            .any(|kind| !TABBED.contains(kind));
+        let choices = tabbed
+            .map(|kind| (Pick::Kind(*kind), kind.plural(), None))
+            .chain(others.then_some((Pick::More, "More", None)));
+        // A kind chosen under More lights More; the caption over the list
+        // names it.
+        let picked = if TABBED.contains(&self.kind) {
+            Pick::Kind(self.kind)
+        } else {
+            Pick::More
+        };
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .px(px(S2))
+            .pt(px(S2))
+            .pb(px(S1))
+            .child(segmented(
+                palette,
+                "explorer-kinds",
+                choices,
+                picked,
+                cx,
+                |explorer: &mut Self, pick, _, cx| match pick {
+                    Pick::Kind(kind) => explorer.pick_kind(kind, cx),
+                    Pick::More => explorer.toggle_menu(Menu::Kinds, cx),
+                },
+            ))
+            .when(self.menu == Some(Menu::Kinds), |d| {
+                d.child(under(self.kinds_menu(palette, cx), S2, palette))
+                    .child(backdrop(window, cx, Self::close_menu))
+            })
+    }
+
+    /// The database and the schema being looked at, each pressed for the
+    /// others.
+    fn scope(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let schema = self.schema.and_then(|s| self.listing.schema_at(s));
+        let schemas = u64::try_from(self.listing.schemas().len()).unwrap_or(u64::MAX);
+        let tables = u64::try_from(self.count(ObjectKind::Table)).unwrap_or(u64::MAX);
+        let place = |id: &'static str, menu: Menu, which: Icon, name: String, detail: String| {
+            let open = self.menu == Some(menu);
+            let pressed = row(palette)
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .cursor_pointer()
+                .when(open, |d| d.bg(rgb(palette.hover_side)))
+                .hover(|s| s.bg(rgb(palette.hover_side)))
+                .child(icon(which, MARK, palette.muted))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(aside(detail, palette))
+                .child(icon(Icon::ChevronDown, 10., palette.muted))
+                .on_click(cx.listener(move |explorer, _, _, cx| explorer.toggle_menu(menu, cx)));
+            div().relative().child(pressed).when(open, |d| {
+                let items = match menu {
+                    Menu::Database => self.database_menu(palette, cx),
+                    _ => self.schema_menu(palette, cx),
+                };
+                d.child(under(items, 0., palette))
+                    .child(backdrop(window, cx, Self::close_menu))
+            })
+        };
         div()
             .flex_none()
             .flex()
-            .items_center()
-            .gap(px(2.))
+            .flex_col()
             .px(px(S2))
-            .pb(px(S1))
-            .children(tabbed.iter().map(|kind| {
-                let kind = *kind;
-                tab(kind)
-                    .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
-            }))
-            .when(others, |d| {
-                d.child(
-                    div()
-                        .id("more-kinds")
-                        .flex_none()
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .px(px(5.))
-                        .rounded(px(RADIUS_SMALL))
-                        .cursor_pointer()
-                        .small()
-                        .when(chosen_other, |d| {
-                            d.bg(rgb(palette.work))
-                                .semibold()
-                                .text_color(rgb(palette.work_text))
-                        })
-                        .when(!chosen_other, |d| d.text_color(rgb(palette.muted)))
-                        .child("More")
-                        .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-                        .on_click(
-                            cx.listener(|explorer, _, _, cx| explorer.toggle_menu(Menu::Kinds, cx)),
-                        ),
-                )
-            })
+            .child(place(
+                "scope-database",
+                Menu::Database,
+                Icon::Database,
+                self.database.to_string(),
+                units::count(schemas, "schema", "schemas"),
+            ))
+            .child(place(
+                "scope-schema",
+                Menu::Schema,
+                Icon::Folder,
+                schema.map_or_else(|| "No schema".to_owned(), |s| s.name.to_string()),
+                units::count(tables, "table", "tables"),
+            ))
     }
 
     /// More's menu: the schema's other kinds, the database's own, and
@@ -1646,73 +1547,135 @@ impl Explorer {
             .collect()
     }
 
-    /// The open menu, over the list.
-    fn menu(&self, menu: Menu, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    /// This database, then the others on the same server.
+    fn database_menu(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let item = |id, text, detail, current| menu_item(id, text, detail, current, palette);
-        let items: Vec<AnyElement> = match menu {
-            Menu::Database => {
-                let others = self.databases.iter().enumerate().map(|(i, name)| {
-                    let current = **name == *self.database;
-                    // The menu's own copy, for its click.
-                    let chosen = name.clone();
-                    item(("database", i), name.to_string(), String::new(), current)
-                        .on_click(cx.listener(move |explorer, _, _, cx| {
-                            explorer.menu = None;
-                            if *chosen != *explorer.database {
-                                cx.emit(ExplorerEvent::Database(chosen.clone()));
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                });
-                let shown: Vec<AnyElement> = others.collect();
-                let overview = item(
-                    ("database-overview", 0),
-                    format!("{} Overview", self.database),
-                    "size, activity, what needs attention".to_owned(),
-                    false,
-                )
-                .debug_selector(|| "database-overview".to_owned())
-                .on_click(cx.listener(|explorer, _, _, cx| {
+        let others = self.databases.iter().enumerate().map(|(i, name)| {
+            let current = **name == *self.database;
+            // The menu's own copy, for its click.
+            let chosen = name.clone();
+            item(("database", i), name.to_string(), String::new(), current)
+                .on_click(cx.listener(move |explorer, _, _, cx| {
                     explorer.menu = None;
-                    cx.emit(ExplorerEvent::Overview);
+                    if *chosen != *explorer.database {
+                        cx.emit(ExplorerEvent::Database(chosen.clone()));
+                    }
                     cx.notify();
                 }))
-                .into_any_element();
-                let known = item(
-                    ("database-known", 0),
-                    format!("About {}", self.database),
-                    "its facts, schemas, terms".to_owned(),
-                    false,
-                )
-                .on_click(cx.listener(|explorer, _, _, cx| {
-                    explorer.menu = None;
-                    cx.emit(ExplorerEvent::Known(None));
-                    cx.notify();
-                }))
-                .into_any_element();
-                let switch = menu_caption("Switch database", palette);
-                let others = if shown.is_empty() {
-                    vec![
-                        div()
-                            .p(px(S2))
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("This login can connect to no other database.")
-                            .into_any_element(),
-                    ]
-                } else {
-                    shown
-                };
-                [overview, known, switch]
-                    .into_iter()
-                    .chain(others)
-                    .collect()
-            }
-            Menu::Schema => self.schema_menu(palette, cx),
-            Menu::Kinds => self.kinds_menu(palette, cx),
+                .into_any_element()
+        });
+        let shown: Vec<AnyElement> = others.collect();
+        let overview = item(
+            ("database-overview", 0),
+            format!("{} Overview", self.database),
+            "size, activity, what needs attention".to_owned(),
+            false,
+        )
+        .debug_selector(|| "database-overview".to_owned())
+        .on_click(cx.listener(|explorer, _, _, cx| {
+            explorer.menu = None;
+            cx.emit(ExplorerEvent::Overview);
+            cx.notify();
+        }))
+        .into_any_element();
+        let known = item(
+            ("database-known", 0),
+            format!("About {}", self.database),
+            "its facts, schemas, terms".to_owned(),
+            false,
+        )
+        .on_click(cx.listener(|explorer, _, _, cx| {
+            explorer.menu = None;
+            cx.emit(ExplorerEvent::Known(None));
+            cx.notify();
+        }))
+        .into_any_element();
+        let switch = menu_caption("Switch database", palette);
+        let others = if shown.is_empty() {
+            vec![
+                div()
+                    .p(px(S2))
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child("This login can connect to no other database.")
+                    .into_any_element(),
+            ]
+        } else {
+            shown
         };
-        Self::menu_box(menu, items, palette)
+        [overview, known, switch]
+            .into_iter()
+            .chain(others)
+            .collect()
+    }
+
+    /// What can be done with an object, where it was pressed.
+    fn object_menu(
+        &self,
+        line: usize,
+        at: Point<Pixels>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (_, object) = self.object_at(line)?;
+        let schema = self.listing.schema_at(object.schema)?;
+        let pinned = self.pins.iter().any(|pin| {
+            pin.kind == object.kind && *pin.name == *object.name && *pin.schema == *schema.name
+        });
+        let item = |id: &'static str, label: &'static str, keys| {
+            menu_row(id, label, keys, true, palette).debug_selector(move || id.to_owned())
+        };
+        let panel = menu_panel(palette)
+            .occlude()
+            .child(item("object-open", "Open", Some("↵")).on_click(cx.listener(
+                move |explorer, _, _, cx| {
+                    explorer.close_menu(cx);
+                    explorer.open(line, true, false, cx);
+                },
+            )))
+            .child(
+                item("object-peek", "Peek at its columns", Some("Space")).on_click(cx.listener(
+                    move |explorer, _, _, cx| {
+                        explorer.close_menu(cx);
+                        explorer.peek = true;
+                        explorer.read_peek(cx);
+                    },
+                )),
+            )
+            .when(object.kind.has_rows(), |d| {
+                d.child(item("object-query", "Query it", None).on_click(cx.listener(
+                    move |explorer, _, _, cx| {
+                        explorer.close_menu(cx);
+                        if let Some((_, object)) = explorer.object_at(line)
+                            && let Some(schema) = explorer.listing.schema_at(object.schema)
+                        {
+                            let sql = first_rows(&schema.name, &object.name);
+                            cx.emit(ExplorerEvent::Query(sql.into()));
+                        }
+                    },
+                )))
+            })
+            .child(menu_rule(palette))
+            .child(item("object-copy", "Copy name", None).on_click(cx.listener(
+                move |explorer, _, _, cx| {
+                    explorer.close_menu(cx);
+                    if let Some(name) = explorer.sql_name(line) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(name));
+                    }
+                },
+            )))
+            .child(
+                item(
+                    "object-pin",
+                    if pinned { "Unpin" } else { "Pin to the top" },
+                    None,
+                )
+                .on_click(cx.listener(move |explorer, _, _, cx| {
+                    explorer.close_menu(cx);
+                    explorer.toggle_pin(line, cx);
+                })),
+            );
+        Some(deferred(anchored().position(at).snap_to_window().child(panel)).with_priority(1))
     }
 
     /// The schema menu: what is known about the schema shown, then the
@@ -1767,30 +1730,6 @@ impl Explorer {
             .collect()
     }
 
-    fn menu_box(menu: Menu, items: Vec<AnyElement>, palette: &Palette) -> impl IntoElement {
-        let top = match menu {
-            Menu::Database | Menu::Schema => TABS,
-            Menu::Kinds => TABS + 66.,
-        };
-        div()
-            .id("explorer-menu")
-            .occlude()
-            .absolute()
-            .top(px(top))
-            .left(px(S2))
-            .w(px(LIST - 2. * S2))
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .p(px(S1))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.work))
-            .shadow(popover_shadow(palette))
-            .text_color(rgb(palette.work_text))
-            .children(items)
-    }
-
     /// The selected object's catalog facts over the list's foot: columns
     /// and types, size, comment. No rows are read.
     fn peek_card(&self, palette: &Palette) -> Option<impl IntoElement> {
@@ -1809,7 +1748,7 @@ impl Explorer {
             }
             _ => (&[], None),
         };
-        let (letter_text, color) = mark(object.kind, palette);
+        let (which, _) = kind_mark(object.kind, palette);
         let size = match (object.rows, object.bytes) {
             (Some(rows), Some(bytes)) => format!(
                 "{} rows · {}",
@@ -1844,7 +1783,7 @@ impl Explorer {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(letter(letter_text, color))
+                        .child(icon(which, MARK, palette.muted))
                         .child(
                             div()
                                 .min_w_0()
@@ -1879,7 +1818,7 @@ impl Explorer {
                 "No connection",
                 "The database's tables, views and functions show here once it connects.".into(),
             ),
-            State::Reading(_) => (
+            State::Reading => (
                 "Reading the catalog…",
                 "One query: names, kinds and estimates.".into(),
             ),
@@ -1905,8 +1844,8 @@ fn qualified_display(schema: &str, name: &str) -> SharedString {
 }
 
 impl Render for Explorer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
         let count = self.lines.len();
         let list: AnyElement = if count > VIRTUAL_FROM {
             uniform_list(
@@ -1915,7 +1854,7 @@ impl Render for Explorer {
                 cx.processor(|explorer, range, _, cx| explorer.draw_lines(range, cx)),
             )
             .flex_1()
-            .px(px(S1))
+            .px(px(S2))
             .into_any_element()
         } else {
             div()
@@ -1923,7 +1862,7 @@ impl Render for Explorer {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(S1))
+                .px(px(S2))
                 .children(self.draw_lines(0..count, cx))
                 .into_any_element()
         };
@@ -1940,37 +1879,36 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .text_color(rgb(palette.tree_text))
-            .child(self.scope_bar(palette, cx))
-            .child(
-                // A flex column, so the field keeps the full width whatever
-                // is typed in it.
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .px(px(S2))
-                    .pb(px(6.))
-                    // An entity handle is a cheap reference.
-                    .child(self.filter.clone()),
-            )
+            .child(self.head(palette, cx))
             .when(matches!(self.state, State::Ready), |d| {
-                d.child(self.kind_tabs(palette, cx))
+                d.child(self.kinds_switch(window, palette, cx))
+                    .child(self.scope(window, palette, cx))
             })
             .children(self.waiting(palette))
             .child(list)
             .child(
                 div()
                     .flex_none()
-                    .px(px(S3))
-                    .py(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
+                    .h(px(34.))
+                    .px(px(S4))
+                    .flex()
+                    .items_center()
                     .caption()
+                    .tabular()
                     .text_color(rgb(palette.muted))
-                    .child("Click opens it. Space peeks; right-click pins."),
+                    .child(if self.reading.is_some() {
+                        SharedString::new_static("Reading…")
+                    } else {
+                        self.read_at.clone()
+                    }),
             )
             .children(self.peek.then(|| self.peek_card(palette)).flatten())
-            .children(self.menu.map(|menu| self.menu(menu, palette, cx)))
+            .when_some(self.menu, |d, menu| match menu {
+                Menu::Object { line, at } => d
+                    .child(backdrop(window, cx, Self::close_menu))
+                    .children(self.object_menu(line, at, palette, cx)),
+                _ => d,
+            })
     }
 }
 
@@ -1979,7 +1917,7 @@ mod tests {
     use sequelizer_engine::{DatabaseObject, Listing, Object, ObjectKind, Schema};
     use sequelizer_store::Pin;
 
-    use super::{Line, Place, database_lines, lines, qualified, sentence_list};
+    use super::{Line, Place, database_lines, default_schema, lines, qualified, sentence_list};
 
     fn listing() -> Listing {
         let schema = |name: &str, can_create| Schema {
@@ -2030,7 +1968,7 @@ mod tests {
             kind: ObjectKind::Table,
         }];
         let built = lines(&listing, &pins, 1, ObjectKind::Table, "");
-        assert_eq!(captions(&built), ["Pinned", "All 2 tables in public"]);
+        assert_eq!(captions(&built), ["Pinned", "2 tables in public"]);
         assert!(matches!(
             built.get(1),
             Some(Line::Object {
@@ -2077,6 +2015,35 @@ mod tests {
             ["No table in public matches “invoice_lines”"]
         );
         assert!(matches!(built.last(), Some(Line::Closest(0))));
+    }
+
+    #[test]
+    fn it_starts_where_the_tables_are() {
+        // `public` is there, but everything is in `sales`.
+        let schema = |name: &str| Schema {
+            name: name.into(),
+            owner: "app".into(),
+            can_create: true,
+        };
+        let table = |schema, name: &str| Object {
+            schema,
+            name: name.into(),
+            kind: ObjectKind::Table,
+            detail: None,
+            rows: None,
+            bytes: None,
+            care: None,
+        };
+        let schemas = || vec![schema("public"), schema("sales"), schema("stock")];
+        let objects = vec![
+            table(1, "customers"),
+            table(1, "orders"),
+            table(2, "levels"),
+        ];
+        assert_eq!(default_schema(&Listing::new(schemas(), objects)), Some(1));
+        assert_eq!(default_schema(&Listing::new(schemas(), vec![])), Some(0));
+        assert_eq!(default_schema(&listing()), Some(1), "public has tables");
+        assert_eq!(default_schema(&Listing::default()), None);
     }
 
     #[test]

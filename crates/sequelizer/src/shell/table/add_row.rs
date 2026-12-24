@@ -88,7 +88,6 @@ impl TableView {
         let Some(table) = self.table() else {
             return;
         };
-        let appearance = self.appearance;
         let columns: Vec<(Box<str>, Box<str>, Empty)> = table
             .details()
             .columns
@@ -104,7 +103,6 @@ impl TableView {
                     TextField::new("", cx)
                         .mono()
                         .with_placeholder(empty.placeholder())
-                        .with_appearance(appearance)
                 }),
                 name,
                 type_name,

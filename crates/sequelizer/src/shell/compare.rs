@@ -32,7 +32,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, menu_panel, menu_row};
 use crate::{units, windows};
 
@@ -117,7 +117,6 @@ struct Compared {
 }
 
 pub(super) struct CompareView {
-    appearance: Appearance,
     focus: FocusHandle,
     what: What,
     sides: [Side; 2],
@@ -144,7 +143,6 @@ impl CompareView {
         what: What,
         (left, right): (SavedConnection, SavedConnection),
         others: Vec<SavedConnection>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let asking = cx.global::<Local>().ask(|store| store.local_offset().ok());
@@ -161,7 +159,6 @@ impl CompareView {
         .detach();
         let here = left.id;
         let mut view = Self {
-            appearance,
             focus: cx.focus_handle(),
             what,
             sides: [Side::new(left), Side::new(right)],
@@ -173,16 +170,6 @@ impl CompareView {
         };
         view.reload(cx);
         view
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        for side in &self.sides {
-            if let State::Held { field, .. } = &side.state {
-                field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-            }
-        }
-        cx.notify();
     }
 
     /// What is compared, said once: "public.orders", or the query's first
@@ -237,7 +224,7 @@ impl CompareView {
         let id = saved.id;
         let state =
             if query && !side.named && saved.id != self.here && saved.environment.is_protected() {
-                self.guard(id, &saved.database, cx)
+                Self::guard(id, &saved.database, cx)
             } else {
                 let held = windows::connection_of(saved.id, cx);
                 // A query never reads through the window's session; it reads
@@ -290,16 +277,10 @@ impl CompareView {
 
     /// A protected side's question before a query runs there: its
     /// database's name.
-    fn guard(&self, id: i64, database: &str, cx: &mut Context<Self>) -> State {
-        let appearance = self.appearance;
+    fn guard(id: i64, database: &str, cx: &mut Context<Self>) -> State {
         // The field's own copy of the name, shown until something is typed.
         let database = database.to_owned();
-        let field = cx.new(|cx| {
-            TextField::new("", cx)
-                .mono()
-                .with_placeholder(database)
-                .with_appearance(appearance)
-        });
+        let field = cx.new(|cx| TextField::new("", cx).mono().with_placeholder(database));
         let events = cx.subscribe(&field, move |view, _, event, cx| match event {
             FieldEvent::Submit => view.run_named(id, cx),
             FieldEvent::Changed => cx.notify(),
@@ -1022,7 +1003,7 @@ fn cells_of(page: &sequelizer_pg::Page, row: usize, columns: usize) -> Box<[Opti
 
 impl Render for CompareView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         div()
             .id("compare")
             .track_focus(&self.focus)
@@ -1093,7 +1074,7 @@ impl super::Shell {
         let Some(here) = &self.saved else {
             return;
         };
-        let siblings = &self.switcher.siblings;
+        let siblings = &self.siblings;
         let at = siblings.iter().position(|s| s.id == here.id);
         let later = at.and_then(|at| siblings.iter().skip(at + 1).find(|s| !s.replica));
         let earlier = at.and_then(|at| siblings.iter().take(at).rev().find(|s| !s.replica));
@@ -1104,8 +1085,7 @@ impl super::Shell {
         // database's environments.
         let sides = (here.clone(), other.clone());
         let others = siblings.clone();
-        let appearance = self.appearance;
-        let view = cx.new(|cx| CompareView::new(what, sides, others, appearance, cx));
+        let view = cx.new(|cx| CompareView::new(what, sides, others, cx));
         // The table's name or "Query", and beside it the two environments.
         let title = view.read(cx).tab_title();
         // The tab's handle and the subscription's.

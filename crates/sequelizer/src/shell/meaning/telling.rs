@@ -27,7 +27,7 @@ use crate::shell::assistant::draft::{self, DraftAsk};
 use crate::shell::atlas::data::Place;
 use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
 use crate::units;
 
@@ -80,7 +80,6 @@ pub(in crate::shell) struct Telling {
     owner: WeakEntity<Meaning>,
     /// The table it is said on; `None` on the database's page.
     about: Option<Name>,
-    appearance: Appearance,
     field: Entity<TextField>,
     state: State,
     _events: Subscription,
@@ -90,14 +89,12 @@ impl Telling {
     pub(super) fn new(
         owner: WeakEntity<Meaning>,
         about: Option<Name>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
             TextField::new("", cx)
                 .frameless()
                 .with_placeholder("Tell it what's wrong or missing, in your own words")
-                .with_appearance(appearance)
         });
         let events = cx.subscribe(&field, |view, _, event, cx| match event {
             FieldEvent::Submit => view.send(cx),
@@ -113,18 +110,10 @@ impl Telling {
         Self {
             owner,
             about,
-            appearance,
             field,
             state: State::Idle,
             _events: events,
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.field
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     /// Says `words` as if typed and sent: `SEQUELIZER_DEV_MEANING_TABLE`.
@@ -589,7 +578,7 @@ impl Telling {
 
 impl Render for Telling {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let working = matches!(self.state, State::Working { .. });
         let empty = self.field.read(cx).text().trim().is_empty();
         let focused = self.field.read(cx).focus_handle(cx).is_focused(window);

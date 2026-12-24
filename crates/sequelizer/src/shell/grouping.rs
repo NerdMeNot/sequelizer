@@ -7,30 +7,19 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
-    prelude::FluentBuilder as _, px, rgb,
+    Context, Div, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_context::Catalog;
 use sequelizer_store::{Joining, SavedConnection, Suggestion};
 
 use super::Shell;
-use crate::assets::Icon;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS_LARGE, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, dot, icon, menu_panel, menu_row};
+use crate::ui::{Button, Kind, dot};
 use crate::windows;
-
-/// The title bar's switcher: this database's other environments.
-#[derive(Debug, Default)]
-pub(super) struct Switcher {
-    /// Every environment and replica of the database, this one too, in
-    /// pipeline order.
-    pub(super) siblings: Vec<SavedConnection>,
-    pub(super) open: bool,
-}
 
 /// The card's width.
 const WIDTH: f32 = 440.;
@@ -58,7 +47,7 @@ impl Shell {
             if let Some(Ok(members)) = reading.await {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.switcher.siblings = members;
+                        shell.siblings = members;
                         shell.dev_step(cx);
                         shell.dev_compare(cx);
                         cx.notify();
@@ -72,7 +61,7 @@ impl Shell {
     /// `SEQUELIZER_DEV_STEP=down|up`: ⌃⌘↓ or ⌃⌘↑ once the environments
     /// are read, in the window `SEQUELIZER_DEV_SAVED` opened only (the
     /// one it opens doesn't step on). For development, never in normal use.
-    fn dev_step(&mut self, cx: &mut Context<Self>) {
+    fn dev_step(&self, cx: &mut Context<Self>) {
         let Ok(step) = std::env::var("SEQUELIZER_DEV_STEP") else {
             return;
         };
@@ -115,9 +104,8 @@ impl Shell {
 
     /// Opens (or brings forward) `id`'s window, with this tab's SQL in a
     /// new tab there, unrun.
-    pub(super) fn switch_to(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.switcher.open = false;
-        let Some(other) = self.switcher.siblings.iter().find(|s| s.id == id) else {
+    pub(super) fn switch_to(&self, id: i64, cx: &mut Context<Self>) {
+        let Some(other) = self.siblings.iter().find(|s| s.id == id) else {
             return;
         };
         let sql = self
@@ -132,130 +120,6 @@ impl Shell {
         let from = self.environment().map(|e| Box::<str>::from(&*e.name));
         cx.defer(move |cx| windows::open_saved_from(other, sql, from, cx));
         cx.notify();
-    }
-
-    /// "staging ▾": this database's environments, one pressed to switch.
-    pub(super) fn switcher(
-        &self,
-        environment: &sequelizer_store::Environment,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let color = palette.hue(environment.hue);
-        let chip = div()
-            .id("environment-switcher")
-            .h(px(22.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(6.))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(color))
-            .text_color(rgb(color))
-            .small()
-            .semibold()
-            .cursor_pointer()
-            .child(environment.name.to_string())
-            .child(icon(Icon::ChevronDown, ICON_SMALL, color))
-            .on_click(cx.listener(|shell, _, _, cx| {
-                shell.switcher.open = !shell.switcher.open;
-                cx.notify();
-            }));
-        div()
-            .relative()
-            .child(chip)
-            .when(self.switcher.open, |d| {
-                d.child(self.switcher_menu(palette, cx))
-            })
-            .into_any_element()
-    }
-
-    fn switcher_menu(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let here = self.saved.as_ref().map(|s| s.id);
-        let rows = self.switcher.siblings.iter().map(|member| {
-            let id = member.id;
-            let on = Some(id) == here;
-            div()
-                .id(("environment", u64::try_from(id).unwrap_or_default()))
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .px(px(S2))
-                .h(px(30.))
-                .rounded(px(RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(palette.hover)))
-                .child(dot(palette.hue(member.environment.hue), 8.))
-                .child(div().semibold().child(member.environment.name.to_string()))
-                .when(member.replica, |d| {
-                    d.child(
-                        div()
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("replica"),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .small()
-                        .mono()
-                        .text_color(rgb(palette.muted))
-                        .child(member.name.to_string()),
-                )
-                .when(on, |d| {
-                    d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
-                })
-                .when(!on, |d| {
-                    d.on_click(cx.listener(move |shell, _, _, cx| shell.switch_to(id, cx)))
-                })
-        });
-        let group = self.saved.as_ref().map(|s| s.group.name.to_string());
-        div().absolute().top_full().left_0().child(deferred(
-            anchored().child(
-                menu_panel(palette)
-                    .id("environment-menu")
-                    .min_w(px(320.))
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
-                        shell.switcher.open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .px(px(S2))
-                            .py(px(S1))
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .children(group),
-                    )
-                    .children(rows)
-                    .child(
-                        menu_row("compare-environments", "Compare environments", None, true, palette)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.switcher.open = false;
-                                shell.open_database(window, cx);
-                            })),
-                    )
-                    .child(
-                        menu_row("database-knowledge", "Atlas: what is known about it", Some("⇧⌘U"), true, palette)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.switcher.open = false;
-                                shell.open_atlas(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .px(px(S2))
-                            .pt(px(S2))
-                            .pb(px(S1))
-                            .small()
-                            .text_color(rgb(palette.muted))
-                            .child("Opens in this window, with this tab's SQL in a new tab. Nothing runs until you run it."),
-                    ),
-            ),
-        ))
     }
 
     /// Asks the store whether the window's connection looks like another

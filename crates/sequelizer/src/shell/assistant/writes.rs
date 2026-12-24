@@ -277,13 +277,7 @@ impl Assistant {
             .drafted_write(sql, rules.access, Drafted::Plan);
         if place.protection() == Protection::Protected {
             let name = place.database.to_string();
-            let appearance = self.appearance;
-            let field = cx.new(|cx| {
-                TextField::new("", cx)
-                    .mono()
-                    .with_placeholder(name)
-                    .with_appearance(appearance)
-            });
+            let field = cx.new(|cx| TextField::new("", cx).mono().with_placeholder(name));
             // Run it is enabled as the name is typed.
             let typing = cx.subscribe(&field, |_, _, _: &FieldEvent, cx| cx.notify());
             self.confirm = Some((field, typing));

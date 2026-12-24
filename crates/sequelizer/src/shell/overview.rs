@@ -23,7 +23,7 @@ use crate::db::Connection;
 use crate::local::Local;
 use crate::theme::size::{CARD_HEAD, CARD_ROW, RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind};
 use crate::units;
 
@@ -63,11 +63,9 @@ pub(super) struct Opened {
     pub(super) label: Box<str>,
     /// "PostgreSQL 16.4".
     pub(super) server: String,
-    pub(super) appearance: Appearance,
 }
 
 pub(super) struct OverviewView {
-    appearance: Appearance,
     focus: FocusHandle,
     label: Box<str>,
     database: SharedString,
@@ -87,18 +85,12 @@ impl Focusable for OverviewView {
 impl OverviewView {
     pub(super) fn new(opened: Opened, cx: &Context<Self>) -> Self {
         Self {
-            appearance: opened.appearance,
             focus: cx.focus_handle(),
             label: opened.label,
             database: SharedString::default(),
             server: opened.server.into(),
             read: Read::Failed("Not read yet.".into()),
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// Reads the overview of `connection`'s database (another one,
@@ -663,7 +655,7 @@ const NEW_TABLE: &str = "CREATE TABLE public.new_table (\n    id bigint GENERATE
 
 impl Render for OverviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let screen = match &self.read {
             Read::Ready(ready) => Some(screen(ready, &self.server)),
             Read::Reading { .. } | Read::Failed(_) => None,
@@ -1494,7 +1486,6 @@ mod tests {
                 Opened {
                     label: "dev".into(),
                     server: "PostgreSQL 16.4".to_owned(),
-                    appearance: Appearance::default(),
                 },
                 cx,
             );

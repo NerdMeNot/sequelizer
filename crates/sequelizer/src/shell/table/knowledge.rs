@@ -31,7 +31,7 @@ use crate::local::Local;
 use crate::markdown;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot};
 use crate::units;
 
@@ -161,7 +161,6 @@ fn proposed<'a>(current: Option<&'a Knowledge>, proposal: &'a Proposal) -> Propo
 }
 
 pub struct KnowledgeView {
-    appearance: Appearance,
     focus: FocusHandle,
     /// Where the text is kept, and the database's other environments.
     scope: KnowledgeScope,
@@ -222,23 +221,15 @@ fn tokens_words(tokens: usize) -> String {
 }
 
 impl KnowledgeView {
-    pub fn new(
-        scope: KnowledgeScope,
-        name: Name,
-        appearance: Appearance,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(scope: KnowledgeScope, name: Name, cx: &mut Context<Self>) -> Self {
         let note = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("Refunds moved to billing.refunds in March…")
-                .with_appearance(appearance)
+            TextField::new("", cx).with_placeholder("Refunds moved to billing.refunds in March…")
         });
         let events = cx.subscribe(&note, |view, _, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => cx.notify(),
             FieldEvent::Submit => view.turn_note(cx),
         });
         let mut view = Self {
-            appearance,
             focus: cx.focus_handle(),
             scope,
             name,
@@ -256,12 +247,6 @@ impl KnowledgeView {
         };
         view.load(cx);
         view
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.note
-            .update(cx, |note, cx| note.set_appearance(appearance, cx));
     }
 
     /// The table's columns, from a catalog: the Atlas's table page.
@@ -489,7 +474,7 @@ impl KnowledgeView {
             return;
         }
         let facts = self.facts().cloned().unwrap_or_default();
-        self.form = Some(FormFields::new(&facts, &table, self.appearance, cx));
+        self.form = Some(FormFields::new(&facts, &table, cx));
         self.history = None;
         self.drafting = None;
         cx.notify();
@@ -658,7 +643,7 @@ impl KnowledgeView {
 
 impl Render for KnowledgeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let main = match &self.read {
             Read::Reading => div()
                 .text_color(rgb(palette.muted))
@@ -1433,7 +1418,6 @@ mod tests {
 
     use super::{KnowledgeScope, KnowledgeView};
     use crate::local::Local;
-    use crate::theme::Appearance;
 
     /// The Atlas's Edit pressed as a table opens, before its facts are
     /// read: the form waits for them instead of opening on nothing (a
@@ -1451,7 +1435,7 @@ mod tests {
             access: AiAccess::SuggestOnly,
         };
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut view = KnowledgeView::new(scope, name.clone(), Appearance::default(), cx);
+            let mut view = KnowledgeView::new(scope, name.clone(), cx);
             let table = Table::new(name, vec![Column::new("status", "text")]);
             view.set_catalog_table(&table, cx);
             view.open_facts_form(cx);

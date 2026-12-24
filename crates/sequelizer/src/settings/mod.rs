@@ -29,7 +29,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, badge, dot};
 use crate::units;
 
@@ -90,7 +90,6 @@ enum Checking {
 }
 
 pub struct Settings {
-    appearance: Appearance,
     focus: FocusHandle,
     page: Page,
     saved: Option<Saved>,
@@ -249,26 +248,15 @@ fn month_on(spend: &AiSpend, job: Job, model: ModelInfo<'_>) -> Option<f64> {
 }
 
 impl Settings {
-    pub fn new(
-        appearance: Appearance,
-        page: Page,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(page: Page, window: &Window, cx: &mut Context<Self>) -> Self {
         let field = |text: &str, placeholder: &'static str, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut field = TextField::new(text, cx).with_placeholder(placeholder);
-                field.set_appearance(appearance, cx);
-                field
-            })
+            cx.new(|cx| TextField::new(text, cx).with_placeholder(placeholder))
         };
         let key = cx.new(|cx| {
-            let mut field = TextField::new("", cx)
+            TextField::new("", cx)
                 .secret()
                 .mono()
-                .with_placeholder("Paste a key");
-            field.set_appearance(appearance, cx);
-            field
+                .with_placeholder("Paste a key")
         });
         let address = field("", "The usual address", cx);
         let filter = field("", "Filter", cx);
@@ -316,7 +304,6 @@ impl Settings {
             cx.notify();
         });
         let settings = Self {
-            appearance,
             focus: cx.focus_handle(),
             page,
             saved: None,
@@ -339,24 +326,6 @@ impl Settings {
         };
         Self::reload(cx);
         settings
-    }
-
-    /// Light or dark, for the page and its fields.
-    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        let fields = [
-            &self.key,
-            &self.address,
-            &self.filter,
-            &self.limit,
-            &self.confirm,
-            self.environments.rename_field(),
-            self.environments.add_field(),
-        ];
-        for field in fields {
-            field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// Shows `page`, clearing what the last one typed.
@@ -710,7 +679,7 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let content: AnyElement = match (&self.saved, self.page) {
             (None, _) => div().into_any_element(),
             // Not read yet: a moment.
@@ -2259,9 +2228,8 @@ mod tests {
             cx.set_global(Local::start(None).unwrap());
             ai_switch::start(cx);
         });
-        let (settings, cx) = cx.add_window_view(|window, cx| {
-            Settings::new(Appearance::default(), Page::Overview, window, cx)
-        });
+        let (settings, cx) =
+            cx.add_window_view(|window, cx| Settings::new(Page::Overview, window, cx));
         until(cx, "the switch", |cx| cx.debug_bounds("ai-app-1").is_some());
         assert!(cx.read(ai_switch::in_app));
 

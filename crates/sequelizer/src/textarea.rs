@@ -22,7 +22,7 @@ use crate::field::{
     Paste, Previous, Redo, Right, SelectAll, SelectLeft, SelectRight, SelectToEnd, SelectToStart,
     SelectWordLeft, SelectWordRight, Start, Submit, Undo, WordLeft, WordRight,
 };
-use crate::theme::{Appearance, ty};
+use crate::theme::{self, Palette, ty};
 
 actions!(text_area, [Newline, Up, Down, SelectUp, SelectDown]);
 
@@ -73,7 +73,6 @@ pub struct TextArea {
     editor: Editor,
     focus: FocusHandle,
     placeholder: SharedString,
-    appearance: Appearance,
     /// How far the text is scrolled up to keep the cursor in view.
     scroll: Pixels,
     layout: Option<AreaLayout>,
@@ -131,7 +130,6 @@ impl TextArea {
             editor,
             focus: cx.focus_handle().tab_stop(true),
             placeholder: SharedString::default(),
-            appearance: Appearance::default(),
             scroll: px(0.),
             layout: None,
             selecting: false,
@@ -144,11 +142,6 @@ impl TextArea {
             placeholder: placeholder.into(),
             ..self
         }
-    }
-
-    #[must_use]
-    pub fn with_appearance(self, appearance: Appearance) -> Self {
-        Self { appearance, ..self }
     }
 
     pub fn text(&self) -> &str {
@@ -164,11 +157,6 @@ impl TextArea {
             editor.select_all();
             editor.type_text(text);
         });
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
@@ -349,8 +337,7 @@ impl Render for TextArea {
 /// The text's lines, wrapped at `width`: the placeholder's when it is
 /// empty. Shaping fails only when the font can't be read; nothing is then
 /// drawn, and the next frame tries again.
-fn shape(view: &TextArea, width: Pixels, window: &Window) -> Vec<Shaped> {
-    let palette = view.appearance.palette();
+fn shape(view: &TextArea, width: Pixels, palette: &Palette, window: &Window) -> Vec<Shaped> {
     let empty = view.editor.text().is_empty();
     let (text, color) = if empty {
         (view.placeholder.clone(), palette.muted)
@@ -503,7 +490,7 @@ impl Element for AreaElement {
             });
             let area = view.read(cx);
             let (least, most) = area.rows;
-            let lines = shape(area, width, window);
+            let lines = shape(area, width, theme::palette(cx), window);
             let height = height_of(&lines)
                 .max(line_height() * least)
                 .min(line_height() * most);
@@ -522,8 +509,8 @@ impl Element for AreaElement {
         cx: &mut App,
     ) -> AreaFrame {
         let view = self.view.read(cx);
-        let palette = view.appearance.palette();
-        let lines = shape(view, bounds.size.width, window);
+        let palette = theme::palette(cx);
+        let lines = shape(view, bounds.size.width, palette, window);
         let empty = view.editor.text().is_empty();
         let newest = view.editor.newest();
         let at = |offset: usize| {

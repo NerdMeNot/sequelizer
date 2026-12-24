@@ -24,7 +24,7 @@ use crate::local::Local;
 use crate::shell::meaning::{Meaning, MeaningEvent, Stage};
 use crate::theme::size::{CARD_HEAD, CARD_ROW, ICON, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, icon, icon_button, popover_shadow, tip};
 use crate::units;
 
@@ -53,7 +53,6 @@ pub(super) struct Opened {
     pub label: Box<str>,
     /// The saved connection, and whether it was saved just now.
     pub saved: Option<(SavedConnection, bool)>,
-    pub appearance: Appearance,
 }
 
 enum Read {
@@ -88,7 +87,6 @@ enum Toast {
 }
 
 pub(super) struct ArrivedView {
-    appearance: Appearance,
     focus: FocusHandle,
     label: Box<str>,
     database: SharedString,
@@ -125,7 +123,6 @@ impl ArrivedView {
             .saved
             .map_or((None, false), |(saved, new)| (Some(saved), new));
         Self {
-            appearance: opened.appearance,
             focus: cx.focus_handle(),
             label: opened.label,
             database: SharedString::default(),
@@ -164,17 +161,6 @@ impl ArrivedView {
         if let Some((meaning, _)) = &self.meaning {
             meaning.update(cx, Meaning::set_up);
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        match &self.toast {
-            Toast::Renaming { field, .. } | Toast::Confirming { field, .. } => {
-                field.update(cx, |field, cx| field.set_appearance(appearance, cx));
-            }
-            Toast::Hidden | Toast::Shown | Toast::Choosing(_) | Toast::Failed(_) => {}
-        }
-        cx.notify();
     }
 
     /// Reads the database at first sight: one round trip.
@@ -277,13 +263,8 @@ impl ArrivedView {
         let Some(saved) = &self.saved else {
             return;
         };
-        let appearance = self.appearance;
         let name = saved.group.name.to_string();
-        let field = cx.new(|cx| {
-            let mut field = TextField::new(&name, cx).mono();
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let field = cx.new(|cx| TextField::new(&name, cx).mono());
         let events = cx.subscribe_in(&field, window, |view, _, event, _, cx| {
             if let FieldEvent::Submit = event {
                 view.rename(cx);
@@ -376,12 +357,7 @@ impl ArrivedView {
             self.move_to(to, cx);
             return;
         }
-        let appearance = self.appearance;
-        let field = cx.new(|cx| {
-            let mut field = TextField::new("", cx).mono();
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let field = cx.new(|cx| TextField::new("", cx).mono());
         let events = cx.subscribe_in(&field, window, |view, _, event, _, cx| match event {
             FieldEvent::Submit => view.confirm(cx),
             FieldEvent::Changed => cx.notify(),
@@ -504,7 +480,7 @@ impl ArrivedView {
             .children(self.describes(palette, cx))
             .child(
                 icon_button("page-refresh", Icon::Retry, palette.muted, palette)
-                    .tooltip(tip("Read its tables again", None, self.appearance))
+                    .tooltip(tip("Read its tables again", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Refresh))),
             )
     }
@@ -896,7 +872,7 @@ impl ArrivedView {
 
 impl Render for ArrivedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         // Entity handles are cheap references.
         let meaning = self.meaning.as_ref().map(|(meaning, _)| meaning.clone());
         let (telling, asking) = meaning.as_ref().map_or((None, None), |meaning| {
@@ -909,7 +885,7 @@ impl Render for ArrivedView {
             .relative()
             .flex()
             .flex_col()
-            .bg(rgb(palette.code.current_line))
+            .bg(rgb(palette.page))
             .text_color(rgb(palette.work_text));
         if self.stage(cx).is_whole() {
             return page.children(meaning);

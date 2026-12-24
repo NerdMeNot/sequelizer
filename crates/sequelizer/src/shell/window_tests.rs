@@ -7,6 +7,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_store::Scope;
 
+use super::sections::Section;
 use super::{ObjectTab, Shell, ShowOverview};
 use crate::db::server_tests::{target, wait};
 use crate::db::{Connection, Credentials, Password};
@@ -136,6 +137,8 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
         saved: None,
     };
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
+    // A window not saved starts on a query; the explorer is in Explorer.
+    click("rail-explorer", cx);
     // Read, not only asked for: the listing's arrival redraws the explorer,
     // and a click on its menu before then can land on nothing.
     until(cx, "the explorer's listing", |cx| {
@@ -232,6 +235,8 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
                 .collect()
         })
     };
+    // Until its switch is read, AI counts as off and ⌘I does nothing.
+    until(cx, "the AI switch", |cx| cx.read(crate::ai_switch::in_app));
     cx.dispatch_action(super::ToggleAssistant);
     cx.run_until_parked();
     assert_eq!(
@@ -1068,6 +1073,133 @@ fn close(shell: Entity<Shell>, cx: &mut VisualTestContext) {
     cx.update(|window, _| window.remove_window());
     std::mem::forget(shell);
     cx.run_until_parked();
+}
+
+/// Which section the window is in follows the tab in front: pressing one
+/// goes back to its tab seen last, its strip and ⌃⇥ keep to its own tabs,
+/// and closing a table stays among tables.
+#[gpui::test]
+fn a_section_goes_back_to_its_own_tab(cx: &mut TestAppContext) {
+    const ITS: &str = "sqz_window_sections";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {ITS} WITH (FORCE)"),
+        format!("CREATE DATABASE {ITS}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, ITS);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    let (shell, cx) = reopen(&saved, cx);
+    let front = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            (s.section(), s.active_tab().map_or(0, |tab| tab.number))
+        })
+    };
+    assert_eq!(front(cx), (Section::Explorer, 1));
+    let table = sequelizer_engine::ObjectKind::Table;
+    shell.update_in(cx, |s, window, cx| {
+        s.open_object("public", "orders", table, true, true, window, cx);
+        s.open_object("public", "refunds", table, true, true, window, cx);
+        s.new_tab("SELECT 1", window, cx);
+        s.new_tab("SELECT 2", window, cx);
+        s.show_tab(3, window, cx);
+    });
+    assert_eq!(front(cx), (Section::Query, 4));
+    click("rail-explorer", cx);
+    assert_eq!(front(cx), (Section::Explorer, 3));
+    cx.dispatch_action(super::NextTab);
+    assert_eq!(
+        front(cx),
+        (Section::Explorer, 1),
+        "round to the first table"
+    );
+    cx.dispatch_action(super::PreviousTab);
+    cx.dispatch_action(super::CloseTab);
+    assert_eq!(front(cx), (Section::Explorer, 2));
+    click("rail-query", cx);
+    assert_eq!(front(cx), (Section::Query, 4), "the query seen last");
+    click("query-lists-1", cx);
+    assert!(shell.read_with(cx, |s, _| s.history_shown()));
+    // Pressed again, the section hides its list.
+    click("rail-query", cx);
+    assert!(!shell.read_with(cx, |s, _| s.history_shown()));
+    close(shell, cx);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {ITS} WITH (FORCE)"), 1)).unwrap();
+}
+
+/// The catalog read again keeps the schema being looked at and shows what
+/// is new; an object's menu opens a query about it, unrun.
+#[gpui::test]
+fn the_explorer_is_read_again_in_place(cx: &mut TestAppContext) {
+    const ITS: &str = "sqz_window_again";
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {ITS} WITH (FORCE)"),
+        format!("CREATE DATABASE {ITS}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, ITS);
+    wait(setup.run(
+        "CREATE SCHEMA sales; CREATE TABLE sales.orders (id int); \
+         CREATE TABLE public.one (id int)",
+        1,
+    ))
+    .unwrap();
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, ITS);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    let (shell, cx) = reopen(&saved, cx);
+    let explorer = shell.read_with(cx, |s, _| Entity::clone(&s.explorer));
+    until(cx, "the listing", |cx| {
+        explorer.read_with(cx, |e, _| e.is_listed())
+    });
+    explorer.update(cx, |e, cx| e.look_at("sales", cx));
+    wait(setup.run("CREATE TABLE sales.refunds (id int)", 1)).unwrap();
+    cx.run_until_parked();
+    click("refresh-explorer", cx);
+    until(cx, "the new table", |cx| {
+        explorer.read_with(cx, |e, _| e.shown() == ["sales.orders", "sales.refunds"])
+    });
+
+    let row = cx.debug_bounds("object-refunds").unwrap().center();
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    click("object-query", cx);
+    shell.read_with(cx, |s, cx| {
+        let tab = s.active_tab().unwrap();
+        assert_eq!(
+            tab.editor.read(cx).text(),
+            "SELECT *\nFROM sales.refunds\nLIMIT 100"
+        );
+        assert!(tab.last.is_none(), "it waits to be run");
+        assert_eq!(s.section(), Section::Query);
+    });
+    // Pressed while open, the title bar's menu closes.
+    click("switch-connection", cx);
+    assert!(cx.debug_bounds("places-all").is_some());
+    click("switch-connection", cx);
+    assert!(cx.debug_bounds("places-all").is_none());
+    close(shell, cx);
+    drop(setup);
+    wait(admin.run(&format!("DROP DATABASE IF EXISTS {ITS} WITH (FORCE)"), 1)).unwrap();
 }
 
 /// A window opens with the tabs it was closed with: SQL unrun and where
@@ -2400,7 +2532,7 @@ fn turn_ai(shell: &Entity<Shell>, on: bool, cx: &mut VisualTestContext) {
 /// the conversation is where it was.
 #[gpui::test]
 fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
-    const ITS: [&str; 3] = ["rail-converse", "assist-toggle", "edit-with-ai"];
+    const ITS: [&str; 2] = ["rail-converse", "edit-with-ai"];
     let (shell, sent, cx) = shop_converse("sqz_window_ai_off", cx);
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     asks(&shell, "Which refunds look odd?", cx);

@@ -19,9 +19,9 @@ use super::{AtlasView, Read};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::table::card;
+use crate::theme::Palette;
 use crate::theme::size::{CARD_ROW, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, badge, segmented};
 
 /// One schema's form while it is open.
@@ -38,15 +38,10 @@ pub(super) struct SchemaForm {
 fn field(
     text: &str,
     hint: &'static str,
-    appearance: Appearance,
     subs: &mut Vec<Subscription>,
     cx: &mut Context<AtlasView>,
 ) -> Entity<TextField> {
-    let made = cx.new(|cx| {
-        TextField::new(text, cx)
-            .with_placeholder(hint)
-            .with_appearance(appearance)
-    });
+    let made = cx.new(|cx| TextField::new(text, cx).with_placeholder(hint));
     subs.push(cx.subscribe(&made, |_, _, event: &FieldEvent, cx| {
         if *event == FieldEvent::Changed {
             cx.notify();
@@ -56,17 +51,11 @@ fn field(
 }
 
 impl SchemaForm {
-    fn new(
-        schema: &str,
-        facts: &SchemaFacts,
-        appearance: Appearance,
-        cx: &mut Context<AtlasView>,
-    ) -> Self {
+    fn new(schema: &str, facts: &SchemaFacts, cx: &mut Context<AtlasView>) -> Self {
         let mut subs = Vec::new();
         let holds = field(
             facts.holds.as_ref().map_or("", Line::as_str),
             "The shop's orders, payments and refunds",
-            appearance,
             &mut subs,
             cx,
         );
@@ -81,7 +70,6 @@ impl SchemaForm {
                 field(
                     note,
                     "Copied from production every night at 02:00",
-                    appearance,
                     &mut subs,
                     cx,
                 )
@@ -145,7 +133,7 @@ impl AtlasView {
             .find(|s| *s.name == *schema)
             .and_then(|s| s.facts.clone())
             .unwrap_or_default();
-        let form = SchemaForm::new(schema, &facts, self.appearance, cx);
+        let form = SchemaForm::new(schema, &facts, cx);
         window.focus(&gpui::Focusable::focus_handle(form.holds.read(cx), cx), cx);
         self.schema_form = Some(form);
         cx.notify();
@@ -449,18 +437,14 @@ impl AtlasView {
     }
 
     fn add_note(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let Some(form) = &mut self.schema_form else {
             return;
         };
         if form.notes.len() >= SCHEMA_NOTES {
             return;
         }
-        let made = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("Another thing to know about it")
-                .with_appearance(appearance)
-        });
+        let made =
+            cx.new(|cx| TextField::new("", cx).with_placeholder("Another thing to know about it"));
         form.notes.push(made);
         cx.notify();
     }

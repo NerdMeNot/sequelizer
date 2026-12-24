@@ -1,0 +1,378 @@
+//! The window's sections: the rail that names them, and the list beside
+//! what each one shows. Which section is in front isn't kept anywhere: a
+//! tab belongs to Explorer (an object) or Query (SQL), so the tab in
+//! front says it, unless one of the full pages covers the tabs.
+
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
+};
+use sequelizer_engine::Engine;
+
+use super::{HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse};
+use crate::assets::Icon;
+use crate::connect::engine_mark;
+use crate::theme::Palette;
+use crate::theme::size::{ICON, ICON_RAIL, LIST, RADIUS, RAIL, S1, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::{button_shadow, dot, icon, segmented, tip};
+
+/// A section of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section {
+    /// The database's objects: the explorer, and what is opened from it.
+    Explorer,
+    /// SQL: the query tabs, beside what was saved and what was run.
+    Query,
+    Converse,
+    Atlas,
+    Admin,
+}
+
+/// Which of Query's lists is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueryList {
+    Saved,
+    History,
+}
+
+/// The rail's engine mark.
+const MARK: f32 = 28.;
+
+impl QueryTab {
+    /// The section the tab belongs to.
+    pub(super) const fn section(&self) -> Section {
+        if self.object.is_some() || self.waiting.is_some() {
+            Section::Explorer
+        } else {
+            Section::Query
+        }
+    }
+}
+
+impl Shell {
+    /// The section in front.
+    pub(super) fn section(&self) -> Section {
+        if self.converse_shown() {
+            Section::Converse
+        } else if self.atlas_shown() {
+            Section::Atlas
+        } else if self.admin_shown() {
+            Section::Admin
+        } else {
+            self.active_tab().map_or(Section::Query, QueryTab::section)
+        }
+    }
+
+    /// The tabs of `section`, by their index among all of them.
+    pub(super) fn tabs_of(&self, section: Section) -> impl Iterator<Item = (usize, &QueryTab)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(move |(_, tab)| tab.section() == section)
+    }
+
+    /// The tab `steps` along from the one in front, among those shown
+    /// beside it, round and round.
+    pub(super) fn tab_along(&self, steps: isize) -> usize {
+        let beside: Vec<usize> = self.tabs_of(self.work()).map(|(index, _)| index).collect();
+        let along = beside
+            .iter()
+            .position(|&index| index == self.active)
+            .and_then(|at| at.checked_add_signed(steps.rem_euclid(beside.len().cast_signed())))
+            .and_then(|at| beside.get(at % beside.len()));
+        along.copied().unwrap_or(self.active)
+    }
+
+    /// The `nth` tab shown beside the one in front; the last, past them.
+    pub(super) fn nth_tab(&self, nth: usize) -> usize {
+        self.tabs_of(self.work())
+            .map(|(index, _)| index)
+            .take(nth.saturating_add(1))
+            .last()
+            .unwrap_or(self.active)
+    }
+
+    /// Explorer or Query: whichever the tab in front belongs to, covered
+    /// or not.
+    fn work(&self) -> Section {
+        self.active_tab().map_or(Section::Query, QueryTab::section)
+    }
+
+    /// Shows Explorer or Query as it was left: the tab
+    /// seen last, or its first page when it has none. Pressed again, it hides
+    /// or shows the list, as ⌘B does.
+    pub(super) fn show_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.section() == section {
+            self.list_open = !self.list_open;
+            cx.notify();
+            return;
+        }
+        let last_seen = self.tabs_of(section).max_by_key(|(_, tab)| tab.seen);
+        match last_seen.map(|(index, _)| index) {
+            Some(index) => self.show_tab(index, window, cx),
+            None if section == Section::Explorer => self.show_page(window, cx),
+            None => self.new_tab("", window, cx),
+        }
+    }
+
+    /// Shows one of Query's lists, going to Query for it.
+    pub(super) fn show_query_list(
+        &mut self,
+        list: QueryList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query_list = list;
+        self.list_open = true;
+        if self.section() != Section::Query {
+            self.show_section(Section::Query, window, cx);
+        }
+        match list {
+            QueryList::History => self.load_history(cx),
+            QueryList::Saved => self.preview.update(cx, HistoryPreview::close),
+        }
+        cx.notify();
+    }
+
+    /// Whether History is in view, to be read again as statements run.
+    pub(super) fn history_shown(&self) -> bool {
+        self.list_open && self.query_list == QueryList::History && self.section() == Section::Query
+    }
+
+    /// The rail: the engine's mark, the sections, and Settings at its foot.
+    pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let front = self.section();
+        let work = |section, id, which, label, said| {
+            item(id, which, label, front == section, palette)
+                .tooltip(tip(said, None))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.show_section(section, window, cx);
+                }))
+        };
+        div()
+            .w(px(RAIL))
+            .flex_none()
+            .h_full()
+            .py(px(S2))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(S1))
+            .bg(rgb(palette.rail))
+            .border_r_1()
+            .border_color(rgb(palette.border))
+            .child(self.rail_mark(palette, cx))
+            .child(work(
+                Section::Explorer,
+                "rail-explorer",
+                Icon::Table,
+                "Explorer",
+                "Explorer: the database's tables and everything in it",
+            ))
+            .child(work(
+                Section::Query,
+                "rail-query",
+                Icon::Code,
+                "Query",
+                "Query: write and run SQL",
+            ))
+            .children(self.ai_on(cx).then(|| {
+                item(
+                    "rail-converse",
+                    Icon::Chat,
+                    "Converse",
+                    front == Section::Converse,
+                    palette,
+                )
+                .tooltip(tip("Converse: ask about this database", None))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowConverse), cx))
+            }))
+            .child(
+                item(
+                    "rail-atlas",
+                    Icon::Database,
+                    "Atlas",
+                    front == Section::Atlas,
+                    palette,
+                )
+                .tooltip(tip("Atlas: what is understood about it", Some("⇧⌘U")))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowAtlas), cx)),
+            )
+            .children(
+                self.has_admin()
+                    .then(|| self.rail_admin(front == Section::Admin, palette)),
+            )
+            .child(div().flex_1())
+            .child(
+                item("rail-settings", Icon::Gear, "Settings", false, palette)
+                    .tooltip(tip("Settings", Some("⌘,")))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::ShowSettings), cx);
+                    }),
+            )
+    }
+
+    /// Which engine this is, at a glance; pressed, the database's own page.
+    fn rail_mark(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        // One not saved can only be PostgreSQL, the one engine there is yet.
+        let engine = self
+            .saved
+            .as_ref()
+            .map_or(Engine::Postgres, |saved| saved.engine);
+        div()
+            .id("rail-mark")
+            .size(px(MARK + S3))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.rail_hover)))
+            .child(engine_mark(engine, MARK, palette))
+            .tooltip(tip("This database's own page", None))
+            .on_click(cx.listener(|shell, _, window, cx| shell.show_page(window, cx)))
+    }
+
+    /// Admin, with a dot while something on the server needs a person.
+    fn rail_admin(&self, front: bool, palette: &Palette) -> Stateful<Div> {
+        let trouble = self.trouble();
+        item("rail-admin", Icon::Wrench, "Admin", front, palette)
+            .relative()
+            // Over the icon's corner: nothing moves as it comes.
+            .children(trouble.is_some().then(|| {
+                div()
+                    .debug_selector(|| "rail-trouble".to_owned())
+                    .absolute()
+                    .top(px(S1))
+                    .right(px(S2))
+                    .child(dot(palette.amber, 8.))
+            }))
+            .tooltip(tip(
+                trouble
+                    .unwrap_or_else(|| "Admin: sessions, locks and the server itself".to_owned()),
+                Some("⇧⌘A"),
+            ))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowAdmin), cx))
+    }
+
+    /// The list beside the section in front.
+    pub(super) fn list(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .w(px(LIST))
+            .flex_none()
+            .h_full()
+            .bg(rgb(palette.tree))
+            .border_r_1()
+            .border_color(rgb(palette.line))
+            .map(|list| {
+                if self.section() == Section::Explorer {
+                    // Entity handles are cheap references.
+                    list.child(self.explorer.clone())
+                } else {
+                    list.flex()
+                        .flex_col()
+                        .child(self.query_lists(palette, cx))
+                        .child(div().flex_1().min_h_0().child(self.query_list_shown()))
+                }
+            })
+    }
+
+    fn query_list_shown(&self) -> AnyElement {
+        // Entity handles are cheap references.
+        match self.query_list {
+            QueryList::Saved => self.saved_sql.clone().into_any_element(),
+            QueryList::History => self.history.clone().into_any_element(),
+        }
+    }
+
+    /// Saved or History, over Query's list.
+    fn query_lists(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let choices = [
+            (QueryList::Saved, "Saved", None),
+            (QueryList::History, "History", None),
+        ];
+        div()
+            .flex_none()
+            .flex()
+            .px(px(S2))
+            .pt(px(S3))
+            .pb(px(S1))
+            .child(segmented(
+                palette,
+                "query-lists",
+                choices,
+                self.query_list,
+                cx,
+                Self::show_query_list,
+            ))
+    }
+}
+
+/// A section on the rail: its icon over its name, on a raised card while
+/// it is in front.
+fn item(
+    id: &'static str,
+    which: Icon,
+    label: &'static str,
+    front: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let ink = if front {
+        palette.work_text
+    } else {
+        palette.muted
+    };
+    let hover = palette.rail_hover;
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(RAIL - 2. * S1))
+        .h(px(50.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .micro()
+        .text_color(rgb(ink))
+        .map(|d| {
+            if front {
+                d.medium()
+                    .bg(rgb(palette.raised))
+                    .shadow(button_shadow(palette))
+            } else {
+                d.hover(move |s| s.bg(rgb(hover)))
+            }
+        })
+        .child(icon(which, ICON_RAIL, ink))
+        .child(label)
+}
+
+/// ⌘O's way in, in the title bar.
+pub(super) fn go_to_anything(palette: &Palette, cx: &Context<Shell>) -> Stateful<Div> {
+    div()
+        .id("go-to-object")
+        .debug_selector(|| "go-to-object".to_owned())
+        .h(px(26.))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.rail_hover)))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(icon(Icon::Search, ICON - 1., palette.muted))
+        .child("Go to anything ⌘O")
+        .on_click(cx.listener(|shell, _, window, cx| shell.go_to_object("", window, cx)))
+}

@@ -14,7 +14,6 @@ use sequelizer_pg::{Page, ResultColumn};
 use super::{Body, Cell, PeekEvent, PeekView, Plan, Pointed, plan};
 use crate::db::{RowKey, TableSource};
 use crate::grid::ResultGrid;
-use crate::theme::Appearance;
 
 fn column(name: &str, type_name: &str) -> ResultColumn {
     ResultColumn {
@@ -139,7 +138,7 @@ fn bench<'a>(
     &'a mut VisualTestContext,
 ) {
     cx.update(super::bind_keys);
-    let (peek, cx) = cx.add_window_view(|_, cx| PeekView::new(Appearance::default(), cx));
+    let (peek, cx) = cx.add_window_view(|_, cx| PeekView::new(cx));
     let events = cx.new(|_| Vec::new());
     cx.update(|window, cx| {
         // The handle the subscription keeps, to note each event.

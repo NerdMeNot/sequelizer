@@ -28,7 +28,7 @@ use crate::settings::Page;
 use crate::shell::conversations::ConversationList;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, menu_panel, tip};
 use crate::units;
 
@@ -64,7 +64,6 @@ struct Finding {
 pub struct ConverseView {
     assistant: Entity<Assistant>,
     conversations: Entity<ConversationList>,
-    appearance: Appearance,
     /// The turns: drawn only where in view, following the newest words
     /// while the person is at the end.
     list: ListState,
@@ -103,7 +102,6 @@ impl ConverseView {
     pub fn new(
         assistant: Entity<Assistant>,
         conversations: Entity<ConversationList>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let observed = cx.observe(&assistant, |_, _, cx| cx.notify());
@@ -120,7 +118,7 @@ impl ConverseView {
             })
             .ok();
         });
-        let controls = cx.new(|cx| Controls::new(appearance, cx));
+        let controls = cx.new(Controls::new);
         let changes = cx.subscribe(&controls, |view, _, event: &ControlsEvent, cx| {
             match event {
                 ControlsEvent::Changed => view
@@ -134,7 +132,6 @@ impl ConverseView {
         Self {
             assistant,
             conversations,
-            appearance,
             list,
             following: true,
             first: None,
@@ -147,14 +144,6 @@ impl ConverseView {
             _controls: changes,
             _assistant: observed,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.finding = None;
-        self.controls
-            .update(cx, |controls, cx| controls.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     /// Puts right what stopped an answer: the model, or who answers.
@@ -223,7 +212,13 @@ impl ConverseView {
         cx.notify();
     }
 
-    fn attach(&mut self, table: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Adds a table to the question being written.
+    pub(in crate::shell) fn attach(
+        &mut self,
+        table: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.finding = None;
         if self.attached.len() < ATTACHED && !self.attached.iter().any(|t| **t == *table) {
             self.attached.push(table.into());
@@ -246,12 +241,7 @@ impl ConverseView {
             cx.notify();
             return;
         }
-        let appearance = self.appearance;
-        let field = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("Find a table")
-                .with_appearance(appearance)
-        });
+        let field = cx.new(|cx| TextField::new("", cx).with_placeholder("Find a table"));
         let events = cx.subscribe_in(&field, window, |view, _, event, window, cx| match event {
             FieldEvent::Changed => cx.notify(),
             // ↵ adds the first one listed.
@@ -312,7 +302,7 @@ impl ConverseView {
         gpui::list(
             self.list.clone(),
             cx.processor(|view, index: usize, _, cx| {
-                let palette = view.appearance.palette();
+                let palette = theme::palette(cx);
                 let assistant = view.assistant.read(cx);
                 let this = view.assistant.downgrade();
                 let runnable = assistant.may_run(cx);
@@ -351,7 +341,7 @@ impl ConverseView {
 
     /// The question box, and what goes with it.
     fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let above = self
             .assistant
             .update(cx, |assistant, cx| assistant.over_composer(palette, cx));
@@ -507,7 +497,7 @@ impl ConverseView {
     /// Before the first question: it, large, and a few to start from; or
     /// who answers, when no model does.
     fn beginning(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let page = |inner: Div| {
             div()
                 .id("converse-beginning")
@@ -572,8 +562,8 @@ impl ConverseView {
     }
 
     /// A round button over the conversation's foot while scrolled up.
-    fn jump(&self, cx: &Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+    fn jump(cx: &Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
         let hover = palette.hover;
         div()
             .absolute()
@@ -596,7 +586,7 @@ impl ConverseView {
                     .shadow_md()
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(hover)))
-                    .tooltip(tip("Jump to the newest", None, self.appearance))
+                    .tooltip(tip("Jump to the newest", None))
                     .child(icon(Icon::ArrowDown, ICON_SMALL, palette.work_text))
                     .on_click(cx.listener(|view, _, _, cx| view.follow(cx))),
             )
@@ -761,7 +751,7 @@ impl Focusable for ConverseView {
 
 impl Render for ConverseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         // The panel is hidden while this is shown: the arriving words are
         // drawn from here.
         if self.assistant.update(cx, |assistant, _| assistant.reveal()) {
@@ -794,7 +784,7 @@ impl Render for ConverseView {
                         .min_h_0()
                         .relative()
                         .child(self.conversation(cx))
-                        .when(!self.following, |d| d.child(self.jump(cx))),
+                        .when(!self.following, |d| d.child(Self::jump(cx))),
                 )
                 .child(centred(column(READING).pt(px(S2)).pb(px(S4)).child(composer)).flex_none())
                 .into_any_element()

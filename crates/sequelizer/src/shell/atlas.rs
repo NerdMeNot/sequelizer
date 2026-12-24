@@ -49,7 +49,7 @@ use crate::local::Local;
 use crate::shell::assistant::Assistant;
 use crate::theme::size::{CARD_ROW, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 
 /// The Atlas's pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,6 @@ enum Read {
 }
 
 pub(super) struct AtlasView {
-    appearance: Appearance,
     focus: FocusHandle,
     place: Place,
     /// Where a table page's knowledge is kept, and how far the AI may go.
@@ -154,7 +153,6 @@ impl AtlasView {
         scope: crate::shell::table::knowledge::KnowledgeScope,
         catalog: Option<Arc<Catalog>>,
         assistant: WeakEntity<Assistant>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         // SEQUELIZER_DEV_TRY=<question> types it into Try a question.
@@ -162,7 +160,6 @@ impl AtlasView {
         let trying = cx.new(|cx| {
             TextField::new(&asked, cx)
                 .with_placeholder("revenue from refunded orders last month by country")
-                .with_appearance(appearance)
         });
         let events = vec![cx.subscribe(&trying, |_, _, event: &FieldEvent, cx| {
             if *event == FieldEvent::Changed {
@@ -171,7 +168,6 @@ impl AtlasView {
         })];
         let page = std::env::var("SEQUELIZER_DEV_ATLAS").map_or(Page::Map, |p| Page::from_dev(&p));
         let mut view = Self {
-            appearance,
             focus: cx.focus_handle(),
             place,
             scope,
@@ -195,23 +191,6 @@ impl AtlasView {
         };
         view.load(cx);
         view
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.trying
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        if let Some(table) = &self.table {
-            table
-                .knowledge
-                .update(cx, |view, cx| view.set_appearance(appearance, cx));
-        }
-        if let Some(interview) = &self.interview {
-            interview
-                .said
-                .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// The window's catalog was read (again): worked out anew from it.
@@ -498,7 +477,7 @@ impl Render for AtlasView {
         {
             self.edit_schema(&schema, window, cx);
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let body = match &self.read {
             Read::Reading { .. } => Self::note("Reading what this Mac knows…", palette),
             Read::Failed(why) => Self::note(why, palette),

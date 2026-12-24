@@ -44,9 +44,8 @@ impl AtlasView {
                 .cloned();
             // The view keeps its own copy of where facts are kept.
             let scope = self.scope.clone();
-            let appearance = self.appearance;
             let owned = name.clone();
-            let knowledge = cx.new(|cx| KnowledgeView::new(scope, owned, appearance, cx));
+            let knowledge = cx.new(|cx| KnowledgeView::new(scope, owned, cx));
             if let Some(table) = &table {
                 knowledge.update(cx, |view, cx| view.set_catalog_table(table, cx));
             }

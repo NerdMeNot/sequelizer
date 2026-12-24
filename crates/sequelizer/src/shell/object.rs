@@ -18,12 +18,13 @@ use sequelizer_engine::{
 };
 
 use super::table::{card, code, fixed, grow, right, table_card, words};
+use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
 use crate::editor::{Source, SqlEditor};
 use crate::theme::size::{CARD_HEAD, S2, S3, S4, S6};
 use crate::theme::ty::{self, Type as _};
-use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind};
+use crate::theme::{self, Palette};
+use crate::ui::{Button, Kind, icon_button, tip};
 use crate::units;
 
 /// What the view asks of the shell.
@@ -39,6 +40,38 @@ pub(super) enum ObjectEvent {
         name: Box<str>,
         kind: ObjectKind,
     },
+}
+
+/// The head of an object's page: its name, and under it what is said of
+/// it. What can be done with it goes at the right.
+pub(super) fn object_head(title: String, said: String, palette: &Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(S6))
+        .pt(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .headline()
+                        .text_color(rgb(palette.work_text))
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .body()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .truncate()
+                        .child(said),
+                ),
+        )
 }
 
 enum Read {
@@ -58,22 +91,18 @@ pub(super) struct Opened<'a> {
     pub(super) name: &'a str,
     pub(super) kind: ObjectKind,
     /// "prod-orders · orders · public".
-    pub(super) place: String,
     /// `SELECT * FROM` it, for kinds that hold rows.
     pub(super) data_sql: Option<String>,
     /// The server can make a view run with its reader's rights.
     pub(super) security_invoker: bool,
     pub(super) source: Source,
-    pub(super) appearance: Appearance,
 }
 
 pub(super) struct ObjectView {
-    appearance: Appearance,
     focus: FocusHandle,
     schema: SharedString,
     name: SharedString,
     kind: ObjectKind,
-    place: SharedString,
     data_sql: Option<String>,
     security_invoker: bool,
     read: Read,
@@ -105,26 +134,21 @@ impl ObjectView {
             schema,
             name,
             kind,
-            place,
             data_sql,
             security_invoker,
             source,
-            appearance,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
-            editor.set_appearance(appearance, cx);
             editor
         });
         Self {
-            appearance,
             focus: cx.focus_handle(),
             // The view's own copies, for its header and its reads.
             schema: SharedString::from(schema.to_owned()),
             name: SharedString::from(name.to_owned()),
             kind,
-            place: place.into(),
             data_sql,
             security_invoker,
             read: Read::Missing,
@@ -168,19 +192,6 @@ impl ObjectView {
         cx.notify();
     }
 
-    /// Where it is, after the window moved to another database.
-    pub(super) fn set_place(&mut self, label: &str, database: &str, cx: &mut Context<Self>) {
-        self.place = format!("{label} · {database} · {}", self.schema).into();
-        cx.notify();
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.editor
-            .update(cx, |editor, cx| editor.set_appearance(appearance, cx));
-        cx.notify();
-    }
-
     fn screen(&self) -> Option<Screen> {
         let Read::Ready(object) = &self.read else {
             return None;
@@ -213,49 +224,22 @@ impl ObjectView {
             || if reading { "Reading…" } else { "" }.to_owned(),
             |s| s.subtitle.clone(),
         );
-        div()
-            .flex_none()
-            .px(px(S6))
-            .pt(px(S4))
+        let said = match (kind_word(self.kind), subtitle) {
+            (kind, said) if said.is_empty() => kind.to_owned(),
+            (kind, said) => format!("{kind} · {said}"),
+        };
+        object_head(format!("{}.{title}", self.schema), said, palette)
             .pb(px(S3))
-            .flex()
-            .items_start()
-            .gap(px(S4))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .body()
-                            .text_color(rgb(palette.muted))
-                            .truncate()
-                            .child(format!("{} · {}", self.place, kind_word(self.kind))),
-                    )
-                    .child(
-                        div()
-                            .mono_headline()
-                            .text_color(rgb(palette.work_text))
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .body()
-                            .tabular()
-                            .text_color(rgb(palette.muted))
-                            .truncate()
-                            .child(subtitle),
-                    ),
-            )
-            .child(
-                Button::new("refresh-object", "Refresh")
-                    .kind(Kind::Quiet)
-                    .small()
-                    .disabled(reading)
-                    .render(palette)
+                icon_button("refresh-object", Icon::Retry, palette.muted, palette)
+                    .when(reading, |d| d.opacity(0.5))
                     .debug_selector(|| "refresh-object".to_owned())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ObjectEvent::Refresh))),
+                    .tooltip(tip("Read it again", None))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if !matches!(view.read, Read::Reading { .. }) {
+                            cx.emit(ObjectEvent::Refresh);
+                        }
+                    })),
             )
     }
 
@@ -409,14 +393,14 @@ const S1_5: f32 = 4.;
 
 impl Render for ObjectView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let screen = self.screen();
         let base = div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(palette.tabs))
+            .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .child(self.header(screen.as_ref(), palette, cx));
         let Some(screen) = screen else {
@@ -1375,7 +1359,7 @@ fn callout(title: &str, body: &str, palette: &Palette) -> AnyElement {
     div()
         .px(px(S4))
         .py(px(S3))
-        .rounded(px(crate::theme::size::RADIUS_LARGE))
+        .rounded(px(theme::size::RADIUS_LARGE))
         .bg(warning.opacity(0.1))
         .border_1()
         .border_color(warning.opacity(0.45))

@@ -4,7 +4,6 @@
 //! connection's cached catalog, so it costs no round trip.
 
 mod completion;
-mod dragged;
 mod element;
 pub(crate) use element::ink;
 mod highlight;
@@ -25,9 +24,8 @@ use sequelizer_context::Catalog;
 use sequelizer_editor::{Editor, Motion, Selection};
 use sequelizer_sql::Dialect;
 
-use crate::theme::Appearance;
+use crate::theme;
 use completion::Menu;
-pub use dragged::DraggedText;
 use element::EditorElement;
 use highlight::Highlights;
 pub use proposal::{Ghost, Row, Rows};
@@ -209,7 +207,6 @@ pub struct SqlEditor {
     drag: Option<Drag>,
     menu: Option<Menu>,
     source: Source,
-    appearance: Appearance,
     /// Where the server last found an error, until the next edit.
     error: Option<Range<usize>>,
     /// Shown, not edited: the text moves only by `replace_all`. Moving,
@@ -269,7 +266,6 @@ impl SqlEditor {
             drag: None,
             menu: None,
             source,
-            appearance: Appearance::default(),
             error: None,
             read_only: false,
             proposal: None,
@@ -339,12 +335,6 @@ impl SqlEditor {
         self.editor.type_text(text);
         // The app's own change: no `Edited`.
         self.apply_changes(cx);
-    }
-
-    /// Types `text` at each cursor, replacing any selection, as one
-    /// undoable edit.
-    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.edit(cx, |editor| editor.type_text(text));
     }
 
     /// Adds `text` after everything already written, a blank line
@@ -478,11 +468,6 @@ impl SqlEditor {
         cx.notify();
     }
 
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
-    }
-
     /// After any command: bring highlighting up to date, keep the cursor
     /// in view, redraw.
     /// After the person's action: the text's new state, and `Edited` if
@@ -584,17 +569,6 @@ impl SqlEditor {
                 |shaped| shaped.closest_index_for_x(x),
             );
         buffer.clamp(buffer.line_start(line) + column.min(buffer.line(line).len()))
-    }
-
-    /// A name dropped on the editor: typed where it was let go, as one
-    /// undoable edit.
-    fn drop_text(&mut self, dropped: &DraggedText, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let offset = self.offset_at(window.mouse_position());
-        self.edit(cx, |editor| {
-            editor.click(offset);
-            editor.type_text(&dropped.text);
-        });
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,7 +864,7 @@ fn clipboard(text: String, whole: bool) -> ClipboardItem {
 
 impl Render for SqlEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let menu = self
             .menu
             .as_ref()
@@ -906,8 +880,7 @@ impl Render for SqlEditor {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scroll_wheel))
-            .on_drop(cx.listener(Self::drop_text));
+            .on_scroll(cx.listener(Self::scroll_wheel));
         let laid = self.room.as_ref().map(|room| {
             let top = px(element::TEXT_PAD)
                 + px(element::LINE_HEIGHT) * crate::units::px_of(self.rows.first_before(room.line))

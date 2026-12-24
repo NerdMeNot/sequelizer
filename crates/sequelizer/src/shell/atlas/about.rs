@@ -22,9 +22,9 @@ use super::{AtlasView, head};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::table::card;
+use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, badge, segmented};
 
 /// The database's form while it is open.
@@ -49,14 +49,11 @@ fn field(
     text: &str,
     hint: &'static str,
     mono: bool,
-    appearance: Appearance,
     subs: &mut Vec<Subscription>,
     cx: &mut Context<AtlasView>,
 ) -> Entity<TextField> {
     let made = cx.new(|cx| {
-        let field = TextField::new(text, cx)
-            .with_placeholder(hint)
-            .with_appearance(appearance);
+        let field = TextField::new(text, cx).with_placeholder(hint);
         if mono { field.mono() } else { field }
     });
     subs.push(cx.subscribe(&made, |_, _, event: &FieldEvent, cx| {
@@ -80,31 +77,16 @@ const TERM_HINTS: [(&str, bool); 4] = [
 ];
 
 impl AboutForm {
-    fn new(facts: &DatabaseFacts, appearance: Appearance, cx: &mut Context<AtlasView>) -> Self {
+    fn new(facts: &DatabaseFacts, cx: &mut Context<AtlasView>) -> Self {
         let form = DatabaseForm::of(facts);
         let mut subs = Vec::new();
-        let time = field(&form.time, "UTC", true, appearance, &mut subs, cx);
-        let reported = field(
-            &form.reported,
-            "Europe/Berlin",
-            true,
-            appearance,
-            &mut subs,
-            cx,
-        );
-        let currency = field(&form.currency, "EUR", true, appearance, &mut subs, cx);
+        let time = field(&form.time, "UTC", true, &mut subs, cx);
+        let reported = field(&form.reported, "Europe/Berlin", true, &mut subs, cx);
+        let currency = field(&form.currency, "EUR", true, &mut subs, cx);
         let tests = form
             .test_data
             .iter()
-            .map(|t| {
-                row(
-                    [&t.table, &t.keep, &t.why],
-                    TEST_HINTS,
-                    appearance,
-                    &mut subs,
-                    cx,
-                )
-            })
+            .map(|t| row([&t.table, &t.keep, &t.why], TEST_HINTS, &mut subs, cx))
             .collect();
         let terms = form
             .terms
@@ -113,7 +95,6 @@ impl AboutForm {
                 row(
                     [&t.name, &t.also, &t.sql, &t.means],
                     TERM_HINTS,
-                    appearance,
                     &mut subs,
                     cx,
                 )
@@ -122,7 +103,7 @@ impl AboutForm {
         let rules = form
             .rules
             .iter()
-            .map(|r| field(r, RULE_HINT, false, appearance, &mut subs, cx))
+            .map(|r| field(r, RULE_HINT, false, &mut subs, cx))
             .collect();
         Self {
             time,
@@ -190,7 +171,6 @@ const RULE_HINT: &str = "Void invoices (status 4) never count as revenue";
 fn row<const N: usize>(
     texts: [&str; N],
     hints: [(&'static str, bool); N],
-    appearance: Appearance,
     subs: &mut Vec<Subscription>,
     cx: &mut Context<AtlasView>,
 ) -> [Entity<TextField>; N] {
@@ -198,7 +178,7 @@ fn row<const N: usize>(
     texts.map(|text| {
         let (hint, mono) = hints.get(at).copied().unwrap_or(("", false));
         at += 1;
-        field(text, hint, mono, appearance, subs, cx)
+        field(text, hint, mono, subs, cx)
     })
 }
 
@@ -233,7 +213,7 @@ impl AtlasView {
         let super::Read::Ready(ready) = &self.read else {
             return;
         };
-        let form = AboutForm::new(&Self::about_facts(ready), self.appearance, cx);
+        let form = AboutForm::new(&Self::about_facts(ready), cx);
         window.focus(&gpui::Focusable::focus_handle(form.time.read(cx), cx), cx);
         self.about = Some(form);
         cx.notify();
@@ -301,39 +281,35 @@ impl AtlasView {
     }
 
     fn add_test(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let Some(mut form) = self.about.take() else {
             return;
         };
         let mut subs = Vec::new();
         form.tests
-            .push(row(["", "", ""], TEST_HINTS, appearance, &mut subs, cx));
+            .push(row(["", "", ""], TEST_HINTS, &mut subs, cx));
         form.changes.extend(subs);
         self.about = Some(form);
         cx.notify();
     }
 
     fn add_term(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let Some(mut form) = self.about.take() else {
             return;
         };
         let mut subs = Vec::new();
         form.terms
-            .push(row(["", "", "", ""], TERM_HINTS, appearance, &mut subs, cx));
+            .push(row(["", "", "", ""], TERM_HINTS, &mut subs, cx));
         form.changes.extend(subs);
         self.about = Some(form);
         cx.notify();
     }
 
     fn add_rule(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let Some(mut form) = self.about.take() else {
             return;
         };
         let mut subs = Vec::new();
-        form.rules
-            .push(field("", RULE_HINT, false, appearance, &mut subs, cx));
+        form.rules.push(field("", RULE_HINT, false, &mut subs, cx));
         form.changes.extend(subs);
         self.about = Some(form);
         cx.notify();

@@ -17,7 +17,7 @@ use super::fit::Fit;
 use crate::assets::Icon;
 use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
 
 const DIALOG: f32 = 560.;
@@ -31,7 +31,6 @@ pub(super) enum DiffersEvent {
 }
 
 pub(super) struct Differs {
-    appearance: Appearance,
     focus: FocusHandle,
     key: Box<str>,
     question: SharedString,
@@ -60,7 +59,7 @@ impl Differs {
         facts: &Facts,
         (difference, said): (&Difference, Option<&Choice>),
         here: &str,
-        (appearance, focus): (Appearance, FocusHandle),
+        focus: FocusHandle,
     ) -> Self {
         let there = difference
             .written_on
@@ -72,7 +71,6 @@ impl Differs {
             .and_then(|said| answers.iter().position(|(.., choice)| choice == said))
             .unwrap_or(0);
         Self {
-            appearance,
             focus,
             key: difference.key.clone(),
             question: fits::question(difference, facts, here).into(),
@@ -84,11 +82,6 @@ impl Differs {
             picked,
             fresh: true,
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -255,7 +248,7 @@ impl Differs {
 
 impl Render for Differs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         if std::mem::take(&mut self.fresh) {
             window.focus(&self.focus, cx);
         }

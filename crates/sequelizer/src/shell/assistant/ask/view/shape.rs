@@ -9,9 +9,9 @@ use sequelizer_context::ask::axis::{Axis, moments};
 use sequelizer_context::ask::shape::Shape;
 
 use crate::shell::assistant::ask::Ran;
+use crate::theme::Palette;
 use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
 use crate::ui::tip;
 use crate::units::{figure, fraction_of};
 
@@ -26,18 +26,13 @@ const COLUMN: f32 = 26.;
 const NAMED: usize = 9;
 
 /// The shape's drawing, or `None` for rows that stay a table.
-pub(super) fn shape_view(
-    index: usize,
-    ran: &Ran,
-    palette: &Palette,
-    appearance: Appearance,
-) -> Option<Div> {
+pub(super) fn shape_view(index: usize, ran: &Ran, palette: &Palette) -> Option<Div> {
     match &ran.shape {
         Shape::Figures(shown) => Some(figures(shown, (ran, palette))),
         Shape::Bars { items, .. } => Some(bars(items, palette)),
         Shape::Series {
             points, unusual, ..
-        } => Some(series(index, (points, unusual), palette, appearance)),
+        } => Some(series(index, (points, unusual), palette)),
         Shape::Rows => None,
     }
 }
@@ -125,7 +120,6 @@ fn series(
     index: usize,
     (points, unusual): (&[(Box<str>, f64)], &[usize]),
     palette: &Palette,
-    appearance: Appearance,
 ) -> Div {
     let axis = Axis::of(points.iter().map(|(_, v)| *v));
     let labels = moments(points.iter().map(|(when, _)| &**when));
@@ -177,7 +171,7 @@ fn series(
                 .relative()
                 .flex()
                 .justify_center()
-                .tooltip(tip(said, None, appearance))
+                .tooltip(tip(said, None))
                 .child(
                     div()
                         .absolute()

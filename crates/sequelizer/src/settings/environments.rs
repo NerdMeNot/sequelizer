@@ -32,14 +32,6 @@ pub struct EnvironmentsPage {
 }
 
 impl EnvironmentsPage {
-    pub const fn rename_field(&self) -> &Entity<TextField> {
-        &self.rename
-    }
-
-    pub const fn add_field(&self) -> &Entity<TextField> {
-        &self.add
-    }
-
     pub fn new(rename: Entity<TextField>, add: Entity<TextField>) -> Self {
         Self {
             renaming: None,

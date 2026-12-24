@@ -11,6 +11,7 @@ use sequelizer_sql::Highlight;
 
 use super::{Ghost, Layout, Row, SqlEditor};
 use crate::theme::Code;
+use crate::theme::{self, Palette};
 use crate::units::px_of;
 
 use crate::theme::ty;
@@ -216,11 +217,29 @@ fn selection_quads(
     })
 }
 
+/// A bar for each of `selections`' cursors on the line `shaped`, which
+/// covers `range` of the text and is drawn at `at`.
+fn cursor_quads<'a>(
+    shaped: &ShapedLine,
+    range: &std::ops::Range<usize>,
+    selections: impl Iterator<Item = &'a sequelizer_editor::Selection>,
+    at: gpui::Point<Pixels>,
+    line_height: Pixels,
+    ink: gpui::Rgba,
+) -> impl Iterator<Item = PaintQuad> {
+    selections.map(move |selection| {
+        let x = shaped.x_for_index(selection.head - range.start);
+        let bar = Bounds::new(point(at.x + x, at.y), size(px(2.), line_height));
+        fill(bar, ink)
+    })
+}
+
 /// Buffer line `line`, highlighted, shaped to draw.
 fn shape_text(
     view: &SqlEditor,
     line: usize,
     marked: Option<&std::ops::Range<usize>>,
+    code: &Code,
     text_system: &gpui::WindowTextSystem,
     font_size: Pixels,
 ) -> ShapedLine {
@@ -234,7 +253,7 @@ fn shape_text(
         &runs(
             view.highlights.spans(line),
             range.len(),
-            &view.appearance.palette().code,
+            code,
             on_line(marked, &range),
             on_line(view.error.as_ref(), &range),
         ),
@@ -247,11 +266,11 @@ fn shape_text(
 fn ghost_text(
     view: &SqlEditor,
     rows: std::ops::Range<usize>,
+    palette: &Palette,
     window: &Window,
     font_size: Pixels,
     at: impl Fn(usize) -> gpui::Point<Pixels>,
 ) -> Vec<(gpui::Point<Pixels>, ShapedLine)> {
-    let palette = view.appearance.palette();
     let text_system = window.text_system();
     let lines = view.editor.buffer().line_count();
     let removed = rows.filter_map(|row| match view.rows.at(row, lines) {
@@ -371,7 +390,7 @@ impl Element for EditorElement {
         });
 
         let view = self.view.read(cx);
-        let palette = view.appearance.palette();
+        let palette = theme::palette(cx);
         let code = &palette.code;
         let buffer = view.editor.buffer();
         let scroll = view.scroll;
@@ -408,7 +427,7 @@ impl Element for EditorElement {
             };
             first.get_or_insert(line);
             let range = buffer.line_range(line);
-            let shaped = shape_text(view, line, marked.as_ref(), text_system, font_size);
+            let shaped = shape_text(view, line, marked.as_ref(), code, text_system, font_size);
             let top = top_of(row);
             if added.contains(&line) {
                 quads.push(fill(full_row(top), rgb(palette.added)));
@@ -424,16 +443,14 @@ impl Element for EditorElement {
                 char_width,
                 rgba(code.selection),
             ));
-            cursors.extend(
-                selections
-                    .iter()
-                    .filter(|s| buffer.line_of(s.head) == line)
-                    .map(|s| {
-                        let x = shaped.x_for_index(s.head - range.start);
-                        let at = Bounds::new(point(left + x, top), size(px(2.), line_height));
-                        fill(at, rgb(code.cursor))
-                    }),
-            );
+            cursors.extend(cursor_quads(
+                &shaped,
+                &range,
+                selections.iter().filter(|s| buffer.line_of(s.head) == line),
+                point(left, top),
+                line_height,
+                rgb(code.cursor),
+            ));
             let number = shape_number(
                 text_system,
                 line + 1,
@@ -446,9 +463,8 @@ impl Element for EditorElement {
             shaped_lines.push(shaped);
         }
 
-        let ghosts = ghost_text(view, first_row..last_row, window, font_size, |row| {
-            point(left, top_of(row))
-        });
+        let at = |row| point(left, top_of(row));
+        let ghosts = ghost_text(view, first_row..last_row, palette, window, font_size, at);
         Some(Frame {
             layout: Layout {
                 text_origin: text_bounds.origin,

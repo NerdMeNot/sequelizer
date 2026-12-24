@@ -23,7 +23,7 @@ use crate::frame::Frame;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::Shell;
-use crate::theme::Appearance;
+use crate::theme;
 
 /// How a work window gets its connection.
 pub enum Opening {
@@ -57,10 +57,9 @@ impl Opening {
     }
 }
 
-/// The app's windows, while they are open, and the look they share.
+/// The app's windows, while they are open.
 pub struct Windows {
     frames: Vec<WindowHandle<Frame>>,
-    appearance: Appearance,
 }
 
 impl gpui::Global for Windows {}
@@ -112,15 +111,10 @@ pub fn in_background() -> bool {
 /// closes.
 pub fn start(cx: &mut App) {
     // SEQUELIZER_DEV_DARK, for screenshots.
-    let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-        Appearance::Dark
-    } else {
-        Appearance::default()
-    };
-    cx.set_global(Windows {
-        frames: Vec::new(),
-        appearance,
-    });
+    if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+        theme::set_look(theme::Appearance::Dark, cx);
+    }
+    cx.set_global(Windows { frames: Vec::new() });
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
         cx.update_global::<Windows, _>(|windows, _| {
@@ -160,9 +154,9 @@ impl<V: 'static> InWindow<V> {
 /// The windows open now.
 fn frames(cx: &App) -> Vec<WindowHandle<Frame>> {
     let open = cx.windows();
-    cx.global::<Windows>()
-        .frames
-        .iter()
+    cx.try_global::<Windows>()
+        .into_iter()
+        .flat_map(|windows| &windows.frames)
         .copied()
         .filter(|f| open.iter().any(|w| w.window_id() == f.window_id()))
         .collect()
@@ -185,12 +179,11 @@ fn find(cx: &App, which: impl Fn(&Frame, &App) -> bool) -> Option<WindowHandle<F
 /// `open_window_sync` is made public for this by `vendor/PATCHES.md`. A
 /// window that could not open is reported and gives `None`.
 fn new_frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
-    let appearance = cx.global::<Windows>().appearance;
     let opened = cx.open_window_sync(
         options("Sequelizer", WINDOW, WINDOW_MIN, cx),
         |window, cx| {
             time_first_frame(window, cx);
-            cx.new(|cx| Frame::new(appearance, window, cx))
+            cx.new(|cx| Frame::new(window, cx))
         },
     );
     match opened {
@@ -396,18 +389,6 @@ pub fn saved_changed(cx: &mut App) {
         handle
             .update(cx, |frame, window, cx| frame.reread(window, cx))
             // Closing meanwhile: nothing to read for.
-            .ok();
-    }
-}
-
-/// Light or dark, switched in one window: every window follows, and new
-/// ones open in it.
-pub fn look_everywhere(appearance: Appearance, cx: &mut App) {
-    cx.update_global::<Windows, _>(|windows, _| windows.appearance = appearance);
-    for handle in frames(cx) {
-        handle
-            .update(cx, |frame, _, cx| frame.set_look(appearance, cx))
-            // Closing meanwhile: nothing to repaint.
             .ok();
     }
 }

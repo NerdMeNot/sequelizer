@@ -19,7 +19,7 @@ use crate::db::{Connection, RowsPlan, TableSource, where_clause};
 use crate::field::{FieldEvent, TextField};
 use crate::theme::size::{CONTROL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TOOLBAR};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, popover_shadow};
 use crate::units;
 
@@ -84,7 +84,6 @@ struct Draft {
 }
 
 pub struct FilterBar {
-    appearance: Appearance,
     focus: FocusHandle,
     /// The table's columns, name and type, as its details list them.
     columns: Vec<(Box<str>, Box<str>)>,
@@ -118,9 +117,8 @@ impl Focusable for FilterBar {
 }
 
 impl FilterBar {
-    pub(super) fn new(appearance: Appearance, cx: &Context<Self>) -> Self {
+    pub(super) fn new(cx: &Context<Self>) -> Self {
         Self {
-            appearance,
             focus: cx.focus_handle(),
             columns: Vec::new(),
             filters: Vec::new(),
@@ -171,16 +169,6 @@ impl FilterBar {
             Some(Planned::Ready { plan, .. }) if !self.filters.is_empty() => Some(plan.rows),
             _ => None,
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        if let Some(draft) = &self.draft {
-            draft
-                .field
-                .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// Adds a filter from elsewhere (a cell's "Filter by this value") and
@@ -241,12 +229,7 @@ impl FilterBar {
             None if kind == TestKind::InLast => ("1".to_owned(), Unit::Hour, Vec::new()),
             None => (String::new(), Unit::Hour, Vec::new()),
         };
-        let appearance = self.appearance;
-        let field = cx.new(|cx| {
-            let mut field = TextField::new(&text, cx).mono();
-            field.set_appearance(appearance, cx);
-            field
-        });
+        let field = cx.new(|cx| TextField::new(&text, cx).mono());
         let events = cx.subscribe_in(&field, window, |bar, _, event, _, cx| match event {
             FieldEvent::Changed => bar.draft_changed(cx),
             FieldEvent::Submit => bar.apply(cx),
@@ -1098,7 +1081,7 @@ impl Render for FilterBar {
                 }
             });
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let chips: Vec<AnyElement> = self
             .filters
             .iter()

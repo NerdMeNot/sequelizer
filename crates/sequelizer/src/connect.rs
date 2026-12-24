@@ -19,7 +19,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{icon, icon_button, tip};
 use crate::windows::{self, Opening};
 
@@ -56,7 +56,6 @@ struct FormScreen {
 }
 
 pub struct Connections {
-    appearance: Appearance,
     focus: FocusHandle,
     /// Saved connections, most recently used first; `None` until read.
     saved: Option<Vec<SavedConnection>>,
@@ -98,19 +97,13 @@ impl std::fmt::Debug for Connections {
 
 impl Connections {
     pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
-        let appearance = if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-            Appearance::Dark
-        } else {
-            Appearance::default()
-        };
-        let password = cx.new(|cx| TextField::new("", cx).secret().with_appearance(appearance));
+        let password = cx.new(|cx| TextField::new("", cx).secret());
         let password_events =
             cx.subscribe(&password, |page, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Changed => page.card.typed(cx),
                 FieldEvent::Submit => page.connect_shown(cx),
             });
         let page = Self {
-            appearance,
             focus: cx.focus_handle(),
             saved: None,
             environments: Vec::new(),
@@ -316,7 +309,6 @@ impl Connections {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Form, &mut Context<Form>),
     ) {
-        let appearance = self.appearance;
         // The form keeps its own list to pick from while it is open.
         let environments = self.environments.clone();
         let databases = self.databases();
@@ -331,7 +323,7 @@ impl Connections {
             .map(|saved| saved.name.clone())
             .collect();
         let view = cx.new(|cx| {
-            let mut form = Form::new(editing, environments, databases, first, appearance, cx);
+            let mut form = Form::new(editing, environments, databases, first, cx);
             form.taken = taken;
             if copy {
                 form.make_copy(cx);
@@ -396,22 +388,11 @@ impl Connections {
         cx.notify();
     }
 
-    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance.toggled();
-        self.set_look(appearance, cx);
-        cx.emit(crate::frame::PageEvent::Looked(appearance));
-    }
-
     /// Whether a form is being filled in, or a connection made, which
     /// closing would lose.
     pub fn busy(&self) -> bool {
         let first = self.saved.as_ref().is_none_or(Vec::is_empty);
         (self.form.is_some() && !first) || self.card.connecting()
-    }
-
-    /// Light or dark, as drawn now.
-    pub const fn appearance(&self) -> Appearance {
-        self.appearance
     }
 
     /// Reads the saved list again, keeping the selection.
@@ -422,17 +403,6 @@ impl Connections {
     /// The saved connections that have a window, marked in the list.
     pub fn set_open(&mut self, open: Vec<i64>, cx: &mut Context<Self>) {
         self.open = open;
-        cx.notify();
-    }
-
-    /// Light or dark, for the list, the form and the card.
-    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.card.set_appearance(appearance, cx);
-        if let Some(form) = &self.form {
-            form.view
-                .update(cx, |form, cx| form.set_appearance(appearance, cx));
-        }
         cx.notify();
     }
 }
@@ -467,7 +437,7 @@ fn dev_show(form: &mut Form, cx: &mut Context<Form>) {
 
 impl Render for Connections {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let first = self.saved.as_ref().is_some_and(Vec::is_empty);
         let main: AnyElement = match (&self.form, &self.saved) {
             // An entity handle is a cheap reference.
@@ -499,17 +469,17 @@ impl Render for Connections {
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .body()
-            .child(self.title_bar(palette, cx))
+            .child(Self::title_bar(palette, cx))
             .child(body)
     }
 }
 
 impl Connections {
     /// The window's bar: the app's name, and light or dark.
-    fn title_bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let (look, look_label) = match self.appearance {
-            Appearance::Light => (Icon::Moon, "Dark"),
-            Appearance::Dark => (Icon::Sun, "Light"),
+    fn title_bar(palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let (look, look_label) = match theme::look(cx) {
+            theme::Appearance::Light => (Icon::Moon, "Dark"),
+            theme::Appearance::Dark => (Icon::Sun, "Light"),
         };
         div()
             .id("connections-bar")
@@ -534,8 +504,8 @@ impl Connections {
             .child(
                 div().flex_1().flex().justify_end().child(
                     icon_button("look", look, palette.muted, palette)
-                        .tooltip(tip(look_label, None, self.appearance))
-                        .on_click(cx.listener(|page, _, _, cx| page.toggle_appearance(cx))),
+                        .tooltip(tip(look_label, None))
+                        .on_click(|_, _, cx| theme::toggle_look(cx)),
                 ),
             )
     }
@@ -724,15 +694,15 @@ pub fn engine_mark(engine: Engine, size: f32, palette: &Palette) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(size * 0.24))
-        .bg(rgb(palette.kinds.database))
-        .text_color(rgb(palette.on_accent));
+        .bg(rgb(palette.kinds.engine))
+        .text_color(gpui::white());
     match crate::assets::engine_logo(engine) {
         Some(logo) => tile.child(
             svg()
                 .path(logo)
                 .size(px(size * 0.66))
                 .flex_none()
-                .text_color(rgb(palette.on_accent)),
+                .text_color(gpui::white()),
         ),
         None => tile.micro().semibold().child(engine.short_name()),
     }

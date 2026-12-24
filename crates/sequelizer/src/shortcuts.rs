@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::size::{S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::keys_chip;
 use crate::{editor, grid, shell};
 
@@ -256,13 +256,12 @@ type Row = (&'static str, Vec<String>);
 type Group = (&'static str, Vec<Row>);
 
 pub struct Shortcuts {
-    appearance: Appearance,
     /// Each section's rows with their chords, read once from the keymap.
     rows: Vec<Group>,
 }
 
 impl Shortcuts {
-    pub fn new(appearance: Appearance, cx: &App) -> Self {
+    pub fn new(cx: &App) -> Self {
         let ai = crate::ai_switch::in_app(cx);
         let rows = sections()
             .into_iter()
@@ -276,13 +275,13 @@ impl Shortcuts {
                 (heading, rows)
             })
             .collect();
-        Self { appearance, rows }
+        Self { rows }
     }
 }
 
 impl Render for Shortcuts {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let palette: &Palette = self.appearance.palette();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette: &Palette = theme::palette(cx);
         let section =
             |(heading, rows): &Group| {
                 div()

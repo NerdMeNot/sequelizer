@@ -19,7 +19,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{RADIUS, S1, S2, S3};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
 
@@ -48,7 +48,6 @@ enum Item {
 }
 
 pub struct ConversationList {
-    appearance: Appearance,
     /// The connection's label and database the list is for.
     scope: Option<(Box<str>, Box<str>)>,
     threads: Vec<ThreadSummary>,
@@ -74,12 +73,8 @@ pub struct ConversationList {
 impl EventEmitter<ConversationEvent> for ConversationList {}
 
 impl ConversationList {
-    pub fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("Search conversations")
-                .with_appearance(appearance)
-        });
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("", cx).with_placeholder("Search conversations"));
         let events = cx.subscribe(&search, |list, field, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => {
                 list.words = field
@@ -99,7 +94,6 @@ impl ConversationList {
             }
         });
         Self {
-            appearance,
             scope: None,
             threads: Vec::new(),
             search,
@@ -114,13 +108,6 @@ impl ConversationList {
             trouble: None,
             _search_events: events,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.search
-            .update(cx, |s, cx| s.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     /// The day conversation `id` began, as the list heads it.
@@ -270,8 +257,7 @@ impl ConversationList {
         let Some(thread) = self.threads.iter().find(|t| t.id == id) else {
             return;
         };
-        let appearance = self.appearance;
-        let field = cx.new(|cx| TextField::new(&thread.title, cx).with_appearance(appearance));
+        let field = cx.new(|cx| TextField::new(&thread.title, cx));
         let events = cx.subscribe(&field, |list, _, event: &FieldEvent, cx| {
             if matches!(event, FieldEvent::Submit) {
                 list.named(cx);
@@ -350,8 +336,7 @@ impl ConversationList {
     }
 
     /// Line `line` of the list: a heading or a conversation.
-    fn line(&self, line: usize, view: &Entity<Self>) -> gpui::AnyElement {
-        let palette = self.appearance.palette();
+    fn line(&self, line: usize, view: &Entity<Self>, palette: &Palette) -> gpui::AnyElement {
         match self.items.get(line) {
             Some(Item::Day(heading)) => div()
                 .px(px(S3))
@@ -368,7 +353,7 @@ impl ConversationList {
                 (Some(thread), _) => {
                     let open = self.menu.is_some_and(|(id, _)| id == thread.id);
                     let shown = self.shown == Some(thread.id);
-                    row(thread, *index, (shown, open), self.appearance, view)
+                    row(thread, *index, (shown, open), view, palette)
                 }
                 (None, _) => div().into_any_element(),
             },
@@ -431,7 +416,7 @@ impl ConversationList {
             .child(
                 icon_button("conversation-new", Icon::Plus, palette.work_text, palette)
                     .debug_selector(|| "conversation-new".to_owned())
-                    .tooltip(tip("New conversation", None, self.appearance))
+                    .tooltip(tip("New conversation", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::New))),
             )
     }
@@ -521,10 +506,9 @@ fn row(
     thread: &ThreadSummary,
     index: usize,
     (shown, menu_open): (bool, bool),
-    appearance: Appearance,
     view: &Entity<ConversationList>,
+    palette: &Palette,
 ) -> gpui::AnyElement {
-    let palette = appearance.palette();
     let id = thread.id;
     // Handles on the view, for the clicks; cheap.
     let (open, right, more) = (view.clone(), view.clone(), view.clone());
@@ -598,7 +582,7 @@ fn row(
 
 impl Render for ConversationList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let base = div()
             .size_full()
             .flex()
@@ -620,7 +604,7 @@ impl Render for ConversationList {
         let view = cx.entity();
         base.child(
             list(self.lines.clone(), move |line, _, cx| {
-                view.read(cx).line(line, &view)
+                view.read(cx).line(line, &view, theme::palette(cx))
             })
             .flex_1(),
         )
@@ -637,7 +621,6 @@ mod tests {
 
     use super::{ConversationList, Item, file_name, markdown};
     use crate::local::Local;
-    use crate::theme::Appearance;
 
     fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
         let started = std::time::Instant::now();
@@ -684,8 +667,7 @@ mod tests {
             })
         });
         cx.foreground_executor().block_on(started);
-        let (list, cx) =
-            cx.add_window_view(|_, cx| ConversationList::new(Appearance::default(), cx));
+        let (list, cx) = cx.add_window_view(|_, cx| ConversationList::new(cx));
         list.update(cx, |list, cx| list.load("dev", "shop", cx));
         settle(cx, |cx| list.read_with(cx, |l, _| !l.threads.is_empty()));
 

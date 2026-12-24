@@ -16,9 +16,9 @@ use sequelizer_context::facts::{self, Facts, Kind as WatchKind, LINE_CHARS, Unit
 
 use super::{KnowledgeView, card};
 use crate::field::{FieldEvent, TextField};
+use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, menu_panel, menu_row};
 
 /// A menu open on the form.
@@ -74,14 +74,11 @@ fn field(
     text: &str,
     placeholder: &'static str,
     mono: bool,
-    appearance: Appearance,
     subs: &mut Vec<Subscription>,
     cx: &mut Context<KnowledgeView>,
 ) -> Entity<TextField> {
     let made = cx.new(|cx| {
-        let field = TextField::new(text, cx)
-            .with_placeholder(placeholder)
-            .with_appearance(appearance);
+        let field = TextField::new(text, cx).with_placeholder(placeholder);
         if mono { field.mono() } else { field }
     });
     subs.push(cx.subscribe(&made, |_, _, event: &FieldEvent, cx| {
@@ -94,17 +91,12 @@ fn field(
 
 impl FormFields {
     /// The form for `facts` about `table`.
-    pub(super) fn new(
-        facts: &Facts,
-        table: &Table,
-        appearance: Appearance,
-        cx: &mut Context<KnowledgeView>,
-    ) -> Self {
+    pub(super) fn new(facts: &Facts, table: &Table, cx: &mut Context<KnowledgeView>) -> Self {
         let form = Form::of(facts, table);
         let mut subs = Vec::new();
         let mut make =
             |text: &str, hint: &'static str, mono: bool, cx: &mut Context<KnowledgeView>| {
-                field(text, hint, mono, appearance, &mut subs, cx)
+                field(text, hint, mono, &mut subs, cx)
             };
         let row = make(&form.row, "One checkout by a customer.", false, cx);
         let per = make(&form.per, "id", true, cx);
@@ -259,7 +251,7 @@ impl KnowledgeView {
             return;
         }
         let facts = self.facts().cloned().unwrap_or_default();
-        let fields = FormFields::new(&facts, &table, self.appearance, cx);
+        let fields = FormFields::new(&facts, &table, cx);
         window.focus(&fields.row.focus_handle(cx), cx);
         self.form = Some(fields);
         self.history = None;
@@ -298,15 +290,8 @@ impl KnowledgeView {
             return;
         };
         let mut subs = Vec::new();
-        let keep = field("", "customer_id > 50", true, self.appearance, &mut subs, cx);
-        let why = field(
-            "",
-            "internal test accounts",
-            false,
-            self.appearance,
-            &mut subs,
-            cx,
-        );
+        let keep = field("", "customer_id > 50", true, &mut subs, cx);
+        let why = field("", "internal test accounts", false, &mut subs, cx);
         fields.leave_out.push((keep, why));
         fields.changes.extend(subs);
         self.form = Some(fields);
@@ -318,15 +303,8 @@ impl KnowledgeView {
             return;
         };
         let mut subs = Vec::new();
-        let columns = field("", "columns", true, self.appearance, &mut subs, cx);
-        let line = field(
-            "",
-            "What to watch out for, in a line",
-            false,
-            self.appearance,
-            &mut subs,
-            cx,
-        );
+        let columns = field("", "columns", true, &mut subs, cx);
+        let line = field("", "What to watch out for, in a line", false, &mut subs, cx);
         fields.watch.push(WatchFields {
             kind: WatchKind::Other,
             columns,
@@ -342,23 +320,9 @@ impl KnowledgeView {
             return;
         };
         let mut subs = Vec::new();
-        let column = field("", "column", true, self.appearance, &mut subs, cx);
-        let to = field(
-            "",
-            "schema.table.column",
-            true,
-            self.appearance,
-            &mut subs,
-            cx,
-        );
-        let note = field(
-            "",
-            "A note, if it needs one",
-            false,
-            self.appearance,
-            &mut subs,
-            cx,
-        );
+        let column = field("", "column", true, &mut subs, cx);
+        let to = field("", "schema.table.column", true, &mut subs, cx);
+        let note = field("", "A note, if it needs one", false, &mut subs, cx);
         fields.joins.push((column, to, note));
         fields.changes.extend(subs);
         self.form = Some(fields);

@@ -97,12 +97,9 @@ fn described(
 
 impl AdminView {
     pub(super) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let mut field = |text: &str, placeholder: &'static str, mono: bool, secret: bool| {
             cx.new(|cx| {
-                let field = TextField::new(text, cx)
-                    .with_placeholder(placeholder)
-                    .with_appearance(appearance);
+                let field = TextField::new(text, cx).with_placeholder(placeholder);
                 let field = if mono { field.mono() } else { field };
                 if secret { field.secret() } else { field }
             })

@@ -14,9 +14,9 @@ use super::form::{Form, FormEvent, Key, Row, State, Tab};
 use super::steps;
 use crate::assets::Icon;
 use crate::field::TextField;
-use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, icon, segmented, tip};
 
 actions!(connect, [CloseForm]);
@@ -41,7 +41,7 @@ const CARD_PAD: f32 = 20.;
 
 impl Render for Form {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let usable = self.soon.is_none();
         let column = div()
             .w(px(COLUMN))
@@ -352,7 +352,6 @@ impl Form {
                     crate::secrets::STORE_NAME
                 ),
                 None,
-                self.appearance,
             ))
             .on_click(cx.listener(|form, _, _, cx| {
                 form.password_from = match form.password_from {

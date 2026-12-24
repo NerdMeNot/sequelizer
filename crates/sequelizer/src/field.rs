@@ -15,8 +15,10 @@ use gpui::{
 };
 use sequelizer_editor::{Editor, Motion, Settings};
 
-use crate::theme::size::RADIUS;
-use crate::theme::{Appearance, ty};
+use crate::assets::Icon;
+use crate::theme::size::{RADIUS, S2};
+use crate::theme::{self, ty};
+use crate::ui::icon;
 
 actions!(
     text_field,
@@ -51,6 +53,8 @@ actions!(
 
 const CONTEXT: &str = "TextField";
 const HEIGHT: f32 = 32.0;
+/// A field's icon, beside text of the body size.
+const ICON_FIELD: f32 = 14.;
 const PAD: f32 = 10.0;
 /// A secret's stand-in for each character.
 const DOT: char = '•';
@@ -114,8 +118,9 @@ pub struct TextField {
     secret: bool,
     /// Typed in the code face: URLs and other text a machine reads.
     mono: bool,
+    /// Before the text: what the field is for (a magnifying glass).
+    icon: Option<Icon>,
     placeholder: SharedString,
-    appearance: Appearance,
     /// How far the text is scrolled left to keep the cursor in view.
     scroll: Pixels,
     layout: Option<FieldLayout>,
@@ -162,8 +167,8 @@ impl TextField {
             focus: cx.focus_handle().tab_stop(true),
             secret: false,
             mono: false,
+            icon: None,
             placeholder: SharedString::default(),
-            appearance: Appearance::default(),
             scroll: px(0.),
             layout: None,
             selecting: false,
@@ -193,16 +198,20 @@ impl TextField {
         }
     }
 
+    #[must_use]
+    /// Shows `icon` before the text.
+    pub fn with_icon(self, icon: Icon) -> Self {
+        Self {
+            icon: Some(icon),
+            ..self
+        }
+    }
+
     pub fn with_placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         Self {
             placeholder: placeholder.into(),
             ..self
         }
-    }
-
-    #[must_use]
-    pub fn with_appearance(self, appearance: Appearance) -> Self {
-        Self { appearance, ..self }
     }
 
     /// Changes what shows while the field is empty.
@@ -223,11 +232,6 @@ impl TextField {
             editor.select_all();
             editor.type_text(text);
         });
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
@@ -389,7 +393,7 @@ fn one_line(text: &str) -> String {
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let focused = self.focus.is_focused(window);
         let root = div()
             .key_context(CONTEXT)
@@ -426,7 +430,12 @@ impl Render for TextField {
                 MouseButton::Left,
                 cx.listener(|v, _, _, _| v.selecting = false),
             );
-        Self::register(root, cx).child(FieldElement {
+        let root = Self::register(root, cx).when_some(self.icon, |d, which| {
+            d.items_center()
+                .gap(px(S2))
+                .child(icon(which, ICON_FIELD, palette.muted))
+        });
+        root.child(FieldElement {
             view: cx.entity(),
             focused,
         })
@@ -479,7 +488,7 @@ impl Element for FieldElement {
         cx: &mut App,
     ) -> FieldFrame {
         let view = self.view.read(cx);
-        let palette = view.appearance.palette();
+        let palette = theme::palette(cx);
         let empty = view.editor.text().is_empty();
         let (text, color) = if empty {
             (view.placeholder.clone(), palette.muted)

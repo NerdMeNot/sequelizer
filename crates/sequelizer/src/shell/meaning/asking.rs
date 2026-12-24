@@ -16,7 +16,7 @@ use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon_button, popover_shadow};
 
 const DIALOG: f32 = 520.;
@@ -27,7 +27,6 @@ pub(in crate::shell) enum AskingEvent {
 }
 
 pub(in crate::shell) struct Asking {
-    appearance: Appearance,
     focus: FocusHandle,
     asks: Vec<Ask>,
     at: usize,
@@ -51,18 +50,13 @@ impl Focusable for Asking {
 }
 
 impl Asking {
-    pub(super) fn new(asks: Vec<Ask>, appearance: Appearance, cx: &mut Context<Self>) -> Self {
-        let own = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("In your own words")
-                .with_appearance(appearance)
-        });
+    pub(super) fn new(asks: Vec<Ask>, cx: &mut Context<Self>) -> Self {
+        let own = cx.new(|cx| TextField::new("", cx).with_placeholder("In your own words"));
         let events = cx.subscribe(&own, |view, _, event, cx| match event {
             FieldEvent::Submit => view.next(cx),
             FieldEvent::Changed => cx.notify(),
         });
         Self {
-            appearance,
             focus: cx.focus_handle(),
             asks,
             at: 0,
@@ -78,17 +72,6 @@ impl Asking {
     pub(super) const fn inline(mut self) -> Self {
         self.inline = true;
         self
-    }
-
-    pub(in crate::shell) fn set_appearance(
-        &mut self,
-        appearance: Appearance,
-        cx: &mut Context<Self>,
-    ) {
-        self.appearance = appearance;
-        self.own
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -379,7 +362,7 @@ fn asked_of(at: usize, all: usize) -> String {
 
 impl Render for Asking {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let own = self
             .asks
             .get(self.at)

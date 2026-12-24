@@ -178,25 +178,6 @@ pub fn figure(value: f64) -> String {
     )
 }
 
-/// How full a size bar is, on a log scale so 40 thousand and 900 million
-/// rows both read: `0..=1`, a sliver for any rows at all.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a bar's length needs no more than f64's 53 bits of a row count"
-)]
-pub fn bar_share(rows: u64, most: u64) -> f32 {
-    if rows == 0 || most == 0 {
-        return 0.;
-    }
-    let share = (rows as f64).ln_1p() / (most as f64).ln_1p();
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "clamped to 0..=1 first: f32 holds it"
-    )]
-    let share = share.clamp(0.08, 1.) as f32;
-    share
-}
-
 /// A duration the way people say it: milliseconds under ten seconds, then
 /// seconds with one decimal.
 /// A share of rows, 0 to 1, as the filter's values show it: a tenth of a
@@ -292,7 +273,7 @@ pub fn month_name(month: i64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{approx_rows, bar_share, bytes, compact, fraction};
+    use super::{approx_rows, bytes, compact, fraction};
 
     #[test]
     fn a_figure_groups_thousands_and_keeps_cents() {
@@ -345,16 +326,6 @@ mod tests {
         assert_eq!(bytes((1 << 30) - 1), "1.0 GB");
         assert_eq!(bytes(999_999), "977 KB");
         assert_eq!(bytes(1_000), "1 KB");
-    }
-
-    #[test]
-    fn bars_use_a_log_scale_with_a_sliver_for_any_rows() {
-        assert!((bar_share(902_000_000, 902_000_000) - 1.).abs() < f32::EPSILON);
-        let small = bar_share(40_000, 902_000_000);
-        assert!(small > 0.4 && small < 0.6, "{small}");
-        assert!((bar_share(1, 902_000_000) - 0.08).abs() < f32::EPSILON);
-        assert!(bar_share(0, 902_000_000).abs() < f32::EPSILON);
-        assert!(bar_share(5, 0).abs() < f32::EPSILON);
     }
 
     use super::*;

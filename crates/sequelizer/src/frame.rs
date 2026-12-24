@@ -6,8 +6,7 @@
 //! to it with the bar's back button or esc. The connection stays open
 //! while another page is shown; a page not drawn reads nothing.
 //!
-//! Light or dark is the app's: a page that switches it tells its frame,
-//! which tells every window (`windows::look_everywhere`).
+//! Light or dark is the app's (`theme::look`), read as each page draws.
 
 use gpui::{
     AnyView, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
@@ -24,7 +23,7 @@ use crate::shell::Shell;
 use crate::shortcuts::Shortcuts;
 use crate::theme::size::{S3, TITLE_BAR};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind};
 use crate::windows::Opening;
 
@@ -40,8 +39,6 @@ pub fn bind_keys(cx: &mut App) {
 pub enum PageEvent {
     /// The person closed this connection's workspace.
     Leave,
-    /// The person switched light or dark here.
-    Looked(Appearance),
 }
 
 /// What closing asks a workspace about.
@@ -83,7 +80,6 @@ struct Open {
 }
 
 pub struct Frame {
-    appearance: Appearance,
     page: Page,
     /// Where a page that came over goes back to.
     back: Page,
@@ -96,22 +92,13 @@ pub struct Frame {
     licences: Option<Entity<Licences>>,
     /// The keyboard's place on a page that takes no keys but esc.
     focus: FocusHandle,
-    _events: Subscription,
     /// The Window menu ticks the window in front: made again as it changes.
     _activation: Subscription,
 }
 
 impl Frame {
-    pub fn new(appearance: Appearance, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Connections::new(window, cx));
-        if home.read(cx).appearance() != appearance {
-            home.update(cx, |home, cx| home.set_look(appearance, cx));
-        }
-        let events = cx.subscribe_in(&home, window, |_, _, event, _, cx| {
-            if let PageEvent::Looked(appearance) = *event {
-                Self::looked(appearance, cx);
-            }
-        });
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |frame, cx| frame.may_close(window, cx))
@@ -122,7 +109,6 @@ impl Frame {
             cx.defer(crate::windows::refresh_menus);
         });
         Self {
-            appearance,
             page: Page::Home,
             back: Page::Home,
             home,
@@ -131,7 +117,6 @@ impl Frame {
             shortcuts: None,
             licences: None,
             focus: cx.focus_handle(),
-            _events: events,
             _activation: activation,
         }
     }
@@ -181,12 +166,7 @@ impl Frame {
         let shell = cx.new(|cx| Shell::new(opening, window, cx));
         let events = cx.subscribe_in(&shell, window, |frame, _, event, window, cx| match *event {
             PageEvent::Leave => frame.leave(window, cx),
-            PageEvent::Looked(appearance) => Self::looked(appearance, cx),
         });
-        if shell.read(cx).appearance() != self.appearance {
-            let appearance = self.appearance;
-            shell.update(cx, |shell, cx| shell.set_look(appearance, cx));
-        }
         self.work = Some(Open {
             saved,
             // Entity handles are cheap references.
@@ -205,13 +185,12 @@ impl Frame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Settings> {
-        let appearance = self.appearance;
         let settings = if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.show(page, window, cx));
             // Entity handles are cheap references.
             settings.clone()
         } else {
-            let settings = cx.new(|cx| Settings::new(appearance, page, window, cx));
+            let settings = cx.new(|cx| Settings::new(page, window, cx));
             // Entity handles are cheap references.
             self.settings = Some(settings.clone());
             settings
@@ -223,16 +202,14 @@ impl Frame {
     /// Help › Keyboard Shortcuts.
     pub fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Made each time: the AI's keys are listed only while it is on.
-        let appearance = self.appearance;
-        self.shortcuts = Some(cx.new(|cx| Shortcuts::new(appearance, cx)));
+        self.shortcuts = Some(cx.new(|cx| Shortcuts::new(cx)));
         self.go(Page::Shortcuts, window, cx);
     }
 
     /// Help › Licences.
     pub fn show_licences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.licences.is_none() {
-            let appearance = self.appearance;
-            self.licences = Some(cx.new(|_| Licences::new(appearance)));
+            self.licences = Some(cx.new(|_| Licences::new()));
         }
         self.go(Page::Licences, window, cx);
     }
@@ -333,11 +310,6 @@ impl Frame {
         }
     }
 
-    /// Light or dark, switched on a page here: every window follows.
-    fn looked(appearance: Appearance, cx: &mut Context<Self>) {
-        cx.defer(move |cx| crate::windows::look_everywhere(appearance, cx));
-    }
-
     /// Home marks the saved connections that have a window.
     pub fn set_open(&self, open: Vec<i64>, cx: &mut Context<Self>) {
         self.home.update(cx, |home, cx| home.set_open(open, cx));
@@ -347,24 +319,6 @@ impl Frame {
     pub fn reread(&self, window: &Window, cx: &mut Context<Self>) {
         self.home
             .update(cx, |_, cx| Connections::reread(window, cx));
-    }
-
-    /// Light or dark, for every page of this window.
-    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.home
-            .update(cx, |home, cx| home.set_look(appearance, cx));
-        if let Some(open) = &self.work {
-            open.shell
-                .update(cx, |shell, cx| shell.set_look(appearance, cx));
-        }
-        if let Some(settings) = &self.settings {
-            settings.update(cx, |settings, cx| settings.set_look(appearance, cx));
-        }
-        // Nothing kept on them: made again in the new look when next shown.
-        self.shortcuts = None;
-        self.licences = None;
-        cx.notify();
     }
 
     /// The window's close button: a workspace with a transaction open asks
@@ -440,7 +394,7 @@ impl Render for Frame {
         if !self.page.over() {
             return root.children(page);
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         root.key_context("Over")
             .track_focus(&self.focus)
             .on_action(cx.listener(|frame, _: &GoBack, window, cx| frame.go_back(window, cx)))

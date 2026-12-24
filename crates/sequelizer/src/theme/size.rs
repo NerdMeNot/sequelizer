@@ -14,8 +14,8 @@ pub const STATUS: f32 = 26.;
 
 /// The section rail, wide enough for the longest section's name on one
 /// line, and the list beside it.
-pub const RAIL: f32 = 72.;
-pub const LIST: f32 = 288.;
+pub const RAIL: f32 = 76.;
+pub const LIST: f32 = 260.;
 
 /// A button or field's height, and the small kind in lists and bars.
 pub const CONTROL: f32 = 28.;
@@ -26,9 +26,7 @@ pub const ICON_BUTTON: f32 = 26.;
 /// Icons are drawn on a 16 px grid; the rail's are larger.
 pub const ICON: f32 = 16.;
 pub const ICON_SMALL: f32 = 12.;
-/// 24: Phosphor's regular 16-unit stroke is then 1.5 px, three whole
-/// pixels on a Retina screen, so the rail's icons stay sharp.
-pub const ICON_RAIL: f32 = 24.;
+pub const ICON_RAIL: f32 = 20.;
 
 /// Corners: chips, controls, cards.
 pub const RADIUS_SMALL: f32 = 4.;

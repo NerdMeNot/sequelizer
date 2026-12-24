@@ -20,9 +20,9 @@ use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::describe::view::strip;
 use crate::shell::assistant::{Assistant, Turn};
+use crate::theme::Palette;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, button_shadow, icon, tip};
 
 /// The query's lines shown before "Show all".
@@ -74,7 +74,6 @@ pub(in crate::shell::assistant) fn asking_view(
     palette: &Palette,
     (newest, again): (bool, Option<Div>),
 ) -> Div {
-    let appearance = assistant.appearance;
     let key = index * 100;
     let working = asking.working();
     div()
@@ -87,7 +86,6 @@ pub(in crate::shell::assistant) fn asking_view(
                 asking,
                 (key, newest && !working),
                 palette,
-                appearance,
             ))
         })
         .when(!asking.trail.is_empty(), |d| {
@@ -135,7 +133,6 @@ pub(in crate::shell::assistant) fn asking_view(
                     (asking, ran),
                     assistant.dialect(),
                     palette,
-                    appearance,
                 ),
             )
         }))
@@ -219,7 +216,6 @@ fn reading_row(
     asking: &Asking,
     (key, may_doubt): (usize, bool),
     palette: &Palette,
-    appearance: Appearance,
 ) -> Div {
     div()
         .flex()
@@ -238,7 +234,7 @@ fn reading_row(
             let doubt = assumed.then(|| (WeakEntity::clone(this), at));
             stagger(
                 at,
-                chip(part, (key + at, doubt), palette, appearance),
+                chip(part, (key + at, doubt), palette),
                 ("ask-chip", key + at),
             )
         }))
@@ -249,7 +245,6 @@ fn chip(
     part: &Part,
     (id, doubt): (usize, Option<(WeakEntity<Assistant>, usize)>),
     palette: &Palette,
-    appearance: Appearance,
 ) -> Div {
     let (fill, ink, mark, words, tipped): (u32, u32, &str, SharedString, SharedString) =
         match &part.outcome {
@@ -323,7 +318,7 @@ fn chip(
                     }),
                 None => d.cursor_default(),
             })
-            .tooltip(tip(tipped, None, appearance))
+            .tooltip(tip(tipped, None))
             .child(div().max_w(px(220.)).truncate().child(words))
             .map(|d| {
                 if mark.is_empty() {
@@ -871,11 +866,10 @@ fn answer_card(
     (asking, ran): (&Asking, &Ran),
     dialect: sequelizer_sql::Dialect,
     palette: &Palette,
-    appearance: Appearance,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
     let body = match shown {
-        Face::Chart => div().children(shape::shape_view(index, ran, palette, appearance)),
+        Face::Chart => div().children(shape::shape_view(index, ran, palette)),
         Face::Rows => div().children(rows_grid(ran, palette)),
         Face::Sql => sql_lines(
             this,

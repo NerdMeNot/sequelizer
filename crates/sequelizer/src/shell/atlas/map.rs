@@ -12,9 +12,9 @@ use sequelizer_context::atlas::{Area, Level};
 
 use super::data::{Pile, Ready, day};
 use super::{AtlasView, Page, heading, level_style, tint};
-use crate::theme::Palette;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind};
 
 /// A table's tile.
@@ -73,11 +73,15 @@ impl AtlasView {
                             .flex_col()
                             .gap(px(S3))
                             .child(legend(palette))
-                            .child(div().flex().flex_wrap().gap(px(S3)).children(
-                                ready.areas.iter().enumerate().map(|(at, area)| {
-                                    area_card(at, area, ready, self.appearance, cx)
-                                }),
-                            )),
+                            .child(
+                                div().flex().flex_wrap().gap(px(S3)).children(
+                                    ready
+                                        .areas
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(at, area)| area_card(at, area, ready, cx)),
+                                ),
+                            ),
                     )
                     .child(
                         div()
@@ -399,14 +403,8 @@ fn legend(palette: &Palette) -> Div {
 }
 
 /// One area: its name, how well it is understood, a tile per table.
-fn area_card(
-    at: usize,
-    area: &Area,
-    ready: &Ready,
-    appearance: crate::theme::Appearance,
-    cx: &Context<AtlasView>,
-) -> Div {
-    let palette = appearance.palette();
+fn area_card(at: usize, area: &Area, ready: &Ready, cx: &Context<AtlasView>) -> Div {
+    let palette = theme::palette(cx);
     let percent = ready.understanding.of(&area.tables);
     let tiles = area.tables.iter().enumerate().map(|(i, name)| {
         let level = ready
@@ -415,7 +413,7 @@ fn area_card(
             .map_or(Level::Unknown, |t| t.level);
         let (fill, _) = level_style(level, palette);
         let name = name.clone();
-        let tip = crate::ui::tip(format!("{name} · {}", level.words()), None, appearance);
+        let tip = crate::ui::tip(format!("{name} · {}", level.words()), None);
         div()
             .id(SharedString::from(format!("tile-{at}-{i}")))
             .size(px(TILE))

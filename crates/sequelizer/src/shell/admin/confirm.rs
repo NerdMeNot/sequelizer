@@ -32,16 +32,10 @@ enum Done {
 impl AdminView {
     /// Shows `action` with its SQL, waiting for the person.
     pub(super) fn ask(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let typed = self.place.production.then(|| {
             // The placeholder shows the name to type.
             let name = self.place.target.database.to_string();
-            cx.new(|cx| {
-                TextField::new("", cx)
-                    .mono()
-                    .with_placeholder(name)
-                    .with_appearance(appearance)
-            })
+            cx.new(|cx| TextField::new("", cx).mono().with_placeholder(name))
         });
         let subscription = typed.as_ref().map(|field| {
             cx.subscribe_in(field, window, |view, _, event, _, cx| match event {
@@ -56,7 +50,6 @@ impl AdminView {
                     TextField::new(text, cx)
                         .mono()
                         .with_placeholder("its new value")
-                        .with_appearance(appearance)
                 }))
             }
             Action::Signal { .. }

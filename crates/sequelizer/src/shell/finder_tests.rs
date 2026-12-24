@@ -14,7 +14,6 @@ use super::{
     one_line, place_lines, results, saved_lines, tab_lines,
 };
 use crate::shell::explorer::Explorer;
-use crate::theme::Appearance;
 
 fn listing() -> Listing {
     let schema = |name: &str| Schema {
@@ -240,12 +239,12 @@ fn bench(
     });
     let (finder, cx) = cx.add_window_view(|window, cx| {
         let explorer = cx.new(|cx| {
-            let mut explorer = Explorer::new(Appearance::default(), window, cx);
+            let mut explorer = Explorer::new(window, cx);
             explorer.show(listing(), Vec::new(), cx);
             explorer.set_catalog(Arc::new(catalog()), cx);
             explorer
         });
-        Finder::new(explorer, Appearance::default(), window, cx)
+        Finder::new(explorer, window, cx)
     });
     let events = cx.new(|_| Vec::new());
     cx.update(|window, cx| {

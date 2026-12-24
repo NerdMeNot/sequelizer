@@ -17,7 +17,7 @@ use crate::db::{Fields, json_path};
 use crate::grid::ResultGrid;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, popover_shadow};
 use crate::units;
 
@@ -160,7 +160,6 @@ pub enum Body {
 }
 
 pub(super) struct PeekView {
-    appearance: Appearance,
     focus: FocusHandle,
     open: bool,
     anchor: Point<Pixels>,
@@ -198,9 +197,8 @@ pub(super) struct Cell<'a> {
 }
 
 impl PeekView {
-    pub(super) fn new(appearance: Appearance, cx: &Context<Self>) -> Self {
+    pub(super) fn new(cx: &Context<Self>) -> Self {
         Self {
-            appearance,
             focus: cx.focus_handle(),
             open: false,
             anchor: Point::default(),
@@ -214,11 +212,6 @@ impl PeekView {
             copied: None,
             reading: None,
         }
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// Opens on `cell`, showing `body` (or reading it, with `reading`).
@@ -579,7 +572,7 @@ impl Render for PeekView {
         if !self.open {
             return div().into_any_element();
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let body: AnyElement = match &self.body {
             Body::Reading => div()
                 .body()

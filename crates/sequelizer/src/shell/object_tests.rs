@@ -12,7 +12,6 @@ use super::{
     Asked, Does, Left, ObjectEvent, ObjectView, Opened, Read, Screen, Tone, screen, share, used,
 };
 use crate::db::ObjectRead;
-use crate::theme::Appearance;
 
 fn dependency(kind: &str, name: &str) -> Dependency {
     Dependency {
@@ -498,11 +497,9 @@ fn bench(
                 schema: "shop",
                 name: "paid_orders",
                 kind,
-                place: "dev · shop_db · shop".to_owned(),
                 data_sql: Some("SELECT * FROM shop.paid_orders".to_owned()),
                 security_invoker: true,
                 source: crate::editor::Source::default(),
-                appearance: Appearance::default(),
             },
             cx,
         );

@@ -20,7 +20,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::{LH_CODE, Type as _};
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon_button, popover_shadow, tip};
 use crate::units;
 
@@ -67,7 +67,6 @@ enum Item {
 }
 
 pub struct HistoryList {
-    appearance: Appearance,
     /// The connection's label and database the list is for.
     scope: Option<(Box<str>, Box<str>)>,
     entries: Vec<HistoryEntry>,
@@ -92,19 +91,14 @@ pub struct HistoryList {
 impl EventEmitter<HistoryEvent> for HistoryList {}
 
 impl HistoryList {
-    pub fn new(appearance: Appearance, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("Search history")
-                .with_appearance(appearance)
-        });
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("", cx).with_placeholder("Search history"));
         let events = cx.subscribe(&search, |list, _, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => list.reload(cx),
             // ↵ in the search shows the first match.
             FieldEvent::Submit => list.pick(0, cx),
         });
         Self {
-            appearance,
             scope: None,
             entries: Vec::new(),
             total: None,
@@ -117,13 +111,6 @@ impl HistoryList {
             offset: 0,
             _search_events: events,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.search
-            .update(cx, |s, cx| s.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     /// Reads history for this connection and database.
@@ -283,8 +270,7 @@ impl HistoryList {
     }
 
     /// Line `line` of the list: a day's heading or an entry.
-    fn line(&self, line: usize, view: &Entity<Self>) -> gpui::AnyElement {
-        let palette = self.appearance.palette();
+    fn line(&self, line: usize, view: &Entity<Self>, palette: &Palette) -> gpui::AnyElement {
         match self.items.get(line) {
             Some(Item::Day(heading)) => div()
                 .px(px(S3))
@@ -429,7 +415,7 @@ fn row(
 
 impl Render for HistoryList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let searching = !self.search.read(cx).text().trim().is_empty();
         let base = div()
             .size_full()
@@ -496,7 +482,7 @@ impl Render for HistoryList {
         let view = cx.entity();
         base.child(
             list(self.lines.clone(), move |line, _, cx| {
-                view.read(cx).line(line, &view)
+                view.read(cx).line(line, &view, theme::palette(cx))
             })
             .flex_1(),
         )
@@ -517,7 +503,6 @@ pub enum PreviewEvent {
 /// The whole of one statement from history, read-only, over the editor:
 /// what it was, when, how long, how it ended, and where it can go.
 pub struct HistoryPreview {
-    appearance: Appearance,
     focus: FocusHandle,
     entry: Option<HistoryEntry>,
     code: Entity<SqlEditor>,
@@ -535,27 +520,18 @@ impl Focusable for HistoryPreview {
 }
 
 impl HistoryPreview {
-    pub fn new(source: Source, appearance: Appearance, cx: &mut Context<Self>) -> Self {
+    pub fn new(source: Source, cx: &mut Context<Self>) -> Self {
         let code = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
-            editor.set_appearance(appearance, cx);
             editor
         });
         Self {
-            appearance,
             focus: cx.focus_handle(),
             entry: None,
             code,
             target: None,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.code
-            .update(cx, |c, cx| c.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     /// Shows `entry`, whose Add goes to `target` (a new tab when none).
@@ -643,7 +619,7 @@ impl HistoryPreview {
 
 impl Render for HistoryPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let Some(entry) = &self.entry else {
             return div().id("history-preview");
         };
@@ -700,7 +676,7 @@ impl Render for HistoryPreview {
                     )
                     .child(
                         icon_button("history-close", Icon::Close, palette.muted, palette)
-                            .tooltip(tip("Close", Some("esc"), self.appearance))
+                            .tooltip(tip("Close", Some("esc")))
                             .on_click(cx.listener(|card, _, _, cx| card.close(cx))),
                     ),
             )
@@ -731,7 +707,7 @@ mod tests {
 
     use super::{HistoryList, Item, first_code_line};
     use crate::local::Local;
-    use crate::theme::Appearance;
+
     use crate::units::ago;
 
     /// Runs until `done`, letting the store's thread answer.
@@ -772,7 +748,7 @@ mod tests {
             })
         });
         cx.foreground_executor().block_on(recorded);
-        let (list, cx) = cx.add_window_view(|_, cx| HistoryList::new(Appearance::default(), cx));
+        let (list, cx) = cx.add_window_view(|_, cx| HistoryList::new(cx));
         list.update(cx, |list, cx| list.load("dev", "shop", cx));
         settle(cx, |cx| list.read_with(cx, |l, _| l.reads() == 1));
 

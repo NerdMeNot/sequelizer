@@ -60,11 +60,8 @@ impl AtlasView {
             &ready.ledger,
             &ready.understanding,
         );
-        let appearance = self.appearance;
         let said = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("In your words: 1 draft, 2 sent, 3 paid")
-                .with_appearance(appearance)
+            TextField::new("", cx).with_placeholder("In your words: 1 draft, 2 sent, 3 paid")
         });
         let events = cx.subscribe(&said, |view, _, event: &FieldEvent, cx| match event {
             FieldEvent::Changed => cx.notify(),

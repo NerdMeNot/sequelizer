@@ -650,11 +650,8 @@ impl Assistant {
         if self.meaning.as_ref().is_some_and(|m| m.part == part) {
             return;
         }
-        let appearance = self.appearance;
         let field = cx.new(|cx| {
-            TextField::new("", cx)
-                .with_placeholder("What it means here, in a few words")
-                .with_appearance(appearance)
+            TextField::new("", cx).with_placeholder("What it means here, in a few words")
         });
         let events = cx.subscribe(&field, move |assistant, field, event: &FieldEvent, cx| {
             if *event == FieldEvent::Submit {

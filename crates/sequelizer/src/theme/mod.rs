@@ -5,6 +5,7 @@
 pub mod size;
 pub mod ty;
 
+use gpui::{App, Global};
 use sequelizer_engine::Hue;
 
 /// Which half of the Slate pair is showing.
@@ -35,6 +36,34 @@ impl Appearance {
     }
 }
 
+/// The app's one look. Every view reads it as it draws ([`palette`]); no
+/// view keeps its own, so two windows can't disagree.
+struct Look(Appearance);
+
+impl Global for Look {}
+
+/// The look now: light until one is set.
+pub fn look(cx: &App) -> Appearance {
+    cx.try_global::<Look>()
+        .map_or_else(Appearance::default, |look| look.0)
+}
+
+/// The colours to draw with now.
+pub fn palette(cx: &App) -> &'static Palette {
+    look(cx).palette()
+}
+
+/// Sets the look, and draws every window again in it.
+pub fn set_look(appearance: Appearance, cx: &mut App) {
+    cx.set_global(Look(appearance));
+    cx.refresh_windows();
+}
+
+/// Light to dark, or back.
+pub fn toggle_look(cx: &mut App) {
+    set_look(look(cx).toggled(), cx);
+}
+
 /// One theme's surfaces and inks, named by region.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Palette {
@@ -46,10 +75,14 @@ pub struct Palette {
     pub selection: u32,
     pub tabs: u32,
     pub work: u32,
-    /// Every other row of a result, on the work surface: a step firmer
-    /// than the boards' `stripe`, which vanished on a real display.
+    /// A quiet band on the work surface: a note, a row set apart.
     pub stripe: u32,
     pub work_text: u32,
+    /// A page of cards: a breath off the work surface, so cards show.
+    pub page: u32,
+    /// What sits up from a grey surface: the rail's section in front, a
+    /// picked segment.
+    pub raised: u32,
     pub border: u32,
     pub input: u32,
     pub dock: u32,
@@ -140,6 +173,8 @@ impl Palette {
 /// letter on each, so they read the same on both themes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Kinds {
+    /// Behind an engine's logo: PostgreSQL's own blue.
+    pub engine: u32,
     pub table: u32,
     pub view: u32,
     pub function: u32,
@@ -172,6 +207,7 @@ const CHART_DARK: [u32; 5] = [
 
 /// The same marks on both themes, from the explorer boards.
 const KINDS: Kinds = Kinds {
+    engine: 0x0033_6791,
     table: 0x002F_8F6B,
     view: 0x003E_9BB0,
     function: 0x00C0_7A2C,
@@ -211,15 +247,17 @@ pub const SLATE_LIGHT: Palette = Palette {
     title_bar: 0x00E5_EAE9,
     title_text: 0x001B_2526,
     muted: 0x005A_6869,
-    tree: 0x00EE_F2F1,
+    tree: 0x00F5_F7F7,
     tree_text: 0x001B_2526,
-    selection: 0x0000_7D66,
-    tabs: 0x00E9_EEED,
+    selection: 0x00DF_E7E5,
+    tabs: 0x00EC_F0EF,
     work: 0x00FF_FFFF,
     stripe: 0x00F2_F5F4,
     work_text: 0x001B_2526,
+    page: 0x00F8_FAF9,
+    raised: 0x00FF_FFFF,
     border: 0x00D2_DAD9,
-    input: 0x00F5_F7F7,
+    input: 0x00FF_FFFF,
     dock: 0x00E8_F4F0,
     dock_text: 0x0024_3132,
     chip: 0x00D5_ECE5,
@@ -230,7 +268,7 @@ pub const SLATE_LIGHT: Palette = Palette {
     rail_hover: 0x00D8_DFDE,
     rail_ink: 0x006F_7E7F,
     hover: 0x00F5_F7F7,
-    hover_side: 0x00E5_EAE9,
+    hover_side: 0x00EA_EFEE,
     line: 0x00E3_E9E8,
     strong: 0x00C3_CDCC,
     focus: 0x007D_6659,
@@ -283,35 +321,37 @@ pub const SLATE_LIGHT: Palette = Palette {
 };
 
 pub const SLATE_DARK: Palette = Palette {
-    title_bar: 0x001A_2422,
+    title_bar: 0x001D_2524,
     title_text: 0x00E6_ECEA,
     muted: 0x00A7_B7B3,
-    tree: 0x001F_2A28,
+    tree: 0x0022_2B29,
     tree_text: 0x00CB_D6D3,
-    selection: 0x002F_6B5C,
-    tabs: 0x0024_3130,
-    work: 0x002C_3A38,
-    stripe: 0x0032_423F,
+    selection: 0x0039_4945,
+    tabs: 0x0022_2B29,
+    work: 0x0028_3230,
+    stripe: 0x002D_3836,
     work_text: 0x00E6_ECEA,
-    border: 0x003B_4C49,
-    input: 0x0026_322F,
-    dock: 0x001D_302B,
+    page: 0x0025_2E2C,
+    raised: 0x0035_4240,
+    border: 0x003A_4744,
+    input: 0x002D_3836,
+    dock: 0x0024_3431,
     dock_text: 0x00D3_E4DE,
     chip: 0x0023_443B,
     chip_text: 0x008F_DCC6,
-    status: 0x001A_2422,
+    status: 0x001D_2524,
     status_text: 0x00A7_B7B3,
-    rail: 0x001A_2422,
-    rail_hover: 0x0026_332F,
+    rail: 0x001D_2524,
+    rail_hover: 0x0028_3230,
     rail_ink: 0x008A_9A95,
-    hover: 0x0031_4140,
-    hover_side: 0x0026_332F,
-    line: 0x0035_4542,
-    strong: 0x004C_605C,
+    hover: 0x0030_3B39,
+    hover_side: 0x002B_3533,
+    line: 0x0033_3F3C,
+    strong: 0x004C_5B58,
     focus: 0x4FC2_A366,
     shadow: 0x0000_0066,
     tip: 0x00E6_ECEA,
-    tip_text: 0x001F_2A28,
+    tip_text: 0x0022_2B29,
     accent: 0x004F_C2A3,
     on_accent: 0x0014_231F,
     bar: 0x003A_6F62,
@@ -365,6 +405,35 @@ mod tests {
     fn light_is_the_default_and_toggling_twice_returns() {
         assert_eq!(Appearance::default(), Appearance::Light);
         assert_eq!(Appearance::Light.toggled().toggled(), Appearance::Light);
+    }
+
+    /// Draws nothing but notes the page colour it was drawn with.
+    struct Page(u32);
+
+    impl gpui::Render for Page {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.0 = palette(cx).page;
+            gpui::Empty
+        }
+    }
+
+    #[gpui::test]
+    fn every_window_follows_the_look(cx: &mut gpui::TestAppContext) {
+        let windows = [(); 2].map(|()| cx.add_window(|_, _| Page(0)));
+        for (appearance, page) in [
+            (Appearance::Dark, SLATE_DARK.page),
+            (Appearance::Light, SLATE_LIGHT.page),
+        ] {
+            cx.update(|cx| set_look(appearance, cx));
+            cx.run_until_parked();
+            for window in windows {
+                assert_eq!(window.read_with(cx, |view, _| view.0).unwrap(), page);
+            }
+        }
     }
 
     #[test]

@@ -15,11 +15,11 @@ use super::data::{Described, HOLDS, Known};
 use super::run::{Run, Step};
 use super::{Meaning, MeaningEvent, Setup, Stage};
 use crate::assets::Icon;
-use crate::theme::Palette;
 use crate::theme::size::{
     CARD_ROW, ICON, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6,
 };
 use crate::theme::ty::Type as _;
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
 use crate::units;
 
@@ -377,7 +377,7 @@ impl Meaning {
 
 impl Render for Meaning {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let page = match (self.stage(), &self.run, &self.setup, &self.known) {
             (Stage::Running, Some(run), ..) => Some(self.running_page(run, palette, cx)),
             (Stage::Setup, _, Some(setup), _) => Some(self.setup_page(setup, palette, cx)),
@@ -405,7 +405,7 @@ impl Render for Meaning {
         };
         let whole = self.stage().is_whole();
         div()
-            .when(whole, |d| d.size_full().bg(rgb(palette.code.current_line)))
+            .when(whole, |d| d.size_full().bg(rgb(palette.page)))
             .children(self.failed.clone().map(|failed| {
                 div()
                     .body()
@@ -584,7 +584,7 @@ fn step(mark: Mark, said: String, aside: String, palette: &Palette) -> Div {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .when(mark == Mark::Now, crate::theme::ty::Type::medium)
+                .when(mark == Mark::Now, theme::ty::Type::medium)
                 .when(mark == Mark::Waiting, |d| d.text_color(rgb(palette.muted)))
                 .child(said),
         )

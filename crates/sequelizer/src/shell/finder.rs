@@ -24,16 +24,17 @@ use sequelizer_engine::search::{self, Hit};
 use sequelizer_engine::{Listing, ObjectKind};
 use sequelizer_store::{HistoryEntry, Pin, SavedConnection, Scope};
 
-use super::explorer::{Explorer, letter, mark};
+use super::explorer::Explorer;
+use super::kind_mark;
 use super::saved::{SavedList, first_line};
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shortcuts;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{ICON, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{icon, keys_chip, popover_shadow};
 use crate::units;
 
@@ -233,7 +234,6 @@ struct Mentions {
 }
 
 pub(super) struct Finder {
-    appearance: Appearance,
     mode: Mode,
     /// ⌘K's commands, with their keys read when it opens.
     commands: Vec<Command>,
@@ -273,17 +273,9 @@ impl Focusable for Finder {
 }
 
 impl Finder {
-    pub(super) fn new(
-        explorer: Entity<Explorer>,
-        appearance: Appearance,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(super) fn new(explorer: Entity<Explorer>, window: &Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
-            let mut field =
-                TextField::new("", cx).with_placeholder("Go to a table, view, function, column…");
-            field.set_appearance(appearance, cx);
-            field
+            TextField::new("", cx).with_placeholder("Go to a table, view, function, column…")
         });
         let events = cx.subscribe_in(&field, window, |finder, _, event, _, cx| match event {
             FieldEvent::Changed => {
@@ -293,7 +285,6 @@ impl Finder {
             FieldEvent::Submit => finder.pick(false, cx),
         });
         Self {
-            appearance,
             mode: Mode::Go,
             commands: Vec::new(),
             asks: false,
@@ -489,13 +480,6 @@ impl Finder {
     /// Searches this saved SQL too.
     pub(super) fn search_saved(&mut self, list: Entity<SavedList>) {
         self.saved = Some(list);
-    }
-
-    pub(super) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        self.field
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        cx.notify();
     }
 
     fn query(&self, cx: &App) -> String {
@@ -785,11 +769,11 @@ impl Finder {
                     (None, Some(detail)) => detail.to_string(),
                     (None, None) => String::new(),
                 };
-                let (text, color) = mark(object.kind, palette);
+                let (which, _) = kind_mark(object.kind, palette);
                 let (_, name_query) = search::split(query);
                 self.row(
                     index,
-                    letter(text, color),
+                    icon(which, ICON, palette.muted),
                     &[schema],
                     &object.name,
                     name_query,
@@ -836,7 +820,7 @@ impl Finder {
                 let (_, name_query) = search::split(query);
                 self.row(
                     index,
-                    letter("c", palette.muted),
+                    icon(Icon::Table, ICON, palette.muted),
                     &[&found.name.schema, &found.name.table],
                     &column.name,
                     name_query,
@@ -942,11 +926,10 @@ impl Finder {
             return div().into_any_element();
         };
         let environment = &place.saved.environment.name;
-        let (text, _) = mark(ObjectKind::Table, palette);
         let (_, name_query) = search::split(query);
         self.row(
             index,
-            letter(text, palette.hue(place.saved.environment.hue)),
+            icon(Icon::Table, ICON, palette.hue(place.saved.environment.hue)),
             &[environment, schema],
             table,
             name_query,
@@ -1064,7 +1047,7 @@ impl Finder {
     fn row(
         &self,
         index: usize,
-        mark: gpui::Div,
+        mark: gpui::Svg,
         places: &[&str],
         name: &str,
         query: &str,
@@ -1136,7 +1119,7 @@ impl Finder {
 
 impl Render for Finder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let query = self.query(cx);
         let lines: Vec<AnyElement> = self
             .lines

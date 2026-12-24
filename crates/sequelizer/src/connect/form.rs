@@ -29,7 +29,6 @@ use crate::db::{self, Connection, Credentials, Password, Target, TlsCopies};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::theme::Appearance;
 use crate::windows;
 
 /// What the form tells the page.
@@ -158,7 +157,6 @@ pub(super) enum State {
 }
 
 pub struct Form {
-    pub(super) appearance: Appearance,
     pub(super) engine: Engine,
     /// Nothing is saved yet: the page has no list beside the form.
     pub(super) first: bool,
@@ -311,28 +309,14 @@ impl std::fmt::Debug for Form {
 }
 
 /// A field for plain text.
-fn plain(
-    text: &str,
-    placeholder: &'static str,
-    appearance: Appearance,
-    cx: &mut App,
-) -> Entity<TextField> {
-    cx.new(|cx| {
-        TextField::new(text, cx)
-            .with_placeholder(placeholder)
-            .with_appearance(appearance)
-    })
+fn plain(text: &str, placeholder: &'static str, cx: &mut App) -> Entity<TextField> {
+    cx.new(|cx| TextField::new(text, cx).with_placeholder(placeholder))
 }
 
 /// A field for a secret: dots; when editing, empty means the one kept.
-fn secret(appearance: Appearance, editing: bool, cx: &mut App) -> Entity<TextField> {
+fn secret(editing: bool, cx: &mut App) -> Entity<TextField> {
     let hint = if editing { "Unchanged" } else { "" };
-    cx.new(|cx| {
-        TextField::new("", cx)
-            .secret()
-            .with_placeholder(hint)
-            .with_appearance(appearance)
-    })
+    cx.new(|cx| TextField::new("", cx).secret().with_placeholder(hint))
 }
 
 /// The bastion's fields: its host, port and user, and the key's
@@ -340,7 +324,6 @@ fn secret(appearance: Appearance, editing: bool, cx: &mut App) -> Entity<TextFie
 fn tunnel_fields(
     route: Option<&Route>,
     editing: bool,
-    appearance: Appearance,
     cx: &mut App,
 ) -> (
     Entity<TextField>,
@@ -350,10 +333,10 @@ fn tunnel_fields(
 ) {
     let port = route.map_or_else(String::new, |r| r.port.to_string());
     (
-        plain(route.map_or("", |r| &r.host), "", appearance, cx),
-        plain(&port, "22", appearance, cx),
-        plain(route.map_or("", |r| &r.user), "", appearance, cx),
-        secret(appearance, editing, cx),
+        plain(route.map_or("", |r| &r.host), "", cx),
+        plain(&port, "22", cx),
+        plain(route.map_or("", |r| &r.user), "", cx),
+        secret(editing, cx),
     )
 }
 
@@ -364,7 +347,6 @@ impl Form {
         environments: Vec<Environment>,
         databases: Vec<Database>,
         first: bool,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> Self {
         let engine = editing.as_ref().map_or(Engine::Postgres, |s| s.engine);
@@ -374,19 +356,18 @@ impl Form {
             TextField::new("", cx)
                 .mono()
                 .with_placeholder("postgres://user@host:5432/database")
-                .with_appearance(appearance)
         });
-        let name = plain(saved.map_or("", |s| &s.name), "", appearance, cx);
-        let host = plain(saved.map_or("", |s| &s.host), "", appearance, cx);
-        let port = plain(&port, "5432", appearance, cx);
-        let database = plain(saved.map_or("", |s| &s.database), "", appearance, cx);
-        let user = plain(saved.map_or("", |s| &s.user), "", appearance, cx);
-        let password = secret(appearance, saved.is_some(), cx);
+        let name = plain(saved.map_or("", |s| &s.name), "", cx);
+        let host = plain(saved.map_or("", |s| &s.host), "", cx);
+        let port = plain(&port, "5432", cx);
+        let database = plain(saved.map_or("", |s| &s.database), "", cx);
+        let user = plain(saved.map_or("", |s| &s.user), "", cx);
+        let password = secret(saved.is_some(), cx);
         let route = saved.and_then(|s| s.route.as_ref());
         let (bastion, bastion_port, ssh_user, ssh_passphrase) =
-            tunnel_fields(route, saved.is_some(), appearance, cx);
+            tunnel_fields(route, saved.is_some(), cx);
         let key = Key::of(route);
-        let env_query = plain("", "Find or add an environment", appearance, cx);
+        let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
             [
@@ -413,7 +394,6 @@ impl Form {
         let reading = usize::from(saved.is_some());
 
         let form = Self {
-            appearance,
             engine,
             first,
             soon: None,
@@ -592,34 +572,6 @@ impl Form {
     /// Puts the cursor in the shown tab's first field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);
-    }
-
-    fn every_field(&self) -> [&Entity<TextField>; 12] {
-        [
-            &self.url,
-            &self.name,
-            &self.host,
-            &self.port,
-            &self.database,
-            &self.user,
-            &self.password,
-            &self.bastion,
-            &self.bastion_port,
-            &self.ssh_user,
-            &self.ssh_passphrase,
-            &self.env_query,
-        ]
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        for field in self.every_field() {
-            field.update(cx, |f, cx| f.set_appearance(appearance, cx));
-        }
-        if let State::Checked { check, .. } = &self.state {
-            check.update(cx, |check, cx| check.set_appearance(appearance, cx));
-        }
-        cx.notify();
     }
 
     /// Anything typed makes the last result stale.
@@ -1156,8 +1108,7 @@ impl Form {
         test: bool,
         cx: &mut Context<Self>,
     ) {
-        let appearance = self.appearance;
-        let check = cx.new(|cx| Check::start(target, credentials, appearance, cx));
+        let check = cx.new(|cx| Check::start(target, credentials, cx));
         let events = cx.subscribe(&check, |form, _, event: &CheckEvent, cx| {
             let CheckEvent::Trust {
                 host,

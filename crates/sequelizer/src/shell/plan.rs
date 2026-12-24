@@ -13,7 +13,7 @@ use sequelizer_engine::plan::{Explain, Plan, PlanKind};
 use crate::db::Connection;
 use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind};
 use crate::units;
 
@@ -53,7 +53,6 @@ enum State {
 }
 
 pub struct PlanView {
-    appearance: Appearance,
     state: State,
     /// The latest plan; it stays while another is asked for.
     now: Option<Box<Shown>>,
@@ -67,20 +66,14 @@ pub struct PlanView {
 impl EventEmitter<PlanEvent> for PlanView {}
 
 impl PlanView {
-    pub const fn new(appearance: Appearance) -> Self {
+    pub const fn new() -> Self {
         Self {
-            appearance,
             state: State::Empty,
             now: None,
             before: None,
             comparing: false,
             connection: None,
         }
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// Whether there is a plan, or one was asked for: the panel then has
@@ -200,7 +193,7 @@ impl PlanView {
 
 impl Render for PlanView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let base = div()
             .size_full()
             .flex()

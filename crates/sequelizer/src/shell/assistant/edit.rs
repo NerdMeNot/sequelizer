@@ -24,7 +24,7 @@ use crate::io::Io;
 use crate::settings::Page;
 use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, tip};
 use crate::windows;
 
@@ -96,7 +96,6 @@ enum Was {
 }
 
 pub struct InlineEdit {
-    appearance: Appearance,
     field: Entity<TextField>,
     /// The statement's place in the editor and its text when asked, and
     /// its text as last proposed, which the next words refine.
@@ -122,7 +121,6 @@ impl EventEmitter<EditEvent> for InlineEdit {}
 
 impl InlineEdit {
     pub fn new(
-        appearance: Appearance,
         place: Place,
         catalog: Arc<Catalog>,
         range: Range<usize>,
@@ -131,10 +129,8 @@ impl InlineEdit {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = TextField::new("", cx)
-                .with_placeholder("Change this statement: “only the last 90 days”…");
-            field.set_appearance(appearance, cx);
-            field
+            TextField::new("", cx)
+                .with_placeholder("Change this statement: “only the last 90 days”…")
         });
         let events = cx.subscribe_in(&field, window, |edit, _, event: &FieldEvent, _, cx| {
             if matches!(event, FieldEvent::Submit) {
@@ -142,7 +138,6 @@ impl InlineEdit {
             }
         });
         Self {
-            appearance,
             field,
             range,
             before: before.into(),
@@ -555,7 +550,7 @@ fn keep_trailing(before: &str, after: &str) -> String {
 
 impl Render for InlineEdit {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|edit, _: &Keep, _, cx| edit.keep(cx)))
@@ -639,7 +634,7 @@ impl InlineEdit {
                             .min_w_0()
                             .truncate()
                             .small()
-                            .tooltip(tip(whole, None, self.appearance))
+                            .tooltip(tip(whole, None))
                             .child(words),
                     )
                     .children(page.map(|page| {

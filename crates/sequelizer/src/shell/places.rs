@@ -1,24 +1,28 @@
-//! The title bar's connection menu: every saved database with its
-//! environments as pills, one pressed to open it in its own window (or
-//! bring that window forward); then Home, a new connection, and Close
-//! window, which closes this connection. Moving to another database never
-//! needs Home.
+//! The title bar's place: the database this window holds and its
+//! environment, pressed for every saved database with its environments.
+//! One pressed opens in its own window, or brings that window forward;
+//! under them all connections and a new one. Moving to another database
+//! never needs the Connections page.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px, relative, rgb,
 };
 use sequelizer_store::SavedConnection;
 
 use super::Shell;
-use crate::connect::Ask;
+use crate::assets::Icon;
+use crate::connect::{Ask, engine_mark};
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, S1, S2};
+use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
-use crate::ui::{dot, menu_panel, menu_row, menu_rule};
+use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_row, menu_rule, tip};
 use crate::windows;
+
+/// The menu's width.
+const MENU: f32 = 300.;
 
 /// The menu's state: open or not, and the saved connections it lists,
 /// read from the store each time it opens.
@@ -84,40 +88,98 @@ impl Shell {
         cx.defer(move |cx| windows::open_saved(saved, None, cx));
     }
 
-    /// The menu, under the title bar's connection name.
-    pub(super) fn places_menu(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    /// What the window holds: the database's name, its environment, and
+    /// the server's own name for it where that says something more.
+    pub(super) fn place(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
+        let name = self.saved.as_ref().map_or_else(
+            || self.label(),
+            |saved| SharedString::from(saved.group.name.to_string()),
+        );
+        // On another database of the same server than the one saved.
+        let elsewhere = self.link.connection().and_then(|connection| {
+            let here = connection.database();
+            let saved = self.saved.as_ref()?;
+            (*saved.database != *here).then(|| SharedString::from(format!("/ {here}")))
+        });
+        let place = div()
+            .id("switch-connection")
+            .debug_selector(|| "switch-connection".to_owned())
+            .h(px(28.))
+            .px(px(S2))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .rounded(px(RADIUS))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.rail_hover)))
+            .when(self.places.open, |d| d.bg(rgb(palette.rail_hover)))
+            .when(!self.places.open, |d| {
+                d.tooltip(tip("Go to another database or environment", None))
+            })
+            .child(div().body().medium().child(name))
+            .children(elsewhere.map(|text| div().text_color(rgb(palette.muted)).child(text)))
+            .children(
+                self.environment()
+                    .map(|e| environment_pill(e.name.to_string(), palette.hue(e.hue), palette)),
+            )
+            .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
+            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_places(cx)));
+        div()
+            .relative()
+            .flex_none()
+            .child(place)
+            .when(self.places.open, |d| {
+                d.child(self.places_menu(palette, cx))
+                    .child(backdrop(window, cx, |shell, cx| {
+                        shell.places.open = false;
+                        cx.notify();
+                    }))
+            })
+    }
+
+    /// The menu, in the middle under the name.
+    fn places_menu(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let here = self.saved.as_ref().map(|s| s.id);
+        let open = windows::open_ids(cx);
         let databases = self
             .places
             .saved
             .chunk_by(|a, b| a.group.id == b.group.id)
-            .map(|members| database_row(members, here, palette, cx));
+            .map(|members| database(members, here, &open, palette, cx));
+        let several = self.siblings.len() > 1;
         let panel = menu_panel(palette)
             .id("places-menu")
-            .min_w(px(360.))
-            .max_w(px(520.))
+            .w(px(MENU))
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .p(px(S2))
             .occlude()
-            .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
-                shell.places.open = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .px(px(S2))
-                    .py(px(S1))
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child("Databases"),
-            )
             .children(databases)
-            .child(menu_rule(palette))
+            .when(!self.places.saved.is_empty(), |d| {
+                d.child(menu_rule(palette))
+            })
+            .when(several, |d| {
+                d.child(
+                    menu_row(
+                        "compare-environments",
+                        "Compare environments",
+                        None,
+                        true,
+                        palette,
+                    )
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.places.open = false;
+                        shell.open_database(window, cx);
+                    })),
+                )
+            })
             .child(
-                menu_row("places-all", "Connections", Some("⇧⌘H"), true, palette).on_click(
-                    cx.listener(|shell, _, _, cx| {
+                menu_row("places-all", "All connections", Some("⇧⌘H"), true, palette)
+                    .debug_selector(|| "places-all".to_owned())
+                    .on_click(cx.listener(|shell, _, _, cx| {
                         shell.places.open = false;
                         Self::show_launcher(Ask::List, cx);
-                    }),
-                ),
+                    })),
             )
             .child(
                 menu_row("places-new", "New connection…", None, true, palette).on_click(
@@ -126,102 +188,102 @@ impl Shell {
                         Self::show_launcher(Ask::New(None), cx);
                     }),
                 ),
-            )
-            .child(menu_rule(palette))
-            .child(
-                menu_row(
-                    "places-disconnect",
-                    "Close window",
-                    Some("⇧⌘W"),
-                    true,
-                    palette,
-                )
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.places.open = false;
-                    shell.close_window(window, cx);
-                })),
             );
         div()
             .absolute()
             .top_full()
-            .left_0()
-            .child(deferred(anchored().child(panel)))
+            .left(relative(0.5))
+            .ml(px(-MENU / 2.))
+            .mt(px(S1))
+            .child(deferred(anchored().child(panel)).with_priority(1))
             .into_any_element()
     }
 }
 
-/// One database: its name, then a pill per environment, the one open here
-/// filled.
-fn database_row(
+/// One database: its name, then a row for each of its environments.
+fn database(
     members: &[SavedConnection],
     here: Option<i64>,
-    palette: &Palette,
-    cx: &Context<Shell>,
-) -> AnyElement {
-    let name = members.first().map_or_default(|m| m.group.name.to_string());
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .px(px(S2))
-        .py(px(4.))
-        .child(
-            div()
-                .w(px(140.))
-                .flex_none()
-                .semibold()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(name),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.))
-                .children(members.iter().map(|m| pill(m, here, palette, cx))),
-        )
-        .into_any_element()
-}
-
-/// An environment's pill: pressed, it opens that environment in its own
-/// window, or brings that window forward.
-fn pill(
-    member: &SavedConnection,
-    here: Option<i64>,
+    open: &[i64],
     palette: &Palette,
     cx: &Context<Shell>,
 ) -> Div {
-    let id = member.id;
-    let on = here == Some(id);
-    let color = palette.hue(member.environment.hue);
-    let label = if member.replica {
-        format!("{} replica", member.environment.name)
-    } else {
-        member.environment.name.to_string()
-    };
-    div().child(
+    let named = members.first().map(|first| {
         div()
-            .id(("place", u64::try_from(id).unwrap_or_default()))
-            .h(px(22.))
-            .px(px(S2))
+            .h(px(34.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .rounded(px(RADIUS))
-            .border_1()
-            .small()
-            .cursor_pointer()
-            .when(on, |d| {
-                d.border_color(rgb(color)).text_color(rgb(color)).semibold()
-            })
-            .when(!on, |d| {
-                d.border_color(rgb(palette.border))
-                    .hover(|s| s.bg(rgb(palette.hover)))
-            })
-            .child(dot(color, 6.))
-            .child(label)
-            .on_click(cx.listener(move |shell, _, _, cx| shell.go_to_saved(id, cx))),
-    )
+            .gap(px(S2))
+            .px(px(S2))
+            .semibold()
+            .child(engine_mark(first.engine, 20., palette))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(first.group.name.to_string()),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(named)
+        .children(
+            members
+                .iter()
+                .map(|member| environment(member, here, open, palette, cx)),
+        )
+}
+
+/// An environment's row: its colour and name, and whether it is this
+/// window or another one open.
+fn environment(
+    member: &SavedConnection,
+    here: Option<i64>,
+    open: &[i64],
+    palette: &Palette,
+    cx: &Context<Shell>,
+) -> impl IntoElement {
+    let id = member.id;
+    let on = here == Some(id);
+    let said = if on {
+        "Here"
+    } else if open.contains(&id) {
+        "Open"
+    } else {
+        ""
+    };
+    div()
+        .id(("place", u64::try_from(id).unwrap_or_default()))
+        .h(px(32.))
+        .flex_none()
+        // In line with the database's name, past its mark.
+        .pl(px(S2 + 20. + S2))
+        .pr(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .map(|row| {
+            if on {
+                row.bg(rgb(palette.selection))
+            } else {
+                row.hover(|s| s.bg(rgb(palette.hover)))
+            }
+        })
+        .child(dot(palette.hue(member.environment.hue), 8.))
+        .child(member.environment.name.to_string())
+        .when(member.replica, |row| {
+            row.child(
+                div()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child("replica"),
+            )
+        })
+        .child(div().flex_1())
+        .child(div().caption().text_color(rgb(palette.muted)).child(said))
+        .on_click(cx.listener(move |shell, _, _, cx| shell.go_to_saved(id, cx)))
 }

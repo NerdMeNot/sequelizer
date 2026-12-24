@@ -32,7 +32,7 @@ use crate::db::{Connection, PageAt, TableSource};
 use crate::io::Io;
 use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette};
+use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, keys_chip, popover_shadow};
 use crate::units;
 use cache::{PAGE_ROWS, Pages};
@@ -454,7 +454,6 @@ impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
 pub struct ResultGrid {
     state: State,
     focus: FocusHandle,
-    appearance: Appearance,
     /// Columns drawn as links (a table's foreign keys), by name: a click
     /// on one peeks at what it points to.
     links: Box<[Box<str>]>,
@@ -500,7 +499,6 @@ impl ResultGrid {
         Self {
             state: State::Empty,
             focus: cx.focus_handle(),
-            appearance: Appearance::default(),
             links: Box::new([]),
             fixable: false,
             // SEQUELIZER_DEV_CELL=<row>:<column>: peeks at that cell (row
@@ -654,11 +652,6 @@ impl ResultGrid {
             column: head.column,
             anchor: layout.below(head, rows.scroll),
         });
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        cx.notify();
     }
 
     /// A statement runs, or the table is being read again.
@@ -1489,7 +1482,7 @@ impl ResultGrid {
 
 impl Render for ResultGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let base = div()
             .track_focus(&self.focus)
             .size_full()

@@ -160,8 +160,7 @@ impl Meaning {
         let known = self.known.as_ref().filter(|k| !k.asks.is_empty())?;
         // The conversation's own copies: they go as they are answered.
         let asks = known.asks.clone();
-        let appearance = self.appearance;
-        let asking = cx.new(|cx| Asking::new(asks, appearance, cx).inline());
+        let asking = cx.new(|cx| Asking::new(asks, cx).inline());
         // Lives as long as the conversation draws it.
         cx.subscribe(&asking, |meaning, _, event, cx| meaning.answered(event, cx))
             .detach();

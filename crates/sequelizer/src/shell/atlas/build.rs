@@ -1007,13 +1007,8 @@ impl AtlasView {
     /// The typed name's field, made when a protected build's setup shows.
     pub(super) fn ready_confirm(&mut self, cx: &mut Context<Self>) {
         if self.build.confirm.is_none() && self.protected() {
-            let appearance = self.appearance;
             let hint = self.place.database.to_string();
-            self.build.confirm = Some(cx.new(|cx| {
-                TextField::new("", cx)
-                    .with_placeholder(&hint)
-                    .with_appearance(appearance)
-            }));
+            self.build.confirm = Some(cx.new(|cx| TextField::new("", cx).with_placeholder(&hint)));
         }
     }
 }
@@ -1086,10 +1081,6 @@ fn tiles<'a>(run: &'a Run, palette: &'a Palette) -> impl Iterator<Item = gpui::S
                 .when_some(border, |d, b| {
                     d.border_1().border_dashed().border_color(rgb(b))
                 })
-                .tooltip(crate::ui::tip(
-                    name.to_string(),
-                    None,
-                    crate::theme::Appearance::Light,
-                ))
+                .tooltip(crate::ui::tip(name.to_string(), None))
         })
 }

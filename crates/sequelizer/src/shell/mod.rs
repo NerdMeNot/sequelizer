@@ -29,6 +29,7 @@ mod plan;
 mod profile;
 mod sample;
 mod saved;
+mod sections;
 mod table;
 mod txn;
 mod watch;
@@ -57,7 +58,7 @@ use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
-use crate::theme::{Appearance, Palette, size};
+use crate::theme::{self, Palette, size};
 use crate::windows::{self, Opening};
 use admin::{AdminEvent, AdminView};
 use arrived::{ArrivedEvent, ArrivedView};
@@ -77,6 +78,7 @@ use overview::{OverviewEvent, OverviewView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
 use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
+use sections::QueryList;
 use table::{TableEvent, TableView};
 use txn::Txn;
 
@@ -177,13 +179,6 @@ type Lists<'a> = (
     &'a Entity<HistoryList>,
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Side {
-    Explorer,
-    Saved,
-    History,
-}
-
 /// The editor's share of the height above the results, at first and at
 /// most and least.
 const SPLIT: f32 = 0.5;
@@ -194,13 +189,14 @@ const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 pub struct Shell {
     /// AI turned on or off, here or in the app.
     _switched: Subscription,
-    appearance: Appearance,
     focus: FocusHandle,
     tabs: Vec<QueryTab>,
     /// Index into `tabs`; there is always at least one tab.
     active: usize,
     /// The number the next new tab is titled with.
     next_tab: u32,
+    /// How many times a tab was shown: each showing's stamp.
+    shows: u64,
     /// What a new tab's editor completes from: the sample, then the open
     /// connection's catalog.
     source: Source,
@@ -216,17 +212,18 @@ pub struct Shell {
     /// it is typed in, while not connected.
     asked: Option<(Entity<crate::field::TextField>, Subscription)>,
     /// The other environments and replicas of this connection's database,
-    /// with it, in pipeline order: the title bar's switcher.
-    switcher: grouping::Switcher,
+    /// with it, in pipeline order.
+    siblings: Vec<SavedConnection>,
     places: places::Places,
     /// The server and login of a window opened without being saved, for
     /// Admin to sign in to (its password isn't kept).
     unsaved_target: Option<Target>,
     /// The list beside the rail.
     explorer: Entity<Explorer>,
-    /// The rail's section shown in the list: the explorer, or Saved.
-    side: Side,
-    /// Work (the tabs) or Admin, which takes the list and the tabs' place.
+    /// Query's list: Saved or History.
+    query_list: QueryList,
+    /// The tabs, or the full page that covers them. With the tab in front
+    /// it says which section the window is in (`sections.rs`).
     surface: Surface,
     /// Admin, once opened: it keeps its connection and page while Work is
     /// shown, and reads only while it is drawn.
@@ -325,6 +322,9 @@ pub(super) struct QueryTab {
     saved: Option<i64>,
     /// SQL carried here from another environment's window.
     arrived: Option<carried::Arrived>,
+    /// When it was last shown, as [`Shell::shows`] counts: going back to
+    /// a section goes to the tab seen last in it.
+    seen: u64,
     /// An object brought back with the window, read once looked at.
     waiting: Option<left_off::Waiting>,
     _events: [Subscription; 4],
@@ -366,12 +366,8 @@ impl QueryTab {
 /// What an empty line of a query says while AI is on.
 const AI_HINT: &str = "⇧⌘I to write or change SQL with AI";
 
-fn new_grid(appearance: Appearance, cx: &mut App) -> Entity<ResultGrid> {
-    cx.new(|cx| {
-        let mut results = ResultGrid::new(cx);
-        results.set_appearance(appearance, cx);
-        results
-    })
+fn new_grid(cx: &mut App) -> Entity<ResultGrid> {
+    cx.new(|cx| ResultGrid::new(cx))
 }
 
 /// Asks before running a statement that writes for its actual times.
@@ -506,11 +502,9 @@ impl ObjectTab {
     fn reload(&self, label: &str, connection: &Connection, cx: &mut App) {
         match &self.view {
             Shown::Table(view) => view.update(cx, |view, cx| {
-                view.set_place(label, connection.database(), cx);
                 view.load(connection, cx);
             }),
             Shown::Other(view) => view.update(cx, |view, cx| {
-                view.set_place(label, connection.database(), cx);
                 view.load(connection, cx);
             }),
             Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
@@ -529,17 +523,6 @@ impl ObjectTab {
             | Shown::Arrived(_)
             | Shown::Database(_)
             | Shown::Compare(_) => None,
-        }
-    }
-
-    fn set_appearance(&self, appearance: Appearance, cx: &mut App) {
-        match &self.view {
-            Shown::Table(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Other(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Overview(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Arrived(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Database(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
-            Shown::Compare(view) => view.update(cx, |v, cx| v.set_appearance(appearance, cx)),
         }
     }
 
@@ -655,7 +638,6 @@ impl Link {
 impl std::fmt::Debug for Shell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shell")
-            .field("appearance", &self.appearance)
             .field("tabs", &self.tabs.len())
             .field("active", &self.active)
             .finish_non_exhaustive()
@@ -710,28 +692,15 @@ fn dev_environment() -> Option<Environment> {
 impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
-    /// Light, unless `SEQUELIZER_DEV_DARK` starts it dark, for screenshots
-    /// without changing the system's setting. For development, never in
-    /// normal use.
-    fn starting_appearance() -> Appearance {
-        if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-            Appearance::Dark
-        } else {
-            Appearance::default()
-        }
-    }
-
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let appearance = Self::starting_appearance();
-        let explorer = cx.new(|cx| Explorer::new(appearance, window, cx));
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
         let explorer_events = cx.subscribe_in(
             &explorer,
             window,
             |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
         );
-        let (saved_sql, saved_events) = Self::saved_view(appearance, window, cx);
-        let (finder, finder_events) =
-            Self::finder_view(&explorer, &saved_sql, appearance, window, cx);
+        let (saved_sql, saved_events) = Self::saved_view(window, cx);
+        let (finder, finder_events) = Self::finder_view(&explorer, &saved_sql, window, cx);
         let unsaved_target = match &opening {
             Opening::Connect {
                 target,
@@ -740,14 +709,13 @@ impl Shell {
             } => Some(target.clone()),
             Opening::Connect { .. } | Opening::Open { .. } => None,
         };
-        let (history, history_events, preview, preview_events) =
-            Self::history_views(appearance, window, cx);
+        let (history, history_events, preview, preview_events) = Self::history_views(window, cx);
         let (link, saved, first_sight) =
             Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
-        let (peek, peek_events) = Self::peek_view(appearance, window, cx);
-        let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
-        let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
-        let converse = Self::converse_view(&assistant, &conversations, appearance, cx);
+        let (peek, peek_events) = Self::peek_view(window, cx);
+        let (conversations, conversation_events) = Self::conversation_view(window, cx);
+        let (assistant, assistant_events) = Self::assistant_view(window, cx);
+        let converse = Self::converse_view(&assistant, &conversations, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
         let mut shell = Self {
             _switched: switched,
@@ -779,12 +747,10 @@ impl Shell {
             _preview_events: preview_events,
             explorer,
             _explorer_events: explorer_events,
-            // `SEQUELIZER_DEV_SIDE=saved` starts on the Saved list.
-            // `SEQUELIZER_DEV_SIDE=history` starts on History.
-            side: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
-                Ok("saved") => Side::Saved,
-                Ok("history") => Side::History,
-                _ => Side::Explorer,
+            // `SEQUELIZER_DEV_SIDE=saved|history`: the list Query shows first.
+            query_list: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
+                Ok("history") => QueryList::History,
+                _ => QueryList::Saved,
             },
             saved_sql,
             _saved_events: saved_events,
@@ -792,11 +758,11 @@ impl Shell {
             finder,
             finding: false,
             _finder_events: finder_events,
-            appearance,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
+            shows: 0,
             source: sample::sample_source(),
             link,
             cursor_owner: None,
@@ -808,7 +774,7 @@ impl Shell {
             saved,
             group_suggestion: None,
             asked: None,
-            switcher: grouping::Switcher::default(),
+            siblings: Vec::new(),
             places: places::Places::default(),
             unsaved_target,
             list_open: true,
@@ -893,7 +859,6 @@ impl Shell {
     pub fn new_tab(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let number = self.next_tab;
         self.next_tab += 1;
-        let appearance = self.appearance;
         // Each editor holds the source; the catalog in it is shared.
         let source = self.source.clone();
         let ai = self.ai_on(cx);
@@ -901,10 +866,9 @@ impl Shell {
             let mut editor = SqlEditor::new(text, cx);
             editor.set_hint(ai.then_some(AI_HINT), cx);
             editor.set_source(source, cx);
-            editor.set_appearance(appearance, cx);
             editor
         });
-        let results = new_grid(appearance, cx);
+        let results = new_grid(cx);
         results.update(cx, |results, _| results.offer_fix(ai));
         let run = cx.subscribe(
             &editor,
@@ -924,7 +888,7 @@ impl Shell {
             },
         );
         let finished = watch_grid(number, 0, &results, window, cx);
-        let plan = cx.new(|_| PlanView::new(appearance));
+        let plan = cx.new(|_| PlanView::new());
         let confirm = cx.subscribe_in(&plan, window, |_, plan, event, window, cx| match event {
             PlanEvent::ConfirmRun => confirm_run(plan, window, cx),
         });
@@ -947,6 +911,7 @@ impl Shell {
             saved: None,
             arrived: None,
             waiting: None,
+            seen: 0,
             _events: [run, finished, moved, confirm],
         });
         self.show_tab(self.tabs.len() - 1, window, cx);
@@ -965,6 +930,10 @@ impl Shell {
         // A tab is Work's: showing one leaves Admin.
         self.surface = Surface::Work;
         self.active = index;
+        self.shows += 1;
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.seen = self.shows;
+        }
         self.refresh_tray(cx);
         self.note_tabs(cx);
         cx.notify();
@@ -1000,12 +969,19 @@ impl Shell {
                 grid.update(cx, |results, cx| results.close(cx));
             }
         }
-        let active = if self.active > index || self.active >= self.tabs.len() {
-            self.active.saturating_sub(1)
-        } else {
-            self.active
-        };
-        self.show_tab(active, window, cx);
+        if index != self.active {
+            let active = self.active - usize::from(index < self.active);
+            self.show_tab(active, window, cx);
+            return;
+        }
+        // Its neighbour in the same section, else the tab seen last.
+        let section = tab.section();
+        let next = self.tabs_of(section).find(|(at, _)| *at >= index);
+        let beside = next.or_else(|| self.tabs_of(section).last());
+        let seen = || self.tabs.iter().enumerate().max_by_key(|(_, tab)| tab.seen);
+        if let Some(at) = beside.or_else(seen).map(|(at, _)| at) {
+            self.show_tab(at, window, cx);
+        }
     }
 
     fn tab_index(&self, number: u32) -> Option<usize> {
@@ -1289,16 +1265,13 @@ impl Shell {
                 keep,
                 beside,
             } => self.open_object(schema, name, *kind, *keep, *beside, window, cx),
-            // An object's tab has no editor to type into: a new tab does.
-            ExplorerEvent::Insert(text)
-                if self.active_tab().is_some_and(|tab| tab.object.is_some()) =>
-            {
-                self.new_tab(text, window, cx);
-            }
-            ExplorerEvent::Insert(text) => {
-                if let Some(tab) = self.active_tab() {
-                    tab.editor.update(cx, |editor, cx| editor.insert(text, cx));
-                    tab.editor.read(cx).focus_handle(cx).focus(window, cx);
+            ExplorerEvent::Query(sql) => self.new_tab(sql, window, cx),
+            ExplorerEvent::Refresh => {
+                if let Some(connection) = self.link.connection() {
+                    let label = self.label();
+                    self.explorer
+                        .update(cx, |explorer, cx| explorer.load(connection, &label, cx));
+                    Self::load_catalog(connection, &label, cx);
                 }
             }
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
@@ -1432,13 +1405,11 @@ impl Shell {
         let opened = table::Opened {
             schema,
             name,
-            place: format!("{label} · {} · {schema}", connection.database()),
             // Entity handles are cheap references.
             grid: tab.results.clone(),
             index_last_used: connection.capabilities().index_last_used,
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
-            appearance: self.appearance,
             // Typed to commit edits on production.
             confirm: self
                 .protected()
@@ -1471,6 +1442,13 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::Ask => {
+                    let table = {
+                        let (schema, name) = view.read(cx).names();
+                        format!("{schema}.{name}")
+                    };
+                    shell.ask_about(Some(&table), window, cx);
+                }
                 TableEvent::Filtered => {
                     if let Some(connection) = shell.link.connection() {
                         view.update(cx, |view, cx| view.read_data(connection, cx));
@@ -1572,20 +1550,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ObjectTab> {
-        let Link::Open { label, connection } = &self.link else {
+        let Link::Open { connection, .. } = &self.link else {
             return None;
         };
         let opened = object::Opened {
             schema,
             name,
             kind,
-            place: format!("{label} · {} · {schema}", connection.database()),
             // Its own copy, handed back when the person asks for the rows.
             data_sql: kind.has_rows().then(|| sql.to_owned()),
             security_invoker: connection.capabilities().view_security_invoker,
             // The editor holds the source; the catalog in it is shared.
             source: self.source.clone(),
-            appearance: self.appearance,
         };
         let view = cx.new(|cx| {
             let mut view = ObjectView::new(opened, cx);
@@ -1635,7 +1611,6 @@ impl Shell {
                 connection.capabilities().dialect.display_name(),
                 connection.version()
             ),
-            appearance: self.appearance,
         };
         let view = cx.new(|cx| {
             let mut view = OverviewView::new(opened, cx);
@@ -1690,7 +1665,6 @@ impl Shell {
             label,
             // The page's own copy, for what it was saved as.
             saved: self.saved.clone().map(|saved| (saved, new)),
-            appearance: self.appearance,
         };
         let connection = self.link.connection();
         let view = cx.new(|cx| {
@@ -1738,14 +1712,7 @@ impl Shell {
 
     fn arrived(&mut self, event: &ArrivedEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ArrivedEvent::Ask => {
-                if !self.ai_on(cx) {
-                    return;
-                }
-                self.assistant.update(cx, Assistant::forget);
-                self.open_converse(window, cx);
-                self.converse_afresh(window, cx);
-            }
+            ArrivedEvent::Ask => self.ask_about(None, window, cx),
             ArrivedEvent::OpenTable { schema, name } => {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
@@ -1785,8 +1752,7 @@ impl Shell {
             (saved.group.id, saved.group.name.to_string().into()),
             saved.id,
         );
-        let appearance = self.appearance;
-        let view = cx.new(|cx| DatabaseView::new(group, here, appearance, cx));
+        let view = cx.new(|cx| DatabaseView::new(group, here, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -1919,8 +1885,7 @@ impl Shell {
         } else {
             let catalog = self.explorer.read(cx).shared_catalog();
             let assistant = self.assistant.downgrade();
-            let appearance = self.appearance;
-            let view = cx.new(|cx| Meaning::new(place, catalog, assistant, appearance, cx));
+            let view = cx.new(|cx| Meaning::new(place, catalog, assistant, cx));
             let events = cx.subscribe(&view, |shell, view, event, cx| {
                 if let MeaningEvent::Compare(asked) = event {
                     shell.compare_meaning(&view, asked, cx);
@@ -1966,8 +1931,7 @@ impl Shell {
         let place = self.known_place(label, connection);
         let catalog = self.explorer.read(cx).shared_catalog();
         let assistant = self.assistant.downgrade();
-        let appearance = self.appearance;
-        let view = cx.new(|cx| AtlasView::new(place, scope, catalog, assistant, appearance, cx));
+        let view = cx.new(|cx| AtlasView::new(place, scope, catalog, assistant, cx));
         let events =
             cx.subscribe_in(
                 &view,
@@ -2119,8 +2083,7 @@ impl Shell {
             own,
             io_stats: connection.capabilities().io_stats,
         };
-        let appearance = self.appearance;
-        let view = cx.new(|cx| AdminView::new(place, appearance, cx));
+        let view = cx.new(|cx| AdminView::new(place, cx));
         let events =
             cx.subscribe_in(
                 &view,
@@ -2146,9 +2109,7 @@ impl Shell {
             assistant::Going::Query => self.new_tab("", window, cx),
             assistant::Going::Overview => self.open_overview(window, cx),
             assistant::Going::Saved => {
-                self.side = Side::Saved;
-                self.list_open = true;
-                self.show_tab(self.active, window, cx);
+                self.show_query_list(QueryList::Saved, window, cx);
             }
             assistant::Going::Table { schema, table } => {
                 self.open_object(schema, table, ObjectKind::Table, true, true, window, cx);
@@ -2236,12 +2197,11 @@ impl Shell {
     fn converse_view(
         assistant: &Entity<Assistant>,
         conversations: &Entity<ConversationList>,
-        appearance: Appearance,
         cx: &mut Context<Self>,
     ) -> ConverseHold {
         // Entity handles are cheap references.
         let (assistant, conversations) = (assistant.clone(), conversations.clone());
-        let view = cx.new(|cx| ConverseView::new(assistant, conversations, appearance, cx));
+        let view = cx.new(|cx| ConverseView::new(assistant, conversations, cx));
         let events = cx.subscribe(&view, |shell, _, event: &ConverseEvent, cx| match event {
             ConverseEvent::Attached => shell.refresh_tray(cx),
             ConverseEvent::Access(access) => {
@@ -2257,12 +2217,8 @@ impl Shell {
     }
 
     /// The peek, shared by every tab, and the shell's subscription to it.
-    fn peek_view(
-        appearance: Appearance,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> (Entity<PeekView>, Subscription) {
-        let peek = cx.new(|cx| PeekView::new(appearance, cx));
+    fn peek_view(window: &Window, cx: &mut Context<Self>) -> (Entity<PeekView>, Subscription) {
+        let peek = cx.new(|cx| PeekView::new(cx));
         let events = cx.subscribe_in(&peek, window, |shell, _, event: &PeekEvent, window, cx| {
             shell.peeked(event, window, cx);
         });
@@ -2273,12 +2229,11 @@ impl Shell {
     fn finder_view(
         explorer: &Entity<Explorer>,
         saved_sql: &Entity<SavedList>,
-        appearance: Appearance,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Entity<Finder>, Subscription) {
         let finder = cx.new(|cx| {
-            let mut finder = Finder::new(explorer.clone(), appearance, window, cx);
+            let mut finder = Finder::new(explorer.clone(), window, cx);
             // An entity handle is a cheap reference.
             finder.search_saved(saved_sql.clone());
             finder
@@ -2384,11 +2339,10 @@ impl Shell {
 
     /// The assistant's panel, and what its events do.
     fn assistant_view(
-        appearance: Appearance,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Entity<Assistant>, Subscription) {
-        let assistant = cx.new(|cx| Assistant::new(appearance, window, cx));
+        let assistant = cx.new(|cx| Assistant::new(window, cx));
         let assistant_events = cx.subscribe_in(
             &assistant,
             window,
@@ -2424,6 +2378,21 @@ impl Shell {
         (assistant, assistant_events)
     }
 
+    /// A new conversation, about `table` when one is named.
+    fn ask_about(&mut self, table: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ai_on(cx) {
+            return;
+        }
+        self.assistant.update(cx, Assistant::forget);
+        self.open_converse(window, cx);
+        self.converse_afresh(window, cx);
+        if let Some(table) = table {
+            self.converse
+                .view
+                .update(cx, |view, cx| view.attach(table, window, cx));
+        }
+    }
+
     /// Another conversation is shown in Converse: nothing added to the last
     /// one's question goes with it, and typing goes to its question box.
     fn converse_afresh(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2438,11 +2407,10 @@ impl Shell {
     /// Converse's list, and what its clicks do: a conversation is shown;
     /// one forgotten while shown is left.
     fn conversation_view(
-        appearance: Appearance,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Entity<ConversationList>, Subscription) {
-        let list = cx.new(|cx| ConversationList::new(appearance, cx));
+        let list = cx.new(ConversationList::new);
         let events = cx.subscribe_in(
             &list,
             window,
@@ -2488,7 +2456,6 @@ impl Shell {
 
     /// The History list and its card, and what their clicks do.
     fn history_views(
-        appearance: Appearance,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (
@@ -2497,8 +2464,8 @@ impl Shell {
         Entity<HistoryPreview>,
         Subscription,
     ) {
-        let list = cx.new(|cx| HistoryList::new(appearance, cx));
-        let preview = cx.new(|cx| HistoryPreview::new(sample::sample_source(), appearance, cx));
+        let list = cx.new(HistoryList::new);
+        let preview = cx.new(|cx| HistoryPreview::new(sample::sample_source(), cx));
         let list_events = cx.subscribe_in(
             &list,
             window,
@@ -2598,12 +2565,8 @@ impl Shell {
     }
 
     /// The Saved list, and what its clicks do.
-    fn saved_view(
-        appearance: Appearance,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> (Entity<SavedList>, Subscription) {
-        let list = cx.new(|_| SavedList::new(appearance));
+    fn saved_view(window: &Window, cx: &mut Context<Self>) -> (Entity<SavedList>, Subscription) {
+        let list = cx.new(|_| SavedList::new());
         let events = cx.subscribe_in(
             &list,
             window,
@@ -2725,9 +2688,7 @@ impl Shell {
                     list.upgrade()
                         .is_some_and(|list| list.read(cx).has_name(name))
                 };
-                let appearance = self.appearance;
-                let sheet =
-                    cx.new(|cx| SaveSheet::new(number, &suggested, taken, appearance, window, cx));
+                let sheet = cx.new(|cx| SaveSheet::new(number, &suggested, taken, window, cx));
                 let events = cx.subscribe_in(
                     &sheet,
                     window,
@@ -3068,16 +3029,14 @@ impl Shell {
             Some(PasswordFrom::System) if refused => "Password, kept for next time",
             _ => return None,
         };
-        let appearance = self.appearance;
         let field = cx.new(|cx| {
             // `SEQUELIZER_DEV_ASKED=<password>` types it, and Connect is
             // pressed once the first attempt fails.
             let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
-            let mut field = crate::field::TextField::new(&typed, cx)
+
+            crate::field::TextField::new(&typed, cx)
                 .secret()
-                .with_placeholder(placeholder);
-            field.set_appearance(appearance, cx);
-            field
+                .with_placeholder(placeholder)
         });
         let events = cx.subscribe(&field, |shell, _, event: &crate::field::FieldEvent, cx| {
             if *event == crate::field::FieldEvent::Submit {
@@ -3280,7 +3239,6 @@ impl Shell {
     /// `window` is needed only to make a result for the second statement
     /// on.
     fn start_next(&mut self, number: u32, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
         let ai = self.ai_on(cx);
         let (Some(connection), Some(tab)) = (
             self.link.connection(),
@@ -3293,7 +3251,7 @@ impl Shell {
             let Some(window) = window else {
                 return;
             };
-            let grid = new_grid(appearance, cx);
+            let grid = new_grid(cx);
             grid.update(cx, |grid, _| grid.offer_fix(ai));
             let watching = watch_grid(number, at, &grid, window, cx);
             tab.more.push((grid, watching));
@@ -3386,7 +3344,7 @@ impl Shell {
                 store.record(&ran).ok();
             });
             // The store's jobs run in order, so this reads the new entry.
-            if self.side == Side::History {
+            if self.history_shown() {
                 self.load_history(cx);
             }
         }
@@ -3540,10 +3498,6 @@ impl Shell {
             },
             None => self.focus.focus(window, cx),
         }
-    }
-
-    pub const fn appearance(&self) -> Appearance {
-        self.appearance
     }
 
     /// `SEQUELIZER_DEV_RUN2`: after the first tab's statement succeeds, a
@@ -3876,7 +3830,6 @@ impl Shell {
             return;
         };
         let catalog = assistant.catalog();
-        let appearance = self.appearance;
         // The statement's text, kept to check it hasn't changed when the
         // change is shown.
         let before = editor.read(cx).slice(range.clone()).to_owned();
@@ -3884,8 +3837,7 @@ impl Shell {
         // A queue handle: the bar plans each change on it.
         let connection = self.link.connection().cloned();
         let edit = cx.new(|cx| {
-            InlineEdit::new(appearance, place, catalog, range, &before, window, cx)
-                .with_connection(connection)
+            InlineEdit::new(place, catalog, range, &before, window, cx).with_connection(connection)
         });
         let events = cx.subscribe_in(
             &edit,
@@ -3980,7 +3932,7 @@ impl Shell {
     /// Saved SQL, the Overview and the Atlas: places the window shows.
     fn place_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
-            shell.show_side(Side::Saved, window, cx);
+            shell.show_query_list(QueryList::Saved, window, cx);
         }))
         .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
             shell.open_overview(window, cx);
@@ -4081,68 +4033,10 @@ impl Shell {
         });
     }
 
-    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let appearance = self.appearance.toggled();
-        self.set_look(appearance, cx);
-        cx.emit(PageEvent::Looked(appearance));
-    }
-
-    /// Light or dark, for everything in the workspace.
-    pub fn set_look(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance = appearance;
-        for tab in &self.tabs {
-            tab.editor
-                .update(cx, |e, cx| e.set_appearance(appearance, cx));
-            for grid in tab.grids() {
-                grid.update(cx, |r, cx| r.set_appearance(appearance, cx));
-            }
-            if let Some(object) = &tab.object {
-                object.set_appearance(appearance, cx);
-            }
-            tab.plan
-                .update(cx, |p, cx| p.set_appearance(appearance, cx));
-        }
-        if let Some(admin) = &self.admin {
-            admin
-                .view
-                .update(cx, |v, cx| v.set_appearance(appearance, cx));
-        }
-        if let Some(meaning) = &self.meaning {
-            meaning
-                .view
-                .update(cx, |v, cx| v.set_appearance(appearance, cx));
-        }
-        if let Some(atlas) = &self.atlas {
-            atlas
-                .view
-                .update(cx, |v, cx| v.set_appearance(appearance, cx));
-        }
-        self.history
-            .update(cx, |h, cx| h.set_appearance(appearance, cx));
-        self.conversations
-            .update(cx, |c, cx| c.set_appearance(appearance, cx));
-        self.converse
-            .view
-            .update(cx, |c, cx| c.set_appearance(appearance, cx));
-        self.preview
-            .update(cx, |p, cx| p.set_appearance(appearance, cx));
-        self.saved_sql
-            .update(cx, |s, cx| s.set_appearance(appearance, cx));
-        self.explorer
-            .update(cx, |e, cx| e.set_appearance(appearance, cx));
-        self.finder
-            .update(cx, |f, cx| f.set_appearance(appearance, cx));
-        self.peek
-            .update(cx, |p, cx| p.set_appearance(appearance, cx));
-        self.assistant
-            .update(cx, |a, cx| a.set_appearance(appearance, cx));
-        cx.notify();
-    }
-
     /// What is drawn over the window: ⌘P or ⌘K, and the box naming SQL
     /// being saved.
     fn overlays(&self, d: gpui::Div, cx: &Context<Self>) -> gpui::Div {
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         d.children(self.group_card(palette, cx))
             .when(self.finding, |d| {
                 d.child(
@@ -4214,7 +4108,7 @@ impl Shell {
                 div().flex_1().min_w_0().h_full().child(atlas.view.clone())
             })),
             None => row
-                .when(self.list_open, |row| row.child(self.list(palette)))
+                .when(self.list_open, |row| row.child(self.list(palette, cx)))
                 .child(
                     div()
                         .relative()
@@ -4241,31 +4135,6 @@ impl Shell {
         row.when(self.dock == Dock::Assistant, |row| {
             row.child(self.assistant.clone())
         })
-    }
-
-    /// Shows a rail section's list; the one already shown hides or shows
-    /// the list, as ⌘B does.
-    fn show_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if self.surface != Surface::Work {
-            // Back to Work, on this section's list, as it was left.
-            self.side = side;
-            self.list_open = true;
-            self.show_tab(self.active, window, cx);
-            return;
-        }
-        if self.side == side {
-            self.list_open = !self.list_open;
-        } else {
-            self.side = side;
-            self.list_open = true;
-        }
-        if side == Side::History && self.list_open {
-            self.load_history(cx);
-        }
-        if !(self.side == Side::History && self.list_open) {
-            self.preview.update(cx, HistoryPreview::close);
-        }
-        cx.notify();
     }
 
     /// Shows one of the active tab's results, or its plan.
@@ -4354,7 +4223,7 @@ impl Shell {
     fn moving_actions<E: InteractiveElement>(element: E, cx: &Context<Self>) -> E {
         element
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
-                shell.show_side(Side::History, window, cx);
+                shell.show_query_list(QueryList::History, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowConverse, window, cx| {
                 // Again, it goes back to Work.
@@ -4391,7 +4260,7 @@ impl Render for Shell {
         if self.has_waiting() {
             cx.defer_in(window, Self::open_waiting);
         }
-        let palette = self.appearance.palette();
+        let palette = theme::palette(cx);
         let work = self.work_area(palette, cx);
         Self::moving_actions(div(), cx)
             .ui()
@@ -4411,21 +4280,16 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, SelectTab(index): &SelectTab, window, cx| {
                     // Cmd-9 is the last tab, however many there are.
-                    let index = if *index == 8 {
-                        shell.tabs.len().saturating_sub(1)
-                    } else {
-                        *index
-                    };
+                    let index = shell.nth_tab(if *index == 8 { usize::MAX } else { *index });
                     shell.show_tab(index, window, cx);
                 }),
             )
             .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
-                let next = (shell.active + 1) % shell.tabs.len().max(1);
+                let next = shell.tab_along(1);
                 shell.show_tab(next, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &PreviousTab, window, cx| {
-                let count = shell.tabs.len().max(1);
-                let previous = (shell.active + count - 1) % count;
+                let previous = shell.tab_along(-1);
                 shell.show_tab(previous, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleList, _, cx| {
@@ -4436,9 +4300,7 @@ impl Render for Shell {
                 }
                 cx.notify();
             }))
-            .on_action(
-                cx.listener(|shell, _: &ToggleAppearance, _, cx| shell.toggle_appearance(cx)),
-            )
+            .on_action(|_: &ToggleAppearance, _, cx| theme::toggle_look(cx))
             .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
                 shell.go_to_object("", window, cx);
             }))
@@ -4478,7 +4340,7 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .body()
-            .child(self.title_bar(palette, cx))
+            .child(self.title_bar(window, palette, cx))
             .child(self.middle(work, palette, cx))
             .child(self.status_bar(palette, cx))
             .child(self.peek.clone())

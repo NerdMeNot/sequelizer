@@ -6,7 +6,6 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_engine::filter::{Filter, Test, TestKind, Unit};
 
 use super::{FilterBar, FilterEvent, test_of};
-use crate::theme::Appearance;
 
 #[test]
 fn a_draft_is_a_filter_only_when_its_test_has_what_it_needs() {
@@ -57,7 +56,7 @@ fn bench(
         super::bind_keys(cx);
     });
     let (bar, cx) = cx.add_window_view(|_, cx| {
-        let mut bar = FilterBar::new(Appearance::default(), cx);
+        let mut bar = FilterBar::new(cx);
         bar.set_table(
             vec![
                 ("id".into(), "bigint".into()),

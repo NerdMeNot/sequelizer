@@ -26,9 +26,9 @@ use crate::field::TextField;
 use crate::io::Io;
 use crate::local::Local;
 use crate::settings::ON_OFF;
+use crate::theme::Palette;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
-use crate::theme::{Appearance, Palette};
 use crate::ui::{Button, Kind, dot, icon, icon_button, segmented, tip};
 use crate::units;
 use crate::windows::{self, Opening};
@@ -104,14 +104,6 @@ impl Card {
         matches!(self.state, State::Connecting { .. })
     }
 
-    pub(super) fn set_appearance(&self, appearance: Appearance, cx: &mut App) {
-        self.password
-            .update(cx, |field, cx| field.set_appearance(appearance, cx));
-        if let State::Failed { check, .. } = &self.state {
-            check.update(cx, |check, cx| check.set_appearance(appearance, cx));
-        }
-    }
-
     /// Whether the last try was turned down for its password.
     fn refused(&self, cx: &App) -> bool {
         match &self.state {
@@ -173,8 +165,7 @@ impl Connections {
 
     /// It didn't connect: taken step by step, in place.
     fn card_failed(&mut self, target: Target, credentials: Credentials, cx: &mut Context<Self>) {
-        let appearance = self.appearance;
-        let check = cx.new(|cx| Check::start(target, credentials, appearance, cx));
+        let check = cx.new(|cx| Check::start(target, credentials, cx));
         let events = cx.subscribe(&check, |page, _, event: &CheckEvent, cx| {
             let CheckEvent::Trust {
                 host,
@@ -474,11 +465,7 @@ impl Connections {
             .child(
                 div().flex_none().pr(px(6.)).child(
                     icon_button("copy-address", copy, copy_color, palette)
-                        .tooltip(tip(
-                            "Copy the address, without its password",
-                            None,
-                            self.appearance,
-                        ))
+                        .tooltip(tip("Copy the address, without its password", None))
                         .on_click(cx.listener(|page, _, _, cx| page.copy_shown(cx))),
                 ),
             );

@@ -50,11 +50,11 @@ struct Guard {
 impl Shell {
     /// ⌃⌘↓ (`later`) or ⌃⌘↑: the next or previous environment's window,
     /// with this tab's SQL.
-    pub(super) fn step_environment(&mut self, later: bool, cx: &mut Context<Self>) {
+    pub(super) fn step_environment(&self, later: bool, cx: &mut Context<Self>) {
         let Some(here) = self.saved.as_ref().map(|s| s.id) else {
             return;
         };
-        let siblings = &self.switcher.siblings;
+        let siblings = &self.siblings;
         let Some(at) = siblings.iter().position(|s| s.id == here) else {
             return;
         };
@@ -87,17 +87,11 @@ impl Shell {
     }
 
     fn guard(&self, window: &Window, cx: &mut Context<Self>) -> Guard {
-        let appearance = self.appearance;
         let database = self
             .link
             .connection()
             .map_or_else(String::new, |c| c.database().to_owned());
-        let field = cx.new(|cx| {
-            TextField::new("", cx)
-                .mono()
-                .with_placeholder(database)
-                .with_appearance(appearance)
-        });
+        let field = cx.new(|cx| TextField::new("", cx).mono().with_placeholder(database));
         let number = self.next_tab.saturating_sub(1);
         let events = cx.subscribe_in(&field, window, move |shell, _, event, _, cx| match event {
             FieldEvent::Submit => shell.run_carried(number, cx),
@@ -269,7 +263,7 @@ impl Shell {
     /// The toolbar's "Same query on": this database's environments, the
     /// one here marked, each pressed to carry the tab's SQL there.
     pub(super) fn same_query_on(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let siblings = &self.switcher.siblings;
+        let siblings = &self.siblings;
         if siblings.len() < 2 {
             return None;
         }

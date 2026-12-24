@@ -368,7 +368,7 @@ impl Meaning {
             .take(shown)
             .map(|(about, line)| change(about, line, palette));
         div()
-            .bg(rgb(palette.code.current_line))
+            .bg(rgb(palette.page))
             .children(rows)
             .when(all > shown, |d| {
                 let more = LINES.min(all - shown);

@@ -304,12 +304,8 @@ impl Settings {
             return;
         };
         let text = conn.ai.scope.text();
-        let appearance = self.appearance;
-        let field = cx.new(|cx| {
-            TextField::new(&text, cx)
-                .with_placeholder("billing, public.orders")
-                .with_appearance(appearance)
-        });
+        let field =
+            cx.new(|cx| TextField::new(&text, cx).with_placeholder("billing, public.orders"));
         let events = cx.subscribe(&field, |settings, _, event: &FieldEvent, cx| match event {
             FieldEvent::Submit => settings.save_scope(cx),
             FieldEvent::Changed => {

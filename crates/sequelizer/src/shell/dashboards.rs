@@ -1,0 +1,854 @@
+//! Dashboards: questions side by side. The list beside the rail, one
+//! dashboard with its filters over it, and changing one by moving its
+//! tiles about. This view holds the section's whole state. A dashboard is
+//! a plain value ([`Board`]): each change makes a new one, so Undo and
+//! Discard only go back to one there was. Nothing is read until a person
+//! opens a dashboard or refreshes it, and then only the tiles whose SQL
+//! isn't answered yet, through the session Questions reads with.
+
+mod dev;
+mod edit;
+mod grid;
+mod list;
+mod page;
+pub(super) mod put;
+mod side;
+mod tile;
+pub(super) mod window;
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, actions,
+    div, prelude::*, px, rgb,
+};
+use sequelizer_engine::chart::Look;
+use sequelizer_engine::dashboard::{Board, Shown};
+use sequelizer_engine::question::{Accepts, Asks};
+use sequelizer_store::{Dashboard, Question, Scope};
+
+use self::edit::Edit;
+use super::questions::reader::Reader;
+use super::questions::sheet::{Missing, Sheet, Value, Values};
+use super::questions::{Answered, Questions, answer_of, today};
+use super::value::ValuePicker;
+use crate::ai_switch;
+use crate::assets::Icon;
+use crate::charts::{Drawn, Listed};
+use crate::editor::Source;
+use crate::field::{FieldEvent, TextField};
+use crate::local::Local;
+use crate::theme::size::LIST;
+use crate::theme::ty::Type as _;
+use crate::theme::{self};
+
+actions!(
+    dashboards,
+    [
+        Close, Undo, TakeOff, MoveLeft, MoveRight, MoveUp, MoveDown, Narrower, Wider, Shorter,
+        Taller
+    ]
+);
+
+const CONTEXT: &str = "Dashboards";
+/// The tiles have the keyboard, not a box being typed in.
+const TILES: &str = "DashboardTiles";
+/// How many dashboards left behind keep their answers.
+const SEEN: usize = 3;
+
+pub fn bind_keys(cx: &mut App) {
+    let tiles = Some(TILES);
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some("Dashboards > TextField")),
+        KeyBinding::new("escape", Close, Some(CONTEXT)),
+        KeyBinding::new("cmd-z", Undo, tiles),
+        KeyBinding::new("backspace", TakeOff, tiles),
+        KeyBinding::new("delete", TakeOff, tiles),
+        KeyBinding::new("left", MoveLeft, tiles),
+        KeyBinding::new("right", MoveRight, tiles),
+        KeyBinding::new("up", MoveUp, tiles),
+        KeyBinding::new("down", MoveDown, tiles),
+        KeyBinding::new("shift-left", Narrower, tiles),
+        KeyBinding::new("shift-right", Wider, tiles),
+        KeyBinding::new("shift-up", Shorter, tiles),
+        KeyBinding::new("shift-down", Taller, tiles),
+    ]);
+}
+
+/// What the window does for Dashboards.
+pub(super) enum DashboardsEvent {
+    /// The dashboards were read again.
+    Listed,
+    /// This SQL in a query tab, called so.
+    OpenQuery { sql: String, title: SharedString },
+    /// A new conversation, about this tile's SQL where there is one.
+    Ask(Option<(SharedString, String)>),
+    /// A question's own page; `true` to change it there.
+    Question(i64, bool),
+    /// An empty query tab, to write one in.
+    Write,
+}
+
+/// A tile's answer, as it was read.
+struct Read {
+    listed: Rc<Listed>,
+    /// There was more than is kept.
+    more: bool,
+    /// The period before's values, where they were asked for.
+    before: Option<Vec<Option<f64>>>,
+    look: Look,
+    drawn: Drawn,
+}
+
+/// What stands on a tile.
+#[derive(Default)]
+enum Answer {
+    #[default]
+    Nothing,
+    /// This filter needs a value first.
+    Needs(SharedString),
+    Failed(SharedString),
+    Read(Box<Read>),
+}
+
+/// The SQL a tile stands for: its answer's, and the period before's.
+type Asked = (String, Option<String>);
+
+#[derive(Default)]
+struct TileAnswer {
+    tile: u32,
+    /// What was answered; none to have it read again.
+    asked: Option<Asked>,
+    answer: Answer,
+}
+
+/// The small panel open over the page.
+enum Pop {
+    /// What a filter holds.
+    Value(Picking),
+    /// What can be done with this tile.
+    Menu(u32),
+    /// Which filter to add.
+    Add,
+    /// What the filter shown fills in on this tile.
+    Fills(u32),
+}
+
+/// What a filter holds, being picked.
+struct Picking {
+    /// The tile whose own filter it is; none for the dashboard's.
+    tile: Option<u32>,
+    blank: Box<str>,
+    picker: Entity<ValuePicker>,
+    _events: Subscription,
+}
+
+/// The dashboard on its page.
+struct Open {
+    /// None for one not kept yet.
+    id: Option<i64>,
+    board: Board,
+    /// What its filters hold just now.
+    values: Values,
+    edit: Option<Box<Edit>>,
+    answers: Vec<TileAnswer>,
+    /// When it was read last.
+    read_at: Option<Instant>,
+    /// Being read now; what was shown stays until it comes.
+    reading: Option<Task<()>>,
+    pop: Option<Pop>,
+    /// Said under the page's head: what couldn't be done.
+    trouble: Option<SharedString>,
+}
+
+pub(super) struct Dashboards {
+    focus: FocusHandle,
+    /// Where they are kept, and the saved connection the window is on.
+    place: Option<(Box<str>, Box<str>)>,
+    connection: Option<i64>,
+    list: Vec<Dashboard>,
+    loaded: bool,
+    /// Sequelizer's own file couldn't be opened: nothing can be kept.
+    unavailable: bool,
+    search: Entity<TextField>,
+    list_open: bool,
+    open: Option<Open>,
+    /// Those left behind, the newest last, with their answers.
+    seen: Vec<Open>,
+    /// What the questions on them ask, as read from the store.
+    asks: Vec<(i64, Asks)>,
+    questions: Entity<Questions>,
+    reader: Entity<Reader>,
+    source: Source,
+    scroll: ScrollHandle,
+    /// `SEQUELIZER_DEV_DASHBOARD`'s steps still to take, the next last.
+    dev: Vec<String>,
+    _search_events: Subscription,
+}
+
+impl EventEmitter<DashboardsEvent> for Dashboards {}
+
+impl Focusable for Dashboards {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        // A handle is a cheap reference to the focus id.
+        self.focus.clone()
+    }
+}
+
+impl Dashboards {
+    pub(super) fn new(
+        questions: Entity<Questions>,
+        reader: Entity<Reader>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Search dashboards")
+        });
+        let events = cx.subscribe(&search, |view, _, event: &FieldEvent, cx| {
+            if let FieldEvent::Submit = event
+                && !view.editing()
+                && let Some(id) = view.found(cx).first().map(|d| d.id)
+            {
+                view.show(id, cx);
+            }
+            cx.notify();
+        });
+        Self {
+            focus: cx.focus_handle(),
+            place: None,
+            connection: None,
+            list: Vec::new(),
+            loaded: false,
+            unavailable: false,
+            search,
+            list_open: true,
+            open: None,
+            seen: Vec::new(),
+            asks: Vec::new(),
+            questions,
+            reader,
+            source: Source::default(),
+            scroll: ScrollHandle::new(),
+            dev: dev::steps(),
+            _search_events: events,
+        }
+    }
+
+    // ---- What the window tells it ----
+
+    /// The window is on this database: its dashboards are read, unless
+    /// they are these already.
+    pub(super) fn set_place(
+        &mut self,
+        place: (Box<str>, Box<str>),
+        connection: Option<i64>,
+        cx: &Context<Self>,
+    ) {
+        self.connection = connection;
+        if self.place.as_ref() == Some(&place) {
+            return;
+        }
+        self.place = Some(place);
+        self.open = None;
+        self.seen.clear();
+        self.keep(|_, _| Ok(()), |_, _, _| {}, cx);
+    }
+
+    pub(super) fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.source = source;
+        cx.notify();
+    }
+
+    /// ⌘B hides or shows the list beside the rail.
+    pub(super) fn set_list(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.list_open = open;
+        cx.notify();
+    }
+
+    /// The questions were read again: one deleted took its tiles along,
+    /// and one changed is drawn, and asks, as it does now.
+    pub(super) fn questions_listed(&self, cx: &Context<Self>) {
+        self.keep(
+            |_, _| Ok(()),
+            |view, _, cx| {
+                view.redraw(cx);
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn ai_on(&self, cx: &App) -> bool {
+        ai_switch::on(self.connection, cx)
+    }
+
+    /// The board on its page, and each tile's rows once nothing is being
+    /// read.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn reads(&self) -> Option<(&Board, Vec<(u32, usize)>)> {
+        let open = self.open.as_ref().filter(|open| open.reading.is_none())?;
+        let rows = open.answers.iter().filter_map(|answer| {
+            let Answer::Read(read) = &answer.answer else {
+                return None;
+            };
+            Some((answer.tile, read.listed.rows.len()))
+        });
+        Some((&open.board, rows.collect()))
+    }
+
+    // ---- What is kept ----
+
+    /// Every dashboard of this database, by name.
+    pub(super) fn all(&self) -> &[Dashboard] {
+        &self.list
+    }
+
+    /// The dashboards question `id` is on.
+    pub(super) fn with_question(&self, id: i64) -> impl Iterator<Item = &Dashboard> {
+        self.list.iter().filter(move |dashboard| {
+            let mut shown = dashboard.board.tiles.iter().filter_map(|tile| tile.shown());
+            shown.any(|shown| shown.question == id)
+        })
+    }
+
+    /// Runs `job` on the store with this database's dashboards in scope,
+    /// then reads them and what their questions ask again, and hands on
+    /// what the job gave.
+    fn keep<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut sequelizer_store::Store, Scope<'_>) -> sequelizer_store::Result<T>
+        + Send
+        + 'static,
+        then: impl FnOnce(&mut Self, Result<T, SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        // Copied into the job: the store's thread outlives this call.
+        let Some((connection, database)) = self.place.clone() else {
+            return;
+        };
+        // Those being put on aren't on a kept one yet.
+        let also: Vec<i64> = self
+            .open
+            .as_ref()
+            .map_or_default(|open| open.board.questions());
+        let asked = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &connection,
+                database: &database,
+            };
+            let done = job(store, scope).map_err(|error| SharedString::from(error.to_string()));
+            let list = store.dashboards(scope);
+            let read = list.and_then(|list| {
+                let mut ids: Vec<i64> = list.iter().flat_map(|d| d.board.questions()).collect();
+                ids.extend(also);
+                ids.sort_unstable();
+                ids.dedup();
+                let asks = ids
+                    .into_iter()
+                    .filter_map(|id| Some((id, store.question_asks(id).transpose()?)))
+                    .map(|(id, asks)| Ok((id, asks?)))
+                    .collect::<sequelizer_store::Result<Vec<_>>>()?;
+                Ok((list, asks))
+            });
+            (done, read.ok())
+        });
+        cx.spawn(async move |view, cx| {
+            let answer = asked.await;
+            view.update(cx, |view, cx| {
+                view.loaded = true;
+                view.unavailable = answer.is_none();
+                let (done, read) = answer.unwrap_or_else(|| {
+                    let reason = "Sequelizer couldn\u{2019}t open its own file on this Mac.";
+                    (Err(reason.into()), None)
+                });
+                if let Some((list, asks)) = read {
+                    view.asks = asks;
+                    view.listed(list);
+                    cx.emit(DashboardsEvent::Listed);
+                }
+                then(view, done, cx);
+                cx.notify();
+            })
+            // The window closed meanwhile.
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The list as just read; the dashboards open keep up with it, but for
+    /// one being changed.
+    fn listed(&mut self, list: Vec<Dashboard>) {
+        self.list = list;
+        let current = |open: &mut Open| {
+            if open.edit.is_some() {
+                return true;
+            }
+            let kept = self.list.iter().find(|d| Some(d.id) == open.id);
+            if let Some(kept) = kept.filter(|kept| kept.board != open.board) {
+                // The page's own copy, drawn while the list is read again.
+                open.board = kept.board.clone();
+            }
+            kept.is_some()
+        };
+        self.open = self
+            .open
+            .take()
+            .and_then(|mut open| current(&mut open).then_some(open));
+        self.seen.retain_mut(current);
+    }
+
+    /// Something couldn't be kept: said on the page.
+    fn trouble(&mut self, reason: SharedString) {
+        if let Some(open) = &mut self.open {
+            open.trouble = Some(reason);
+        }
+    }
+
+    /// Asks before deleting dashboard `id`.
+    fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dashboard) = self.list.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Delete \u{201c}{}\u{201d}?", dashboard.board.name),
+            Some("The dashboard is deleted from this Mac. Its questions stay."),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await == Ok(0) {
+                view.update(cx, |view, cx| {
+                    view.keep(
+                        move |store, _| store.forget_dashboard(id),
+                        |view, done, _| {
+                            if let Err(reason) = done {
+                                view.trouble(reason);
+                            }
+                        },
+                        cx,
+                    );
+                })
+                // The window closed meanwhile.
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Puts question `question` on dashboard `id`, where it first fits.
+    pub(super) fn put_on(&mut self, id: i64, question: i64, cx: &mut Context<Self>) {
+        // One being changed takes it as one more change: Done keeps it.
+        if self.editing() && self.shown() == Some(id) {
+            let Some(open) = &self.open else { return };
+            let next = self.with(open.board.clone(), question, cx); // the one before is Undo's
+            self.change(|_| next, None, cx);
+            self.questions_listed(cx);
+            return;
+        }
+        let Some(kept) = self.list.iter().find(|d| d.id == id) else {
+            return;
+        };
+        // The store's own copy.
+        let board = self.with(kept.board.clone(), question, cx);
+        self.keep(
+            move |store, _| store.save_dashboard(id, &board),
+            |view, done, _| {
+                if let Err(reason) = done {
+                    view.trouble(reason);
+                }
+            },
+            cx,
+        );
+    }
+
+    // ---- Moving between pages ----
+
+    /// Shows dashboard `id`: read as it opens, unless it was read already
+    /// in this window.
+    pub(super) fn show(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.shown() == Some(id) {
+            self.read_new(cx);
+            return;
+        }
+        if self.must_finish(cx) {
+            return;
+        }
+        let Some(kept) = self.list.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let seen = self.seen.iter().position(|open| open.id == Some(id));
+        let next = match seen {
+            Some(at) => self.seen.remove(at),
+            // The page's own copy: the list is read again under it.
+            None => Open::new(Some(id), kept.board.clone()),
+        };
+        if let Some(left) = self.open.replace(next) {
+            self.seen.push(left);
+            let more = self.seen.len().saturating_sub(SEEN);
+            self.seen.drain(..more);
+        }
+        self.scroll.set_offset(gpui::Point::default());
+        self.redraw(cx);
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// The kept dashboard on its page.
+    pub(super) fn shown(&self) -> Option<i64> {
+        self.open.as_ref()?.id
+    }
+
+    /// Whether another dashboard waits for the one being changed, which
+    /// then says so.
+    fn must_finish(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editing() {
+            self.trouble(
+                "Finish this dashboard first: Done keeps it, Discard doesn\u{2019}t.".into(),
+            );
+            cx.notify();
+        }
+        self.editing()
+    }
+
+    /// One is being changed: leaving it takes Done or Discard.
+    pub(super) fn editing(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.edit.is_some())
+    }
+
+    // ---- Answering ----
+
+    fn asks_of(&self, question: i64) -> Option<&Asks> {
+        let found = self.asks.iter().find(|(id, _)| *id == question);
+        found.map(|(_, asks)| asks)
+    }
+
+    fn question<'a>(&self, id: i64, cx: &'a App) -> Option<&'a Question> {
+        self.questions.read(cx).all().iter().find(|q| q.id == id)
+    }
+
+    /// How a tile is drawn: its own way, or its question's.
+    fn look_of(&self, shown: &Shown, cx: &App) -> Look {
+        let own = shown.look.as_ref();
+        let look = own.or_else(|| Some(&self.question(shown.question, cx)?.look));
+        look.cloned().unwrap_or_default() // the drawing keeps its own
+    }
+
+    /// The question of a tile with every filter's value in its place.
+    fn sheet_of(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Sheet> {
+        // The sheet's own copy: the values are the tile's.
+        let asks = self.asks_of(shown.question)?.clone();
+        let mut sheet = Sheet::new(asks, self.look_of(shown, cx));
+        for (blank, values) in &shown.values {
+            let Some(known) = sheet.blank(blank) else {
+                continue; // the question lost that filter
+            };
+            let value = match values.as_slice() {
+                [] => Value::Any,
+                [one] if known.accepts != Accepts::List => Value::One(one.clone()),
+                many => Value::Many(many.to_vec()),
+            };
+            sheet.set_value(blank, value);
+        }
+        for filter in &open.board.filters {
+            let value = open.values.of(filter);
+            // Left empty, each tile keeps to its own.
+            if value == Value::Any {
+                continue;
+            }
+            let filled = shown.filled(filter, &sheet.asks.blanks);
+            let Some((name, accepts)) = filled.map(|b| (b.name.clone(), b.accepts)) else {
+                continue;
+            };
+            let value = match (value, accepts) {
+                (Value::One(one), Accepts::List) => Value::Many(vec![one]),
+                (Value::Many(many), Accepts::Text | Accepts::Number) => {
+                    many.into_iter().next().map_or(Value::Any, Value::One)
+                }
+                (value, _) => value,
+            };
+            sheet.set_value(&name, value);
+        }
+        Some(sheet)
+    }
+
+    /// What a tile asks just now.
+    fn asked_by(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Result<Asked, Missing>> {
+        let sheet = self.sheet_of(open, shown, cx)?;
+        let source = &self.source;
+        let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
+        Some(sheet.sql(source.dialect, today()).map(|sql| {
+            let before = sheet
+                .look
+                .before
+                .then(|| sheet.before(source.dialect, &source.catalog, &path, today()))
+                .flatten();
+            (sql, before)
+        }))
+    }
+
+    /// Reads what was put on the open dashboard from elsewhere; what was
+    /// answered stays as it was read.
+    pub(super) fn read_new(&mut self, cx: &mut Context<Self>) {
+        self.redraw(cx);
+        self.read(cx);
+    }
+
+    /// Refresh: every tile is read again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            for answer in &mut open.answers {
+                answer.asked = None;
+            }
+        }
+        self.read(cx);
+    }
+
+    /// Reads the tiles whose answers aren't to what they ask now, one
+    /// after another; what is shown stays until each comes. Tiles asking
+    /// the same are read once.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let mut wanted: Vec<(Asked, Vec<u32>)> = Vec::new();
+        let mut unasked = Vec::new();
+        for tile in &open.board.tiles {
+            let Some(asked) = tile
+                .shown()
+                .and_then(|shown| self.asked_by(open, shown, cx))
+            else {
+                continue;
+            };
+            match asked {
+                Ok(asked) => {
+                    if open
+                        .answer(tile.id)
+                        .is_some_and(|a| a.asked.as_ref() == Some(&asked))
+                    {
+                        continue;
+                    }
+                    match wanted.iter_mut().find(|(same, _)| *same == asked) {
+                        Some((_, tiles)) => tiles.push(tile.id),
+                        None => wanted.push((asked, vec![tile.id])),
+                    }
+                }
+                Err(Missing::Nothing) => unasked.push((tile.id, Answer::Nothing)),
+                Err(Missing::Value(called)) => unasked.push((tile.id, Answer::Needs(called))),
+                Err(Missing::Wrong(why)) => unasked.push((tile.id, Answer::Failed(why))),
+            }
+        }
+        let reader = self.reader.downgrade();
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        for (tile, answer) in unasked {
+            open.answered(tile, None, answer);
+        }
+        if wanted.is_empty() {
+            // One reading goes on: it was asked for by the same tiles.
+            cx.notify();
+            return;
+        }
+        let id = open.id;
+        open.reading = Some(cx.spawn(async move |view, cx| {
+            for (asked, tiles) in wanted {
+                let read = answer_of(&reader, &asked.0, asked.1.as_deref(), cx).await;
+                let on = view.update(cx, |view, cx| {
+                    view.tiles_read(id, &asked, &tiles, read, cx);
+                });
+                if on.is_err() {
+                    // The window closed meanwhile.
+                    return;
+                }
+            }
+            view.update(cx, |view, cx| {
+                if let Some(open) = view.opened(id) {
+                    open.reading = None;
+                    open.read_at = Some(Instant::now());
+                }
+                cx.notify();
+            })
+            // The window closed meanwhile.
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// The dashboard `id`, on the page or left behind while it was read.
+    fn opened(&mut self, id: Option<i64>) -> Option<&mut Open> {
+        let mut all = self.open.iter_mut().chain(&mut self.seen);
+        all.find(|open| open.id == id)
+    }
+
+    fn tiles_read(
+        &mut self,
+        id: Option<i64>,
+        asked: &Asked,
+        tiles: &[u32],
+        read: Result<Answered, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let read = read.map(|read| (Rc::new(read.listed), read.more, read.before));
+        // Each tile draws the same rows its own way.
+        let looks: Vec<(u32, i64, Look)> = {
+            let Some(open) = self.opened(id) else {
+                return;
+            };
+            let shown: Vec<(u32, Shown)> = tiles
+                .iter()
+                .filter_map(|tile| Some((*tile, open.board.tile(*tile)?.shown()?.clone())))
+                .collect();
+            shown
+                .into_iter()
+                .map(|(tile, shown)| (tile, shown.question, self.look_of(&shown, cx)))
+                .collect()
+        };
+        for (tile, question, look) in looks {
+            let answer = match &read {
+                Ok((listed, more, before)) => {
+                    cx.global::<Local>().send(move |store| {
+                        // Only the list's "Ran" goes without it.
+                        store.note_question_ran(question).ok();
+                    });
+                    // The drawing's own copy of the period before.
+                    Answer::Read(Box::new(Read::of(
+                        Rc::clone(listed),
+                        *more,
+                        before.clone(),
+                        look,
+                    )))
+                }
+                Err(reason) => Answer::Failed(reason.clone()), // a cheap shared string
+            };
+            if let Some(open) = self.opened(id) {
+                // The answer's own copy: it is what it was read for.
+                open.answered(tile, Some(asked.clone()), answer);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Draws again what is drawn another way than its tile says now.
+    fn redraw(&mut self, cx: &App) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let looks: Vec<(u32, Look)> = open
+            .board
+            .tiles
+            .iter()
+            .filter_map(|tile| Some((tile.id, self.look_of(tile.shown()?, cx))))
+            .collect();
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        for (tile, look) in looks {
+            let answer = open.answers.iter_mut().find(|answer| answer.tile == tile);
+            if let Some(Answer::Read(read)) = answer.map(|answer| &mut answer.answer)
+                && read.look != look
+            {
+                let before = read.before.take();
+                **read = Read::of(Rc::clone(&read.listed), read.more, before, look);
+            }
+        }
+    }
+}
+
+impl Read {
+    fn of(listed: Rc<Listed>, more: bool, before: Option<Vec<Option<f64>>>, look: Look) -> Self {
+        // Drawn again when the look changes.
+        let behind = before.clone().filter(|_| look.before);
+        let drawn = Drawn::of(&listed.columns, &listed.rows, &look, behind);
+        Self {
+            listed,
+            more,
+            before,
+            look,
+            drawn,
+        }
+    }
+}
+
+impl Open {
+    fn new(id: Option<i64>, board: Board) -> Self {
+        Self {
+            id,
+            board,
+            values: Values::default(),
+            edit: None,
+            answers: Vec::new(),
+            read_at: None,
+            reading: None,
+            pop: None,
+            trouble: None,
+        }
+    }
+
+    /// The filter whose reach is being changed.
+    fn filter_shown(&self) -> Option<&sequelizer_engine::question::Blank> {
+        match &self.edit.as_ref()?.side {
+            side::Side::Filters(form) => self.board.filters.get(form.at),
+            _ => None,
+        }
+    }
+
+    fn answer(&self, tile: u32) -> Option<&TileAnswer> {
+        self.answers.iter().find(|answer| answer.tile == tile)
+    }
+
+    fn answered(&mut self, tile: u32, asked: Option<Asked>, answer: Answer) {
+        let new = TileAnswer {
+            tile,
+            asked,
+            answer,
+        };
+        match self.answers.iter_mut().find(|known| known.tile == tile) {
+            Some(known) => *known = new,
+            None => self.answers.push(new),
+        }
+    }
+}
+
+impl Render for Dashboards {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dev_step(window, cx);
+        self.let_go(cx);
+        let palette = theme::palette(cx);
+        let page = match &self.open {
+            Some(open) => self.dashboard_page(open, window, palette, cx),
+            None => self.no_page(palette, cx),
+        };
+        let beside = self.list_open.then(|| self.beside(palette, cx)).flatten();
+        div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|view, _: &Close, window, cx| view.close(window, cx)))
+            .relative()
+            .size_full()
+            .flex()
+            .body()
+            .children(beside.map(|list| {
+                div()
+                    .w(px(LIST))
+                    .flex_none()
+                    .h_full()
+                    .bg(rgb(palette.tree))
+                    .border_r_1()
+                    .border_color(rgb(palette.line))
+                    .child(list)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(rgb(palette.tree))
+                    .text_color(rgb(palette.work_text))
+                    .child(page),
+            )
+    }
+}

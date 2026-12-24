@@ -158,6 +158,8 @@ pub(super) struct Asking {
     pub(super) guess: Guess,
     /// The question it was kept as, and that one's folder.
     pub(super) kept: Option<(i64, Box<str>)>,
+    /// The dashboard that question is on, and its name.
+    pub(super) board: Option<(i64, gpui::SharedString)>,
 }
 
 /// A table's overview as read, and the questions it suggests next.
@@ -204,6 +206,7 @@ impl Asking {
             doubted: Vec::new(),
             guess: Guess::default(),
             kept: None,
+            board: None,
         }
     }
 
@@ -799,6 +802,12 @@ impl Assistant {
         Some((asking.sql.as_deref()?, name, chart))
     }
 
+    /// The question the answer of the turn with this id was kept as.
+    pub(in crate::shell) fn question_of(&self, id: u64) -> Option<i64> {
+        let turn = self.turns.iter().find(|turn| turn.id == id)?;
+        turn.ask.as_ref()?.kept.as_ref().map(|(id, _)| *id)
+    }
+
     /// The answer of the turn with this id is a question now.
     pub(in crate::shell) fn kept_as(
         &mut self,
@@ -811,6 +820,19 @@ impl Assistant {
             asking.kept = Some(question);
             cx.notify();
         }
+    }
+
+    /// The dashboards as they are now: `on` says which one a question is
+    /// on, and an answer kept as that question then leads there.
+    pub(in crate::shell) fn dashboards_are(
+        &mut self,
+        on: impl Fn(i64) -> Option<(i64, gpui::SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        for asking in self.turns.iter_mut().filter_map(|t| t.ask.as_mut()) {
+            asking.board = asking.kept.as_ref().and_then(|(id, _)| on(*id));
+        }
+        cx.notify();
     }
 
     /// The questions as they are now, each with its folder: an answer kept

@@ -46,6 +46,33 @@ impl Value {
     }
 }
 
+/// What filters hold just now, where a person said so; the others are
+/// where they start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(in crate::shell) struct Values(Vec<(Box<str>, Value)>);
+
+impl Values {
+    /// What `blank` holds: what the person set, or where it starts.
+    pub(in crate::shell) fn of(&self, blank: &Blank) -> Value {
+        let set = self.0.iter().find(|(name, _)| *name == blank.name);
+        // Fixed, it is always its start.
+        match set.filter(|_| blank.changes) {
+            Some((_, value)) => value.clone(), // kept here, drawn there
+            None => Value::start(blank),
+        }
+    }
+
+    pub(in crate::shell) fn set(&mut self, name: &str, value: Value) {
+        self.restart(name);
+        self.0.push((name.into(), value));
+    }
+
+    /// Goes back to where it starts.
+    pub(in crate::shell) fn restart(&mut self, name: &str) {
+        self.0.retain(|(known, _)| **known != *name);
+    }
+}
+
 /// A filter added for now: the question itself doesn't have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::shell) struct Extra {
@@ -112,7 +139,7 @@ pub(in crate::shell) enum Missing {
 pub(in crate::shell) struct Sheet {
     pub asks: Asks,
     pub look: Look,
-    values: Vec<(Box<str>, Value)>,
+    values: Values,
     pub extras: Vec<Extra>,
 }
 
@@ -140,22 +167,16 @@ impl Sheet {
 
     /// What `blank` holds: what the person set, or where it starts.
     pub(in crate::shell) fn value(&self, blank: &Blank) -> Value {
-        let set = self.values.iter().find(|(name, _)| *name == blank.name);
-        // Fixed, it is always its start.
-        match set.filter(|_| blank.changes) {
-            Some((_, value)) => value.clone(), // kept here, drawn there
-            None => Value::start(blank),
-        }
+        self.values.of(blank)
     }
 
     pub(in crate::shell) fn set_value(&mut self, name: &str, value: Value) {
-        self.values.retain(|(known, _)| **known != *name);
-        self.values.push((name.into(), value));
+        self.values.set(name, value);
     }
 
     /// Goes back to where the filters start.
     pub(in crate::shell) fn restart(&mut self, name: &str) {
-        self.values.retain(|(known, _)| **known != *name);
+        self.values.restart(name);
     }
 
     /// The question's SQL with the filters added for now, its blanks still

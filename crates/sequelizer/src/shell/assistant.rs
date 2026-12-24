@@ -79,6 +79,10 @@ pub enum AssistantEvent {
     OpenSql(Box<str>),
     /// Keep the answer of the turn with this id as a question.
     Keep(u64),
+    /// Show dashboard `0`, which an answer kept as question `1` is on.
+    Dashboard(i64, i64),
+    /// Put the answer of the turn with this id on a dashboard.
+    Put(u64),
     /// Show the question an answer was kept as.
     Question(i64),
     /// Add this SQL below what the query tab in front holds.

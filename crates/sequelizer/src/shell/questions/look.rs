@@ -271,7 +271,7 @@ impl Questions {
 }
 
 /// A box under its label.
-pub(super) fn labelled(label: &'static str, field: &Entity<TextField>) -> gpui::Div {
+pub(in crate::shell) fn labelled(label: &'static str, field: &Entity<TextField>) -> gpui::Div {
     div()
         .flex()
         .flex_col()

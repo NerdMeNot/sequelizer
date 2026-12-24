@@ -7,10 +7,10 @@
 
 mod blank;
 mod build;
-mod column;
+pub(super) mod column;
 mod dev;
-mod list;
-mod look;
+pub(super) mod list;
+pub(super) mod look;
 mod page;
 mod pick;
 pub(super) mod reader;
@@ -36,6 +36,7 @@ use sequelizer_store::{NewQuestion, Question, Scope, Version};
 
 use self::reader::{MOST, Reader};
 use self::sheet::{Missing, Sheet};
+use super::dashboards::Dashboards;
 use super::meaning::Meaning;
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -70,6 +71,10 @@ pub(super) enum QuestionsEvent {
     Save(Box<NewQuestion>),
     /// Rename or move this one.
     Tell(Box<Question>),
+    /// Put question `0` on dashboard `1`, or on a new one.
+    Put(i64, Option<i64>),
+    /// Show this dashboard.
+    Dashboard(i64),
     /// The list was read again.
     Listed,
     /// What was saved from another section is question `0` now, in this
@@ -88,6 +93,8 @@ pub(super) enum KeptFrom {
     Table(WeakEntity<super::table::TableView>),
     /// The answer of the turn with this id.
     Answer(u64),
+    /// The same, on its way onto dashboard `on`, or a new one.
+    Put { turn: u64, on: Option<i64> },
 }
 
 /// Which questions are listed.
@@ -160,6 +167,8 @@ struct Open {
     sheet: Sheet,
     /// What it asked before it was being changed.
     was: Option<Asks>,
+    /// To be changed as soon as what it asks is read.
+    edit_next: bool,
     /// A person chose how it is drawn; until then its rows do.
     look_chosen: bool,
     mode: Mode,
@@ -197,6 +206,8 @@ pub(super) struct Questions {
     reader: Entity<Reader>,
     source: Source,
     meaning: Option<WeakEntity<Meaning>>,
+    /// Where a question is shown beside others.
+    dashboards: Option<WeakEntity<Dashboards>>,
     /// The conversations' names, for where a question came from.
     threads: Vec<(i64, SharedString)>,
     _search_events: Subscription,
@@ -212,7 +223,7 @@ impl Focusable for Questions {
 }
 
 /// Today, as this Mac's calendar has it.
-fn today() -> Day {
+pub(super) fn today() -> Day {
     super::assistant::ask::today()
 }
 
@@ -251,6 +262,7 @@ impl Questions {
             reader,
             source: Source::default(),
             meaning: None,
+            dashboards: None,
             threads: Vec::new(),
             _search_events: events,
         }
@@ -289,6 +301,10 @@ impl Questions {
 
     pub(super) fn set_meaning(&mut self, meaning: Option<WeakEntity<Meaning>>) {
         self.meaning = meaning;
+    }
+
+    pub(super) fn set_dashboards(&mut self, dashboards: WeakEntity<Dashboards>) {
+        self.dashboards = Some(dashboards);
     }
 
     pub(super) fn set_threads(
@@ -429,7 +445,7 @@ impl Questions {
     }
 
     /// Something couldn't be kept: said on the page.
-    fn trouble(&mut self, reason: SharedString) {
+    pub(super) fn trouble(&mut self, reason: SharedString) {
         if let Some(open) = &mut self.open {
             open.trouble = Some(reason);
         }
@@ -616,19 +632,8 @@ impl Questions {
         let reader = self.reader.downgrade();
         let kept = open.kept.as_ref().map(|q| q.id);
         open.reading = Some(cx.spawn(async move |view, cx| {
-            let started = Instant::now();
-            let read = Reader::read(&reader, &sql, cx).await;
-            let took = started.elapsed();
-            let before = match before.filter(|_| read.is_ok()) {
-                // Without it the answer stands alone.
-                Some(sql) => Reader::read(&reader, &sql, cx).await.ok(),
-                None => None,
-            };
+            let answer = answer_of(&reader, &sql, before.as_deref(), cx).await;
             view.update(cx, |view, cx| {
-                let answer = match read {
-                    Ok(read) => Ok((listed(&read), before.as_ref().map(listed), took)),
-                    Err(reason) => Err(reason),
-                };
                 view.answered(kept, answer, cx);
             })
             // The window closed meanwhile.
@@ -640,7 +645,7 @@ impl Questions {
     fn answered(
         &mut self,
         kept: Option<i64>,
-        read: Result<(Listed, Option<Listed>, Duration), SharedString>,
+        read: Result<Answered, SharedString>,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &mut self.open else {
@@ -649,14 +654,15 @@ impl Questions {
         open.reading = None;
         open.answer = match read {
             Err(reason) => Answer::Failed(reason),
-            Ok((mut listed, before, took)) => {
-                let most = usize::try_from(MOST).unwrap_or(usize::MAX);
-                let more = listed.rows.len() > most;
-                listed.rows.truncate(most);
+            Ok(Answered {
+                listed,
+                more,
+                before,
+                took,
+            }) => {
                 if !open.look_chosen {
                     open.sheet.look = Look::of(Rows::new(&listed.columns, &listed.rows).pick());
                 }
-                let before = before.map(|b| values_of(&b));
                 let drawn = Drawn::of(
                     &listed.columns,
                     &listed.rows,
@@ -786,6 +792,24 @@ impl Questions {
         cx.notify();
     }
 
+    /// Edit, pressed elsewhere: once what it asks is read.
+    pub(super) fn edit_once_read(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.edit_next = true;
+        }
+        cx.notify();
+    }
+
+    fn edit_if_asked(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open
+            && open.edit_next
+            && !open.is_unread()
+        {
+            open.edit_next = false;
+            cx.defer_in(window, Self::edit);
+        }
+    }
+
     /// Edit: by picking where it was built so, in SQL otherwise.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
@@ -811,6 +835,7 @@ impl Open {
             kept: None,
             sheet,
             was: None,
+            edit_next: false,
             look_chosen: false,
             mode,
             side: Side::Facts,
@@ -852,6 +877,43 @@ impl Open {
     }
 }
 
+/// An answer as the reader gave it, ready to be drawn.
+pub(super) struct Answered {
+    pub listed: Listed,
+    /// There was more than is kept.
+    pub more: bool,
+    /// The period before's values, where they were asked for.
+    pub before: Option<Vec<Option<f64>>>,
+    pub took: Duration,
+}
+
+/// `sql`'s answer, with the first measure of `before`'s: the period
+/// before, which an answer does without where it can't be read.
+pub(super) async fn answer_of(
+    reader: &WeakEntity<Reader>,
+    sql: &str,
+    before: Option<&str>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Answered, SharedString> {
+    let started = Instant::now();
+    let read = Reader::read(reader, sql, cx).await?;
+    let took = started.elapsed();
+    let before = match before {
+        Some(sql) => Reader::read(reader, sql, cx).await.ok(),
+        None => None,
+    };
+    let mut listed = listed(&read);
+    let most = usize::try_from(MOST).unwrap_or(usize::MAX);
+    let more = listed.rows.len() > most;
+    listed.rows.truncate(most);
+    Ok(Answered {
+        listed,
+        more,
+        before: before.map(|read| values_of(&self::listed(&read))),
+        took,
+    })
+}
+
 /// A page read, as rows a chart reads.
 fn listed((columns, page): &(Box<[sequelizer_pg::ResultColumn]>, sequelizer_pg::Page)) -> Listed {
     let rows = (0..page.rows())
@@ -881,6 +943,7 @@ fn values_of(listed: &Listed) -> Vec<Option<f64>> {
 impl Render for Questions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dev_step(window, cx);
+        self.edit_if_asked(window, cx);
         let palette = theme::palette(cx);
         let page = match &self.open {
             Some(open) => match open.beside {

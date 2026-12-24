@@ -29,6 +29,7 @@ use sequelizer_engine::{Listing, ObjectKind};
 use sequelizer_store::{HistoryEntry, Pin, SavedConnection, Scope};
 
 use super::conversations::ConversationList;
+use super::dashboards::Dashboards;
 use super::explorer::Explorer;
 use super::kind_mark;
 use super::saved::SavedList;
@@ -129,6 +130,8 @@ pub(super) enum FinderEvent {
     Command(usize),
     /// Show this question.
     OpenQuestion(i64),
+    /// Show this dashboard.
+    OpenDashboard(i64),
     /// Open this saved SQL.
     OpenSaved(i64),
     /// Open this statement from history in a new tab.
@@ -217,6 +220,8 @@ pub(super) enum Line {
     Saved(usize),
     /// A question, by its index in the Saved list's.
     Question(usize),
+    /// The dashboards' nth.
+    Board(usize),
     /// A saved connection, by its index in the places.
     Place(usize),
     /// A table on another environment, by its index in what was found.
@@ -264,6 +269,7 @@ pub(super) struct Finder {
     explorer: Entity<Explorer>,
     /// Saved SQL, searched by name; set once the shell has made the list.
     saved: Option<Entity<SavedList>>,
+    boards: Option<Entity<Dashboards>>,
     /// The conversations, searched by what began them, the same.
     talks: Option<Entity<ConversationList>>,
     lines: Vec<Line>,
@@ -315,6 +321,7 @@ impl Finder {
             field,
             explorer,
             saved: None,
+            boards: None,
             talks: None,
             lines: Vec::new(),
             selected: None,
@@ -506,6 +513,12 @@ impl Finder {
         self.saved = Some(list);
     }
 
+    /// Searches the dashboards too.
+    pub(super) fn search_dashboards(&mut self, view: &Entity<Dashboards>) {
+        // An entity handle is a cheap reference.
+        self.boards = Some(view.clone());
+    }
+
     /// Searches these conversations too.
     pub(super) fn search_talks(&mut self, list: Entity<ConversationList>) {
         self.talks = Some(list);
@@ -549,6 +562,11 @@ impl Finder {
                         .collect();
                     named_lines(&names, &query, SAVED, Line::Question)
                 });
+                let boards = self.boards.as_ref().map_or_else(Vec::new, |boards| {
+                    let all = boards.read(cx).all();
+                    let names: Vec<&str> = all.iter().map(|d| &*d.board.name).collect();
+                    named_lines(&names, &query, SAVED, Line::Board)
+                });
                 let elsewhere = if self.elsewhere.query == query {
                     self.elsewhere.found.len()
                 } else {
@@ -562,6 +580,7 @@ impl Finder {
                 });
                 let more: Vec<Line> = questions
                     .into_iter()
+                    .chain(boards)
                     .chain(saved)
                     .chain(talks)
                     .chain(place_lines(&self.places, &query))
@@ -773,6 +792,14 @@ impl Finder {
                 }
                 return;
             }
+            Line::Board(index) => {
+                let boards = self.boards.as_ref();
+                let id = boards.and_then(|view| Some(view.read(cx).all().get(*index)?.id));
+                if let Some(id) = id {
+                    cx.emit(FinderEvent::OpenDashboard(id));
+                }
+                return;
+            }
             Line::Place(index) => {
                 if let Some(place) = self.places.get(*index) {
                     cx.emit(FinderEvent::GoTo(place.saved.id));
@@ -824,6 +851,33 @@ impl Finder {
 
     // ---- Drawing ----
 
+    /// The same, for what is kept on this Mac.
+    fn kept_said(&self, line: &Line, cx: &App) -> Option<(Icon, String, SharedString)> {
+        Some(match line {
+            Line::Saved(at) => {
+                let saved = self.saved.as_ref()?.read(cx);
+                let name = saved.entries().get(*at)?.name.to_string();
+                (Icon::Bookmark, name, "Saved SQL".into())
+            }
+            Line::Question(at) => {
+                let saved = self.saved.as_ref()?.read(cx);
+                let name = saved.questions().get(*at)?.1.to_string();
+                (Icon::Question, name, "Question".into())
+            }
+            Line::Board(at) => {
+                let all = self.boards.as_ref()?.read(cx).all();
+                let name = all.get(*at)?.board.name.to_string();
+                (Icon::Overview, name, "Dashboard".into())
+            }
+            Line::Talk(at) => {
+                let talks = self.talks.as_ref()?.read(cx);
+                let title = talks.threads().get(*at)?.title.to_string();
+                (Icon::Chat, title, "Conversation".into())
+            }
+            _ => return None,
+        })
+    }
+
     /// What line `index` shows: its mark, its words, and at the right
     /// what it is. `None` for one whose list has changed since.
     fn said(
@@ -874,20 +928,8 @@ impl Finder {
                 let when = units::ago(now, ran).into();
                 (Icon::History, one_line(&entry.sql), when)
             }
-            Line::Saved(at) => {
-                let saved = self.saved.as_ref()?.read(cx);
-                let name = saved.entries().get(*at)?.name.to_string();
-                (Icon::Bookmark, name, "Saved SQL".into())
-            }
-            Line::Question(at) => {
-                let saved = self.saved.as_ref()?.read(cx);
-                let name = saved.questions().get(*at)?.1.to_string();
-                (Icon::Question, name, "Question".into())
-            }
-            Line::Talk(at) => {
-                let talks = self.talks.as_ref()?.read(cx);
-                let title = talks.threads().get(*at)?.title.to_string();
-                (Icon::Chat, title, "Conversation".into())
+            Line::Saved(_) | Line::Question(_) | Line::Board(_) | Line::Talk(_) => {
+                self.kept_said(line, cx)?
             }
             Line::Place(at) => {
                 let place = self.places.get(*at)?;
@@ -1093,6 +1135,7 @@ fn target<'a>(
         | Line::Talk(_)
         | Line::Saved(_)
         | Line::Question(_)
+        | Line::Board(_)
         | Line::Place(_)
         | Line::Elsewhere(_)
         | Line::Tab(_) => None,

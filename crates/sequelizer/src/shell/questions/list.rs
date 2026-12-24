@@ -26,6 +26,7 @@ const QUESTION_ROW: f32 = 42.;
 const SHOWN_AS: f32 = 110.;
 const FILTERS: f32 = 150.;
 const CAME: f32 = 130.;
+const BOARDS: f32 = 112.;
 const RAN: f32 = 96.;
 /// The most tables listed to start from: more are found by typing.
 const TABLES: usize = 60;
@@ -286,7 +287,7 @@ impl Questions {
                                     .unwrap_or_default()
                                     .iter()
                                     .filter_map(|id| view.list.iter().find(|q| q.id == *id))
-                                    .map(|q| Self::question_row(q, now, palette, cx))
+                                    .map(|q| view.question_row(q, now, palette, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -298,6 +299,7 @@ impl Questions {
     }
 
     fn question_row(
+        &self,
         question: &Question,
         now: u64,
         palette: &Palette,
@@ -313,6 +315,20 @@ impl Questions {
             .ran_at
             .map_or_else(|| "Never".to_owned(), |at| units::ago(now, seconds(at)));
         let quiet = palette.muted;
+        let boards = self
+            .dashboards
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .and_then(|view| {
+                let on = view.read(cx).with_question(id);
+                let names: Vec<&str> = on.map(|d| &*d.board.name).collect();
+                (!names.is_empty()).then(|| names.join(", "))
+            });
+        let boards_ink = if boards.is_some() {
+            palette.work_text
+        } else {
+            quiet
+        };
         let name = question.name.to_string();
         row_line(palette)
             .id(("question", id.unsigned_abs()))
@@ -350,6 +366,11 @@ impl Questions {
                 } else {
                     palette.work_text
                 },
+            ))
+            .child(cell(
+                BOARDS,
+                boards.unwrap_or_else(|| "None".to_owned()),
+                boards_ink,
             ))
             .child(cell(CAME, question.came.says().to_owned(), quiet))
             .child(cell(RAN, ran, quiet).tabular().text_right())
@@ -590,6 +611,7 @@ fn columns_head(palette: &Palette) -> gpui::Div {
         .child(div().flex_1().child("Question"))
         .child(cell(SHOWN_AS, "Shown as".to_owned(), quiet))
         .child(cell(FILTERS, "Filters".to_owned(), quiet))
+        .child(cell(BOARDS, "Dashboard".to_owned(), quiet))
         .child(cell(CAME, "Came from".to_owned(), quiet))
         .child(cell(RAN, "Last run".to_owned(), quiet).text_right())
 }

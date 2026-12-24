@@ -5,7 +5,8 @@
 //! (a column picker), `join`, `pick:<column>` (in it), `common:<value>` (its
 //! value), `apply`, `ask`, `step:<span>`, `sum:<key>`, `value:<name>`,
 //! `set:<name>=<value>`, `blank:<name>`, `done`, `look`, `chart:<key>`,
-//! `home`, `keep-extras`, `versions`, `edit`, `sql`, `save`, and `keep:<name>[/<folder>]`, which
+//! `home`, `keep-extras`, `versions`, `edit`, `sql`, `save`, `boards`
+//! (Add to dashboard) and `keep:<name>[/<folder>]`, which
 //! keeps what is open without the box (it writes the store).
 
 use gpui::{Context, Window};
@@ -74,6 +75,11 @@ impl Questions {
             "show" => self.pick_column(Role::Show, window, cx),
             "each" => self.pick_column(Role::Each, window, cx),
             "extra" => self.pick_column(Role::Extra, window, cx),
+            "boards" => {
+                if let Some(open) = &mut self.open {
+                    open.pop = Some(Pop::Boards);
+                }
+            }
             "join" => {
                 if let Some(open) = &mut self.open {
                     open.pop = Some(Pop::Join);

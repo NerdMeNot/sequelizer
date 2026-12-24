@@ -15,6 +15,7 @@ mod ai;
 mod atlas;
 mod catalog;
 mod connection_ai;
+mod dashboards;
 mod environment;
 mod fits;
 mod group;
@@ -31,6 +32,7 @@ mod verified;
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use atlas::{Guess, Understood};
 pub use connection_ai::ConnectionAi;
+pub use dashboards::Dashboard;
 pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
@@ -1226,6 +1228,7 @@ const fn surface_str(surface: Surface) -> &'static str {
         Surface::Atlas => "atlas",
         Surface::Converse => "converse",
         Surface::Questions => "questions",
+        Surface::Dashboards => "dashboards",
     }
 }
 
@@ -1236,6 +1239,7 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "atlas" => Ok(Surface::Atlas),
         "converse" => Ok(Surface::Converse),
         "questions" => Ok(Surface::Questions),
+        "dashboards" => Ok(Surface::Dashboards),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
     }
 }

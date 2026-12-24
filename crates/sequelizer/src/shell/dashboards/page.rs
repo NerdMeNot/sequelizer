@@ -1,0 +1,545 @@
+//! A dashboard's page: its name and when it was read, its filters, and
+//! what can be done with it; and the page when there is none.
+
+use gpui::{
+    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, Window,
+    anchored, deferred, div, prelude::*, px, rgb,
+};
+use sequelizer_engine::question::Accepts;
+
+use super::edit::{Edit, What};
+use super::{Dashboards, DashboardsEvent, Open, Pop};
+use crate::assets::Icon;
+use crate::shell::flat::nothing;
+use crate::shell::questions::sheet::value_said;
+use crate::shell::questions::today;
+use crate::theme::Palette;
+use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4};
+use crate::theme::ty::{LH_HEADING, Type as _};
+use crate::ui::{Button, Kind, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
+use crate::units;
+
+impl Dashboards {
+    pub(super) fn dashboard_page(
+        &self,
+        open: &Open,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let head = match &open.edit {
+            Some(edit) => Self::edit_head(open, edit, palette, cx),
+            None => self.head(open, window, palette, cx),
+        };
+        div()
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(head)
+                    .children(open.trouble.as_ref().map(|why| {
+                        div()
+                            .px(px(PAGE))
+                            .pb(px(S2))
+                            .text_color(rgb(palette.danger))
+                            .child(why.clone()) // a cheap shared string
+                    }))
+                    .child(self.board(open, window, palette, cx)),
+            )
+            .children(self.side(open, window, palette, cx))
+            .into_any_element()
+    }
+
+    /// The name over a line about it, with room for buttons at the right.
+    fn titled(name: AnyElement, said: String, palette: &Palette) -> Div {
+        div()
+            .flex_none()
+            .px(px(PAGE))
+            .pt(px(S3))
+            .pb(px(S3))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name)
+                    .child(div().truncate().text_color(rgb(palette.muted)).child(said)),
+            )
+    }
+
+    fn head(&self, open: &Open, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
+        let asks = open.board.tiles.iter().any(|tile| tile.shown().is_some());
+        let said = match (&open.reading, open.read_at) {
+            _ if !asks => "Nothing on it asks anything yet.".to_owned(),
+            (Some(_), None) => "Reading\u{2026}".to_owned(),
+            (_, Some(at)) => format!(
+                "Read {}. Nothing runs until you refresh.",
+                units::ago(at.elapsed().as_secs(), 0)
+            ),
+            (None, None) => "Not read yet.".to_owned(),
+        };
+        let name = div()
+            .heading()
+            .truncate()
+            .child(open.board.name.to_string())
+            .into_any_element();
+        let filters = open.board.filters.iter().map(|filter| {
+            let name = &filter.name;
+            // The press's own copy of the name.
+            let pressed = name.clone();
+            let selector = format!("over-{name}");
+            div()
+                .relative()
+                .child(
+                    pill(SharedString::from(format!("over-{name}")), palette)
+                        .debug_selector(move || selector)
+                        .child(
+                            div()
+                                .text_color(rgb(palette.muted))
+                                .child(filter.called.to_string()),
+                        )
+                        .child(div().medium().tabular().truncate().child(value_said(
+                            filter,
+                            &open.values.of(filter),
+                            today(),
+                        )))
+                        .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.pick_value(None, &pressed, window, cx);
+                        })),
+                )
+                .children(self.pop(
+                    |pop| matches!(pop, Pop::Value(p) if p.tile.is_none() && p.blank == *name),
+                    window,
+                    palette,
+                    cx,
+                ))
+        });
+        Self::titled(name, said, palette)
+            .children(filters)
+            .child(
+                Button::new("dashboard-refresh", "Refresh")
+                    .disabled(open.reading.is_some() || !asks)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-refresh".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+            )
+            .child(
+                Button::new("dashboard-edit", "Edit")
+                    .icon(Icon::Edit)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-edit".to_owned())
+                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+            )
+    }
+
+    fn edit_head(open: &Open, edit: &Edit, palette: &Palette, cx: &Context<Self>) -> Div {
+        let name = match &edit.naming {
+            // An entity handle is a cheap reference.
+            Some((field, _)) => div()
+                .w(px(280.))
+                .h(px(LH_HEADING))
+                .child(div().mt(px(-4.)).child(field.clone()))
+                .into_any_element(),
+            None => div()
+                .id("dashboard-name")
+                .debug_selector(|| "dashboard-name".to_owned())
+                .h(px(LH_HEADING))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .heading()
+                        .h(px(LH_HEADING))
+                        .truncate()
+                        .border_b_1()
+                        .border_dashed()
+                        .border_color(rgb(palette.strong))
+                        .child(open.board.name.to_string()),
+                )
+                .child(icon(Icon::Edit, ICON_SMALL + 2., palette.muted))
+                .on_click(cx.listener(|view, _, window, cx| view.name_it(window, cx)))
+                .into_any_element(),
+        };
+        let said = "Drag to move, pull a corner to resize. No query runs.".to_owned();
+        Self::titled(name, said, palette)
+            .when(open.id.is_some(), |d| {
+                d.child(
+                    icon_button("dashboard-delete", Icon::Trash, palette.muted, palette)
+                        .tooltip(tip("Delete this dashboard\u{2026}", None))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            if let Some(id) = view.shown() {
+                                view.ask_forget(id, window, cx);
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("dashboard-filters", "Filters")
+                    .icon(Icon::Funnel)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-filters".to_owned())
+                    .on_click(cx.listener(|view, _, window, cx| view.open_filter(0, window, cx))),
+            )
+            .child(
+                Button::new("dashboard-undo", "Undo")
+                    .kind(Kind::Quiet)
+                    .icon(Icon::Back)
+                    .disabled(edit.past.is_empty())
+                    .render(palette)
+                    .debug_selector(|| "dashboard-undo".to_owned())
+                    .on_click(cx.listener(|view, _, window, cx| view.undo(window, cx))),
+            )
+            .child(
+                Button::new("dashboard-discard", "Discard")
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-discard".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| view.discard(cx))),
+            )
+            .child(
+                Button::new("dashboard-done", "Done")
+                    .kind(Kind::Primary)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-done".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| view.done(cx))),
+            )
+    }
+
+    /// No dashboard is open: what they are for, and how to start one.
+    pub(super) fn no_page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        if !self.loaded {
+            return div().into_any_element();
+        }
+        if self.unavailable {
+            let why =
+                "Sequelizer couldn\u{2019}t open its own file on this Mac, so nothing can be kept.";
+            return div()
+                .p(px(PAGE))
+                .child(nothing("No dashboards here".to_owned(), why, palette))
+                .into_any_element();
+        }
+        let (title, words) = if self.list.is_empty() {
+            (
+                "Questions, side by side",
+                "Put the questions you look at together on one page, with one date or country \
+                 for them all. Nothing runs until you open it or refresh.",
+            )
+        } else {
+            (
+                "Pick a dashboard",
+                "It is read when you open it, and when you refresh.",
+            )
+        };
+        div()
+            .p(px(PAGE))
+            .child(nothing(title.to_owned(), words, palette))
+            .when(self.list.is_empty(), |d| {
+                d.child(
+                    div().flex().child(
+                        Button::new("dashboard-first", "New dashboard")
+                            .kind(Kind::Primary)
+                            .icon(Icon::Plus)
+                            .render(palette)
+                            .debug_selector(|| "dashboard-first".to_owned())
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.start_new(None, window, cx);
+                            })),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// What stands on a new one: how to begin.
+    pub(super) fn empty_board(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .size_full()
+            .min_h(px(420.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(S3))
+            .rounded(px(crate::theme::size::RADIUS_LARGE))
+            .border_1()
+            .border_dashed()
+            .border_color(rgb(palette.strong))
+            .child(div().title().child("Drag a question here"))
+            .child(div().text_color(rgb(palette.muted)).child(
+                "Or press one on the left. It finds its own place, and you can move it after.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S2))
+                    .child(
+                        Button::new("empty-query", "Write a query")
+                            .icon(Icon::Code)
+                            .render(palette)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Write))),
+                    )
+                    .when(self.ai_on(cx), |d| {
+                        d.child(
+                            Button::new("empty-ask", "Ask for a first version")
+                                .icon(Icon::Chat)
+                                .render(palette)
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Ask(None))),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    // ---- The small panels ----
+
+    fn close_pop(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.pop = None;
+        }
+        cx.notify();
+    }
+
+    /// The panel open, under what opened it, where `wanted` says it
+    /// belongs.
+    pub(super) fn pop(
+        &self,
+        wanted: impl Fn(&Pop) -> bool,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        let panel = match open.pop.as_ref().filter(|pop| wanted(pop))? {
+            // An entity handle is a cheap reference.
+            Pop::Value(picking) => picking.picker.clone().into_any_element(),
+            Pop::Menu(tile) => self.tile_menu(open, *tile, palette, cx)?,
+            Pop::Add => self.add_menu(open, palette, cx),
+            Pop::Fills(tile) => self.fills_menu(open, *tile, palette, cx)?,
+        };
+        Some(
+            div()
+                .absolute()
+                .top_full()
+                .left_0()
+                .child(crate::ui::backdrop(window, cx, Self::close_pop))
+                .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
+                .into_any_element(),
+        )
+    }
+
+    fn tile_menu(
+        &self,
+        open: &Open,
+        tile: u32,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown = open.board.tile(tile)?.shown()?;
+        let question = shown.question;
+        let sql = self.asked_by(open, shown, cx)?.ok().map(|(sql, _)| sql);
+        let called = SharedString::from(self.name_of(shown, cx));
+        let about = sql.clone().map(|sql| (called.clone(), sql)); // each press its own
+        Some(
+            menu_panel(palette)
+                .occlude()
+                .mt(px(S1))
+                .when(self.ai_on(cx), |d| {
+                    d.child(
+                        menu_row("tile-ask", "Ask about this", None, about.is_some(), palette)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.close_pop(cx);
+                                // The menu may be pressed again.
+                                cx.emit(DashboardsEvent::Ask(about.clone()));
+                            })),
+                    )
+                })
+                .child(
+                    menu_row("tile-open", "Open the question", None, true, palette).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.close_pop(cx);
+                            cx.emit(DashboardsEvent::Question(question, false));
+                        }),
+                    ),
+                )
+                .child(
+                    menu_row("tile-query", "Open in Query", None, sql.is_some(), palette).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.close_pop(cx);
+                            if let Some(sql) = sql.clone() {
+                                // The menu may be pressed again.
+                                cx.emit(DashboardsEvent::OpenQuery {
+                                    sql,
+                                    title: called.clone(),
+                                });
+                            }
+                        }),
+                    ),
+                )
+                .child(menu_rule(palette))
+                .child(
+                    menu_row("tile-off", "Take off this dashboard", None, true, palette)
+                        .debug_selector(|| "tile-off".to_owned())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.close_pop(cx);
+                            view.take_off(tile, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The filters the tiles have, then a new one of a kind.
+    fn add_menu(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let could = self.could_filter(open);
+        let heading = |words: &'static str| {
+            div()
+                .px(px(S2))
+                .pt(px(S2))
+                .pb(px(S1))
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(words)
+        };
+        let known = could.iter().map(|(blank, tiles)| {
+            let name = blank.name.clone(); // the press's own copy
+            let selector = format!("add-{name}");
+            menu_row(
+                SharedString::from(format!("add-{name}")),
+                format!(":{name}"),
+                None,
+                true,
+                palette,
+            )
+            .debug_selector(move || selector)
+            .child(
+                div()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(units::count(
+                        u64::try_from(*tiles).unwrap_or(u64::MAX),
+                        "tile",
+                        "tiles",
+                    )),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.add_filter(Some(&name), Accepts::Text, window, cx);
+            }))
+        });
+        let kinds = [
+            ("add-date", "A date", Accepts::Date),
+            ("add-list", "A list", Accepts::List),
+            ("add-text", "Text or a number", Accepts::Text),
+        ];
+        menu_panel(palette)
+            .occlude()
+            .mt(px(S1))
+            .when(!could.is_empty(), |d| {
+                d.child(heading("Filters your tiles have"))
+                    .children(known)
+                    .child(heading("Or a new one"))
+            })
+            .children(kinds.map(|(id, label, accepts)| {
+                menu_row(id, label, None, true, palette).on_click(cx.listener(
+                    move |view, _, window, cx| view.add_filter(None, accepts, window, cx),
+                ))
+            }))
+            .into_any_element()
+    }
+
+    /// What the filter shown can fill in on a tile.
+    fn fills_menu(
+        &self,
+        open: &Open,
+        tile: u32,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let filter = open.filter_shown()?;
+        let shown = open.board.tile(tile)?.shown()?;
+        let blanks = &self.asks_of(shown.question)?.blanks;
+        let now = shown.filled(filter, blanks).map(|blank| &blank.name);
+        let could = blanks
+            .iter()
+            .filter(|blank| blank.changes && sequelizer_engine::dashboard::suits(filter, blank));
+        let rows: Vec<_> = could
+            .map(|blank| {
+                let name = blank.name.clone(); // the press's own copy
+                let ticked = now == Some(&blank.name);
+                let selector = format!("fills-{name}");
+                menu_row(
+                    SharedString::from(format!("fills-{name}")),
+                    format!(":{name}"),
+                    None,
+                    true,
+                    palette,
+                )
+                .debug_selector(move || selector)
+                .when(ticked, |d| {
+                    d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
+                })
+                .on_click(cx.listener(move |view, _, _, cx| view.fill(tile, Some(&name), cx)))
+            })
+            .collect();
+        let none = rows.is_empty();
+        Some(
+            menu_panel(palette)
+                .occlude()
+                .mt(px(S1))
+                .children(rows)
+                .when(none, |d| {
+                    d.child(
+                        div()
+                            .p(px(S2))
+                            .max_w(px(260.))
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("Its question has no filter that takes this. Add one on the question."),
+                    )
+                })
+                .when(!none, |d| d.child(menu_rule(palette)))
+                .child(
+                    menu_row("fills-none", "Nothing", None, now.is_some(), palette)
+                        .on_click(cx.listener(move |view, _, _, cx| view.fill(tile, None, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The board's ground takes what is dropped on it.
+    pub(super) fn taking<E: InteractiveElement>(element: E, cx: &Context<Self>) -> E {
+        element.on_drop(cx.listener(|view, _: &What, window, cx| view.dropped(window, cx)))
+    }
+}
+
+/// A filter over the page.
+fn pill(id: SharedString, palette: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(CONTROL))
+        .max_w(px(260.))
+        .px(px(S2 + 2.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.strong))
+        .bg(rgb(palette.work))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover)))
+}
+
+/// The space the page keeps under its last tile.
+pub(super) const FOOT: f32 = S4;

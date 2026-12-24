@@ -1,0 +1,131 @@
+//! `SEQUELIZER_DEV_DASHBOARD=<step>;<step>…` walks Dashboards for
+//! screenshots, a step each time nothing is being read. For development,
+//! never in normal use. The steps: `open:<name>`, `new`, `name:<name>`,
+//! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
+//! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
+//! `menu:<tile>`, `value:<filter>`, `undo` and `done`, which writes the store.
+
+use gpui::{Context, Window};
+use sequelizer_engine::dashboard::Board;
+use sequelizer_engine::dashboard::grid::{Spot, place};
+use sequelizer_engine::question::Accepts;
+
+use super::edit::What;
+use super::{Dashboards, Pop};
+
+pub(super) fn steps() -> Vec<String> {
+    let Ok(steps) = std::env::var("SEQUELIZER_DEV_DASHBOARD") else {
+        return Vec::new();
+    };
+    steps.split(';').rev().map(str::to_owned).collect()
+}
+
+/// `<tile>=<n>,<n>…`.
+fn numbers(of: &str) -> Option<(u32, Vec<u16>)> {
+    let (tile, rest) = of.split_once('=')?;
+    let rest = rest.split(',').map(|n| n.trim().parse().ok());
+    Some((tile.parse().ok()?, rest.collect::<Option<_>>()?))
+}
+
+impl Dashboards {
+    /// Takes the next step, once what came before it is done.
+    pub(super) fn dev_step(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let reading = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.reading.is_some());
+        let ready = self.loaded && !reading && !self.source.catalog.tables().is_empty();
+        if self.dev.is_empty() || !ready || self.questions.read(cx).all().is_empty() {
+            return;
+        }
+        if let Some(step) = self.dev.pop() {
+            cx.defer_in(window, move |view, window, cx| {
+                let (what, of) = step.split_once(':').unwrap_or((&step, ""));
+                view.dev_take(what, of, window, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    pub(in crate::shell) fn dev_take(
+        &mut self,
+        what: &str,
+        of: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tile = of.parse::<u32>().ok();
+        match what {
+            "open" => {
+                let id = self
+                    .list
+                    .iter()
+                    .find(|d| *d.board.name == *of)
+                    .map(|d| d.id);
+                if let Some(id) = id {
+                    self.show(id, cx);
+                }
+            }
+            "new" => self.start_new(None, window, cx),
+            "name" => {
+                let named = |board| Board {
+                    name: of.into(),
+                    ..board
+                };
+                self.change(named, None, cx);
+                if let Some(edit) = self.edit_mut() {
+                    edit.naming = None;
+                }
+            }
+            "put" => {
+                let mut all = self.questions.read(cx).all().iter();
+                if let Some(id) = all.find(|q| *q.name == *of).map(|q| q.id) {
+                    self.add(What::Question(id), window, cx);
+                }
+            }
+            "heading" => self.add(What::Heading, window, cx),
+            "text" => self.add(What::Text, window, cx),
+            "edit" => self.edit(window, cx),
+            "pick" => self.pick(tile, cx),
+            "move" => {
+                if let Some((id, at)) = numbers(of)
+                    && let [x, y, w, h] = at[..]
+                {
+                    let to = |board: Board| {
+                        let placed = place(&board.placed(), id, Spot::new(x, y, w, h));
+                        board.arranged(&placed)
+                    };
+                    self.change(to, None, cx);
+                }
+            }
+            "gear" => {
+                if let Some(id) = tile {
+                    self.open_tile(id, window, cx);
+                }
+            }
+            "swap" => {
+                if let Some(id) = tile {
+                    self.open_swap(id, window, cx);
+                }
+            }
+            "filters" => self.open_filter(0, window, cx),
+            "filter" => self.add_filter(Some(of), Accepts::Text, window, cx),
+            "add" => self.dev_pop(Pop::Add),
+            "menu" => {
+                if let Some(id) = tile {
+                    self.dev_pop(Pop::Menu(id));
+                }
+            }
+            "value" => self.pick_value(None, of, window, cx),
+            "undo" => self.undo(window, cx),
+            "done" => self.done(cx),
+            _ => {}
+        }
+    }
+
+    fn dev_pop(&mut self, pop: Pop) {
+        if let Some(open) = &mut self.open {
+            open.pop = Some(pop);
+        }
+    }
+}

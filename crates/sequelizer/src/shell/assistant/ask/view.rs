@@ -906,6 +906,7 @@ fn answer_card(
             index,
             ran,
             asking.kept.as_ref().map(|(id, _)| *id),
+            asking.board.as_ref(),
             palette,
         ))
 }
@@ -1016,12 +1017,47 @@ fn rows_grid(ran: &Ran, palette: &Palette) -> Vec<Div> {
         .collect()
 }
 
+/// Puts the answer on a dashboard, or leads to the one it is on.
+fn put_button(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    board: Option<&(i64, SharedString)>,
+    kept: Option<i64>,
+    palette: &Palette,
+) -> impl IntoElement {
+    let put = WeakEntity::clone(this);
+    let shown = board.map(|(id, _)| *id).zip(kept);
+    let (label, mark) = board.map_or_else(
+        || (SharedString::from("Add to dashboard"), Icon::Overview),
+        |(_, name)| (format!("On {name}").into(), Icon::Check),
+    );
+    Button::new(("ask-put", index), label)
+        .icon(mark)
+        .small()
+        .render(palette)
+        .debug_selector(move || format!("ask-put-{index}"))
+        .on_click(move |_, _, cx| {
+            put.update(cx, |assistant, cx| {
+                let turn = assistant.turns.get(index).map(|turn| turn.id);
+                if let Some(event) = shown
+                    .map(|(id, question)| AssistantEvent::Dashboard(id, question))
+                    .or_else(|| turn.map(AssistantEvent::Put))
+                {
+                    cx.emit(event);
+                }
+            })
+            // The window closed meanwhile.
+            .ok();
+        })
+}
+
 /// How many rows and how long, and the ways on.
 fn rows_foot(
     this: &WeakEntity<Assistant>,
     index: usize,
     ran: &Ran,
     kept: Option<i64>,
+    board: Option<&(i64, SharedString)>,
     palette: &Palette,
 ) -> Div {
     let said = match (ran.rows.len(), ran.more) {
@@ -1081,6 +1117,7 @@ fn rows_foot(
                     .ok();
                 }),
         )
+        .child(put_button(this, index, board, kept, palette))
         .child(
             Button::new(("ask-rows-copy", index), "Copy")
                 .kind(Kind::Quiet)

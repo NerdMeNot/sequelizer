@@ -165,6 +165,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::ShowConverse),
         ),
         (
+            "Dashboards: questions side by side",
+            Box::new(shell::ShowDashboards),
+        ),
+        (
             "Questions: queries worth keeping",
             Box::new(shell::ShowQuestions),
         ),

@@ -1,0 +1,816 @@
+//! Changing a dashboard: each change is a new board over the one before,
+//! kept only on Done. Tiles are dragged, stretched by a corner, or moved
+//! with the arrows; nothing is read while they move.
+
+use gpui::{
+    App, Context, DragMoveEvent, Entity, Focusable as _, Pixels, Point, Subscription, Window,
+    prelude::*, px,
+};
+use sequelizer_engine::chart::{Chart, Look, line_typed};
+use sequelizer_engine::dashboard::grid::{self, Placed, Spot, Way};
+use sequelizer_engine::dashboard::{Board, Shown, Shows, least};
+use sequelizer_engine::question::Accepts;
+
+use super::side::Side;
+use super::{Dashboards, Open, Picking, Pop, TILES};
+use crate::field::{FieldEvent, TextField};
+use crate::shell::questions::sheet::Value;
+use crate::shell::value::{ValuePicked, ValuePicker};
+use crate::units::index_of;
+
+/// A row's height, and the space between tiles.
+pub(super) const ROW: f32 = 48.;
+pub(super) const GAP: f32 = 12.;
+/// How near the page's edge a held tile scrolls it, and how far each time.
+const EDGE: f32 = 24.;
+const SCROLL: f32 = 10.;
+/// The most changes Undo goes back through.
+const PAST: usize = 100;
+
+/// A box being typed in: its letters are one change, not one each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Typing {
+    Board,
+    Tile(u32),
+    Line(u32),
+    Called(usize),
+    Starts(usize),
+}
+
+/// What is held to be moved about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum What {
+    Tile(u32),
+    /// By its corner, to stretch it.
+    Corner(u32),
+    /// A question, or words, not on the dashboard yet.
+    Question(i64),
+    Heading,
+    Text,
+}
+
+/// A tile held, where it is over the page, and the board if let go there.
+pub(super) struct Held {
+    pub what: What,
+    /// Where in the tile it is held.
+    grip: Point<Pixels>,
+    /// The tile's top left, in the board's own measure.
+    pub at: Point<Pixels>,
+    /// A column's width, the space after it included.
+    pub column: f32,
+    /// The board if it were let go now, and the tile held on it.
+    pub next: Option<(Board, u32)>,
+}
+
+pub(super) struct Edit {
+    /// As it was kept: what Discard goes back to.
+    was: Board,
+    pub past: Vec<Board>,
+    typing: Option<Typing>,
+    pub picked: Option<u32>,
+    pub held: Option<Held>,
+    pub side: Side,
+    /// Its name, being typed.
+    pub naming: Option<(Entity<TextField>, Subscription)>,
+}
+
+impl Edit {
+    fn of(board: Board) -> Self {
+        Self {
+            was: board,
+            past: Vec::new(),
+            typing: None,
+            picked: None,
+            held: None,
+            side: Side::None,
+            naming: None,
+        }
+    }
+}
+
+impl Dashboards {
+    // ---- Starting and ending ----
+
+    pub(super) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if open.edit.is_none() {
+            open.edit = Some(Box::new(Edit::of(open.board.clone()))); // what Discard goes back to
+        }
+        open.pop = None;
+        self.search.update(cx, |field, cx| {
+            field.set_text("", cx);
+            field.set_placeholder("Search questions");
+        });
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// "+": an empty one, its name ready to be typed; `question` is on it
+    /// from the start.
+    pub(in crate::shell) fn start_new(
+        &mut self,
+        question: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.must_finish(cx) {
+            return;
+        }
+        let empty = Board::named("New dashboard");
+        let left = self.open.replace(Open::new(None, empty));
+        // One never kept has nothing to come back to.
+        self.seen.extend(left.filter(|left| left.id.is_some()));
+        self.edit(window, cx);
+        if let Some(question) = question {
+            self.add(What::Question(question), window, cx);
+        }
+        self.name_it(window, cx);
+    }
+
+    /// The name, to be typed over.
+    pub(super) fn name_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let fresh = open.id.is_none();
+        let Some(edit) = &mut open.edit else {
+            return;
+        };
+        let name = if fresh { "" } else { &*open.board.name };
+        let field = cx.new(|cx| TextField::new(name, cx).with_placeholder("New dashboard"));
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |view, field, event, window, cx| match event {
+                FieldEvent::Changed => {
+                    let typed = field.read(cx).text().trim().to_owned();
+                    let name = if typed.is_empty() {
+                        "New dashboard"
+                    } else {
+                        &typed
+                    };
+                    view.change(
+                        |board| Board {
+                            name: name.into(),
+                            ..board
+                        },
+                        Some(Typing::Board),
+                        cx,
+                    );
+                }
+                FieldEvent::Submit => {
+                    if let Some(edit) = view.edit_mut() {
+                        edit.naming = None;
+                    }
+                    view.focus.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        edit.naming = Some((field, events));
+        cx.notify();
+    }
+
+    /// Done: it is kept as it stands, and what isn't answered yet is read.
+    pub(super) fn done(&self, cx: &Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let board = open.board.clone(); // the store's own copy
+        let id = open.id;
+        self.keep(
+            move |store, scope| match id {
+                Some(id) => store.save_dashboard(id, &board).map(|_| id),
+                None => store.add_dashboard(scope, &board),
+            },
+            move |view, done, cx| match done {
+                Ok(kept) => {
+                    if let Some(open) = view.open.as_mut().filter(|open| open.id == id) {
+                        open.id = Some(kept);
+                        open.edit = None;
+                        open.pop = None;
+                        open.trouble = None;
+                    }
+                    view.back_to_list(cx);
+                    // One deleted meanwhile is gone, not brought back.
+                    let list = std::mem::take(&mut view.list);
+                    view.listed(list);
+                    view.read(cx);
+                }
+                Err(reason) => view.trouble(reason),
+            },
+            cx,
+        );
+    }
+
+    /// Discard: it is as it was kept; a new one is left.
+    pub(super) fn discard(&mut self, cx: &mut Context<Self>) {
+        self.back_to_list(cx);
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(edit) = open.edit.take() else {
+            return;
+        };
+        open.pop = None;
+        open.trouble = None;
+        if open.id.is_none() {
+            self.open = None;
+        } else {
+            open.board = edit.was;
+            self.redraw(cx);
+            self.read(cx);
+        }
+        cx.notify();
+    }
+
+    fn back_to_list(&self, cx: &mut Context<Self>) {
+        self.search.update(cx, |field, cx| {
+            field.set_text("", cx);
+            field.set_placeholder("Search dashboards");
+        });
+    }
+
+    /// Esc: the innermost thing open, a tile held first.
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        cx.notify();
+        if open.pop.take().is_some() {
+            return;
+        }
+        let Some(edit) = &mut open.edit else {
+            return;
+        };
+        if edit.held.take().is_some() {
+            cx.stop_active_drag(window);
+        } else if edit.naming.take().is_some() {
+            self.focus.focus(window, cx);
+        } else if matches!(edit.side, Side::None) {
+            edit.picked = None;
+        } else {
+            edit.side = Side::None;
+            self.focus.focus(window, cx);
+        }
+    }
+
+    // ---- Changing it ----
+
+    pub(super) fn edit_mut(&mut self) -> Option<&mut Edit> {
+        self.open.as_mut()?.edit.as_deref_mut()
+    }
+
+    /// The board as `change` makes it, with the one before for Undo;
+    /// letters typed in one box are one change.
+    pub(super) fn change(
+        &mut self,
+        change: impl FnOnce(Board) -> Board,
+        typing: Option<Typing>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(edit) = &mut open.edit else {
+            return;
+        };
+        let next = change(open.board.clone()); // the one before stays for Undo
+        if next == open.board {
+            return;
+        }
+        let before = std::mem::replace(&mut open.board, next);
+        if typing.is_none() || edit.typing != typing {
+            edit.past.push(before);
+            let more = edit.past.len().saturating_sub(PAST);
+            edit.past.drain(..more);
+        }
+        edit.typing = typing;
+        cx.notify();
+    }
+
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(edit) = &mut open.edit else {
+            return;
+        };
+        let Some(before) = edit.past.pop() else {
+            return;
+        };
+        open.board = before;
+        open.pop = None;
+        edit.typing = None;
+        // Its boxes hold what was undone.
+        edit.side = Side::None;
+        edit.naming = None;
+        let there = |id: &u32| open.board.tile(*id).is_some();
+        edit.picked = edit.picked.filter(there);
+        self.focus.focus(window, cx);
+        self.redraw(cx);
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// `board` with question `id` on it, drawn as it is.
+    pub(super) fn with(&self, board: Board, id: i64, cx: &App) -> Board {
+        let chart = self.question(id, cx).map_or_default(|q| q.look.chart);
+        board.with(Shows::Question(Box::new(Shown::of(id))), chart)
+    }
+
+    fn with_new(&self, board: Board, what: What, cx: &App) -> Board {
+        match what {
+            What::Question(id) => self.with(board, id, cx),
+            What::Heading => board.with(Shows::Heading("Heading".into()), Chart::Table),
+            What::Text => board.with(Shows::Text("Text".into()), Chart::Table),
+            What::Tile(_) | What::Corner(_) => board,
+        }
+    }
+
+    /// Puts something new on it, where it first fits; a question already
+    /// there is only shown.
+    pub(super) fn add(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if let What::Question(id) = what {
+            let mut tiles = open.board.tiles.iter();
+            let there = tiles.find(|tile| tile.shown().is_some_and(|s| s.question == id));
+            if let Some(tile) = there.map(|tile| tile.id) {
+                self.pick(Some(tile), cx);
+                return;
+            }
+        }
+        // The one before stays for Undo.
+        let next = self.with_new(open.board.clone(), what, cx);
+        self.put(next, what, window, cx);
+    }
+
+    /// A new tile is on the board: its question is read, its words are
+    /// ready to be typed.
+    fn put(&mut self, next: Board, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        let new = next.tiles.iter().map(|tile| tile.id).max();
+        self.change(|_| next, None, cx);
+        self.pick(new, cx);
+        match what {
+            What::Question(_) => {
+                // What it asks is read with the dashboards'.
+                self.keep(
+                    |_, _| Ok(()),
+                    |view, _, cx| {
+                        view.redraw(cx);
+                        view.read(cx);
+                    },
+                    cx,
+                );
+            }
+            What::Heading | What::Text => {
+                if let Some(new) = new {
+                    self.open_tile(new, window, cx);
+                }
+            }
+            What::Tile(_) | What::Corner(_) => {}
+        }
+    }
+
+    pub(super) fn pick(&mut self, tile: Option<u32>, cx: &mut Context<Self>) {
+        if let Some(edit) = self.edit_mut() {
+            edit.picked = tile;
+            // The side is the tile's that was picked.
+            if edit.side.tile().is_some_and(|of| Some(of) != tile) {
+                edit.side = Side::None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Takes tile `id` off: at once while changing the dashboard, and
+    /// kept at once from its menu otherwise.
+    pub(super) fn take_off(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.change(|board| board.without(id), None, cx);
+            self.pick(None, cx);
+            return;
+        }
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(dashboard) = open.id else {
+            return;
+        };
+        let board = open.board.clone().without(id); // the store's own copy
+        self.keep(
+            move |store, _| store.save_dashboard(dashboard, &board),
+            |view, done, _| {
+                if let Err(reason) = done {
+                    view.trouble(reason);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The least tile `id` takes, by what it shows.
+    fn least_of(&self, board: &Board, id: u32, cx: &App) -> (u16, u16) {
+        board.tile(id).map_or((2, 1), |tile| {
+            let chart = tile
+                .shown()
+                .map_or_default(|shown| self.look_of(shown, cx).chart);
+            least(&tile.shows, chart)
+        })
+    }
+
+    /// The arrows: a step that way, or past the neighbour above or below.
+    pub(super) fn step(&mut self, way: Way, cx: &mut Context<Self>) {
+        self.rearrange(cx, |placed, id, _| grid::stepped(placed, id, way));
+    }
+
+    /// The arrows with shift: wider, narrower, taller, shorter.
+    pub(super) fn stretch(&mut self, way: Way, cx: &mut Context<Self>) {
+        self.rearrange(cx, |placed, id, least| {
+            let (_, spot) = placed.iter().find(|(known, _)| *known == id)?;
+            Some(grid::stretched(*spot, way, least))
+        });
+    }
+
+    fn rearrange(
+        &mut self,
+        cx: &mut Context<Self>,
+        to: impl FnOnce(&[Placed], u32, (u16, u16)) -> Option<Spot>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let Some(id) = open.edit.as_ref().and_then(|edit| edit.picked) else {
+            return;
+        };
+        let placed = open.board.placed();
+        let least = self.least_of(&open.board, id, cx);
+        if let Some(spot) = to(&placed, id, least) {
+            let next = grid::place(&placed, id, spot);
+            self.change(|board| board.arranged(&next), None, cx);
+        }
+    }
+
+    // ---- Dragging ----
+
+    /// Something is taken hold of, `grip` from its top left.
+    pub(super) fn hold(&mut self, what: What, grip: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(edit) = self.edit_mut() else {
+            return;
+        };
+        edit.held = Some(Held {
+            what,
+            grip,
+            at: Point::default(),
+            column: 0.,
+            next: None,
+        });
+        if let What::Tile(id) | What::Corner(id) = what {
+            self.pick(Some(id), cx);
+        }
+        cx.notify();
+    }
+
+    /// The thing held moved: the board makes room where it is.
+    pub(super) fn held_over(&mut self, event: &DragMoveEvent<What>, cx: &mut Context<Self>) {
+        let pointer = event.event.position;
+        self.scroll_along(pointer);
+        let Some(open) = &self.open else {
+            return;
+        };
+        let Some(held) = open.edit.as_ref().and_then(|edit| edit.held.as_ref()) else {
+            return;
+        };
+        let what = held.what;
+        let over = pointer - event.bounds.origin;
+        let at = over - held.grip;
+        // The board is one gap wider than its last column.
+        let column = (f32::from(event.bounds.size.width) / f32::from(grid::COLUMNS)).max(1.);
+        let step = |value: Pixels, unit: f32| {
+            u16::try_from(index_of(f32::from(value) / unit + 0.5, 4_000)).unwrap_or(0)
+        };
+        let next = match what {
+            What::Tile(id) => open.board.tile(id).map(|tile| {
+                let spot = Spot {
+                    x: step(at.x, column).min(grid::COLUMNS.saturating_sub(tile.spot.w)),
+                    y: step(at.y, ROW + GAP),
+                    ..tile.spot
+                };
+                (id, spot, open.board.clone())
+            }),
+            What::Corner(id) => open.board.tile(id).map(|tile| {
+                let (w, h) = self.least_of(&open.board, id, cx);
+                let Spot { x, y, .. } = tile.spot;
+                let spot = Spot {
+                    w: step(over.x, column)
+                        .saturating_sub(x)
+                        .max(w)
+                        .min(grid::COLUMNS.saturating_sub(x)),
+                    h: step(over.y, ROW + GAP).saturating_sub(y).max(h),
+                    ..tile.spot
+                };
+                (id, spot, open.board.clone())
+            }),
+            // Not over the board yet: it isn't on it.
+            What::Question(_) | What::Heading | What::Text if over.x < px(0.) => None,
+            What::Question(_) | What::Heading | What::Text => {
+                let id = open.board.next_id();
+                let board = self.with_new(open.board.clone(), what, cx);
+                let spot = board.tile(id).map(|tile| Spot {
+                    x: step(at.x, column).min(grid::COLUMNS.saturating_sub(tile.spot.w)),
+                    y: step(at.y, ROW + GAP),
+                    ..tile.spot
+                });
+                spot.map(|spot| (id, spot, board))
+            }
+        };
+        let next = next.map(|(id, spot, board)| {
+            let placed = grid::place(&board.placed(), id, spot);
+            (board.arranged(&placed), id)
+        });
+        if let Some(held) = self.edit_mut().and_then(|edit| edit.held.as_mut()) {
+            held.at = at;
+            held.column = column;
+            held.next = next;
+        }
+        cx.notify();
+    }
+
+    /// Near the top or the bottom, the page scrolls under what is held.
+    fn scroll_along(&self, pointer: Point<Pixels>) {
+        let page = self.scroll.bounds();
+        let by = if pointer.y > page.bottom() - px(EDGE) {
+            -SCROLL
+        } else if pointer.y < page.top() + px(EDGE) {
+            SCROLL
+        } else {
+            return;
+        };
+        let now = self.scroll.offset();
+        let y = (now.y + px(by)).clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(Point { y, ..now });
+    }
+
+    /// Let go: the board is as it was shown.
+    pub(super) fn dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.edit_mut().and_then(|edit| edit.held.take());
+        let Some(Held { what, next, .. }) = held else {
+            return;
+        };
+        if let Some((next, _)) = next {
+            match what {
+                What::Tile(_) | What::Corner(_) => self.change(|_| next, None, cx),
+                What::Question(_) | What::Heading | What::Text => self.put(next, what, window, cx),
+            }
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Let go outside the page: it is as it was.
+    pub(super) fn let_go(&mut self, cx: &App) {
+        if !cx.has_active_drag()
+            && let Some(edit) = self.edit_mut()
+        {
+            edit.held = None;
+        }
+    }
+
+    // ---- Filters' values ----
+
+    /// Opens the panel for a filter: the dashboard's, or tile `tile`'s own.
+    pub(super) fn pick_value(
+        &mut self,
+        tile: Option<u32>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let found = match tile {
+            None => {
+                let filter = open.board.filters.iter().find(|f| *f.name == *name);
+                filter.map(|filter| (filter.clone(), open.values.of(filter)))
+            }
+            Some(id) => open
+                .board
+                .tile(id)
+                .and_then(|tile| self.sheet_of(open, tile.shown()?, cx))
+                .and_then(|sheet| {
+                    let blank = sheet.blank(name)?;
+                    Some((blank.clone(), sheet.value(blank)))
+                }),
+        };
+        // The panel outlives a change to the filter.
+        let Some((blank, value)) = found else {
+            return;
+        };
+        let connection = self.reader.read(cx).window().cloned();
+        let catalog = &self.source.catalog;
+        let picker =
+            cx.new(|cx| ValuePicker::new(blank, &value, catalog, connection.as_ref(), window, cx));
+        let events = cx.subscribe(&picker, |view, _, ValuePicked(value), cx| {
+            view.value_picked(value, cx);
+        });
+        if let Some(open) = &mut self.open {
+            open.pop = Some(Pop::Value(Picking {
+                tile,
+                blank: name.into(),
+                picker,
+                _events: events,
+            }));
+        }
+        cx.notify();
+    }
+
+    /// The filter holds this now; only the tiles it reaches are read.
+    fn value_picked(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(Pop::Value(picking)) = open.pop.take() else {
+            return;
+        };
+        match picking.tile {
+            // The page's own copy.
+            None => open.values.set(&picking.blank, value.clone()),
+            Some(tile) => {
+                let (blank, values) = (picking.blank, value.all().to_vec());
+                self.change(
+                    |board| {
+                        board.changing(tile, |mut shown| {
+                            shown.values.retain(|(known, _)| *known != blank);
+                            shown.values.push((blank, values));
+                            shown
+                        })
+                    },
+                    None,
+                    cx,
+                );
+            }
+        }
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// The line on a tile, as typed; half typed, it stays as it was.
+    pub(super) fn line_typed(&mut self, tile: u32, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        let line = if text.is_empty() {
+            None
+        } else {
+            let Some(line) = line_typed(text) else {
+                return;
+            };
+            Some(line)
+        };
+        self.change_look(
+            tile,
+            |look| Look { line, ..look },
+            Some(Typing::Line(tile)),
+            cx,
+        );
+    }
+
+    /// Draws tile `tile` another way, here only.
+    pub(super) fn change_look(
+        &mut self,
+        tile: u32,
+        change: impl FnOnce(Look) -> Look,
+        typing: Option<Typing>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let Some(shown) = open.board.tile(tile).and_then(|tile| tile.shown()) else {
+            return;
+        };
+        let look = change(self.look_of(shown, cx));
+        let floor = |board: Board| {
+            // A chart may need more room than a figure had.
+            let Some(tile) = board.tile(tile) else {
+                return board;
+            };
+            let spot = tile.spot.within(least(&tile.shows, look.chart));
+            let (id, placed) = (tile.id, board.placed());
+            board.arranged(&grid::place(&placed, id, spot))
+        };
+        let kept = look.clone(); // the board's own; the floor reads it too
+        self.change(
+            |board| {
+                floor(board.changing(tile, |shown| Shown {
+                    look: Some(kept),
+                    ..shown
+                }))
+            },
+            typing,
+            cx,
+        );
+        self.redraw(cx);
+        cx.notify();
+    }
+
+    /// Which tiles listen to filter `name`, of those that ask something.
+    pub(super) fn listening(&self, open: &Open, name: &str) -> (usize, usize) {
+        let Some(filter) = open.board.filters.iter().find(|f| *f.name == *name) else {
+            return (0, 0);
+        };
+        let shown = || open.board.tiles.iter().filter_map(|tile| tile.shown());
+        let listens = |shown: &&Shown| {
+            let asks = self.asks_of(shown.question);
+            asks.is_some_and(|asks| shown.filled(filter, &asks.blanks).is_some())
+        };
+        (shown().filter(listens).count(), shown().count())
+    }
+
+    /// The blanks the tiles' questions have that no filter of the
+    /// dashboard is yet, each with on how many tiles it is.
+    pub(super) fn could_filter(
+        &self,
+        open: &Open,
+    ) -> Vec<(&sequelizer_engine::question::Blank, usize)> {
+        let mut found: Vec<(&sequelizer_engine::question::Blank, usize)> = Vec::new();
+        let shown = open.board.tiles.iter().filter_map(|tile| tile.shown());
+        for asks in shown.filter_map(|shown| self.asks_of(shown.question)) {
+            for blank in asks.blanks.iter().filter(|blank| blank.changes) {
+                if open.board.filters.iter().any(|f| f.name == blank.name) {
+                    continue;
+                }
+                match found.iter_mut().find(|(known, _)| known.name == blank.name) {
+                    Some((_, tiles)) => *tiles += 1,
+                    None => found.push((blank, 1)),
+                }
+            }
+        }
+        found.sort_by_key(|(_, tiles)| std::cmp::Reverse(*tiles));
+        found
+    }
+
+    /// Adds a filter: one its tiles have, or a new one of a kind.
+    pub(super) fn add_filter(
+        &mut self,
+        name: Option<&str>,
+        accepts: Accepts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use sequelizer_engine::question::Blank;
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.pop = None;
+        let Some(open) = &self.open else {
+            return;
+        };
+        let known = name.and_then(|name| {
+            let found = self.could_filter(open).into_iter();
+            found
+                .map(|(blank, _)| blank)
+                .find(|blank| *blank.name == *name)
+        });
+        let filter = known.map_or_else(
+            || {
+                let base = match accepts {
+                    Accepts::Date => "since",
+                    Accepts::List => "choice",
+                    Accepts::Text | Accepts::Number => "value",
+                };
+                let taken = |tried: &str| open.board.filters.iter().any(|f| *f.name == *tried);
+                Blank {
+                    accepts,
+                    may_be_empty: true,
+                    ..Blank::named(&sequelizer_sql::blanks::numbered(base, taken))
+                }
+            },
+            |blank| Blank {
+                may_be_empty: true,
+                changes: true,
+                ..blank.clone() // the dashboard's own
+            },
+        );
+        let at = open.board.filters.len();
+        self.change(
+            |mut board| {
+                board.filters.push(filter);
+                board
+            },
+            None,
+            cx,
+        );
+        self.open_filter(at, window, cx);
+        self.read(cx);
+    }
+
+    /// The tiles have the keyboard: their key context.
+    pub(super) fn tiles_context() -> &'static str {
+        TILES
+    }
+}

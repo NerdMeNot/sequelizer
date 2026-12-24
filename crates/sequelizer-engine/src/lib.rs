@@ -22,6 +22,7 @@ pub mod arrival;
 pub mod chart;
 mod check;
 pub mod compare;
+pub mod dashboard;
 pub mod trouble;
 pub use session::Transaction;
 mod session;
@@ -438,6 +439,9 @@ pub enum Surface {
     /// Queries worth keeping, with filters to fill in and a chart. Reads
     /// only, in a session of its own.
     Questions,
+    /// Questions side by side, with filters they share. Reads only, when a
+    /// person opens one or refreshes it, in Questions' session.
+    Dashboards,
 }
 
 /// How a connection is secured on the wire.

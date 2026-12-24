@@ -44,6 +44,12 @@ impl QuestionsHold {
             _events: events,
         }
     }
+
+    /// The session answers are read through, for Dashboards too.
+    pub(in crate::shell) fn reader(&self) -> Entity<Reader> {
+        // An entity handle is a cheap reference.
+        self.reader.clone()
+    }
 }
 
 impl Shell {
@@ -78,6 +84,10 @@ impl Shell {
         self.questions
             .reader
             .update(cx, |reader, _| reader.set_like(like, saved));
+        let place = key.clone(); // each section keeps its own
+        self.dashboards
+            .view
+            .update(cx, |view, cx| view.set_place(place, id, cx));
         self.questions
             .view
             .update(cx, |view, cx| view.set_place(key, id, cx));
@@ -87,6 +97,10 @@ impl Shell {
     pub(in crate::shell) fn questions_source(&self, cx: &mut Context<Self>) {
         // The section holds a source of its own; the catalog is shared.
         let source = self.source.clone();
+        let same = source.clone(); // Dashboards' own; the catalog is shared
+        self.dashboards
+            .view
+            .update(cx, |view, cx| view.set_source(same, cx));
         self.questions
             .view
             .update(cx, |view, cx| view.set_source(source, cx));
@@ -136,8 +150,15 @@ impl Shell {
                 let sheet = cx.new(|cx| QuestionSheet::tell(question, folders, window, cx));
                 self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
             }
+            QuestionsEvent::Put(id, on) => self.put_question(*id, *on, window, cx),
+            QuestionsEvent::Dashboard(id) => self.show_dashboard(*id, window, cx),
             QuestionsEvent::Listed => self.questions_listed(cx),
-            QuestionsEvent::Kept(id, folder, from) => self.question_kept(*id, folder, from, cx),
+            QuestionsEvent::Kept(id, folder, from) => {
+                self.question_kept(*id, folder, from, cx);
+                if let KeptFrom::Put { on, .. } = from {
+                    self.put_question(*id, *on, window, cx);
+                }
+            }
         }
     }
 
@@ -155,9 +176,11 @@ impl Shell {
                     // Its tab closed meanwhile.
                     .ok();
             }
-            KeptFrom::Answer(turn) => self.assistant.update(cx, |assistant, cx| {
-                assistant.kept_as(*turn, (id, folder.into()), cx);
-            }),
+            KeptFrom::Answer(turn) | KeptFrom::Put { turn, .. } => {
+                self.assistant.update(cx, |assistant, cx| {
+                    assistant.kept_as(*turn, (id, folder.into()), cx);
+                });
+            }
         }
         cx.notify();
     }
@@ -183,6 +206,9 @@ impl Shell {
         }
         self.assistant
             .update(cx, |assistant, _| assistant.questions_are(&folders));
+        self.dashboards
+            .view
+            .update(cx, |view, cx| view.questions_listed(cx));
         self.saved_sql
             .update(cx, |list, cx| list.set_questions(named, cx));
         if self.finding {

@@ -751,6 +751,70 @@ const MIGRATIONS: &[&str] = &[
             REFERENCES question_version (question, number) ON DELETE CASCADE
     ) WITHOUT ROWID;
     ",
+    // Dashboards: questions side by side, one set for a database's every
+    // environment. A tile goes with its question. What a filter fills in,
+    // and what a tile's own filters hold, are kept only where a person
+    // said so.
+    "
+    CREATE TABLE dashboard (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT    NOT NULL,
+        database   TEXT    NOT NULL,
+        name       TEXT    NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX dashboard_by_scope ON dashboard (connection, database, name);
+    CREATE TABLE dashboard_filter (
+        dashboard INTEGER NOT NULL REFERENCES dashboard (id) ON DELETE CASCADE,
+        position  INTEGER NOT NULL,
+        name      TEXT    NOT NULL,
+        called    TEXT    NOT NULL,
+        accepts   TEXT    NOT NULL,
+        source    TEXT,
+        many      INTEGER NOT NULL,
+        starts    TEXT    NOT NULL,
+        PRIMARY KEY (dashboard, position)
+    ) WITHOUT ROWID;
+    CREATE TABLE dashboard_tile (
+        dashboard    INTEGER NOT NULL REFERENCES dashboard (id) ON DELETE CASCADE,
+        tile         INTEGER NOT NULL,
+        x            INTEGER NOT NULL,
+        y            INTEGER NOT NULL,
+        w            INTEGER NOT NULL,
+        h            INTEGER NOT NULL,
+        kind         TEXT    NOT NULL,
+        words        TEXT    NOT NULL DEFAULT '',
+        question     INTEGER REFERENCES question (id) ON DELETE CASCADE,
+        name         TEXT,
+        chart        TEXT,
+        stands_above REAL,
+        line_at      REAL,
+        line_word    TEXT    NOT NULL DEFAULT '',
+        before       INTEGER NOT NULL DEFAULT 0,
+        hide_empty   INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (dashboard, tile)
+    ) WITHOUT ROWID;
+    CREATE INDEX dashboard_tile_by_question ON dashboard_tile (question);
+    CREATE TABLE dashboard_fills (
+        dashboard INTEGER NOT NULL,
+        tile      INTEGER NOT NULL,
+        filter    TEXT    NOT NULL,
+        blank     TEXT,
+        PRIMARY KEY (dashboard, tile, filter),
+        FOREIGN KEY (dashboard, tile)
+            REFERENCES dashboard_tile (dashboard, tile) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE dashboard_value (
+        dashboard INTEGER NOT NULL,
+        tile      INTEGER NOT NULL,
+        blank     TEXT    NOT NULL,
+        position  INTEGER NOT NULL,
+        value     TEXT    NOT NULL,
+        PRIMARY KEY (dashboard, tile, blank, position),
+        FOREIGN KEY (dashboard, tile)
+            REFERENCES dashboard_tile (dashboard, tile) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

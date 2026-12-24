@@ -10,7 +10,10 @@ use gpui::{
 };
 use sequelizer_engine::Engine;
 
-use super::{HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse, ShowQuestions};
+use super::{
+    HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse, ShowDashboards,
+    ShowQuestions,
+};
 use crate::assets::Icon;
 use crate::connect::engine_mark;
 use crate::theme::Palette;
@@ -26,6 +29,7 @@ pub(super) enum Section {
     /// SQL: the query tabs, beside what was saved and what was run.
     Query,
     Converse,
+    Dashboards,
     Questions,
     Atlas,
     Admin,
@@ -57,6 +61,8 @@ impl Shell {
     pub(super) fn section(&self) -> Section {
         if self.converse_shown() {
             Section::Converse
+        } else if self.dashboards_shown() {
+            Section::Dashboards
         } else if self.questions_shown() {
             Section::Questions
         } else if self.atlas_shown() {
@@ -197,6 +203,17 @@ impl Shell {
                 .tooltip(tip("Converse: ask about this database", None))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowConverse), cx))
             }))
+            .child(
+                item(
+                    "rail-dashboards",
+                    Icon::Overview,
+                    "Dashboards",
+                    front == Section::Dashboards,
+                    palette,
+                )
+                .tooltip(tip("Dashboards: questions side by side", None))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowDashboards), cx)),
+            )
             .child(
                 item(
                     "rail-questions",

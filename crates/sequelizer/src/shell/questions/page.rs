@@ -16,6 +16,7 @@ use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
 use crate::charts;
+use crate::shell::dashboards::put::{board_row, new_row, tiles};
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
@@ -167,6 +168,21 @@ impl Questions {
                     .on_click(cx.listener(|view, _, _, cx| view.open_in_query(cx))),
             )
             .child(
+                div()
+                    .relative()
+                    .child(
+                        button("question-put", "Add to dashboard", Icon::Overview, palette)
+                            .debug_selector(|| "question-put".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(open) = &mut view.open {
+                                    open.pop = Some(Pop::Boards);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.pop(|pop| matches!(pop, Pop::Boards), window, palette, cx)),
+            )
+            .child(
                 button("question-edit", "Edit", Icon::Edit, palette)
                     .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
             )
@@ -194,6 +210,89 @@ impl Questions {
                     .on_click(cx.listener(|view, _, _, cx| view.facts(cx))),
             )
         })
+    }
+
+    /// "Add to dashboard": those there are, and one of its own.
+    pub(super) fn boards_panel(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let question = self.shown()?;
+        let dashboards = self.dashboards.as_ref()?.upgrade()?;
+        let dashboards = dashboards.read(cx);
+        let on: Vec<i64> = dashboards.with_question(question).map(|d| d.id).collect();
+        let put = move |to: Option<i64>| {
+            cx.listener(move |view: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                view.close_pop(cx);
+                cx.emit(QuestionsEvent::Put(question, to));
+            })
+        };
+        let rows = dashboards.all().iter().map(|dashboard| {
+            if on.contains(&dashboard.id) {
+                return board_row(dashboard, "On it".to_owned(), palette);
+            }
+            board_row(dashboard, tiles(dashboard), palette)
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(palette.hover)))
+                .on_click(put(Some(dashboard.id)))
+        });
+        Some(
+            crate::ui::menu_panel(palette)
+                .occlude()
+                .w(px(280.))
+                .mt(px(S1))
+                .child(
+                    div()
+                        .px(px(S2))
+                        .py(px(S1))
+                        .semibold()
+                        .child("Add to a dashboard"),
+                )
+                .child(
+                    div()
+                        .id("put-boards")
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .child(new_row(palette).on_click(put(None)))
+                .into_any_element(),
+        )
+    }
+
+    /// The dashboards it is on, each with the filters it hears there.
+    fn on_dashboards(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let question = open.kept.as_ref()?.id;
+        let blanks = &open.sheet.asks.blanks;
+        let dashboards = self.dashboards.as_ref()?.upgrade()?;
+        let mut rows = dashboards
+            .read(cx)
+            .with_question(question)
+            .map(|dashboard| {
+                let board = &dashboard.board;
+                let shown = board.tiles.iter().filter_map(|tile| tile.shown());
+                let shown = shown.filter(|shown| shown.question == question);
+                let mut heard: Vec<&str> = shown
+                    .flat_map(|shown| {
+                        let filters = board.filters.iter();
+                        filters.filter_map(|filter| shown.filled(filter, blanks))
+                    })
+                    .map(|blank| &*blank.called)
+                    .collect();
+                heard.dedup();
+                let said = if heard.is_empty() {
+                    String::new()
+                } else {
+                    format!("fills in {}", heard.join(", "))
+                };
+                let id = dashboard.id;
+                board_row(dashboard, said, palette)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(palette.hover_side)))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(QuestionsEvent::Dashboard(id))),
+                    )
+            })
+            .peekable();
+        rows.peek()?;
+        Some(section("On dashboards", palette).children(rows))
     }
 
     /// The filters added for now, each let go of with a press.
@@ -549,6 +648,7 @@ impl Questions {
                             .map(|blank| Self::blank_card(blank, blank.says(), palette, cx)),
                     ),
             )
+            .children(self.on_dashboards(open, palette, cx))
             .child(section("Came from", palette).child(origin))
             .child(
                 section("Versions", palette).child(

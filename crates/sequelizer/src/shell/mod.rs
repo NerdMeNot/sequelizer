@@ -14,6 +14,7 @@ mod changed;
 mod chrome;
 mod compare;
 mod conversations;
+mod dashboards;
 mod database;
 mod explorer;
 mod export_rows;
@@ -39,6 +40,7 @@ mod saved;
 mod sections;
 mod table;
 mod txn;
+mod value;
 mod watch;
 
 use std::sync::Arc;
@@ -124,6 +126,7 @@ actions!(
         ShowHistory,
         ShowConverse,
         ShowQuestions,
+        ShowDashboards,
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
@@ -168,6 +171,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     saved::bind_keys(cx);
     questions::bind_keys(cx);
+    dashboards::bind_keys(cx);
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
@@ -281,6 +285,7 @@ pub struct Shell {
     converse: ConverseHold,
     /// Questions: queries worth keeping, a page of their own.
     questions: questions::window::QuestionsHold,
+    dashboards: dashboards::window::DashboardsHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -750,8 +755,8 @@ impl Shell {
         let (changed, explorer, explorer_events) = Self::explorer_view(window, cx);
         let (saved_sql, saved_events) = Self::saved_view(window, cx);
         let (conversations, conversation_events) = Self::conversation_view(window, cx);
-        let searched = (&explorer, &saved_sql, &conversations);
-        let (finder, finder_events) = Self::finder_view(searched, window, cx);
+        let (finder, finder_events) =
+            Self::finder_view((&explorer, &saved_sql, &conversations), window, cx);
         let unsaved_target = match &opening {
             Opening::Connect {
                 target,
@@ -767,6 +772,8 @@ impl Shell {
         let (assistant, assistant_events) = Self::assistant_view(window, cx);
         let converse = Self::converse_view(&assistant, &conversations, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
+        let questions = questions::window::QuestionsHold::new(window, cx);
+        let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
         let mut shell = Self {
             _switched: switched,
             pending_table: None,
@@ -791,7 +798,8 @@ impl Shell {
             history,
             _history_events: history_events,
             converse,
-            questions: questions::window::QuestionsHold::new(window, cx),
+            questions,
+            dashboards,
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -2089,7 +2097,11 @@ impl Shell {
 
     /// Whether Work (the list and the tabs) is out of view.
     pub(super) fn off_work(&self) -> bool {
-        self.admin_shown() || self.atlas_shown() || self.converse_shown() || self.questions_shown()
+        self.admin_shown()
+            || self.atlas_shown()
+            || self.converse_shown()
+            || self.questions_shown()
+            || self.dashboards_shown()
     }
 
     /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
@@ -2401,6 +2413,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(event, FinderEvent::Typed) {
+            self.finding = false;
+        }
         match event {
             FinderEvent::Open {
                 schema,
@@ -2408,7 +2423,6 @@ impl Shell {
                 kind,
                 beside,
             } => {
-                self.finding = false;
                 self.open_object(schema, name, *kind, *beside, *beside, window, cx);
             }
             FinderEvent::Typed => {
@@ -2428,7 +2442,6 @@ impl Shell {
                 }
             }
             FinderEvent::GoTo(id) => {
-                self.finding = false;
                 let here = self.saved.as_ref().is_some_and(|s| s.id == *id);
                 // The other window keeps its own copy of the settings.
                 let other = finder.read(cx).place(*id).cloned();
@@ -2443,7 +2456,6 @@ impl Shell {
                 }
             }
             FinderEvent::GoToTab { window: at, number } => {
-                self.finding = false;
                 if *at == window.window_handle().window_id().as_u64() {
                     self.show_tab_number(*number, window, cx);
                 } else {
@@ -2453,7 +2465,6 @@ impl Shell {
                 cx.notify();
             }
             FinderEvent::GoToTable { id, schema, name } => {
-                self.finding = false;
                 // The other window keeps its own copies.
                 let other = finder.read(cx).place(*id).cloned();
                 let table = (schema.clone(), name.clone());
@@ -2462,7 +2473,6 @@ impl Shell {
                 }
             }
             FinderEvent::Command(index) => {
-                self.finding = false;
                 let active = self.active;
                 // The command acts where focus lands: the tab's editor.
                 self.show_tab(active, window, cx);
@@ -2471,35 +2481,31 @@ impl Shell {
                 }
             }
             FinderEvent::OpenSaved(id) => {
-                self.finding = false;
                 let list = self.saved_sql.clone();
                 self.open_saved(*id, &list, window, cx);
             }
             FinderEvent::OpenQuestion(id) => {
-                self.finding = false;
                 self.show_question(*id, window, cx);
             }
+            FinderEvent::OpenDashboard(id) => {
+                self.show_dashboard(*id, window, cx);
+            }
             FinderEvent::Recall(sql) => {
-                self.finding = false;
                 self.new_tab(sql, window, cx);
             }
             FinderEvent::Ask(question) => {
-                self.finding = false;
                 self.ask_about(None, window, cx);
                 if !question.is_empty() {
                     self.ask_assistant(question, window, cx);
                 }
             }
             FinderEvent::OpenTalk(id) => {
-                self.finding = false;
                 self.show_conversation(*id, window, cx);
             }
             FinderEvent::NewQuery => {
-                self.finding = false;
                 self.new_tab("", window, cx);
             }
             FinderEvent::Closed => {
-                self.finding = false;
                 let active = self.active;
                 self.show_tab(active, window, cx);
             }
@@ -2522,6 +2528,10 @@ impl Shell {
                         shell.new_tab(sql, window, cx);
                     });
                 }
+                AssistantEvent::Dashboard(id, question) => {
+                    shell.dashboard_by_answer((*id, *question), window, cx);
+                }
+                AssistantEvent::Put(turn) => shell.put_answer(*turn, window, cx),
                 AssistantEvent::Keep(turn) => shell.keep_answer(*turn, window, cx),
                 AssistantEvent::Question(id) => {
                     let id = *id;
@@ -4258,6 +4268,12 @@ impl Shell {
             self.load_conversations(cx);
             cx.notify();
         }
+        // `SEQUELIZER_DEV_DASHBOARD=<step>;…` walks Dashboards, once
+        // Questions' own steps are taken.
+        if std::env::var_os("SEQUELIZER_DEV_DASHBOARD").is_some() {
+            self.surface = Surface::Dashboards;
+            cx.notify();
+        }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
@@ -4327,6 +4343,7 @@ impl Shell {
             // An entity handle is a cheap reference.
             .children(self.exporting.as_ref().map(|(export, _)| export.clone()))
             .children(self.question_sheet(palette))
+            .children(self.put_sheet(palette))
             .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
                 d.child(
                     div()
@@ -4356,6 +4373,20 @@ impl Shell {
             // Entity handles are cheap references.
             let view = self.converse.view.clone();
             return row.child(div().flex_1().min_w_0().h_full().child(view));
+        }
+        if self.dashboards_shown() {
+            // Entity handles are cheap references.
+            let view = self.dashboards.view.clone();
+            return row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.dashboard_came_bar(palette, cx))
+                    .child(div().flex_1().min_h_0().child(view)),
+            );
         }
         if self.questions_shown() {
             // Entity handles are cheap references.
@@ -4530,6 +4561,9 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
                 shell.show_query_list(QueryList::History, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ShowDashboards, window, cx| {
+                shell.open_dashboards(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowQuestions, window, cx| {
                 shell.open_questions(window, cx);
             }))
@@ -4609,6 +4643,10 @@ impl Render for Shell {
                 let open = shell.list_open;
                 shell
                     .questions
+                    .view
+                    .update(cx, |view, cx| view.set_list(open, cx));
+                shell
+                    .dashboards
                     .view
                     .update(cx, |view, cx| view.set_list(open, cx));
                 cx.notify();

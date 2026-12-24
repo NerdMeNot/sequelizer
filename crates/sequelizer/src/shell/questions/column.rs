@@ -14,11 +14,12 @@ use sequelizer_engine::question::{
     Against, Built, Col, Each, Holds, Joined, Measure, Only, Step, Sum,
 };
 
-use super::pick::{Pop, footer, panel, search_row};
+use super::pick::Pop;
 use super::sheet::{Extra, join_place};
 use super::{Mode, Questions};
 use crate::field::{FieldEvent, TextField};
 use crate::shell::filters::{LIST, family_icon, first_test, holds, mark, row, test_of, value_row};
+use crate::shell::value::{footer, panel, search_row};
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
@@ -612,7 +613,7 @@ impl Questions {
             .picked
             .as_ref()
             .is_some_and(|picked| Self::drafted(picked, cx).is_some());
-        panel("column-pick", window, palette, cx)
+        panel("column-pick", window, palette)
             .child(search_row(&pick.find, palette))
             .child(
                 div()
@@ -853,7 +854,7 @@ impl Questions {
 }
 
 /// How many of the rows have a value, at the end of its row.
-pub(super) fn share_said(share: f32, palette: &Palette) -> gpui::Div {
+pub(in crate::shell) fn share_said(share: f32, palette: &Palette) -> gpui::Div {
     div()
         .flex_none()
         .caption()

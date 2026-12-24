@@ -1,0 +1,227 @@
+//! Dashboards in a whole work window: made from questions, arranged by
+//! hand, filtered together, and reached from a question and an answer.
+
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+
+use super::{asks, click, shop_converse, until};
+use crate::shell::Shell;
+use crate::shell::dashboards::Dashboards;
+use crate::shell::questions::Questions;
+
+fn views(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Entity<Questions>, Entity<Dashboards>) {
+    shell.read_with(cx, |s, _| {
+        let questions = Entity::clone(&s.questions.view);
+        (questions, Entity::clone(&s.dashboards.view))
+    })
+}
+
+/// Keeps a question by what it asks.
+fn keep(view: &Entity<Questions>, sql: &str, name: &str, cx: &mut VisualTestContext) {
+    let had = view.read_with(cx, |view, _| view.all().len());
+    for (what, of) in [("write", sql), ("keep", name)] {
+        view.update_in(cx, |view, window, cx| view.dev_take(what, of, window, cx));
+        cx.run_until_parked();
+    }
+    until(cx, "the question", |cx| {
+        view.read_with(cx, |view, _| view.all().len() > had)
+    });
+    cx.run_until_parked();
+}
+
+fn read(view: &Entity<Dashboards>, tiles: usize, cx: &mut VisualTestContext) -> Vec<(u32, usize)> {
+    until(cx, "the tiles", |cx| {
+        view.read_with(cx, |view, _| {
+            view.reads().is_some_and(|(_, rows)| rows.len() == tiles)
+        })
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.reads().unwrap().1)
+}
+
+/// Where tile `id` is, in columns and rows: x, y, w, h.
+fn spot(view: &Entity<Dashboards>, id: u32, cx: &VisualTestContext) -> (u16, u16, u16, u16) {
+    view.read_with(cx, |view, _| {
+        let spot = view.reads().unwrap().0.tile(id).unwrap().spot;
+        (spot.x, spot.y, spot.w, spot.h)
+    })
+}
+
+/// Takes hold of `selector` and lets go `by` further.
+fn drag(selector: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
+    let from = cx.debug_bounds(selector).unwrap().center();
+    let to = from + point(px(by.0), px(by.1));
+    let held = MouseButton::Left;
+    cx.simulate_mouse_down(from, held, Modifiers::none());
+    // The first move takes hold, the next carries.
+    cx.simulate_mouse_move(from + point(px(6.), px(6.)), held, Modifiers::none());
+    cx.simulate_mouse_move(to, held, Modifiers::none());
+    cx.simulate_mouse_move(to, held, Modifiers::none());
+    cx.simulate_mouse_up(to, held, Modifiers::none());
+    cx.run_until_parked();
+}
+
+const BIG: &str = "SELECT status, count(*) FROM sales.refunds \
+                   WHERE amount >= :at_least GROUP BY 1 ORDER BY 1";
+const ALL: &str = "SELECT id, amount FROM sales.refunds ORDER BY id";
+
+/// One is made by pressing questions, arranged by dragging, kept with
+/// Done; a filter over it is heard by the tile that has it.
+#[gpui::test]
+fn a_dashboard_is_made_arranged_and_filtered(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, BIG, "Big ones", cx);
+    keep(&questions, ALL, "All of them", cx);
+    let ids = questions.read_with(cx, |view, _| {
+        let id = |name: &str| view.all().iter().find(|q| &*q.name == name).unwrap().id;
+        (id("Big ones"), id("All of them"))
+    });
+    assert_eq!(ids, (1, 2), "the rows pressed below");
+
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("put-2", cx);
+    let before = read(&view, 2, cx);
+    assert_eq!(spot(&view, 1, cx), (0, 0, 6, 5));
+    assert_eq!(spot(&view, 2, cx), (6, 0, 6, 5));
+
+    // Dragged below the other, then made lower by its corner.
+    let left = |selector, cx: &mut VisualTestContext| {
+        f32::from(cx.debug_bounds(selector).unwrap().origin.x)
+    };
+    let over = left("tile-1", cx) - left("tile-2", cx);
+    drag("tile-2", (over, 330.), cx);
+    assert_eq!(spot(&view, 2, cx), (0, 5, 6, 5));
+    drag("tile-corner-1", (0., -62.), cx);
+    assert_eq!(spot(&view, 1, cx), (0, 0, 6, 4));
+    assert_eq!(spot(&view, 2, cx), (0, 4, 6, 5), "it closes up");
+    click("dashboard-undo", cx);
+    assert_eq!(spot(&view, 1, cx), (0, 0, 6, 5));
+
+    click("dashboard-filters", cx);
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("filter", "at_least", window, cx);
+    });
+    cx.run_until_parked();
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    assert_eq!(
+        read(&view, 2, cx),
+        before,
+        "an empty filter changes nothing"
+    );
+    view.read_with(cx, |view, _| {
+        let board = &view.all()[0].board;
+        assert_eq!(&*board.name, "Returns");
+        assert_eq!(board.filters.len(), 1);
+    });
+
+    // Said over the page, only the tile that has it reads other rows.
+    click("over-at_least", cx);
+    cx.simulate_input("20");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let after = read(&view, 2, cx);
+    let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
+    assert!(rows(&after, 1) < rows(&before, 1), "{before:?} {after:?}");
+    assert_eq!(rows(&after, 2), rows(&before, 2));
+
+    // Off from its menu: the question stays.
+    click("tile-more-2", cx);
+    click("tile-off", cx);
+    until(cx, "it to be off", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 1)
+    });
+    assert_eq!(questions.read_with(cx, |view, _| view.all().len()), 2);
+}
+
+/// Discard leaves a dashboard as it was, and another one waits for the
+/// one being changed.
+#[gpui::test]
+fn discard_brings_back_what_was_kept(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_discard", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, ALL, "All of them", cx);
+
+    // From the question's own page, onto a new one.
+    click("question-put", cx);
+    click("put-on-new", cx);
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
+    cx.simulate_input("First");
+    read(&view, 1, cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+
+    click("dashboard-edit", cx);
+    click("tile-close-1", cx);
+    assert!(view.read_with(cx, |view, _| view.reads().unwrap().0.tiles.is_empty()));
+    view.update_in(cx, |view, window, cx| view.start_new(None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.shown()), Some(1));
+    click("dashboard-discard", cx);
+    assert_eq!(read(&view, 1, cx).len(), 1);
+
+    // It says where it is on both sides.
+    click("rail-questions", cx);
+    click("question-put", cx);
+    assert!(cx.debug_bounds("put-on-1").is_some());
+    click("put-on-1", cx);
+    let tiles = view.read_with(cx, |view, _| view.all()[0].board.tiles.len());
+    assert_eq!(tiles, 1, "on it already: pressing it does nothing");
+}
+
+/// An answer goes on a dashboard from its card, kept as a question on the
+/// way, and the dashboard leads back to the conversation.
+#[gpui::test]
+fn an_answer_goes_on_a_dashboard_and_leads_back(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_answer", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, ALL, "All of them", cx);
+    click("question-put", cx);
+    click("put-on-new", cx);
+    cx.simulate_input("Returns");
+    read(&view, 1, cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+
+    click("rail-converse", cx);
+    asks(&shell, "How much sales?", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the query", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    assistant.update(cx, crate::shell::assistant::Assistant::run_asked);
+    until(cx, "its card", |cx| cx.debug_bounds("ask-put-0").is_some());
+    until(cx, "the end", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    click("ask-put-0", cx);
+    click("put-add", cx);
+    until(cx, "it to be on", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 2)
+    });
+    cx.run_until_parked();
+    assert_eq!(questions.read_with(cx, |view, _| view.all().len()), 2);
+    assert!(
+        shell.read_with(cx, |s, _| s.converse_shown()),
+        "still there"
+    );
+
+    // The card leads to it now, and it leads back.
+    click("ask-put-0", cx);
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
+    read(&view, 2, cx);
+    click("came-back", cx);
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+}

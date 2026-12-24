@@ -13,11 +13,12 @@ use sequelizer_sql::build;
 
 use super::column::Role;
 use super::page::{head, trouble};
-use super::pick::{Pop, panel};
+use super::pick::Pop;
 use super::sheet::{Sheet, join_place};
 use super::{Mode, Open, Questions};
 use crate::assets::Icon;
 use crate::shell::filters::{row, value_row};
+use crate::shell::value::panel;
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -120,7 +121,7 @@ impl Questions {
             .as_ref()
             .and_then(|open| open.sheet.asks.built.as_ref())
             .map_or_default(|built| self.joinable(built));
-        panel("join-pick", window, palette, cx)
+        panel("join-pick", window, palette)
             .p(px(S1))
             .children(joins.into_iter().enumerate().map(|(at, join)| {
                 let through = join.columns.join(", ");

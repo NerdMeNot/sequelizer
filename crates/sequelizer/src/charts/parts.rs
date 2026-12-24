@@ -278,8 +278,6 @@ pub(super) fn figure_view(
             format!("{way} {:.0}% on {label}", by.abs())
         }
     });
-    let axis = Axis::of(way.iter().copied());
-    let last = way.len().saturating_sub(1);
     div()
         .flex()
         .flex_col()
@@ -290,32 +288,67 @@ pub(super) fn figure_view(
                 .small()
                 .text_color(rgb(palette.muted))
                 .child(match change {
+                    Some(change) if name.is_empty() => change,
                     Some(change) => format!("{}. {change}", capital(&said(name))),
                     None => capital(&said(name)),
                 }),
         )
-        .when(way.len() > 2, |d| {
-            d.child(
-                div()
-                    .pt(px(S3))
-                    .h(px(WAY + S3))
-                    .max_w(px(px_of(way.len()).mul_add(14., 0.).min(360.)))
-                    .flex()
-                    .items_end()
-                    .gap(px(2.))
-                    .children(way.iter().enumerate().map(|(at, value)| {
-                        div()
-                            .flex_1()
-                            .h(relative(fraction_of(axis.place(*value), 1.).max(0.03)))
-                            .rounded_t(px(2.))
-                            .bg(rgb(if at == last {
-                                palette.accent
-                            } else {
-                                palette.bar
-                            }))
-                    })),
-            )
-        })
+        .children((way.len() > 2).then(|| {
+            let wide = px_of(way.len()).mul_add(14., 0.).min(360.);
+            way_there(way, palette)
+                .pt(px(S3))
+                .h(px(WAY + S3))
+                .max_w(px(wide))
+        }))
+}
+
+/// A figure on a tile: the way there is beside it, not under.
+pub(super) fn figure_tile(
+    (name, now): (&str, f64),
+    called: &str,
+    before: Option<&(Box<str>, f64)>,
+    way: &[f64],
+    palette: &Palette,
+) -> Div {
+    let same = said(name).eq_ignore_ascii_case(called.trim());
+    let name = if same { "" } else { name };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(
+            figure_view((name, now), before, &[], palette)
+                .flex_1()
+                .min_w_0(),
+        )
+        .children((way.len() > 2).then(|| {
+            way_there(way, palette)
+                .flex_none()
+                .h(px(28.))
+                .w(px(px_of(way.len()).mul_add(8., 0.).min(80.)))
+        }))
+}
+
+/// The figures that led to the last one, as small bars.
+fn way_there(way: &[f64], palette: &Palette) -> Div {
+    let axis = Axis::of(way.iter().copied());
+    let last = way.len().saturating_sub(1);
+    div()
+        .flex()
+        .items_end()
+        .gap(px(2.))
+        .children(way.iter().enumerate().map(|(at, value)| {
+            div()
+                .flex_1()
+                .h(relative(fraction_of(axis.place(*value), 1.).max(0.03)))
+                .rounded_t(px(2.))
+                .bg(rgb(if at == last {
+                    palette.accent
+                } else {
+                    palette.bar
+                }))
+        }))
 }
 
 fn capital(text: &str) -> String {

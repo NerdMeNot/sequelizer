@@ -81,6 +81,9 @@ const ICONS: &[(&str, &str)] = &[
     icon!("text-aa.svg"),
     icon!("calendar-blank.svg"),
     icon!("dots-three.svg"),
+    icon!("dots-six-vertical.svg"),
+    icon!("text-h.svg"),
+    icon!("text-t.svg"),
 ];
 
 /// The engines' own logos, kept apart from the icons: they are not
@@ -143,6 +146,10 @@ pub enum Icon {
     Cells,
     Scatter,
     Funnel,
+    /// Hold here to move it.
+    Grip,
+    Heading,
+    Text,
     Edit,
     Retry,
     /// Back to where the person came from.
@@ -211,6 +218,9 @@ impl Icon {
             Self::Cells => "icons/grid-nine.svg",
             Self::Scatter => "icons/chart-scatter.svg",
             Self::Funnel => "icons/funnel.svg",
+            Self::Grip => "icons/dots-six-vertical.svg",
+            Self::Heading => "icons/text-h.svg",
+            Self::Text => "icons/text-t.svg",
             Self::Edit => "icons/pencil-simple.svg",
             Self::Back => "icons/arrow-u-up-left.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
@@ -329,6 +339,9 @@ mod tests {
             Icon::Cells,
             Icon::Scatter,
             Icon::Funnel,
+            Icon::Grip,
+            Icon::Heading,
+            Icon::Text,
             Icon::Edit,
             Icon::Retry,
             Icon::Back,

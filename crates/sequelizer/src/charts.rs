@@ -96,6 +96,14 @@ impl Drawn {
         self.chart
     }
 
+    /// How many series it tells apart by colour.
+    pub const fn series(&self) -> usize {
+        match &self.plot {
+            Plot::Along { series, .. } => series.len(),
+            Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table => 1,
+        }
+    }
+
     /// The chart, `height` tall where it has a height of its own; `None`
     /// for a table, whose rows are listed by whoever holds them.
     pub fn view(&self, id: &str, height: f32, palette: &Palette) -> Option<AnyElement> {
@@ -134,6 +142,40 @@ impl Drawn {
             }
         };
         Some(drawn.into_any_element())
+    }
+
+    /// The chart on a tile of a dashboard: a figure's way there is beside
+    /// it, a name the tile already has isn't said again, and a ranking takes
+    /// the whole height.
+    pub fn on_tile(
+        &self,
+        id: &str,
+        called: &str,
+        height: f32,
+        palette: &Palette,
+    ) -> Option<AnyElement> {
+        match (&self.plot, self.chart) {
+            (_, Chart::Goal) => self.view(id, height, palette),
+            (
+                Plot::Figure {
+                    name,
+                    now,
+                    before,
+                    way,
+                },
+                _,
+            ) => Some(
+                parts::figure_tile((name, *now), called, before.as_ref(), way, palette)
+                    .into_any_element(),
+            ),
+            (Plot::Along { marks, series }, Chart::Bars) => Some(
+                parts::bars((marks, series), &self.marked, palette)
+                    .size_full()
+                    .justify_around()
+                    .into_any_element(),
+            ),
+            _ => self.view(id, height, palette),
+        }
     }
 }
 

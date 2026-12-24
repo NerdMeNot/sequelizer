@@ -100,5 +100,11 @@ done
 docker cp "$ssh_dir/id_ed25519.pub" sequelizer-ssh:/home/tunnel/.ssh/authorized_keys
 docker exec sequelizer-ssh sh -c 'chown -R tunnel /home/tunnel/.ssh && chmod 600 /home/tunnel/.ssh/authorized_keys'
 docker exec sequelizer-ssh ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }' > "$ssh_dir/host-fingerprint"
-until nc -z 127.0.0.1 2222 2>/dev/null; do sleep 0.5; done
+# Its key, not just the port: Docker answers on the port before sshd does.
+tries=0
+until ssh-keyscan -T 2 -t ed25519 -p 2222 127.0.0.1 2>/dev/null | grep -q ssh-ed25519; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || { echo "sequelizer-ssh does not answer" >&2; exit 1; }
+    sleep 0.5
+done
 echo "sequelizer-ssh: bastion on 127.0.0.1:2222, host key $(cat "$ssh_dir/host-fingerprint")"

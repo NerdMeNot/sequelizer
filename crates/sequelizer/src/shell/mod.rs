@@ -2455,6 +2455,9 @@ impl Shell {
                         shell.new_tab(sql, window, cx);
                     });
                 }
+                AssistantEvent::OpenAnswer { name, sql } => {
+                    shell.open_answer(name, sql, window, cx);
+                }
                 AssistantEvent::Dashboard(id, question) => {
                     shell.dashboard_by_answer((*id, *question), window, cx);
                 }

@@ -12,8 +12,11 @@ use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 
 use sequelizer_context::ask::Outcome;
 
+use super::about::About;
 use super::again::Again;
 use super::ask::Phase;
+use super::ask::view::card_name;
+use super::own::from_kept;
 use super::{Assistant, How, State, Trace, Turn};
 use crate::local::Local;
 
@@ -22,7 +25,7 @@ const RECENT: u32 = 8;
 
 impl Turn {
     /// The turn as a thread keeps it. The store's job owns the copy.
-    pub(super) fn kept(&self) -> ThreadTurn {
+    pub(super) fn kept(&self, name: String) -> ThreadTurn {
         ThreadTurn {
             question: self.question.clone(),
             steps: self.trace.iter().map(step_of).collect(),
@@ -31,6 +34,8 @@ impl Turn {
             input_tokens: self.spend.input_tokens,
             output_tokens: self.spend.output_tokens,
             cost_usd: self.spend.cost_usd,
+            query: self.kept_query(name),
+            about: self.about.as_ref().map(|about| about.kept()),
         }
     }
 
@@ -92,12 +97,20 @@ impl Turn {
         }
     }
 
-    fn from_kept(id: u64, kept: ThreadTurn) -> Self {
+    fn from_kept(id: u64, kept: ThreadTurn, dialect: sequelizer_sql::Dialect) -> Self {
+        let read = kept.query.map(|q| from_kept(q, &kept.answer, dialect));
+        let (ask, own) = read.map_or((None, None), |(asking, own)| (Some(asking), own));
+        // Read in phases, its words and its query are the reading's.
+        let answer = if ask.is_some() {
+            String::new()
+        } else {
+            kept.answer.into()
+        };
         Self {
             id,
             question: kept.question,
             trace: kept.steps.into_iter().map(trace_of).collect(),
-            answer: kept.answer.into(),
+            answer,
             state: State::Done,
             spend: Spend {
                 input_tokens: kept.input_tokens,
@@ -108,10 +121,13 @@ impl Turn {
             writes: Vec::new(),
             earlier: true,
             streaming: String::new(),
-            ask: None,
+            ask,
+            own,
             shown: 0,
             differs: None,
-            about: None,
+            about: kept
+                .about
+                .map(|about| std::rc::Rc::new(About::from_kept(about))),
             described: None,
             told: None,
             against: None,
@@ -189,11 +205,12 @@ impl Assistant {
     pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {
         let place = self.place.as_ref()?;
         let turn = self.turns.last()?;
-        let kept = turn.kept();
-        if kept.answer.trim().is_empty() {
+        let kept = turn.kept(card_name(&self.turns, self.turns.len() - 1));
+        if kept.answer.trim().is_empty() && kept.query.is_none() {
             return None;
         }
         let (turn_id, kept_as) = (turn.id, turn.again.kept_as);
+        let title = self.called(self.turns.len() - 1);
         let thread = self.thread;
         // The store's job owns its copies.
         let (label, database) = (place.label.clone(), place.database.clone());
@@ -204,9 +221,7 @@ impl Assistant {
             };
             let thread = match thread {
                 Some(thread) => thread,
-                None => store
-                    .start_thread(scope, &kept.question, SystemTime::now())
-                    .ok()?,
+                None => store.start_thread(scope, &title, SystemTime::now()).ok()?,
             };
             // Asked again: the new version takes the kept one's place.
             let row = match kept_as {
@@ -280,15 +295,21 @@ impl Assistant {
             return;
         }
         self.leave(cx);
+        self.opening = Some(thread);
         let reading = cx
             .global::<Local>()
             .ask(move |store| store.thread(thread).ok());
         self.recent_task = Some(cx.spawn(async move |this, cx| {
-            let Some(kept) = reading.await.flatten() else {
-                return;
-            };
-            this.update(cx, |assistant, cx| assistant.show_kept(thread, kept, cx))
-                .ok();
+            let kept = reading.await.flatten();
+            this.update(cx, |assistant, cx| {
+                assistant.opening = None;
+                if let Some(kept) = kept {
+                    assistant.show_kept(thread, kept, cx);
+                }
+                // What was sent to it meanwhile waited for it.
+                assistant.ask_queued(cx);
+            })
+            .ok();
         }));
     }
 
@@ -297,15 +318,17 @@ impl Assistant {
             return;
         }
         let mut conversation = Conversation::new();
-        for turn in &kept {
-            conversation.answered(&turn.question, &turn.answer);
-        }
         self.confirm = None;
+        let dialect = self.dialect();
         self.turns = kept
             .into_iter()
             .map(|turn| {
                 self.asked += 1;
-                Turn::from_kept(self.asked, turn)
+                // As it was told then: never a value of the person's SQL.
+                let answer = turn.answer.clone();
+                let turn = Turn::from_kept(self.asked, turn, dialect);
+                conversation.answered(turn.asks(), &answer);
+                turn
             })
             .collect();
         // Another thread's turns: every row is measured afresh.
@@ -368,12 +391,17 @@ mod tests {
             steps_open: false,
             differs: None,
             about: None,
+            own: None,
             described: None,
             told: None,
             against: None,
             again: Again::default(),
         };
-        let back = Turn::from_kept(7, turn.kept());
+        let back = Turn::from_kept(
+            7,
+            turn.kept(String::new()),
+            sequelizer_sql::Dialect::Postgres,
+        );
         assert_eq!(back.id, 7);
         assert_eq!(format!("{:?}", back.trace), format!("{:?}", turn.trace));
         assert_eq!(
@@ -395,7 +423,7 @@ mod tests {
             ask: Some(asking),
             ..Turn::new(1, "Sales from Germany?")
         };
-        let kept = turn.kept();
+        let kept = turn.kept("Sales".to_owned());
         assert_eq!(
             &*kept.answer,
             "Sales were €41,380.\n\n```sql\nSELECT 1 WHERE c = :v1\n```"
@@ -412,7 +440,10 @@ mod tests {
             ask: Some(asked),
             ..Turn::new(2, "Sales from VIP customers?")
         };
-        assert_eq!(&*turn.kept().answer, "Asked what “VIP” means here.");
+        assert_eq!(
+            &*turn.kept(String::new()).answer,
+            "Asked what “VIP” means here."
+        );
     }
 
     #[test]

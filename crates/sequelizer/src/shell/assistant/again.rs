@@ -88,6 +88,10 @@ impl Assistant {
         let mut turn = Turn::new(self.asked, &question);
         turn.again.kept_as = old.again.kept_as;
         turn.about.clone_from(&old.about); // a cheap reference
+        turn.own = match words {
+            Some(words) => self.typed(words),
+            None => old.own.clone(), // a cheap reference
+        };
         let mut others = std::mem::take(&mut old.again.others);
         // An attempt that failed or stopped before any answer isn't a
         // version worth going back to.
@@ -125,7 +129,7 @@ impl Assistant {
             if told {
                 conversation.forget_last();
             }
-            conversation.answered(&next.question, &next.answer);
+            conversation.answered(next.asks(), &next.answer);
             next.again.told = true;
         }
         *turn = next;
@@ -144,7 +148,7 @@ impl Assistant {
         };
         self.editing = Some(turn.id);
         self.composer
-            .update(cx, |field, cx| field.set_text(&turn.question, cx));
+            .update(cx, |field, cx| field.set_text(turn.words(), cx));
         cx.notify();
     }
 
@@ -173,7 +177,8 @@ impl Assistant {
         let Some(id) = turn.again.kept_as else {
             return;
         };
-        let kept = turn.kept();
+        let name = super::ask::view::card_name(&self.turns, self.turns.len().saturating_sub(1));
+        let kept = turn.kept(name);
         let writing = cx
             .global::<Local>()
             .ask(move |store| store.replace_thread_turn(id, &kept).ok());

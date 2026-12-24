@@ -2866,6 +2866,114 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
 }
 
+/// SQL typed where a question goes runs as it is; opened in Query and
+/// changed there, it goes back as a turn of its own; another day its
+/// words are there and its rows are read again. No value in it reaches a
+/// model.
+#[gpui::test]
+fn a_persons_own_sql_runs_in_a_conversation_and_comes_back_changed(cx: &mut TestAppContext) {
+    cx.update(crate::editor::bind_keys);
+    let (shell, sent, cx) = shop_converse("sqz_window_own", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    asks(
+        &shell,
+        "SELECT id, amount\nFROM sales.refunds\nWHERE order_id <> 987654",
+        cx,
+    );
+    until(cx, "its rows, and Open in Query", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && a.thread().is_some())
+            && cx.debug_bounds("ask-open-0").is_some()
+    });
+    click("ask-open-0", cx);
+    until(cx, "the query's tab", |cx| {
+        cx.debug_bounds("came-from").is_some()
+    });
+    assert!(
+        cx.debug_bounds("came-send").is_none(),
+        "nothing changed yet"
+    );
+
+    shell.update_in(cx, |s, window, cx| {
+        let editor = Entity::clone(&s.tabs[s.active].editor);
+        gpui::Focusable::focus_handle(editor.read(cx), cx).focus(window, cx);
+    });
+    cx.simulate_keystrokes("cmd-down enter");
+    cx.simulate_input("AND status = 9");
+    until(cx, "the way to send it", |cx| {
+        cx.debug_bounds("came-send").is_some()
+    });
+    click("came-send", cx);
+    until(cx, "the changed query's rows", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy()) && cx.debug_bounds("ask-face-1-SQL").is_some()
+    });
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+
+    // A change to data is shown, not run.
+    asks(&shell, "DELETE FROM sales.refunds WHERE id = 1", cx);
+    until(cx, "it refused", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy()) && cx.debug_bounds("ask-open-2").is_some()
+    });
+    assert!(cx.debug_bounds("ask-run").is_none());
+
+    {
+        let sent = sent.lock().unwrap();
+        assert!(!sent.iter().any(|asked| asked.contains("987654")));
+        assert!(!sent.iter().any(|asked| asked.contains("DELETE FROM")));
+    }
+
+    let thread = assistant.read_with(cx, |a, _| a.thread()).unwrap();
+    let kept = cx.read(|cx| {
+        cx.global::<Local>()
+            .ask(move |store| store.thread(thread).unwrap())
+    });
+    let kept = wait(kept).unwrap();
+    assert_eq!(kept.len(), 3);
+    let queries: Vec<_> = kept.iter().map(|t| t.query.as_ref().unwrap()).collect();
+    assert_eq!(queries[0].whose, sequelizer_store::Whose::Typed);
+    assert_eq!(queries[1].whose, sequelizer_store::Whose::Changed);
+    assert!(queries[1].sql.contains("AND status = 9"));
+    assert!(queries[2].read_at.is_none(), "never run");
+    let before = sent.lock().unwrap().len();
+
+    assistant.update(cx, |a, cx| {
+        a.forget(cx);
+        a.open_thread(thread, cx);
+    });
+    until(cx, "the conversation from before", |cx| {
+        cx.debug_bounds("converse-again").is_some()
+    });
+    click("converse-again", cx);
+    until(cx, "its rows read again", |cx| {
+        cx.debug_bounds("converse-again").is_none()
+    });
+    assert_eq!(sent.lock().unwrap().len(), before, "nothing was sent");
+}
+
+/// SQL sent while the tables are still being read waits for them, and is
+/// then run as SQL: what it names is known only once they are.
+#[gpui::test]
+fn sql_sent_before_the_tables_are_read_is_still_sql(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, sent, cx) = shop_window("sqz_window_own_early", access, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let catalog = assistant.update(cx, |a, _| a.unread_tables());
+    asks(&shell, "select id from sales.refunds", cx);
+    cx.run_until_parked();
+    assert!(sent.lock().unwrap().is_empty(), "it waits");
+    assistant.update(cx, |a, cx| a.set_catalog(catalog, cx));
+    until(cx, "it run and kept", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && a.thread().is_some())
+    });
+    let thread = assistant.read_with(cx, |a, _| a.thread()).unwrap();
+    let kept = cx.read(|cx| {
+        cx.global::<Local>()
+            .ask(move |store| store.thread(thread).unwrap())
+    });
+    let query = wait(kept).unwrap().remove(0).query.unwrap();
+    assert_eq!(query.whose, sequelizer_store::Whose::Typed);
+    assert!(query.read_at.is_some());
+}
+
 /// A query's rows leave the app whole: a few as they are held, many or
 /// long ones read again from the server, as a file that takes its place
 /// only once complete; and the query goes along when it is asked about.

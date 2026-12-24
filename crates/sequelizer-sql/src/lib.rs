@@ -16,6 +16,7 @@ mod learn;
 mod lex;
 mod scope;
 mod split;
+mod typed;
 
 pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};
 pub use lay_out::lay_out;
@@ -25,6 +26,7 @@ pub use lex::{
     lex_line, line_tokens, tokens, tokens_from,
 };
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
+pub use typed::{Narrowed, is_sql, narrowing, without_values};
 
 /// Which SQL a text is written in. Defined with the engine facts so a
 /// connection's `Capabilities` can name it.

@@ -744,6 +744,8 @@ mod tests {
             input_tokens: None,
             output_tokens: None,
             cost_usd: None,
+            query: None,
+            about: None,
         };
         assert_eq!(
             markdown("Orders", &[turn]),

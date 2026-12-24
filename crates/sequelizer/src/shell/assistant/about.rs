@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use gpui::{Context, Div, SharedString, WeakEntity, div, prelude::*, px, rgb};
 
+use sequelizer_store::{AboutFrom, ThreadAbout};
+
 use super::{Assistant, AssistantEvent, Turn};
 use crate::assets::Icon;
 use crate::theme::Palette;
@@ -65,6 +67,48 @@ impl About {
             from,
             sql: sql.get(..end).unwrap_or(sql).into(),
         })
+    }
+
+    /// As the store keeps it with its question.
+    pub(super) fn kept(&self) -> ThreadAbout {
+        let from = match &self.from {
+            Origin::Query => AboutFrom::Query,
+            Origin::Question(id) => AboutFrom::Question(*id),
+            Origin::Tile(tile) => AboutFrom::Tile {
+                board: tile.board,
+                tile: tile.tile,
+                on: (*tile.on).into(),
+                since: tile.since.as_deref().map(Into::into),
+            },
+        };
+        ThreadAbout {
+            name: (*self.name).into(),
+            sql: self.sql.clone(), // the store's own copy
+            from,
+        }
+    }
+
+    pub(super) fn from_kept(kept: ThreadAbout) -> Self {
+        let from = match kept.from {
+            AboutFrom::Query => Origin::Query,
+            AboutFrom::Question(id) => Origin::Question(id),
+            AboutFrom::Tile {
+                board,
+                tile,
+                on,
+                since,
+            } => Origin::Tile(OnBoard {
+                board,
+                tile,
+                on: String::from(on).into(),
+                since: since.map(|since| String::from(since).into()),
+            }),
+        };
+        Self {
+            name: String::from(kept.name).into(),
+            from,
+            sql: kept.sql,
+        }
     }
 
     pub(super) const fn mark(&self) -> Icon {

@@ -1,6 +1,8 @@
 //! An answer's card: the query waiting for Run, then what it returned,
 //! turned between its drawing, its rows and its SQL, over the ways on.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use gpui::{
     AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*,
     px, rgb,
@@ -96,7 +98,13 @@ pub(super) fn waiting(
         return div();
     };
     let session = assistant.session.as_ref().filter(|_| newest);
-    let name = title_of(None, asked(&assistant.turns, index));
+    let name = card_name(&assistant.turns, index);
+    let own = assistant
+        .turns
+        .get(index)
+        .and_then(|turn| turn.own.as_ref());
+    // What changes data is never run from here.
+    let session = session.filter(|_| own.is_none_or(|own| !own.changes));
     let stays = session.is_some_and(|session| !session.runs());
     let shown = (asking.sql_open, assistant.dialect());
     div()
@@ -112,7 +120,13 @@ pub(super) fn waiting(
                         .pb(px(S3))
                         .child(sql_lines(this, index, sql, shown, palette)),
                 )
-                .child(waiting_foot(this, (index, asking), session, palette)),
+                .child(
+                    if assistant.turns.get(index).is_some_and(|turn| turn.earlier) {
+                        kept_foot(this, assistant, index, palette)
+                    } else {
+                        waiting_foot(this, (index, asking), session, palette)
+                    },
+                ),
         )
         .when(stays, |d| {
             d.child(
@@ -122,6 +136,48 @@ pub(super) fn waiting(
                     .child("Your rows stay here. The model sees them only if you send them."),
             )
         })
+}
+
+/// Seconds since 1970; a clock set before it counts as then.
+fn unix(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Under an answer from another day, whose rows aren't kept: when they were
+/// read, and the way to read them now.
+fn kept_foot(
+    this: &WeakEntity<Assistant>,
+    assistant: &Assistant,
+    index: usize,
+    palette: &Palette,
+) -> Div {
+    let turn = assistant.turns.get(index);
+    let read_at = turn
+        .and_then(|turn| turn.ask.as_ref())
+        .and_then(|asking| asking.read_at);
+    let id = turn.map(|turn| turn.id);
+    let again = WeakEntity::clone(this);
+    let row = foot(palette).child(open_button(this, index, palette));
+    let Some(read_at) = read_at else {
+        return row.child(beside("Not run".to_owned(), palette.muted));
+    };
+    let ago = units::ago(unix(SystemTime::now()), unix(read_at));
+    row.child(beside(format!("Read {ago}"), palette.muted))
+        .child(
+            Button::new(("ask-again", index), "Refresh")
+                .kind(Kind::Quiet)
+                .icon(Icon::Retry)
+                .disabled(assistant.is_reading_again())
+                .render(palette)
+                .debug_selector(move || format!("ask-again-{index}"))
+                .on_click(move |_, _, cx| {
+                    // The window closed meanwhile.
+                    again
+                        .update(cx, |assistant, cx| assistant.read_again(id, cx))
+                        .ok();
+                }),
+        )
 }
 
 fn waiting_foot(
@@ -159,6 +215,7 @@ fn waiting_foot(
             Button::new(("ask-open", index), "Open in Query")
                 .icon(Icon::Code)
                 .render(palette)
+                .debug_selector(move || format!("ask-open-{index}"))
                 .on_click(move |_, _, cx| {
                     open.update(cx, |assistant, cx| assistant.open_asked(index, cx))
                         // The window closed meanwhile.
@@ -261,6 +318,24 @@ pub(in crate::shell::assistant) fn title_of(ran: Option<&Ran>, question: &str) -
     }
 }
 
+/// What the card of the turn at `index` is called: the name it was given,
+/// else by what its rows measure, else by what was asked.
+pub(in crate::shell::assistant) fn card_name(turns: &[Turn], index: usize) -> String {
+    let turn = turns.get(index);
+    let asking = turn.and_then(|turn| turn.ask.as_ref());
+    if let Some(name) = asking.and_then(|asking| asking.name.as_ref()) {
+        return name.to_string();
+    }
+    let ran = asking.and_then(|asking| asking.ran.as_ref());
+    let shaped =
+        ran.is_some_and(|ran| matches!(ran.shape, Shape::Bars { .. } | Shape::Series { .. }));
+    if !shaped && turn.is_some_and(|turn| turn.own.is_some()) {
+        // Its question is the SQL itself: no name.
+        return "Your query".to_owned();
+    }
+    title_of(ran, asked(turns, index))
+}
+
 /// An answer's mark: how its rows are drawn, or a query's.
 pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
     match ran {
@@ -276,7 +351,7 @@ pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
 /// and its query, over the ways on.
 pub(super) fn answer(
     this: &WeakEntity<Assistant>,
-    (index, question): (usize, &str),
+    (index, name): (usize, String),
     (asking, ran): (&Asking, &Ran),
     (dialect, on_tile): (sequelizer_sql::Dialect, bool),
     palette: &Palette,
@@ -312,7 +387,7 @@ pub(super) fn answer(
     });
     card(palette)
         .child(
-            head(mark_of(Some(ran)), title_of(Some(ran), question), palette)
+            head(mark_of(Some(ran)), name, palette)
                 .child(copy_button(this, index, shown, palette))
                 .child(face_switch(this, index, (faces, shown), palette)),
         )
@@ -481,6 +556,7 @@ fn open_button(this: &WeakEntity<Assistant>, index: usize, palette: &Palette) ->
     Button::new(("ask-rows-open", index), "Open in Query")
         .icon(Icon::Code)
         .render(palette)
+        .debug_selector(move || format!("ask-open-{index}"))
         .on_click(move |_, _, cx| {
             this.update(cx, |assistant, cx| assistant.open_asked(index, cx))
                 // The window closed meanwhile.

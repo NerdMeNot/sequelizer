@@ -395,7 +395,7 @@ impl Element for EditorElement {
         let buffer = view.editor.buffer();
         let scroll = view.scroll;
         let (first_row, last_row) = view.visible_rows(text_bounds.size.height, line_height);
-        let added: &[usize] = view.proposal.as_ref().map_or(&[], |p| &p.added);
+        let added: &[usize] = view.added_lines();
         let marked = view.editor.marked_range();
         let selections = view.editor.selections();
         let cursor_lines = view.cursor_lines();

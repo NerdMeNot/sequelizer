@@ -41,7 +41,9 @@ pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
 pub use optimise::Aside;
 pub use questions::{NewQuestion, Question, Version};
 pub use shift::Unseen;
-pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
+pub use threads::{
+    AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadSummary, ThreadTurn, Whose,
+};
 pub use values::{KeptColumn, ValueWord};
 pub use verified::Verified;
 

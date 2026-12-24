@@ -841,6 +841,25 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX optimise_made_server ON optimise_made (server, at);
     ",
+    // 21: a turn's query as it ran, so an answer can be read again in a
+    // conversation opened later (its rows are never kept), and what a
+    // question was about.
+    "
+    ALTER TABLE thread_turn ADD COLUMN sql TEXT;
+    ALTER TABLE thread_turn ADD COLUMN name TEXT;
+    ALTER TABLE thread_turn ADD COLUMN whose TEXT;
+    ALTER TABLE thread_turn ADD COLUMN read_at INTEGER;
+    CREATE TABLE thread_about (
+        turn     INTEGER PRIMARY KEY REFERENCES thread_turn (id) ON DELETE CASCADE,
+        name     TEXT    NOT NULL,
+        sql      TEXT    NOT NULL,
+        question INTEGER,
+        board    INTEGER,
+        tile     INTEGER,
+        board_name TEXT,
+        since    TEXT
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

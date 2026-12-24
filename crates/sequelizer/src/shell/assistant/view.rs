@@ -10,6 +10,7 @@ use sequelizer_context::Name;
 use sequelizer_context::Part;
 use sequelizer_context::fits::{self, Difference};
 use sequelizer_engine::{AiAccess, Running};
+use sequelizer_store::Whose;
 
 use super::describe::view::{against_view, described_view, told_view};
 use super::steps::{opened, trouble_strip, worked};
@@ -903,9 +904,40 @@ fn question_row(
                 palette.hover_side
             }))
             .bg(rgb(palette.hover_side))
-            .prose()
-            .child(turn.question.to_string()),
+            .map(|bubble| question_words(bubble, turn, assistant.dialect(), palette)),
     )
+}
+
+/// The person's words; for SQL of their own, its first lines as code, and
+/// for a query they changed, what they changed.
+fn question_words(
+    bubble: Div,
+    turn: &Turn,
+    dialect: sequelizer_sql::Dialect,
+    palette: &Palette,
+) -> Div {
+    /// Past these, the card under it has the rest.
+    const LINES: usize = 6;
+    match turn.own.as_ref().map(|own| (own.whose, &own.sql)) {
+        Some((Whose::Typed, sql)) => bubble
+            .overflow_hidden()
+            .children(
+                // Wrapped, not cut: the bubble has nowhere to scroll.
+                crate::sql_text::lines(sql, dialect, LINES, palette)
+                    .into_iter()
+                    .map(gpui::Styled::whitespace_normal),
+            )
+            .when(sql.lines().count() > LINES, |d| {
+                d.child(div().text_color(rgb(palette.muted)).child("…"))
+            }),
+        Some((Whose::Changed | Whose::Written, _)) => bubble
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(icon(Icon::Code, ICON, palette.muted))
+            .child(div().min_w_0().prose().child(turn.question.to_string())),
+        None => bubble.prose().child(turn.question.to_string()),
+    }
 }
 
 /// What came of a question that says something is so: kept, or held

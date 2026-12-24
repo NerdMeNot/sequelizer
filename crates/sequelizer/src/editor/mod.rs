@@ -216,6 +216,8 @@ pub struct SqlEditor {
     /// rows they add that aren't text.
     proposal: Option<proposal::Proposal>,
     room: Option<proposal::Room>,
+    /// What the text was, for the lines changed since to be marked.
+    marks: Option<proposal::Marks>,
     rows: Rows,
     /// Words shown faintly on the cursor's line while it is empty.
     hint: Option<gpui::SharedString>,
@@ -275,6 +277,7 @@ impl SqlEditor {
             error: None,
             read_only: false,
             proposal: None,
+            marks: None,
             room: None,
             rows: Rows::default(),
             hint: None,
@@ -499,6 +502,7 @@ impl SqlEditor {
             self.highlights.apply(&changes, self.editor.buffer());
             // The text changed, so the error's place may no longer be right.
             self.error = None;
+            self.mark_changes();
         }
         self.autoscroll = true;
         cx.notify();

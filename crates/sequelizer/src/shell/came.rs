@@ -6,7 +6,9 @@
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, rgb};
 
 use super::Shell;
+use super::assistant::changed_said;
 use crate::assets::Icon;
+use crate::editor::SqlEditor;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, PAGE, S1, S2, TOOLBAR};
 use crate::theme::ty::Type as _;
@@ -60,6 +62,60 @@ impl Shell {
         }
     }
 
+    /// An answer's query in a tab of its own, called what its card is. What
+    /// the person changes in it is marked, and may go back.
+    pub(super) fn open_answer(
+        &mut self,
+        name: &SharedString,
+        sql: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.opened_by_answer(None, window, cx, |shell, window, cx| {
+            shell.new_tab(sql, window, cx);
+        });
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.title = Some(SharedString::clone(name)); // a cheap reference
+            if tab.came.is_some() {
+                tab.editor.update(cx, SqlEditor::mark_from_here);
+            }
+            // `SEQUELIZER_DEV_ASK_OPEN=query:<line>`: added over the last.
+            let open = std::env::var("SEQUELIZER_DEV_ASK_OPEN");
+            if let Some(line) = open.as_deref().ok().and_then(|o| o.strip_prefix("query:")) {
+                let (first, last) = sql.rsplit_once('\n').unwrap_or((sql, ""));
+                let changed = format!("{first}\n{line}\n{last}");
+                tab.editor
+                    .update(cx, |editor, cx| editor.replace_all(&changed, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// The query in front, as the person changed it, run in the
+    /// conversation it came from. The tab stays, its changes now sent.
+    fn send_version_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let editor = tab.editor.read(cx);
+        let (Some(came), Some(before)) = (&tab.came, editor.marked_from()) else {
+            return;
+        };
+        // Several statements: the one the cursor is in.
+        let text = editor.text();
+        let several = sequelizer_sql::statements(self.source.dialect, text).len() > 1;
+        let own = editor.statement().filter(|_| several);
+        let after = own.map_or(text, |range| editor.slice(range));
+        // Each outlives this look at the tab.
+        let (came, name) = (came.clone(), tab.name());
+        let (before, after) = (before.to_owned(), after.to_owned());
+        tab.editor.update(cx, SqlEditor::mark_from_here);
+        self.back_to(&came, window, cx);
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.send_back(&before, &after, &name, cx);
+        });
+    }
+
     /// The conversation shown in Converse, for what is opened from it now;
     /// `here` says what it finds there. `None` from anywhere else.
     pub(super) fn came_from(&self, here: Option<&str>, cx: &gpui::App) -> Option<CameFrom> {
@@ -67,7 +123,7 @@ impl Shell {
         let asked = assistant.began_with().filter(|_| self.converse_shown())?;
         Some(CameFrom {
             thread: assistant.thread(),
-            words: words(asked, here).into(),
+            words: words(&asked, here).into(),
         })
     }
 
@@ -97,8 +153,25 @@ impl Shell {
 
     /// The bar over a tab opened from a conversation.
     pub(super) fn came_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let came = self.active_tab()?.came.as_ref()?;
-        self.way_back(came, palette, cx, Self::back_to_conversation)
+        let tab = self.active_tab()?;
+        let came = tab.came.as_ref()?;
+        let changed = changed_said(tab.editor.read(cx).changed_lines());
+        let Some(changed) = changed.filter(|_| self.ai_on(cx)) else {
+            return self.way_back(came, palette, cx, Self::back_to_conversation);
+        };
+        let words = format!("{} {changed}", came.words).into();
+        let bar = bar_back(Icon::Chat, words, palette, cx, Self::back_to_conversation);
+        Some(
+            bar.child(
+                Button::new("came-send", "Send my version back")
+                    .kind(Kind::Primary)
+                    .render(palette)
+                    .debug_selector(|| "came-send".to_owned())
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.send_version_back(window, cx);
+                    })),
+            ),
+        )
     }
 
     /// Shows conversation `id` in Converse.

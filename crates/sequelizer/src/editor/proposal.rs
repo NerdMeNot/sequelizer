@@ -104,6 +104,16 @@ pub(super) struct Proposal {
     removed: Vec<(usize, Vec<Ghost>)>,
 }
 
+/// The text as it was, and what has changed in it since.
+#[derive(Debug)]
+pub(super) struct Marks {
+    from: Box<str>,
+    /// Buffer lines added or rewritten since.
+    pub(super) added: Vec<usize>,
+    /// How many lines went.
+    gone: usize,
+}
+
 /// Room laid over blank rows before a line.
 pub(super) struct Room {
     pub(super) line: usize,
@@ -145,6 +155,43 @@ impl SqlEditor {
     /// Whether the text can't be typed in now.
     pub(super) fn locked(&self) -> bool {
         self.read_only || self.proposal.is_some()
+    }
+
+    /// Marks, from now on, the lines that differ from the text as it is.
+    pub fn mark_from_here(&mut self, cx: &mut Context<Self>) {
+        self.marks = Some(Marks {
+            from: self.editor.text().into(),
+            added: Vec::new(),
+            gone: 0,
+        });
+        cx.notify();
+    }
+
+    /// The text changes are marked against.
+    pub fn marked_from(&self) -> Option<&str> {
+        self.marks.as_ref().map(|marks| &*marks.from)
+    }
+
+    /// How many lines were added since then, and how many went.
+    pub fn changed_lines(&self) -> (usize, usize) {
+        let marks = self.marks.as_ref();
+        marks.map_or((0, 0), |marks| (marks.added.len(), marks.gone))
+    }
+
+    /// Compares the text again, after an edit.
+    pub(super) fn mark_changes(&mut self) {
+        if let Some(before) = &mut self.marks {
+            let (added, removed) = marks(&before.from, self.editor.text(), 0);
+            before.added = added;
+            before.gone = removed.iter().map(|(_, lines)| lines.len()).sum();
+        }
+    }
+
+    /// The buffer lines tinted as new: a proposal's, else those changed.
+    pub(super) fn added_lines(&self) -> &[usize] {
+        let proposed = self.proposal.as_ref().map(|proposal| &proposal.added);
+        let changed = self.marks.as_ref().map(|marks| &marks.added);
+        proposed.or(changed).map_or(&[], Vec::as_slice)
     }
 
     /// Makes `rows` rows of room before the line holding `offset`, and

@@ -20,13 +20,15 @@ use gpui::{
 };
 use sequelizer_context::Part;
 
-use super::ask::view::{asked, mark_of, title_of};
+use super::ask::view::{asked, card_name, mark_of, title_of};
 use super::ask::{Asking, Phase};
 use sequelizer_engine::AiAccess;
+use sequelizer_store::Whose;
 
 use self::add::Finding;
 use super::controls::{Controls, ControlsEvent};
 use super::describe::Ended;
+use super::steps::strip;
 use super::view::{composer_frame, turn_view};
 use super::{Assistant, Chip, Turn};
 use crate::assets::Icon;
@@ -288,7 +290,6 @@ impl ConverseView {
                 let this = view.assistant.downgrade();
                 let runnable = assistant.may_run(cx);
                 let last = assistant.turns.len().saturating_sub(1);
-                let began = (index == 0).then(|| view.began(cx)).flatten();
                 let row = assistant
                     .turns
                     .get(index)
@@ -296,13 +297,6 @@ impl ConverseView {
                 column(READING)
                     .pt(px(if index == 0 { S4 } else { 0. }))
                     .pb(px(if index == last { S4 } else { 32. }))
-                    .children(began.map(|began| {
-                        div()
-                            .pb(px(S3))
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(began)
-                    }))
                     .children(row)
                     .map(centred)
                     .into_any_element()
@@ -311,13 +305,53 @@ impl ConverseView {
         .size_full()
     }
 
-    /// Over a conversation opened from the list: when it was, as its
-    /// answers are from then.
-    fn began(&self, cx: &Context<Self>) -> Option<String> {
+    /// Over a conversation opened from the list: when it was, that its
+    /// answers are from then, and the way to read them all again.
+    fn began(&self, cx: &Context<Self>) -> Option<Div> {
+        let palette = theme::palette(cx);
         let assistant = self.assistant.read(cx);
         assistant.turns.first().filter(|turn| turn.earlier)?;
         let day = self.conversations.read(cx).began(assistant.thread()?)?;
-        Some(format!("{day} · the answers are as they were then"))
+        let day = match &*day {
+            "Today" => "earlier today",
+            "Yesterday" => "yesterday",
+            other => other,
+        };
+        let unread = assistant.unread();
+        let read = assistant.turns.iter().any(|turn| {
+            let asking = turn.ask.as_ref();
+            turn.earlier && asking.is_some_and(|asking| asking.ran.is_some())
+        });
+        let as_then = if read {
+            "The words are as they were then, the rows from now."
+        } else {
+            "The answers are as they were then."
+        };
+        let label = if unread == 1 {
+            "Refresh".to_owned()
+        } else {
+            format!("Refresh all {unread}")
+        };
+        Some(
+            strip(
+                Icon::History,
+                format!("From {day}. {as_then}").into(),
+                palette,
+            )
+            .when(unread > 0, |d| {
+                d.child(
+                    Button::new("converse-again", label)
+                        .icon(Icon::Retry)
+                        .disabled(assistant.is_reading_again())
+                        .render(palette)
+                        .debug_selector(|| "converse-again".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.assistant
+                                .update(cx, |assistant, cx| assistant.read_again(None, cx));
+                        })),
+                )
+            }),
+        )
     }
 
     /// The question box, and what goes with it.
@@ -386,9 +420,9 @@ impl ConverseView {
         // An entity handle is a cheap reference.
         let input = assistant.composer.clone();
         let asks = if assistant.turns.is_empty() {
-            "Ask in your own words"
+            "Ask in your own words, or type SQL"
         } else {
-            "Ask a follow-up"
+            "Ask a follow-up, or type SQL"
         };
         input.update(cx, |field, cx| field.set_placeholder(asks, cx));
         let send = self
@@ -492,7 +526,8 @@ impl ConverseView {
         let none = made.is_empty();
         let hover = palette.hover;
         let on = self.made_at.or_else(|| made.last().map(|one| one.turn));
-        let rows = made.into_iter().enumerate().map(|(at, one)| {
+        // The newest first: it is the one being talked about.
+        let rows = made.into_iter().enumerate().rev().map(|(at, one)| {
             let turn = one.turn;
             div()
                 .id(("converse-made", at))
@@ -510,7 +545,7 @@ impl ConverseView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(one.name))
+                        .child(div().line_clamp(2).child(one.name))
                         .child(
                             div()
                                 .caption()
@@ -574,8 +609,7 @@ fn made(turns: &[Turn]) -> Vec<Made> {
                     |name| format!("Kept for {name}"),
                 ),
             });
-            told.into_iter()
-                .chain(answer_made(at, turn, asked(turns, at)))
+            told.into_iter().chain(answer_made(turns, at, turn))
         })
         .collect()
 }
@@ -596,8 +630,24 @@ fn saved_said(asking: &Asking) -> String {
     }
 }
 
-/// What the answer of `turn`, the one at `at`, to `question` made.
-fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
+/// Where an answer's query stands among those changed from one another:
+/// "Your version", "First version".
+fn version_said(turns: &[Turn], at: usize) -> Option<&'static str> {
+    let changed = |turn: &Turn| {
+        let own = turn.own.as_ref();
+        own.is_some_and(|own| own.whose == Whose::Changed)
+    };
+    if changed(turns.get(at)?) {
+        return Some("Your version");
+    }
+    turns
+        .get(at + 1)
+        .is_some_and(changed)
+        .then_some("First version")
+}
+
+/// What the answer of `turn`, the one at `at`, made.
+fn answer_made(turns: &[Turn], at: usize, turn: &Turn) -> Option<Made> {
     if let Some(described) = &turn.described {
         let said = match described.ended.as_ref()? {
             Ended::Database(done) => units::count(
@@ -616,7 +666,11 @@ fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
     }
     if let Some(asking) = &turn.ask {
         let said = match (&asking.ran, &asking.sql) {
-            (Some(_), _) => saved_said(asking),
+            _ if asking.kept.is_some() => saved_said(asking),
+            (Some(_), _) => {
+                version_said(turns, at).map_or_else(|| saved_said(asking), str::to_owned)
+            }
+            (None, Some(_)) if asking.read_at.is_some() => saved_said(asking),
             (None, Some(_)) if asking.phase == Phase::Ready => "Waiting for you".to_owned(),
             (None, Some(_)) => "Not run".to_owned(),
             (None, None) => return None,
@@ -624,7 +678,7 @@ fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
         return Some(Made {
             turn: at,
             mark: mark_of(asking.ran.as_ref()),
-            name: title_of(asking.ran.as_ref(), question),
+            name: card_name(turns, at),
             said,
         });
     }
@@ -634,7 +688,7 @@ fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
         .then(|| Made {
             turn: at,
             mark: Icon::Code,
-            name: title_of(None, question),
+            name: title_of(None, asked(turns, at)),
             said: "SQL".to_owned(),
         })
 }
@@ -679,10 +733,15 @@ impl Render for ConverseView {
             self.beginning(window, cx)
         } else {
             let composer = self.composer(window, cx);
+            // Over the list, not in it: a long conversation opens at its end.
+            let began = self.began(cx);
             div()
                 .size_full()
                 .flex()
                 .flex_col()
+                .children(
+                    began.map(|began| centred(column(READING).py(px(S3)).child(began)).flex_none()),
+                )
                 .child(
                     div()
                         .flex_1()

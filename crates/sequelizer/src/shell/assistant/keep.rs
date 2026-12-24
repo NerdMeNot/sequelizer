@@ -65,7 +65,8 @@ impl Assistant {
     /// Whether turn `index` offers to keep its question, and for which
     /// table: a finished follow-up of this session, not yet answered.
     pub(super) fn keep_offer(&self, index: usize, turn: &Turn) -> Option<&Table> {
-        if !follow_up(index, turn) || self.place.is_none() {
+        // SQL of their own corrects nothing in words.
+        if !follow_up(index, turn) || self.place.is_none() || turn.own.is_some() {
             return None;
         }
         self.corrected_table(index)

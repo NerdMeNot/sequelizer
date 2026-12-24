@@ -210,6 +210,10 @@ pub(super) struct Asking {
     /// About how many rows the query reads, when its plan says.
     pub(super) reads: Option<u64>,
     pub(super) ran: Option<Ran>,
+    /// What its card is called, once that is settled apart from its rows.
+    pub(super) name: Option<Box<str>>,
+    /// When its rows were read, in a conversation opened later.
+    pub(super) read_at: Option<SystemTime>,
     /// What the rows answer, in a sentence or two.
     pub(super) summary: String,
     pub(super) trail: Vec<Step>,
@@ -270,6 +274,8 @@ impl Asking {
             written: None,
             reads: None,
             ran: None,
+            name: None,
+            read_at: None,
             summary: String::new(),
             trail: Vec::new(),
             trail_open: false,
@@ -866,7 +872,8 @@ impl Assistant {
     /// `SEQUELIZER_DEV_ASK_DOUBT=1`: presses the first assumed chip, once.
     /// `SEQUELIZER_DEV_ASK_AGREE=1`: presses That's right on the first guess.
     /// `SEQUELIZER_DEV_ASK_OPEN=steps,rows|sql`: opens the newest answer's
-    /// steps, and turns its card.
+    /// steps, and turns its card; `query` opens the query in a tab, and
+    /// `query:<line>` adds that line to it as typed there.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
         if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
@@ -918,6 +925,9 @@ impl Assistant {
             asking.face = [("rows", Face::Rows), ("sql", Face::Sql)]
                 .into_iter()
                 .find_map(|(name, face)| open.contains(name).then_some(face));
+            if open.starts_with("query") && asking.ran.is_some() {
+                self.open_asked(self.turns.len().saturating_sub(1), cx);
+            }
         }
     }
 
@@ -946,7 +956,7 @@ impl Assistant {
         let (at, turn) = self.turns.iter().enumerate().find(|(_, t)| t.id == id)?;
         let asking = turn.ask.as_ref()?;
         let ran = asking.ran.as_ref()?;
-        let name = view::title_of(Some(ran), view::asked(&self.turns, at));
+        let name = view::card_name(&self.turns, at);
         let chart = Rows::new(&ran.listed.columns, &ran.listed.rows).pick();
         Some((asking.sql.as_deref()?, name, chart))
     }
@@ -997,14 +1007,8 @@ impl Assistant {
 
     /// Opens a turn's query in a new query tab.
     pub(super) fn open_asked(&self, index: usize, cx: &mut Context<Self>) {
-        let sql = self
-            .turns
-            .get(index)
-            .and_then(|t| t.ask.as_ref())
-            .and_then(|a| a.sql.as_deref());
-        if let Some(sql) = sql {
-            // The query tab keeps its own copy.
-            cx.emit(super::AssistantEvent::OpenSql(sql.into()));
+        if let Some(event) = super::own::opened(&self.turns, index) {
+            cx.emit(event);
         }
     }
 
@@ -1079,7 +1083,7 @@ impl Assistant {
         let carried = |carried: ask::Carried<'_>| (carried.text(), carried.line());
         match &turn.ask {
             Some(asking) => carried(ask::Carried {
-                question: &turn.question,
+                question: turn.asks(),
                 reading: asking.reading.settled().then_some(&asking.reading),
                 sql: asking.written.as_deref(),
                 said: Some(asking.summary.as_str()),
@@ -1101,7 +1105,7 @@ impl Assistant {
                     .collect();
                 let said = words.join(" ");
                 carried(ask::Carried {
-                    question: &turn.question,
+                    question: turn.asks(),
                     reading: None,
                     sql,
                     said: Some(&said),

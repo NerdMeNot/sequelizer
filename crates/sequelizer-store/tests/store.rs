@@ -1116,9 +1116,18 @@ fn access_and_privacy_changes_land_with_their_audit_entries() {
 
 #[test]
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
-    use sequelizer_store::{StepKind, ThreadStep, ThreadTurn};
+    use sequelizer_store::{
+        AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadTurn, Whose,
+    };
     let mut store = Store::open_in_memory().unwrap();
-    let at = SystemTime::now();
+    let at = SystemTime::UNIX_EPOCH + Duration::from_hours(500_000);
+    let about = |from| {
+        Some(ThreadAbout {
+            name: "Orders a day".into(),
+            sql: "SELECT 1".into(),
+            from,
+        })
+    };
     let first = store
         .start_thread(PROD, "Why are orders slow?", at)
         .unwrap();
@@ -1146,12 +1155,26 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
         input_tokens: Some(1_800),
         output_tokens: None,
         cost_usd: None,
+        query: Some(ThreadQuery {
+            sql: "SELECT count(*) FROM orders WHERE status = 'late'".into(),
+            name: "Late orders".into(),
+            whose: Whose::Changed,
+            read_at: Some(at),
+        }),
+        about: about(AboutFrom::Tile {
+            board: 3,
+            tile: 2,
+            on: "Returns".into(),
+            since: Some("since 22 Oct 2026".into()),
+        }),
     };
     let kept = store.add_thread_turn(first, &turn).unwrap();
     let again = ThreadTurn {
         question: "And the fix?".into(),
         steps: Vec::new(),
         cost_usd: Some(0.01),
+        query: None,
+        about: about(AboutFrom::Question(7)),
         ..turn.clone()
     };
     store.add_thread_turn(first, &again).unwrap();
@@ -1172,6 +1195,7 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     let retried = ThreadTurn {
         answer: "An index on placed_at would help.".into(),
         steps: Vec::new(),
+        about: about(AboutFrom::Query),
         ..turn.clone()
     };
     assert!(store.replace_thread_turn(kept, &retried).unwrap());

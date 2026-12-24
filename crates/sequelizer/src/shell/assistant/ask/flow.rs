@@ -3,7 +3,7 @@
 //! goes, so the panel shows where it has got to.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gpui::{AsyncApp, Task, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Trouble};
@@ -18,6 +18,7 @@ use crate::ai;
 use crate::charts::Listed;
 use crate::io::Io;
 use crate::local::Local;
+use crate::shell::assistant::own::{CHANGES, Own, too_soon};
 use crate::shell::assistant::{
     Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for, withheld,
 };
@@ -44,7 +45,16 @@ pub(in crate::shell::assistant) async fn begin(
     question: &str,
     cx: &mut AsyncApp,
 ) -> Option<State> {
-    let session = session_of(this, asked, gateway, question, cx)?;
+    let own = this
+        .read_with(cx, |assistant, _| assistant.turns.last()?.own.clone()) // a cheap reference
+        .ok()
+        .flatten();
+    let Some(session) = session_of(this, asked, gateway, question, cx) else {
+        return own.map(|_| too_soon());
+    };
+    if let Some(own) = own {
+        return Some(theirs(this, session, &own, cx).await);
+    }
     this.update(cx, |assistant, cx| {
         assistant.start_asking(session.clone());
         assistant.update_turn(cx, |turn| {
@@ -403,19 +413,33 @@ pub(super) async fn run(
         Actor::Person => "run by the person",
         Actor::Ai => "run without asking, as set",
     };
-    let rows = match read_for(this, session, (&sql, SHOWN_ROWS, why), cx).await {
-        Ok(rows) => rows,
+    match read_for(this, session, (&sql, SHOWN_ROWS, why), cx).await {
+        Ok(rows) => {
+            let ms = millis(started);
+            answered(this, session, (rows, ms), by == Actor::Person, cx).await
+        }
         Err(why) => {
             failed(this, &format!("It didn't run: {why}"), cx);
-            return State::Done;
+            State::Done
         }
-    };
+    }
+}
+
+/// The rows of the newest answer, read through the AI's session: drawn,
+/// then said in a few words where they may be sent.
+async fn answered(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    (rows, ms): (sequelizer_pg::Rows, u64),
+    by_you: bool,
+    cx: &mut AsyncApp,
+) -> State {
     let listed = Listed::new(rows.columns.into_vec(), rows.rows);
     let ran = Ran {
         more: rows.more,
         withheld: rows.withheld,
-        by_you: by == Actor::Person,
-        ..Ran::of(listed, millis(started))
+        by_you,
+        ..Ran::of(listed, ms)
     };
     let before = compare::before(this, session, &ran, cx).await;
     let ran = Ran { before, ..ran };
@@ -430,6 +454,60 @@ pub(super) async fn run(
     }
     set_phase(this, Phase::Done, "", cx);
     State::Done
+}
+
+/// The person's own SQL, as a turn: run as it is. Where the AI may read and
+/// rows may be sent, once through its session, for both the person and the
+/// model; where that session refuses it or holds a column back, as the
+/// person, who sees all of it, and the model none.
+async fn theirs(
+    this: &WeakEntity<Assistant>,
+    session: Session,
+    own: &Own,
+    cx: &mut AsyncApp,
+) -> State {
+    let asking = Asking {
+        phase: Phase::Running,
+        // The turn's own copies, beside what it was sent as.
+        sql: Some(own.sql.clone()),
+        name: own.name.clone(),
+        // What a follow-up is told of it: no value, and nothing at all
+        // where query text stays here.
+        written: session.rules.privacy.query_text.then(|| own.shape.clone()),
+        ..Asking::new()
+    };
+    let runs = session.runs() && sent_now(this, &session, cx) > 0;
+    // The panel keeps its own handle on the session (mostly `Arc`s).
+    let held = session.clone();
+    this.update(cx, |assistant, cx| {
+        assistant.start_asking(held);
+        assistant.update_turn(cx, |turn| {
+            turn.state = State::Working("Running…");
+            turn.ask = Some(asking);
+        });
+    })
+    .ok();
+    if own.changes {
+        failed(this, CHANGES, cx);
+        return State::Done;
+    }
+    if runs {
+        let started = Instant::now();
+        let read = read_for(
+            this,
+            &session,
+            (&own.sql, SHOWN_ROWS, "sent by the person"),
+            cx,
+        )
+        .await;
+        if let Ok(rows) = read
+            && rows.withheld.is_empty()
+        {
+            let ms = millis(started);
+            return answered(this, &session, (rows, ms), false, cx).await;
+        }
+    }
+    run_as_person(this, &session, cx).await
 }
 
 /// Runs the checked query as the person, where the AI may run nothing: in
@@ -558,6 +636,7 @@ fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut As
         if let Some(asking) = assistant.asking_mut() {
             asking.trail.push(Step::done(said, ran.ms));
             asking.ran = Some(ran);
+            asking.read_at = Some(SystemTime::now());
         }
         cx.notify();
     })

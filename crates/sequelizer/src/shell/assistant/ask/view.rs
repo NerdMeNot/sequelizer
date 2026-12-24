@@ -16,7 +16,7 @@ mod choose;
 mod figures;
 mod overview;
 
-pub(in crate::shell::assistant) use card::{asked, mark_of, title_of};
+pub(in crate::shell::assistant) use card::{asked, card_name, mark_of, title_of};
 
 use super::{Asking, Guess, Phase, Step, taken_as};
 use crate::assets::Icon;
@@ -97,7 +97,6 @@ pub(in crate::shell::assistant) fn asking_view(
         .children(remembered(this, key, (asking, newest), palette))
         .children(shown.then(|| guess(this, key, asking, palette)).flatten())
         .children(assumed(this, key, (asking, shown), palette));
-    let question = asked(&assistant.turns, index);
     body.children(asking.overview.as_ref().map(|profiled| {
         enter(
             ("ask-overview", key),
@@ -115,7 +114,7 @@ pub(in crate::shell::assistant) fn asking_view(
             ("ask-rows", key),
             card::answer(
                 this,
-                (index, question),
+                (index, card_name(&assistant.turns, index)),
                 (asking, ran),
                 (assistant.dialect(), assistant.tile_at(index).is_some()),
                 palette,
@@ -374,17 +373,20 @@ fn steps(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(worked(
-                    ("ask-trail", index),
-                    asking.worked(),
-                    asking.trail_open,
-                    palette,
-                    move |_, _, cx| {
-                        this.update(cx, |assistant, cx| assistant.toggle_trail(index, cx))
-                            // The window closed meanwhile.
-                            .ok();
-                    },
-                ))
+                // Kept from another day, its steps aren't.
+                .child(div().when(!asking.trail.is_empty(), |d| {
+                    d.child(worked(
+                        ("ask-trail", index),
+                        asking.worked(),
+                        asking.trail_open,
+                        palette,
+                        move |_, _, cx| {
+                            this.update(cx, |assistant, cx| assistant.toggle_trail(index, cx))
+                                // The window closed meanwhile.
+                                .ok();
+                        },
+                    ))
+                }))
                 .children(again),
         )
         .when(asking.trail_open, |d| {

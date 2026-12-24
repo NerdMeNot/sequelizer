@@ -1,0 +1,211 @@
+//! SQL a person typed where a question could stand: whether it is SQL at
+//! all, the query with its values left out, and what one added line keeps.
+
+use sequelizer_context::Catalog;
+
+use crate::Dialect;
+use crate::blanks::{reads, with_blanks};
+use crate::lex::TokenKind;
+use crate::scope::Sig;
+
+/// Whether `sig` is one of `words`, a keyword in any case.
+fn one_of(sig: &Sig<'_>, words: &[&str]) -> bool {
+    words.iter().any(|word| sig.is_kw(word))
+}
+
+/// Whether `text` is SQL and not a question that starts like it: "select
+/// the best customers" reads no table the database has.
+#[must_use]
+pub fn is_sql(dialect: Dialect, text: &str, catalog: &Catalog, search_path: &[&str]) -> bool {
+    let sigs = with_blanks(dialect, text);
+    let kw = |index: usize, word: &str| sigs.get(index).is_some_and(|sig| sig.is_kw(word));
+    let mark = |index: usize, mark: &str| sigs.get(index).is_some_and(|sig| sig.is(mark));
+    let has = |word: &str| sigs.iter().any(|sig| sig.is_kw(word));
+    let marked = |mark: &str| sigs.iter().any(|sig| sig.is(mark));
+    if kw(0, "with") {
+        return has("as") && has("select") && marked("(");
+    }
+    if kw(0, "select") {
+        let Some(from) = sigs.iter().position(|sig| sig.is_kw("from")) else {
+            // Without a table it is a sum or a call: `select 1 + 1`,
+            // `select now()`.
+            let first = sigs.get(1).map(|sig| sig.kind);
+            return marked("(") || matches!(first, Some(TokenKind::Number | TokenKind::String));
+        };
+        return mark(1, "*")
+            || mark(from + 1, "(")
+            || mark(from + 2, ".")
+            || !reads(dialect, text, catalog, search_path).is_empty();
+    }
+    (kw(0, "insert") && kw(1, "into") && (has("values") || has("select")))
+        || (kw(0, "delete") && kw(1, "from") && (sigs.len() == 3 || has("where") || marked(";")))
+        || (kw(0, "update") && has("set") && marked("="))
+        || (kw(0, "values") && mark(1, "("))
+}
+
+/// `sql` as it may be told to a model: each value written `:v1`, `:v2`…,
+/// its comments left out. The numbers that say which column or how many
+/// rows (`GROUP BY 1`, `LIMIT 10`) stay: they are the query's shape.
+#[must_use]
+pub fn without_values(dialect: Dialect, sql: &str) -> String {
+    const SHAPE: [&str; 5] = ["group", "order", "limit", "offset", "fetch"];
+    const CLAUSE: [&str; 9] = [
+        "select", "from", "where", "having", "join", "on", "union", "when", "values",
+    ];
+    let mut told = String::with_capacity(sql.len());
+    let mut shape = false;
+    let mut values = 0_usize;
+    let mut end = 0;
+    for sig in with_blanks(dialect, sql) {
+        // Between two tokens there is only room and comments.
+        let between = sql.get(end..sig.range.start).unwrap_or_default();
+        if between.trim().is_empty() {
+            told.push_str(between);
+        } else {
+            told.push(if between.contains('\n') { '\n' } else { ' ' });
+        }
+        end = sig.range.end;
+        if one_of(&sig, &SHAPE) {
+            shape = true;
+        } else if sig.is(")") || one_of(&sig, &CLAUSE) {
+            shape = false;
+        }
+        let value = match sig.kind {
+            TokenKind::String => true,
+            TokenKind::Number => !shape,
+            _ => false,
+        };
+        if value {
+            values += 1;
+            told.push_str(":v");
+            told.push_str(&values.to_string());
+        } else {
+            told.push_str(sig.text);
+        }
+    }
+    told
+}
+
+/// What one more condition does to a query's rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Narrowed {
+    /// `AND reason = 'damaged'`: only the damaged ones.
+    Only(Box<str>),
+    /// `AND reason <> 'damaged'`: all but them.
+    Without(Box<str>),
+}
+
+/// What `line`, added to a query, keeps: said only where it is one plain
+/// comparison with a short word.
+#[must_use]
+pub fn narrowing(dialect: Dialect, line: &str) -> Option<Narrowed> {
+    /// Longer than a word or two, a value says less than "a line".
+    const SHORT: usize = 24;
+    let sigs = with_blanks(dialect, line);
+    let rest = match sigs.split_first() {
+        Some((first, rest)) if one_of(first, &["and", "where"]) => rest,
+        _ => return None,
+    };
+    let (value, rest) = rest.split_last()?;
+    let (operator, column) = rest.split_last()?;
+    let named = |sig: &Sig<'_>| {
+        matches!(sig.kind, TokenKind::Identifier | TokenKind::Keyword) || sig.is(".")
+    };
+    if value.kind != TokenKind::String || column.is_empty() || !column.iter().all(named) {
+        return None;
+    }
+    let word = value.text.strip_prefix('\'')?.strip_suffix('\'')?;
+    let readable = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    if word.trim().is_empty() || word.chars().count() > SHORT || !word.chars().all(readable) {
+        return None;
+    }
+    if operator.is("=") {
+        Some(Narrowed::Only(word.into()))
+    } else if operator.is("<>") || operator.is("!=") {
+        Some(Narrowed::Without(word.into()))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sequelizer_context::{Name, Table};
+
+    const PG: Dialect = Dialect::Postgres;
+
+    fn shop() -> Catalog {
+        Catalog::new(vec![Table::new(Name::new("sales", "refunds"), Vec::new())])
+    }
+
+    #[test]
+    fn a_question_that_starts_like_sql_is_still_a_question() {
+        let sql = |text| is_sql(PG, text, &shop(), &["sales"]);
+        for text in [
+            "select count(*) from refunds",
+            "SELECT * FROM sales.refunds LIMIT 5",
+            "with r as (select * from sales.refunds) select count(*) from r",
+            "select 1 + 1",
+            "select now()",
+            "update refunds set reason = 'x'",
+            "delete from refunds",
+        ] {
+            assert!(sql(text), "{text}");
+        }
+        for text in [
+            "",
+            "select the best customers from Germany",
+            "Select a few late orders",
+            "with refunds as high as this, what changed?",
+            "update me on refunds",
+            "delete from my list the ones I sent",
+            "why did refunds jump?",
+            "values we hold dear",
+        ] {
+            assert!(!sql(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn no_value_is_told_but_the_query_keeps_its_shape() {
+        assert_eq!(
+            without_values(
+                PG,
+                "SELECT date_trunc('week', r.at), count(*) -- for Ada\nFROM r\nWHERE r.reason = 'damaged' AND r.amount > 12.5\nGROUP BY 1 ORDER BY 1 LIMIT 10"
+            ),
+            "SELECT date_trunc(:v1, r.at), count(*)\nFROM r\nWHERE r.reason = :v2 AND r.amount > :v3\nGROUP BY 1 ORDER BY 1 LIMIT 10"
+        );
+        assert_eq!(
+            without_values(PG, "SELECT (SELECT 1 LIMIT 2) + 7"),
+            "SELECT (SELECT :v1 LIMIT 2) + :v2"
+        );
+        // A quote nobody closed is still a value.
+        assert!(!without_values(PG, "SELECT 'secret").contains("secret"));
+    }
+
+    #[test]
+    fn one_plain_condition_is_said_and_nothing_else() {
+        let said = |line| narrowing(PG, line);
+        assert_eq!(
+            said("  AND r.reason = 'damaged'"),
+            Some(Narrowed::Only("damaged".into()))
+        );
+        assert_eq!(
+            said("WHERE country <> 'DE'"),
+            Some(Narrowed::Without("DE".into()))
+        );
+        for line in [
+            "",
+            "AND",
+            "ORDER BY 1",
+            "AND amount > 10",
+            "AND lower(reason) = 'damaged'",
+            "AND reason = 'it''s broken'",
+            "AND reason = ''",
+            "AND reason = 'a value far too long to be said in a title'",
+        ] {
+            assert_eq!(said(line), None, "{line}");
+        }
+    }
+}

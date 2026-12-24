@@ -5,7 +5,7 @@
 
 use std::time::SystemTime;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 
 use crate::{Error, Result, Scope, Store, seconds, stored, time};
 
@@ -62,6 +62,71 @@ impl StepKind {
     }
 }
 
+/// Who wrote a turn's query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Whose {
+    /// The AI, from the person's question.
+    #[default]
+    Written,
+    /// The person, typed where a question goes.
+    Typed,
+    /// The person, from the query of the answer before.
+    Changed,
+}
+
+impl Whose {
+    const ALL: [Self; 3] = [Self::Written, Self::Typed, Self::Changed];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Written => "written",
+            Self::Typed => "typed",
+            Self::Changed => "changed",
+        }
+    }
+
+    fn from_key(key: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|whose| whose.key() == key)
+            .ok_or_else(|| Error::Unreadable(format!("unknown query writer {key}").into()))
+    }
+}
+
+/// The query of an answer, its values filled in, to read it again. Kept on
+/// this Mac and never told to a model; its rows aren't kept at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadQuery {
+    pub sql: Box<str>,
+    /// What its card is called.
+    pub name: Box<str>,
+    pub whose: Whose,
+    /// When its rows were read; `None` for one that never ran.
+    pub read_at: Option<SystemTime>,
+}
+
+/// What a question was about, beside the tables it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadAbout {
+    pub name: Box<str>,
+    pub sql: Box<str>,
+    pub from: AboutFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AboutFrom {
+    Query,
+    /// The saved question with this id.
+    Question(i64),
+    Tile {
+        board: i64,
+        tile: u32,
+        /// The dashboard's name, and the dates it held the tile to.
+        on: Box<str>,
+        since: Option<Box<str>>,
+    },
+}
+
 /// One question of a thread and its answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadTurn {
@@ -74,6 +139,8 @@ pub struct ThreadTurn {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
+    pub query: Option<ThreadQuery>,
+    pub about: Option<ThreadAbout>,
 }
 
 /// A thread as the list of recent ones shows it.
@@ -103,8 +170,9 @@ impl Store {
     pub fn add_thread_turn(&mut self, thread: i64, turn: &ThreadTurn) -> Result<i64> {
         let tx = self.db.transaction()?;
         tx.prepare(
-            "INSERT INTO thread_turn (thread, question, answer, model, input_tokens, output_tokens, cost_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO thread_turn (thread, question, answer, model, input_tokens, output_tokens, cost_usd,
+                                      sql, name, whose, read_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?
         .execute(params![
             thread,
@@ -113,10 +181,15 @@ impl Store {
             &*turn.model,
             turn.input_tokens.map(stored),
             turn.output_tokens.map(stored),
-            turn.cost_usd
+            turn.cost_usd,
+            turn.query.as_ref().map(|query| &*query.sql),
+            turn.query.as_ref().map(|query| &*query.name),
+            turn.query.as_ref().map(|query| query.whose.key()),
+            read_at(turn),
         ])?;
         let id = tx.last_insert_rowid();
         add_steps(&tx, id, turn)?;
+        add_about(&tx, id, turn)?;
         tx.commit()?;
         Ok(id)
     }
@@ -129,7 +202,8 @@ impl Store {
         let changed = tx
             .prepare(
                 "UPDATE thread_turn SET question = ?2, answer = ?3, model = ?4,
-                 input_tokens = ?5, output_tokens = ?6, cost_usd = ?7 WHERE id = ?1",
+                 input_tokens = ?5, output_tokens = ?6, cost_usd = ?7,
+                 sql = ?8, name = ?9, whose = ?10, read_at = ?11 WHERE id = ?1",
             )?
             .execute(params![
                 id,
@@ -138,14 +212,21 @@ impl Store {
                 &*turn.model,
                 turn.input_tokens.map(stored),
                 turn.output_tokens.map(stored),
-                turn.cost_usd
+                turn.cost_usd,
+                turn.query.as_ref().map(|query| &*query.sql),
+                turn.query.as_ref().map(|query| &*query.name),
+                turn.query.as_ref().map(|query| query.whose.key()),
+                read_at(turn),
             ])?;
         if changed == 0 {
             return Ok(false);
         }
         tx.prepare("DELETE FROM thread_step WHERE turn = ?1")?
             .execute(params![id])?;
+        tx.prepare("DELETE FROM thread_about WHERE turn = ?1")?
+            .execute(params![id])?;
         add_steps(&tx, id, turn)?;
+        add_about(&tx, id, turn)?;
         tx.commit()?;
         Ok(true)
     }
@@ -173,15 +254,34 @@ impl Store {
     /// Thread `thread`'s turns, in order.
     pub fn thread(&self, thread: i64) -> Result<Vec<ThreadTurn>> {
         let mut turns = self.db.prepare(
-            "SELECT id, question, answer, model, input_tokens, output_tokens, cost_usd
+            "SELECT id, question, answer, model, input_tokens, output_tokens, cost_usd,
+                    sql, name, whose, read_at
              FROM thread_turn WHERE thread = ?1 ORDER BY id",
+        )?;
+        let mut abouts = self.db.prepare(
+            "SELECT name, sql, question, board, tile, board_name, since
+             FROM thread_about WHERE turn = ?1",
         )?;
         let mut steps = self.db.prepare(
             "SELECT kind, name, text, said, ok FROM thread_step WHERE turn = ?1 ORDER BY id",
         )?;
         let read = turns.query_map([thread], |r| {
+            let sql: Option<String> = r.get(7)?;
+            let query = match sql {
+                Some(sql) => Some((
+                    ThreadQuery {
+                        sql: sql.into(),
+                        name: r.get::<_, Option<String>>(8)?.unwrap_or_default().into(),
+                        whose: Whose::Written,
+                        read_at: r.get::<_, Option<i64>>(10)?.map(time),
+                    },
+                    r.get::<_, Option<String>>(9)?,
+                )),
+                None => None,
+            };
             Ok((
                 r.get::<_, i64>(0)?,
+                query,
                 ThreadTurn {
                     question: r.get::<_, String>(1)?.into(),
                     steps: Vec::new(),
@@ -194,11 +294,22 @@ impl Store {
                         .get::<_, Option<i64>>(5)?
                         .and_then(|n| u64::try_from(n).ok()),
                     cost_usd: r.get(6)?,
+                    query: None,
+                    about: None,
                 },
             ))
         })?;
         read.map(|row| {
-            let (id, turn) = row?;
+            let (id, query, turn) = row?;
+            let query = query
+                .map(|(query, whose)| {
+                    let whose = whose
+                        .as_deref()
+                        .map_or(Ok(Whose::Written), Whose::from_key)?;
+                    Ok::<_, Error>(ThreadQuery { whose, ..query })
+                })
+                .transpose()?;
+            let about = abouts.query_row([id], about_of).optional()?;
             let found = steps.query_map([id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -220,7 +331,12 @@ impl Store {
                     })
                 })
                 .collect::<Result<_>>()?;
-            Ok(ThreadTurn { steps, ..turn })
+            Ok(ThreadTurn {
+                steps,
+                query,
+                about,
+                ..turn
+            })
         })
         .collect()
     }
@@ -258,8 +374,64 @@ impl Store {
     }
 }
 
+fn read_at(turn: &ThreadTurn) -> Option<i64> {
+    turn.query.as_ref()?.read_at.map(seconds)
+}
+
+fn add_about(tx: &Transaction<'_>, id: i64, turn: &ThreadTurn) -> Result<()> {
+    let Some(about) = &turn.about else {
+        return Ok(());
+    };
+    let (question, tile) = match &about.from {
+        AboutFrom::Query => (None, None),
+        AboutFrom::Question(id) => (Some(*id), None),
+        AboutFrom::Tile {
+            board,
+            tile,
+            on,
+            since,
+        } => (None, Some((*board, *tile, &**on, since.as_deref()))),
+    };
+    tx.prepare(
+        "INSERT INTO thread_about (turn, name, sql, question, board, tile, board_name, since)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        id,
+        &*about.name,
+        &*about.sql,
+        question,
+        tile.map(|(board, ..)| board),
+        tile.map(|(_, tile, ..)| tile),
+        tile.map(|(_, _, on, _)| on),
+        tile.and_then(|(.., since)| since),
+    ])?;
+    Ok(())
+}
+
+fn about_of(r: &Row<'_>) -> rusqlite::Result<ThreadAbout> {
+    let question: Option<i64> = r.get(2)?;
+    let board: Option<i64> = r.get(3)?;
+    let tile: Option<u32> = r.get(4)?;
+    let from = match (question, board.zip(tile)) {
+        (Some(id), _) => AboutFrom::Question(id),
+        (None, Some((board, tile))) => AboutFrom::Tile {
+            board,
+            tile,
+            on: r.get::<_, Option<String>>(5)?.unwrap_or_default().into(),
+            since: r.get::<_, Option<String>>(6)?.map(Into::into),
+        },
+        (None, None) => AboutFrom::Query,
+    };
+    Ok(ThreadAbout {
+        name: r.get::<_, String>(0)?.into(),
+        sql: r.get::<_, String>(1)?.into(),
+        from,
+    })
+}
+
 /// Writes `turn`'s steps under kept turn `id`.
-fn add_steps(tx: &rusqlite::Transaction<'_>, id: i64, turn: &ThreadTurn) -> Result<()> {
+fn add_steps(tx: &Transaction<'_>, id: i64, turn: &ThreadTurn) -> Result<()> {
     let mut step = tx.prepare(
         "INSERT INTO thread_step (turn, kind, name, text, said, ok) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;

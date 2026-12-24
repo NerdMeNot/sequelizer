@@ -42,7 +42,7 @@ use sequelizer_context::atlas::Ledger;
 use sequelizer_context::facts::{Facts, Line};
 use sequelizer_context::fits::{self, Choice, Stats, UnknownCode, unknown_codes};
 use sequelizer_context::{Catalog, Name, Table};
-use sequelizer_store::{Error, Store};
+use sequelizer_store::{Error, KeptAs, Store};
 
 pub(super) use self::against::{mine_label, says_otherwise};
 pub(super) use self::asking::Asking;
@@ -55,6 +55,7 @@ use self::past::Past;
 use self::run::Run;
 pub(super) use self::telling::Telling;
 use super::assistant::Assistant;
+use super::uses::Uses;
 use crate::ai_switch;
 use crate::local::Local;
 use kept::Place;
@@ -71,6 +72,8 @@ pub(super) enum MeaningEvent {
     About(Box<str>),
     /// This table's Meaning.
     Open(Name),
+    /// A question, a dashboard or a conversation: where it lives.
+    OpenKept(KeptAs),
     /// Ask the server's statistics about these columns, to compare what
     /// is known with this environment: [`Meaning::compared`].
     Compare(Vec<(Name, Vec<Box<str>>)>),
@@ -135,6 +138,8 @@ pub(super) struct Meaning {
     /// Tables the last run couldn't describe, and why the first wasn't.
     missed: Option<SharedString>,
     past: Option<Past>,
+    /// What is kept that reads each table: the window's.
+    uses: Entity<Uses>,
     /// How this environment differs, while open.
     fitting: Option<fitting::Fitting>,
     /// The person's questions asked again, while open.
@@ -162,7 +167,7 @@ impl Meaning {
     pub(super) fn new(
         place: Place,
         catalog: Option<Arc<Catalog>>,
-        assistant: WeakEntity<Assistant>,
+        (assistant, uses): (WeakEntity<Assistant>, Entity<Uses>),
         cx: &mut Context<Self>,
     ) -> Self {
         let owner = cx.weak_entity();
@@ -179,6 +184,7 @@ impl Meaning {
             runs: 0,
             missed: None,
             past: None,
+            uses,
             fitting: None,
             asked: None,
             waiting: Waiting::default(),
@@ -557,7 +563,12 @@ impl Meaning {
                 self.start(cx);
             }
             "ask" => self.ask(cx),
-            "history" => self.open_past(cx),
+            "history" | "history!" => {
+                self.open_past(cx);
+                if let Some(past) = &mut self.past {
+                    past.dev_unfold = press.ends_with('!');
+                }
+            }
             "differs" => self.open_fitting(cx),
             "asked" | "asked!" => {
                 self.open_asked(cx);

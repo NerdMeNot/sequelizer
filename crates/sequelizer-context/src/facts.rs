@@ -467,6 +467,21 @@ impl Facts {
         self.columns.iter().find(|c| &*c.name == column)
     }
 
+    /// The same, with `column` marked personal.
+    #[must_use]
+    pub fn marked_personal(self, column: &str) -> Self {
+        let mut facts = self;
+        if let Some(said) = facts.columns.iter_mut().find(|c| &*c.name == column) {
+            said.personal = true;
+        } else {
+            facts.columns.push(ColumnFacts {
+                personal: true,
+                ..ColumnFacts::named(column)
+            });
+        }
+        facts
+    }
+
     /// Its words a question is matched against: what a row is, what the
     /// columns mean, their codes, the warnings.
     #[must_use]

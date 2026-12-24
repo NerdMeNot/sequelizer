@@ -46,6 +46,8 @@ fn by_ai(ledger: &Ledger, table: &Name, key: &str) -> bool {
 pub fn described(table: &Name, before: &Facts, draft: &Facts, ledger: &Ledger) -> Facts {
     let yours = fields(before)
         .into_iter()
+        // Only a person takes a personal mark away, whoever made it.
+        .filter(|(field, _)| !matches!(field, Field::Personal(_)))
         .filter(|(field, _)| by_ai(ledger, table, &field.key()))
         .fold(before.clone(), |facts, (field, _)| without(&facts, &field));
     let fresh = fields(draft)
@@ -226,6 +228,50 @@ impl Standing {
     }
 }
 
+/// The database's own comment on `column`, where what is known says
+/// something else: both are shown.
+#[must_use]
+pub fn other_comment(table: &Table, facts: &Facts, column: &str) -> Option<String> {
+    let comment = table
+        .columns
+        .iter()
+        .find(|c| *c.name == *column)?
+        .comment
+        .as_deref()?;
+    let means = facts.column(column)?.means.as_ref()?.as_str();
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let unmarked = without_mark(comment);
+    let (said, known) = (words(&unmarked), words(means));
+    // One written into the other says nothing else: "Paid back, in EUR".
+    let within = |all: &[String], some: &[String]| {
+        some.is_empty() || all.windows(some.len()).any(|part| part == some)
+    };
+    (!within(&said, &known) && !within(&known, &said)).then_some(unmarked)
+}
+
+/// `comment` but for the mark that keeps a column from the AI.
+fn without_mark(comment: &str) -> String {
+    // Lower case keeps every byte in its place.
+    match comment.to_ascii_lowercase().find(PII) {
+        Some(at) => {
+            let (before, after) = (comment.get(..at), comment.get(at + PII.len()..));
+            let (before, after) = (before.unwrap_or(comment), after.unwrap_or_default());
+            format!("{} {}", before.trim(), after.trim())
+                .trim()
+                .to_owned()
+        }
+        None => comment.trim().to_owned(),
+    }
+}
+
+/// What the chip of a personal column says.
+pub const PERSONAL: &str = "personal";
+
 /// One column as it is shown: what it holds and how sure that is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnLine {
@@ -313,7 +359,7 @@ pub fn lines(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<ColumnLine> {
                 chips: unit
                     .into_iter()
                     .chain(codes)
-                    .chain(said.personal.then(|| Box::from("personal")))
+                    .chain(said.personal.then(|| Box::from(PERSONAL)))
                     .collect(),
                 standing,
             })
@@ -400,14 +446,7 @@ pub fn comments(table: &Table, facts: &Facts) -> Comments {
             return None;
         }
         // The mark goes back at the end.
-        let unmarked = match mark {
-            Some(at) => {
-                let (before, after) = (now.get(..at), now.get(at + PII.len()..));
-                let (before, after) = (before.unwrap_or(now), after.unwrap_or_default());
-                format!("{} {}", before.trim(), after.trim())
-            }
-            None => now.to_owned(),
-        };
+        let unmarked = without_mark(now);
         let mut words = means.unwrap_or(&unmarked).trim().to_owned();
         if let Some(unit) = said.unit {
             let counted = said.currency.map_or_else(
@@ -865,6 +904,38 @@ mod tests {
         assert_eq!(means("status").as_deref(), Some("said by a person"));
         assert_eq!(means("reason").as_deref(), Some("a better draft"));
         assert_eq!(means("amount"), None);
+    }
+
+    #[test]
+    fn a_comment_that_says_otherwise_is_shown_beside_the_line() {
+        let commented = |comment: &str| {
+            let column = Column {
+                comment: Some(comment.into()),
+                ..Column::new("amount", "numeric")
+            };
+            Table::new(refunds(), vec![column])
+        };
+        let facts = of(vec![column("amount", "Paid back, without tax")]);
+        let other = |comment| other_comment(&commented(comment), &facts, "amount");
+        assert_eq!(other("With tax [pii]").as_deref(), Some("With tax"));
+        assert_eq!(other("paid back, without tax."), None);
+        assert_eq!(other("Paid back, without tax, in EUR"), None);
+        assert_eq!(other("[PII]"), None);
+        assert_eq!(
+            other_comment(&commented("With tax"), &of(vec![]), "amount"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_description_takes_no_personal_mark_away() {
+        let before = of(vec![column("email", "an old draft")]).marked_personal("email");
+        let draft = of(vec![column("email", "a better draft")]);
+        let ledger = ai(&["means:email", "personal:email"]);
+        let after = described(&refunds(), &before, &draft, &ledger);
+        let email = after.column("email").unwrap();
+        assert_eq!(email.means.as_ref().unwrap().as_str(), "a better draft");
+        assert!(email.personal);
     }
 
     #[test]

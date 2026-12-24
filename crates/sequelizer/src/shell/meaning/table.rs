@@ -4,6 +4,7 @@
 //! wrong or missing. It draws the window's one [`Meaning`]: nothing is
 //! read twice, and nothing from the database.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use gpui::{
@@ -12,7 +13,7 @@ use gpui::{
     div, prelude::*, px, rgb, rgba,
 };
 use sequelizer_context::facts::Facts;
-use sequelizer_context::fits;
+use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine, Standing};
 use sequelizer_context::{Catalog, Name, Table};
 
@@ -23,10 +24,12 @@ use super::telling::Telling;
 use super::{Meaning, Stage, against, renamed};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
+use crate::local::Local;
 use crate::theme::size::{CARD_ROW, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow, segmented, tip};
+use crate::units;
 
 /// The edit dialog, and the card that says why.
 const DIALOG: f32 = 460.;
@@ -37,6 +40,8 @@ pub(in crate::shell) enum TableMeaningEvent {
     ChooseModel,
     /// Every change to what is known, on the database's page.
     History,
+    /// A question about this column.
+    Ask(Box<str>),
     /// The SQL that puts it in the database, as comments.
     Comments(Name, meaning::Comments),
 }
@@ -48,12 +53,37 @@ struct Editing {
     means: Entity<TextField>,
     points_to: Entity<TextField>,
     personal: bool,
+    /// Personal here until now: what turning it off is asked about.
+    was_personal: bool,
+    /// The database's name, typed to unmark it on a protected environment.
+    confirm: Option<Entity<TextField>>,
+    /// Where the line can be kept for this environment alone.
+    others: Option<Others>,
     wrong: Option<SharedString>,
     /// Being held against the rows and kept; held so Cancel ends it.
     keeping: Option<Task<()>>,
     /// The first field takes the keyboard at the next draw.
     fresh: bool,
-    _events: [Subscription; 2],
+    _events: [Option<Subscription>; 3],
+}
+
+/// The database's other environments.
+struct Others {
+    names: SharedString,
+    /// Whether the line is theirs too.
+    shared: bool,
+    /// Those the column isn't on, once looked for.
+    without: Option<SharedString>,
+    _looking: Task<()>,
+}
+
+impl Editing {
+    /// Whether it can be kept: letting the AI read a personal column on a
+    /// protected environment takes the database's name.
+    fn allowed(&self, database: &str, cx: &gpui::App) -> bool {
+        let confirm = self.confirm.as_ref().filter(|_| !self.personal);
+        confirm.is_none_or(|field| field.read(cx).text().trim() == database)
+    }
 }
 
 pub(in crate::shell) struct TableMeaning {
@@ -294,12 +324,30 @@ impl TableMeaning {
     pub(in crate::shell) fn edit(&mut self, column: &str, cx: &mut Context<Self>) {
         let empty = Facts::default();
         let owner = self.owner.read(cx);
+        let protected = owner.is_protected();
         let Some(known) = &owner.known else { return };
         let Some(table) = known.catalog.as_ref().and_then(|c| c.get(&self.name)) else {
             return;
         };
         let facts = known.facts.get(&self.name).unwrap_or(&empty);
-        let now = ColumnEdit::of(table, facts, column);
+        // As it is here, where it was said for here alone.
+        let choices = known.compared.fits.get(&self.name).map(|fit| &fit.choices);
+        let own: Vec<(String, &Facts)> = fits::own_keys(column)
+            .into_iter()
+            .filter_map(|key| match choices?.get(key.as_str()) {
+                Some(Choice::Here(said)) => Some((key, &**said)),
+                _ => None,
+            })
+            .collect();
+        let shared = own.is_empty();
+        let here = own.iter().fold(Cow::Borrowed(facts), |facts, (key, said)| {
+            Cow::Owned(fits::instead(&facts, key, said))
+        });
+        let now = ColumnEdit::of(table, &here, column);
+        let others = owner
+            .alone_here()
+            .and_then(|here| others(&known.environments, &here));
+        let personal = now.personal && !known.not_personal(&self.name, column);
         let type_name = table
             .columns
             .iter()
@@ -323,19 +371,57 @@ impl TableMeaning {
         };
         let (means, first) = field(&now.means, "In a few words", false);
         let (points_to, second) = field(&now.points_to, "schema.table.column", true);
+        let named = personal && protected;
+        let (confirm, third) = named
+            .then(|| field("", "The database's name", true))
+            .unzip();
+        let others = others.map(|names| Others {
+            names,
+            shared,
+            without: None,
+            _looking: self.look_elsewhere(column, cx),
+        });
         self.why = None;
         self.editing = Some(Editing {
+            others,
             column: column.into(),
             type_name,
             means,
             points_to,
-            personal: now.personal,
+            personal,
+            was_personal: personal,
+            confirm,
             wrong: None,
             keeping: None,
             fresh: true,
-            _events: [first, second],
+            _events: [Some(first), Some(second), third],
         });
         cx.notify();
+    }
+
+    /// Looks for the environments that don't have `column`, in what was
+    /// last read of them on this Mac.
+    fn look_elsewhere(&self, column: &str, cx: &Context<Self>) -> Task<()> {
+        let place = self.owner.read(cx).place();
+        // The job's own copies.
+        let (name, column) = (self.name.clone(), Box::<str>::from(column));
+        let looking = cx
+            .global::<Local>()
+            .ask(move |store| renamed::without(store, &place, &name, &column));
+        cx.spawn(async move |view, cx| {
+            // Not known, the dialog says nothing of it.
+            let Some(Ok(without)) = looking.await else {
+                return;
+            };
+            view.update(cx, |view, cx| {
+                let others = view.editing.as_mut().and_then(|e| e.others.as_mut());
+                if let Some(others) = others.filter(|_| !without.is_empty()) {
+                    others.without = Some(listed(&without).into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -347,19 +433,24 @@ impl TableMeaning {
     /// speak against, which is asked about.
     fn keep(&mut self, cx: &mut Context<Self>) {
         let owner = self.owner.downgrade();
+        let database = self.owner.read(cx).database_name();
         let Some(editing) = self.editing.as_mut().filter(|e| e.keeping.is_none()) else {
             return;
         };
+        if !editing.allowed(&database, cx) {
+            return;
+        }
         let edit = ColumnEdit {
             means: editing.means.read(cx).text().to_owned(),
             points_to: editing.points_to.read(cx).text().to_owned(),
             personal: editing.personal,
         };
+        let alone = editing.others.as_ref().is_some_and(|o| !o.shared);
         // The task's own copies.
         let (name, column) = (self.name.clone(), editing.column.clone());
         editing.keeping = Some(cx.spawn(async move |view, cx| {
             let what = against::edited(&column);
-            let kept = against::keep_edit(&owner, name, column, edit, cx).await;
+            let kept = against::keep_edit(&owner, name, column, (edit, alone), cx).await;
             view.update(cx, |view, cx| {
                 match (kept, &mut view.editing) {
                     (Err(wrong), Some(editing)) => {
@@ -428,7 +519,7 @@ impl TableMeaning {
             (None, None, None) if facts.is_none() => div()
                 .body()
                 .text_color(rgb(palette.muted))
-                .child("Nothing is known about this table yet."),
+                .child(from_database(table)),
             _ => div(),
         };
         let does = if busy {
@@ -546,7 +637,7 @@ impl TableMeaning {
         &self,
         at: usize,
         line: &ColumnLine,
-        (why, fits, elsewhere): (Option<Vec<String>>, &Fits, Option<&str>),
+        (why, fits, elsewhere, comment): (Option<Vec<String>>, &Fits, Option<&str>, Option<String>),
         palette: &Palette,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -558,7 +649,7 @@ impl TableMeaning {
         let mark = fits
             .mark(palette)
             .unwrap_or_else(|| standing(line.standing, palette));
-        column(line, fits.note(), palette)
+        column(line, fits.note().or(comment.as_deref()), palette)
             .when(at == 0, Styled::border_t_0)
             .id(("meaning-column", at))
             .debug_selector(move || format!("meaning-column-{at}"))
@@ -598,7 +689,6 @@ impl TableMeaning {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let column = line.column.clone();
         // Said for here alone: the click's own copy of its line.
         let own = match fits {
             Fits::Own { key, .. } => Some(key.clone()),
@@ -664,23 +754,7 @@ impl TableMeaning {
             )
             .children(own.map(|key| Self::take_back_row(key, palette, cx)))
             .when(tells && !matches!(fits, Fits::Own { .. }), |d| {
-                d.child(
-                    div()
-                        .px(px(S3))
-                        .py(px(S2))
-                        .border_t_1()
-                        .border_color(rgb(palette.line))
-                        .flex()
-                        .child(
-                            Button::new("meaning-wrong", "It's wrong")
-                                .render(palette)
-                                .debug_selector(|| "meaning-wrong".to_owned())
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    cx.stop_propagation();
-                                    view.wrong(&column, window, cx);
-                                })),
-                        ),
-                )
+                d.child(Self::doubt_row(line, palette, cx))
             });
         let over = deferred(
             anchored()
@@ -696,6 +770,41 @@ impl TableMeaning {
             .bottom_0()
             .child(over)
             .into_any_element()
+    }
+
+    /// What can be asked of a line: to put it right, or anything else.
+    fn doubt_row(line: &ColumnLine, palette: &Palette, cx: &Context<Self>) -> Div {
+        // The presses' own copies.
+        let (column, about) = (line.column.clone(), line.column.clone());
+        div()
+            .px(px(S3))
+            .py(px(S2))
+            .border_t_1()
+            .border_color(rgb(palette.line))
+            .flex()
+            .gap(px(S1))
+            .child(
+                Button::new("meaning-wrong", "It's wrong")
+                    .render(palette)
+                    .debug_selector(|| "meaning-wrong".to_owned())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.wrong(&column, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("meaning-ask-line", "Ask about it")
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .debug_selector(|| "meaning-ask-line".to_owned())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.why = None;
+                        // The question's own copy.
+                        cx.emit(TableMeaningEvent::Ask(about.clone()));
+                        cx.notify();
+                    })),
+            )
     }
 
     /// Lets go of what was said for this environment alone.
@@ -776,7 +885,10 @@ impl TableMeaning {
         )
     }
 
-    fn dialog(editing: &Editing, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    fn dialog(&self, editing: &Editing, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let owner = self.owner.read(cx);
+        let (alone, database) = (owner.alone(), owner.database_name());
+        let confirm = editing.confirm.as_ref().filter(|_| !editing.personal);
         let head = div()
             .flex()
             .items_center()
@@ -814,7 +926,7 @@ impl TableMeaning {
             .child(
                 Button::new("meaning-edit-keep", "Keep")
                     .kind(Kind::Primary)
-                    .disabled(editing.keeping.is_some())
+                    .disabled(editing.keeping.is_some() || !editing.allowed(&database, cx))
                     .render(palette)
                     .debug_selector(|| "meaning-edit-keep".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| view.keep(cx))),
@@ -833,7 +945,21 @@ impl TableMeaning {
             .child(head)
             .child(labelled("It means", &editing.means))
             .child(labelled("Points to", &editing.points_to))
-            .child(personal(editing.personal, palette, cx))
+            .child(personal(editing, alone.as_deref(), palette, cx))
+            .children(confirm.map(|field| {
+                let on = alone.as_deref().unwrap_or("this connection");
+                labelled(
+                    format!("Type {database} to let the AI read it on {on}"),
+                    field,
+                )
+                .debug_selector(|| "meaning-unmark".to_owned())
+            }))
+            .children(
+                editing
+                    .others
+                    .as_ref()
+                    .map(|others| everywhere(others, palette, cx)),
+            )
             .child(foot);
         div()
             .id("meaning-edit-behind")
@@ -855,29 +981,114 @@ impl TableMeaning {
     }
 }
 
-fn labelled(label: &'static str, field: &Entity<TextField>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(S1))
-        .child(div().small().medium().child(label))
-        // Entity handles are cheap references.
-        .child(Entity::clone(field))
+/// What a table nobody described is told from.
+fn from_database(table: &Table) -> String {
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    let commented = table.columns.iter().filter(|c| c.comment.is_some()).count();
+    if commented == 0 {
+        return "Nothing is known about this table yet.".to_owned();
+    }
+    format!(
+        "From its comments, keys and names. {} of {} {} a comment.",
+        count(commented),
+        units::count(count(table.columns.len()), "column", "columns"),
+        if commented == 1 { "has" } else { "have" },
+    )
 }
 
-/// Whether the column is about a person.
-fn personal(on: bool, palette: &Palette, cx: &Context<TableMeaning>) -> Div {
+/// "Staging and Production", of any number of names.
+fn listed(names: &[Box<str>]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The environments but for `here`; `None` where it is the only one.
+fn others(all: &[Box<str>], here: &str) -> Option<SharedString> {
+    // The dialog's own words.
+    let others: Vec<Box<str>> = all
+        .iter()
+        .filter(|name| ***name != *here)
+        .cloned()
+        .collect();
+    (!others.is_empty()).then(|| listed(&others).into())
+}
+
+/// Whether the line is the other environments' too.
+fn everywhere(others: &Others, palette: &Palette, cx: &Context<TableMeaning>) -> Div {
+    let words: SharedString = match &others.without {
+        _ if !others.shared => "Off, what it means and points to is for here alone".into(),
+        Some(without) if without == &others.names => {
+            "The column isn't there yet. The line waits for it".into()
+        }
+        Some(without) => format!("It isn't on {without} yet. The line waits for it").into(),
+        None => "One line for all of them".into(),
+    };
     div()
         .flex()
         .items_center()
         .justify_between()
         .child(
-            div().child(div().small().medium().child("Personal")).child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child("Kept from the AI where AI privacy withholds it"),
-            ),
+            div()
+                .child(
+                    div()
+                        .small()
+                        .medium()
+                        .child(format!("On {} too", others.names)),
+                )
+                .child(div().small().text_color(rgb(palette.muted)).child(words)),
+        )
+        .child(segmented(
+            palette,
+            "meaning-shared",
+            [(true, "On", None), (false, "Off", None)],
+            others.shared,
+            cx,
+            |view: &mut TableMeaning, shared, _, cx| {
+                let others = view.editing.as_mut().and_then(|e| e.others.as_mut());
+                if let Some(others) = others {
+                    others.shared = shared;
+                    cx.notify();
+                }
+            },
+        ))
+}
+
+fn labelled(label: impl Into<SharedString>, field: &Entity<TextField>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .child(div().small().medium().child(label.into()))
+        // Entity handles are cheap references.
+        .child(Entity::clone(field))
+}
+
+/// Whether the column is about a person; `alone` is the environment that
+/// unmarking it is for.
+fn personal(
+    editing: &Editing,
+    alone: Option<&str>,
+    palette: &Palette,
+    cx: &Context<TableMeaning>,
+) -> Div {
+    let on = editing.personal;
+    let words: SharedString = match alone {
+        Some(here) if editing.was_personal && !on => {
+            format!("Not on {here}. Kept from the AI everywhere else").into()
+        }
+        _ => "Kept from the AI where AI privacy withholds it".into(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .child(div().small().medium().child("Personal"))
+                .child(div().small().text_color(rgb(palette.muted)).child(words)),
         )
         .child(segmented(
             palette,
@@ -941,8 +1152,15 @@ impl Render for TableMeaning {
             )),
             Some((known, Some(table))) => {
                 let facts = known.facts.get(&self.name).unwrap_or(&empty);
-                let lines = meaning::every_column(table, facts, &known.ledger);
                 let here_name = owner.environment();
+                let mut lines = meaning::every_column(table, facts, &known.ledger);
+                for line in &mut lines {
+                    if known.not_personal(&self.name, &line.column) {
+                        line.chips.retain(|chip| **chip != *meaning::PERSONAL);
+                        line.chips
+                            .push(format!("not personal on {here_name}").into());
+                    }
+                }
                 let mut compared = false;
                 let rows = lines.iter().enumerate().map(|(at, line)| {
                     let why = (self.why.as_deref() == Some(&*line.column))
@@ -950,7 +1168,9 @@ impl Render for TableMeaning {
                     let fits = Fits::of(known, &self.name, &line.column, &here_name);
                     compared |= !matches!(fits, Fits::AsWritten | Fits::Own { .. });
                     let elsewhere = known.renames.elsewhere(&self.name, &line.column);
-                    self.line(at, line, (why, &fits, elsewhere), palette, cx)
+                    let comment = meaning::other_comment(table, facts, &line.column)
+                        .map(|comment| format!("The database's comment: {comment}"));
+                    self.line(at, line, (why, &fits, elsewhere, comment), palette, cx)
                 });
                 let rows: Vec<_> = rows.collect();
                 let asked = known.renames.first(&self.name);
@@ -974,7 +1194,7 @@ impl Render for TableMeaning {
         let editing = self
             .editing
             .as_ref()
-            .map(|editing| Self::dialog(editing, palette, cx));
+            .map(|editing| self.dialog(editing, palette, cx));
         div()
             .size_full()
             .relative()

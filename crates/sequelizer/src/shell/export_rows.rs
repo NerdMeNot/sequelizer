@@ -9,9 +9,9 @@ use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions,
-    div, prelude::*, px, rgb, rgba,
+    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window,
+    actions, div, prelude::*, px, rgb, rgba,
 };
 use sequelizer_engine::export::Kind as Holds;
 use sequelizer_engine::rows_file::{Form, RowsFile, file_name};
@@ -111,6 +111,27 @@ fn full_words(full: Full) -> SharedString {
     }
 }
 
+/// A form rows may be written in, with a word on it.
+pub(super) fn form_card(
+    (name, word): (&'static str, &'static str),
+    on: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    div()
+        .id(name)
+        .flex_1()
+        .px(px(S3))
+        .py(px(10.))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(if on { palette.accent } else { palette.border }))
+        .when(on, |card| card.bg(rgb(palette.dock)))
+        .cursor_pointer()
+        .when(!on, |card| card.hover(|s| s.bg(rgb(palette.hover))))
+        .child(div().medium().child(name))
+        .child(div().small().text_color(rgb(palette.muted)).child(word))
+}
+
 /// Where the file is written until it is complete: beside its place, so
 /// moving it there is one step on the same disk.
 fn unfinished(path: &Path) -> PathBuf {
@@ -119,7 +140,7 @@ fn unfinished(path: &Path) -> PathBuf {
 }
 
 /// A file being written, gone again unless it is finished.
-struct Written {
+pub(super) struct Written {
     file: std::fs::File,
     at: PathBuf,
     place: PathBuf,
@@ -127,7 +148,7 @@ struct Written {
 }
 
 impl Written {
-    fn new(place: PathBuf) -> std::io::Result<Self> {
+    pub(super) fn new(place: PathBuf) -> std::io::Result<Self> {
         let at = unfinished(&place);
         Ok(Self {
             file: std::fs::File::create(&at)?,
@@ -137,13 +158,13 @@ impl Written {
         })
     }
 
-    fn with(mut self, bytes: &[u8]) -> std::io::Result<Self> {
+    pub(super) fn with(mut self, bytes: &[u8]) -> std::io::Result<Self> {
         self.file.write_all(bytes)?;
         Ok(self)
     }
 
     /// Writes how it ends and puts it in its place.
-    fn finish(mut self, end: Option<End>) -> std::io::Result<()> {
+    pub(super) fn finish(mut self, end: Option<End>) -> std::io::Result<()> {
         if let Some(end) = end {
             self.file.write_all(&end.tail)?;
             self.file.seek(SeekFrom::Start(end.patch_at))?;
@@ -396,21 +417,8 @@ impl ExportRows {
             .flex()
             .gap(px(S2))
             .children(FORMS.iter().map(|&(form, name, word)| {
-                let on = form == self.form;
-                div()
-                    .id(name)
+                form_card((name, word), form == self.form, palette)
                     .debug_selector(move || format!("export-{}", form.extension()))
-                    .flex_1()
-                    .px(px(S3))
-                    .py(px(10.))
-                    .rounded(px(RADIUS))
-                    .border_1()
-                    .border_color(rgb(if on { palette.accent } else { palette.border }))
-                    .when(on, |card| card.bg(rgb(palette.dock)))
-                    .cursor_pointer()
-                    .when(!on, |card| card.hover(|s| s.bg(rgb(palette.hover))))
-                    .child(div().medium().child(name))
-                    .child(div().small().text_color(rgb(palette.muted)).child(word))
                     .on_click(cx.listener(move |view, _, _, cx| view.choose(form, cx)))
             }))
     }

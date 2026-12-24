@@ -334,6 +334,29 @@ impl Meaning {
         })
     }
 
+    /// The environment's name, where something can be said of it alone.
+    pub(super) fn alone(&self) -> Option<Box<str>> {
+        self.place.alone().map(|here| here.name.clone())
+    }
+
+    /// A job's own copy of where the facts are kept.
+    pub(super) fn place(&self) -> super::kept::Place {
+        self.place.clone()
+    }
+
+    /// The database's name, typed to let the AI do more on a protected
+    /// environment.
+    pub(super) fn database_name(&self) -> SharedString {
+        self.place.database.to_string().into()
+    }
+
+    pub(super) fn is_protected(&self) -> bool {
+        self.place
+            .environment
+            .as_ref()
+            .is_some_and(sequelizer_store::Environment::is_protected)
+    }
+
     pub(super) fn environment(&self) -> Box<str> {
         self.place
             .environment

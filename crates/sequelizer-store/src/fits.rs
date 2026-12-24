@@ -20,6 +20,7 @@ fn written(choice: &Choice) -> (&'static str, String) {
         Choice::Same => ("same", String::new()),
         Choice::Later => ("later", String::new()),
         Choice::Here(instead) => ("here", instead.to_yaml()),
+        Choice::NotPersonal => ("not-personal", String::new()),
     }
 }
 
@@ -30,6 +31,7 @@ fn read(choice: &str, instead: &str) -> Option<Choice> {
         "asked" => Choice::Asked,
         "same" => Choice::Same,
         "later" => Choice::Later,
+        "not-personal" => Choice::NotPersonal,
         "here" if instead.trim().is_empty() => Choice::Here(Box::<Facts>::default()),
         "here" => Choice::Here(Box::new(facts::read_table(instead).ok()?)),
         _ => return None,

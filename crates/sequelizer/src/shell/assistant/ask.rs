@@ -18,6 +18,7 @@ use std::time::SystemTime;
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
 use sequelizer_ai::Gateway;
 use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
+use sequelizer_context::atlas::Mark;
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::Running;
@@ -28,6 +29,7 @@ use super::{Assistant, Place, Rules};
 use crate::charts::{Drawn, Listed};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
+use crate::shell::meaning::kept::{Word, note_terms};
 
 pub(super) use flow::begin;
 
@@ -193,8 +195,16 @@ pub(super) enum Guess {
 #[derive(Debug, Clone)]
 pub(super) struct Remembered {
     pub(super) said: gpui::SharedString,
-    /// The term it was kept as, and the one it took the place of.
-    pub(super) undo: Option<(facts::Line, Option<facts::Term>)>,
+    pub(super) undo: Option<Undo>,
+}
+
+/// The term a word was kept as, and what it took the place of.
+#[derive(Debug, Clone)]
+pub(super) struct Undo {
+    name: facts::Line,
+    earlier: Option<facts::Term>,
+    /// Whose the earlier one was, once the store has said.
+    mark: Option<Mark>,
 }
 
 /// A turn read in phases.
@@ -591,10 +601,19 @@ impl Assistant {
         if let Some(asking) = self.asking_mut() {
             asking.remembered = Some(Remembered {
                 said: said.into(),
-                undo: Some((name, earlier)),
+                undo: Some(Undo {
+                    name: name.clone(), // the store's job marks it by name
+                    earlier,
+                    mark: None,
+                }),
             });
         }
-        self.keep_about(&about, "You confirmed what a word means", cx);
+        self.keep_about(
+            &about,
+            "You confirmed what a word means",
+            Some(Word::Confirmed(name)),
+            cx,
+        );
     }
 
     /// Takes back the word kept last: what it meant before, it means again.
@@ -603,9 +622,14 @@ impl Assistant {
             .asking_mut()
             .and_then(|asking| asking.remembered.as_mut())
             .and_then(|kept| kept.undo.take());
-        let (Some((name, earlier)), Some(session)) = (undo, self.session.as_mut()) else {
+        let (Some(undo), Some(session)) = (undo, self.session.as_mut()) else {
             return;
         };
+        let Undo {
+            name,
+            earlier,
+            mark,
+        } = undo;
         let mut about = session.grounds.about.clone().unwrap_or_default();
         about.terms.retain(|kept| kept.name != name);
         about.terms.extend(earlier);
@@ -616,7 +640,12 @@ impl Assistant {
                 undo: None,
             });
         }
-        self.keep_about(&about, "You took back what a word means", cx);
+        self.keep_about(
+            &about,
+            "You took back what a word means",
+            Some(Word::TakenBack(name, mark)),
+            cx,
+        );
         cx.notify();
     }
 
@@ -646,12 +675,19 @@ impl Assistant {
                 asking.reading.reword(at, &words, &ground);
             }
         }
-        self.keep_about(&about, "You said when the year starts", cx);
+        self.keep_about(&about, "You said when the year starts", None, cx);
         self.settle_reading(cx);
     }
 
     /// Writes the database's facts, as the person changed them here.
-    fn keep_about(&self, about: &DatabaseFacts, what: &'static str, cx: &Context<Self>) {
+    /// `word` is the one they confirmed or took back.
+    fn keep_about(
+        &self,
+        about: &DatabaseFacts,
+        what: &'static str,
+        word: Option<Word>,
+        cx: &Context<Self>,
+    ) {
         let (Some(place), Some(local)) = (&self.place, cx.try_global::<Local>()) else {
             return;
         };
@@ -668,7 +704,7 @@ impl Assistant {
                 database: &database,
             };
             let at = SystemTime::now();
-            let wrote = store
+            store
                 .write_knowledge(
                     scope,
                     None,
@@ -680,13 +716,20 @@ impl Assistant {
                         at,
                     },
                 )
-                .ok();
+                .ok()?;
             // Where a term came from is Meaning's; the answer needs none of it.
-            crate::shell::meaning::kept::note_terms(store, scope, &about, at).ok();
-            wrote
+            note_terms(store, scope, &about, word, at).ok().flatten()
         });
-        cx.spawn(async move |_, cx| {
-            keeping.await;
+        cx.spawn(async move |this, cx| {
+            if let Some(mark) = keeping.await.flatten() {
+                this.update(cx, |assistant, _| {
+                    let kept = assistant.asking_mut().and_then(|a| a.remembered.as_mut());
+                    if let Some(undo) = kept.and_then(|kept| kept.undo.as_mut()) {
+                        undo.mark = Some(mark);
+                    }
+                })
+                .ok();
+            }
             if let Some(meaning) = meaning {
                 meaning
                     .update(cx, crate::shell::meaning::Meaning::changed)

@@ -1978,6 +1978,18 @@ fn a_table_is_described_and_changed_on_its_meaning_tab(cx: &mut TestAppContext) 
         cx.debug_bounds("meaning-wrong").is_none()
     });
     assert!(cx.debug_bounds("meaning-telling").is_some());
+
+    // Or asked about: a conversation, begun with the column.
+    click("meaning-mark-2", cx);
+    until(cx, "why, again", |cx| {
+        cx.debug_bounds("meaning-ask-line").is_some()
+    });
+    click("meaning-ask-line", cx);
+    until(cx, "the question begun", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.converse_shown() && shell.assistant.read(cx).composed(cx).contains("refunds.")
+        })
+    });
 }
 
 /// What `sales.refunds` is, written on another environment than `here`,
@@ -3012,6 +3024,115 @@ fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
     assert_eq!(value(read(note, cx)).as_deref(), Some("marker-zq"));
 }
 
+/// Letting the AI read a personal column counts for this environment
+/// alone; a protected one takes the database's name first.
+#[gpui::test]
+fn a_personal_column_is_let_through_on_one_environment(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, _, cx) = shop_window("sqz_window_unmark", access, cx);
+    let saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
+    let (id, group) = (saved.id, saved.group.id);
+    let (moved, open) = wait(cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let key = sequelizer_store::database_key(group);
+            let scope = Scope {
+                connection: &key,
+                database: "",
+            };
+            let write = sequelizer_store::Write {
+                text: "# sequelizer facts 1\ncolumns:\n  note:\n    personal: yes\n",
+                shape: None,
+                by_ai: false,
+                what: "You said: so",
+                at: std::time::SystemTime::now(),
+            };
+            let orders = Name::new("sales", "orders");
+            store.write_knowledge(scope, Some(&orders), write).unwrap();
+            let environments = store.environments().unwrap();
+            let closed = environments.iter().find(|e| e.is_protected()).unwrap();
+            store.move_connection(id, closed.id).unwrap();
+            let open = environments.iter().find(|e| !e.is_protected()).unwrap().id;
+            (store.connections().unwrap().pop().unwrap(), open)
+        })
+    }))
+    .unwrap();
+    let here = moved.environment.id;
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.moved_to(moved, cx);
+            shell.open_object(
+                "sales",
+                "orders",
+                sequelizer_engine::ObjectKind::Table,
+                true,
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    show_meaning(cx);
+    until(cx, "a line for every column", |cx| {
+        cx.debug_bounds("meaning-column-1").is_some()
+    });
+    click("meaning-column-1", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    assert!(cx.debug_bounds("meaning-unmark").is_none());
+    click("meaning-personal-1", cx);
+    until(cx, "the name asked for", |cx| {
+        cx.debug_bounds("meaning-unmark").is_some()
+    });
+    click("meaning-edit-keep", cx);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("meaning-edit-keep").is_some(),
+        "nothing is kept without the name"
+    );
+    click("meaning-unmark", cx);
+    cx.simulate_input("sqz_window_unmark");
+    click("meaning-edit-keep", cx);
+    until(cx, "the line kept", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
+
+    let orders = Name::new("sales", "orders");
+    let (facts, _) = kept(&shell, &orders, cx);
+    assert!(facts.column("note").unwrap().personal, "still so for all");
+    let choices = |environment: i64, cx: &VisualTestContext| {
+        wait(cx.read(|cx| {
+            cx.global::<Local>().ask(move |store| {
+                let key = sequelizer_store::database_key(group);
+                let scope = Scope {
+                    connection: &key,
+                    database: "",
+                };
+                store.fit_choices(scope, environment).unwrap()
+            })
+        }))
+        .unwrap()
+    };
+    let said = choices(here, cx);
+    assert!(sequelizer_context::fits::not_personal(
+        &said[&orders],
+        "note"
+    ));
+    assert!(choices(open, cx).is_empty());
+
+    // Personal here again, with nothing to type.
+    click("meaning-column-1", cx);
+    until(cx, "the line's dialog again", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    click("meaning-personal-0", cx);
+    click("meaning-edit-keep", cx);
+    until(cx, "the line kept again", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
+    assert!(choices(here, cx).is_empty());
+}
+
 /// Opens `sales.refunds` where production, as last read on this Mac,
 /// calls `amount` `paid`, and what is known is written under that name.
 fn paid_on_production((shell, there): (&Entity<Shell>, &'static str), cx: &mut VisualTestContext) {
@@ -3125,10 +3246,52 @@ fn a_renamed_column_keeps_its_line_under_both_names(cx: &mut TestAppContext) {
         let paid = facts.column("paid").and_then(|c| c.means.as_ref());
         paid.is_some_and(|means| means.as_str().contains("Paid back"))
     });
+    until(cx, "the dialog gone", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
     let facts = kept(&shell, &refunds, cx).0;
     assert_eq!(facts.columns.len(), 1, "one line for both");
     assert_eq!(facts.columns[0].also, ["amount".into()]);
     assert_eq!(&*facts.leave_out[0].keep, "paid > 0");
+
+    // For here alone, the line the others share stays as it was.
+    let means = |facts: &sequelizer_context::facts::Facts, column: &str| {
+        let said = facts.column(column).unwrap().means.as_ref();
+        said.unwrap().as_str().to_owned()
+    };
+    let shared = means(&facts, "paid");
+    for (press, words) in [("meaning-shared-1", "Only here"), ("", "Still only here")] {
+        click("meaning-column-3", cx);
+        until(cx, "the line's dialog again", |cx| {
+            cx.debug_bounds("meaning-shared-1").is_some()
+        });
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(words);
+        if !press.is_empty() {
+            click(press, cx);
+        }
+        click("meaning-edit-keep", cx);
+        until(cx, "it kept for here", |cx| {
+            cx.debug_bounds("meaning-edit-keep").is_none()
+        });
+        assert_eq!(means(&kept(&shell, &refunds, cx).0, "paid"), shared);
+        assert_eq!(means(&told(&shell, &key, here, cx).0, "amount"), words);
+    }
+    click("meaning-column-3", cx);
+    until(cx, "the line's dialog, for all of them", |cx| {
+        cx.debug_bounds("meaning-shared-0").is_some()
+    });
+    click("meaning-shared-0", cx);
+    click("meaning-edit-keep", cx);
+    until(cx, "it kept for all", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_none()
+    });
+    let facts = kept(&shell, &refunds, cx).0;
+    assert_eq!(means(&facts, "paid"), "Still only here");
+    assert_eq!(
+        means(&told(&shell, &key, here, cx).0, "amount"),
+        "Still only here"
+    );
     assert_eq!(sent.lock().unwrap().len(), 0, "nothing was sent");
 }
 

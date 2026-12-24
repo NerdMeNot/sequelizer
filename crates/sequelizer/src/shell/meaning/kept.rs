@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use sequelizer_context::atlas::{Ledger, Mark, Source};
 use sequelizer_context::facts::{self, DatabaseFacts, Facts, Field, SchemaFacts};
+use sequelizer_context::meaning::term_key;
 use sequelizer_context::{Catalog, Name};
 use sequelizer_sql::{Dialect, Learned, learn};
 use sequelizer_store::{Environment, Error, Proposal, SavedConnection, Scope, Store, Write};
@@ -35,6 +36,12 @@ pub struct Place {
 }
 
 impl Place {
+    /// The environment something can be said of alone: a saved
+    /// connection's.
+    pub fn alone(&self) -> Option<&Environment> {
+        self.environment.as_ref().filter(|_| self.group.is_some())
+    }
+
     pub fn scope(&self) -> Scope<'_> {
         Scope {
             connection: &self.key.0,
@@ -185,25 +192,59 @@ pub fn note_written(
     Ok(())
 }
 
-/// Marks each of the database's terms not marked yet as told by the
-/// person: who said each word. Called with every write of the
-/// database's facts.
+/// What the person did to one word, by its name.
+#[derive(Debug)]
+pub enum Word {
+    /// It is theirs now, whoever wrote it first.
+    Confirmed(facts::Line),
+    /// It is as it was, marked as it was then.
+    TakenBack(facts::Line, Option<Mark>),
+}
+
+/// Records whose each of the database's terms is: one not marked yet is
+/// the person's, and `word` is as they left it. Called with every write
+/// of the database's facts by a person. The mark `word` had before.
 pub fn note_terms(
     store: &mut Store,
     scope: Scope<'_>,
     facts: &DatabaseFacts,
+    word: Option<Word>,
     at: SystemTime,
-) -> Result<(), Error> {
+) -> Result<Option<Mark>, Error> {
     let ledger = store.ledger(scope)?;
     let database = Ledger::database();
-    let marks: Vec<(String, Mark)> = facts
+    let told = || Mark::new(Source::Told, at).by("you");
+    let mut marks: Vec<(String, Mark)> = facts
         .terms
         .iter()
-        .map(|t| format!("term:{}", t.name))
+        .map(term_key)
         .filter(|key| ledger.mark(&database, key).is_none())
-        .map(|key| (key, Mark::new(Source::Told, at).by("you")))
+        .map(|key| (key, told()))
         .collect();
-    store.mark_facts(scope, &database, &marks)
+    let mut before = None;
+    match word {
+        Some(Word::Confirmed(name)) => {
+            let key = named(&name);
+            // The ledger goes with this job; Undo needs the mark after it.
+            before = ledger.mark(&database, &key).cloned();
+            if before.is_some() {
+                marks.push((key, told()));
+            }
+        }
+        Some(Word::TakenBack(name, Some(mark))) => marks.push((named(&name), mark)),
+        // Forgotten whole: a word the AI finds later isn't the person's.
+        Some(Word::TakenBack(name, None)) => {
+            store.forget_marks(scope, &database, &[named(&name)])?;
+        }
+        None => {}
+    }
+    store.mark_facts(scope, &database, &marks)?;
+    Ok(before)
+}
+
+/// The key a word called `name` is marked under, as `term_key`'s.
+fn named(name: &facts::Line) -> String {
+    format!("term:{name}")
 }
 
 /// Keeps `after` as `table`'s facts (a new version saying `what`) and
@@ -434,10 +475,50 @@ mod tests {
             .to_yaml(),
         )
         .unwrap();
-        note_terms(&mut store, scope(), &about, first).unwrap();
-        note_terms(&mut store, scope(), &about, SystemTime::now()).unwrap();
+        note_terms(&mut store, scope(), &about, None, first).unwrap();
+        note_terms(&mut store, scope(), &about, None, SystemTime::now()).unwrap();
         let ledger = store.ledger(scope()).unwrap();
         let mark = ledger.mark(&Ledger::database(), "term:sales").unwrap();
         assert_eq!((mark.source, mark.at), (Source::Told, first));
+    }
+
+    /// A word the AI wrote becomes the person's once they confirm it, so
+    /// the next description leaves it alone; taken back, it is the AI's
+    /// again, and one that is gone leaves no mark behind.
+    #[test]
+    fn a_word_confirmed_is_the_persons_until_taken_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let name = Line::new("sales").unwrap();
+        let about = DatabaseFacts {
+            terms: vec![facts::Term {
+                name: name.clone(),
+                sql: "sum(total)".into(),
+                means: Line::new("Money taken").unwrap(),
+                also: Vec::new(),
+            }],
+            ..DatabaseFacts::default()
+        };
+        let database = Ledger::database();
+        let source = |store: &Store| {
+            let ledger = store.ledger(scope()).unwrap();
+            ledger.mark(&database, "term:sales").map(|m| m.source)
+        };
+        let drafted = Mark::new(Source::Drafted, at).by("ollama/none");
+        let marks = [("term:sales".to_owned(), drafted.clone())];
+        store.mark_facts(scope(), &database, &marks).unwrap();
+
+        let confirmed = Some(Word::Confirmed(name.clone()));
+        let before = note_terms(&mut store, scope(), &about, confirmed, at).unwrap();
+        assert_eq!(before.as_ref(), Some(&drafted));
+        assert_eq!(source(&store), Some(Source::Told));
+
+        let back = Some(Word::TakenBack(name.clone(), before));
+        note_terms(&mut store, scope(), &about, back, at).unwrap();
+        assert_eq!(source(&store), Some(Source::Drafted));
+
+        let gone = Some(Word::TakenBack(name, None));
+        note_terms(&mut store, scope(), &DatabaseFacts::default(), gone, at).unwrap();
+        assert_eq!(source(&store), None);
     }
 }

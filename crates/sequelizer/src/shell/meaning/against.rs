@@ -80,7 +80,7 @@ pub(super) async fn keep_edit(
     owner: &WeakEntity<Meaning>,
     name: Name,
     column: Box<str>,
-    edit: ColumnEdit,
+    (edit, alone): (ColumnEdit, bool),
     cx: &mut AsyncApp,
 ) -> Result<Vec<Objection>, SharedString> {
     let closed = || SharedString::from(CLOSED);
@@ -114,7 +114,14 @@ pub(super) async fn keep_edit(
     cx.update(|cx| {
         cx.global::<Local>().ask(move |store| {
             let (name, column, edit) = &*said;
-            data::keep_edit(store, &place, &catalog, (name, column), edit, &held)
+            data::keep_edit(
+                store,
+                &place,
+                &catalog,
+                (name, column),
+                (edit, alone),
+                &held,
+            )
         })
     })
     .await

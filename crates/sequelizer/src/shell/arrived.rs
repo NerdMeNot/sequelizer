@@ -54,6 +54,8 @@ pub(super) enum ArrivedEvent {
     ShowSchema(Box<str>),
     /// A described table pressed: its Meaning.
     Meaning(Name),
+    /// Something kept pressed: where it lives.
+    OpenKept(sequelizer_store::KeptAs),
     /// A described schema pressed: its page.
     AboutSchema(Box<str>),
     /// Another database on this server pressed.
@@ -221,6 +223,7 @@ impl ArrivedView {
                 MeaningEvent::ChooseModel => cx.emit(ArrivedEvent::ChooseModel),
                 // The events' own copies.
                 MeaningEvent::Open(table) => cx.emit(ArrivedEvent::Meaning(table.clone())),
+                MeaningEvent::OpenKept(what) => cx.emit(ArrivedEvent::OpenKept(*what)),
                 MeaningEvent::About(schema) => cx.emit(ArrivedEvent::AboutSchema(schema.clone())),
                 _ => {}
             }

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::atlas::{Ledger, merged, without};
+use crate::atlas::{Ledger, merged, only, without};
 use crate::facts::{ColumnFacts, Facts, Field, Kind, Line, Unit, Watch};
 use crate::{Name, Table};
 
@@ -124,13 +124,32 @@ pub enum Choice {
     Later,
     /// Here it is this instead; empty when it is only not used.
     Here(Box<Facts>),
+    /// The column is marked personal, but isn't on this environment.
+    NotPersonal,
+}
+
+/// The key a column's personal mark is kept under, and what a person says
+/// of it on one environment.
+#[must_use]
+pub fn personal_key(column: &str) -> String {
+    Field::Personal(column.into()).key()
+}
+
+/// Whether a person said `column`, marked personal, isn't on the
+/// environment `choices` are of.
+#[must_use]
+pub fn not_personal(choices: &Choices, column: &str) -> bool {
+    matches!(
+        choices.get(personal_key(column).as_str()),
+        Some(Choice::NotPersonal)
+    )
 }
 
 impl Choice {
     /// Whether a difference is settled by it.
     #[must_use]
     pub const fn settles(&self) -> bool {
-        matches!(self, Self::Same | Self::Here(_))
+        matches!(self, Self::Same | Self::Here(_) | Self::NotPersonal)
     }
 }
 
@@ -211,6 +230,7 @@ pub(crate) fn fields_of(key: &str, facts: &Facts) -> Vec<Field> {
     };
     match key.split_once(':') {
         None if key == "per" => vec![Field::Per],
+        Some(("means", c)) => vec![Field::Means(c.into())],
         Some(("unit", c)) => vec![Field::Unit(c.into())],
         Some(("time", c)) => vec![Field::Time(c.into())],
         Some(("codes", c)) => codes(c),
@@ -246,6 +266,32 @@ pub(crate) fn key_of(field: &Field) -> Option<String> {
         Field::Join(column, ..) => Some(format!("joins:{column}")),
         _ => None,
     }
+}
+
+/// The keys `column`'s words and where it points are kept under for one
+/// environment alone.
+#[must_use]
+pub fn own_keys(column: &str) -> [String; 2] {
+    [format!("means:{column}"), format!("joins:{column}")]
+}
+
+/// What `after` says `column` means, or points to, that `before` doesn't:
+/// each with the key it is kept under for one environment alone.
+#[must_use]
+pub fn only_here(before: &Facts, after: &Facts, column: &str) -> Vec<(String, Facts)> {
+    own_keys(column)
+        .into_iter()
+        .filter_map(|key| {
+            let said = |facts: &Facts| {
+                let all = fields_of(&key, facts);
+                all.iter().fold(Facts::default(), |said, field| {
+                    merged(&said, &only(facts, field))
+                })
+            };
+            let now = said(after);
+            (now != said(before)).then_some((key, now))
+        })
+        .collect()
 }
 
 /// Whether a column of this type says when.
@@ -689,6 +735,10 @@ pub fn in_use(facts: &Facts, differences: &[Difference], choices: &Choices, name
         .iter()
         .fold(used, |used, (key, choice)| match choice {
             Choice::Here(said) => instead(&used, key, said),
+            Choice::NotPersonal => key
+                .strip_prefix("personal:")
+                .map(|column| without(&used, &Field::Personal(column.into())))
+                .unwrap_or(used),
             _ => used,
         });
     open.iter()
@@ -713,9 +763,10 @@ pub fn about(key: &str) -> String {
         Some(("unit", c)) => format!("the unit of {c}"),
         Some(("time", c)) => format!("the time zone of {c}"),
         Some(("codes", c)) => format!("the codes of {c}"),
-        Some(("type", c)) => format!("what {c} means"),
+        Some(("type" | "means", c)) => format!("what {c} means"),
         Some(("joins", c)) => format!("what {c} points to"),
         Some(("leave-out", keep)) => format!("keeping only {keep}"),
+        Some(("personal", c)) => format!("whether {c} is personal"),
         _ => "what a row is".to_owned(),
     }
 }

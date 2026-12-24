@@ -11,7 +11,7 @@ use super::{Opened, Read, Sub, TableEvent, TableView, relations};
 use crate::db::TableRead;
 use crate::grid::ResultGrid;
 
-fn column(name: &str, type_name: &str) -> ColumnDetail {
+pub(super) fn column(name: &str, type_name: &str) -> ColumnDetail {
     ColumnDetail {
         name: name.into(),
         type_name: type_name.into(),
@@ -850,7 +850,20 @@ fn an_export_writes_every_row_whole_to_the_file(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 
+    // Stopped, it leaves the file that was there as it was.
     let path = std::env::temp_dir().join(format!("sqz-export-{}.csv", std::process::id()));
+    std::fs::write(&path, "last month's").unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.open_export(window, cx);
+        view.file_chosen(Some(path.clone()), cx);
+        view.start_export(&connection, window, cx);
+    });
+    cx.run_until_parked();
+    click("export-stop", cx);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "last month's");
+    events.update(cx, |events, _| events.clear());
+
     view.update_in(cx, |view, window, cx| {
         view.open_export(window, cx);
         view.file_chosen(Some(path.clone()), cx);

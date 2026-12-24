@@ -297,6 +297,21 @@ pub(in crate::shell) fn marked(
     }
     let mut all = marked_in(&written);
     if let Some(here) = here {
+        // Those a person said aren't personal on this environment.
+        let said = store.fit_choices(scope, here.1.id).map_err(unread)?;
+        let (facts, ..) = crate::shell::meaning::kept::sorted(&written);
+        all.retain(|marked| {
+            let name = Name::new(&marked.schema, &marked.table);
+            // One renamed is said of under the name it is kept by.
+            let kept = facts.get(&name).and_then(|facts| {
+                let mut columns = facts.columns.iter();
+                columns.find(|c| c.name == marked.column || c.also.contains(&marked.column))
+            });
+            let choices = said.get(&name);
+            !choices
+                .zip(kept)
+                .is_some_and(|(choices, kept)| fits::not_personal(choices, &kept.name))
+        });
         all.extend(marked_in(
             &fitted(store, scope, here, catalog, written)
                 .map_err(unread)?
@@ -566,6 +581,54 @@ mod tests {
         store.write_knowledge(scope, Some(&name), damaged).unwrap();
         let refused = marked(&store, scope, here, &catalog).unwrap_err();
         assert!(refused.contains("sales.shipments"), "{refused}");
+    }
+
+    /// Not personal on one environment, a column is read there under every
+    /// name it has, and withheld everywhere else.
+    #[test]
+    fn a_column_not_personal_here_is_still_withheld_elsewhere() {
+        let mut store = Store::open_in_memory().unwrap();
+        let name = Name::new("sales", "shipments");
+        let catalog = Catalog::new(vec![Table::new(
+            name.clone(),
+            vec![Column::new("tracking_number", "text")],
+        )]);
+        let scope = Scope {
+            connection: "database:1",
+            database: "",
+        };
+        let write = sequelizer_store::Write {
+            text: "# sequelizer facts 1\ncolumns:\n  tracking:\n    personal: yes\n    \
+                   also_named: [tracking_number]\n  email:\n    personal: yes\n",
+            shape: None,
+            by_ai: true,
+            what: "Described",
+            at: SystemTime::now(),
+        };
+        store.write_knowledge(scope, Some(&name), write).unwrap();
+        let environments = store.environments().unwrap();
+        let (here, there) = (&environments[0], &environments[1]);
+        let key = fits::personal_key("tracking_number");
+        choose(
+            &store,
+            (scope, here.id),
+            &catalog,
+            (&name, &key),
+            &Choice::NotPersonal,
+        )
+        .unwrap();
+        let withheld = |on: &Environment| -> Vec<Box<str>> {
+            let marked = marked(&store, scope, Some((Some(1), on)), &catalog).unwrap();
+            marked.columns().iter().map(|c| c.column.clone()).collect()
+        };
+        assert_eq!(withheld(here), ["email".into()]);
+        assert_eq!(
+            withheld(there),
+            ["email".into(), "tracking".into(), "tracking_number".into()]
+        );
+        // With no environment known, nothing is let through.
+        let marked = marked(&store, scope, None, &catalog).unwrap();
+        assert_eq!(marked.columns().len(), 3);
     }
 
     /// An answer asked before this server's statistics are in knows to ask

@@ -3,10 +3,11 @@
 //! under Explorer's list. One state for the window, read from Sequelizer's
 //! own file; nothing is asked of the database.
 
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use gpui::{App, Context, SharedString, Task, Window};
-use sequelizer_context::Name;
+use sequelizer_context::{Catalog, Name};
 use sequelizer_sql::tables_in;
 use sequelizer_store::{Kept, KeptAs, Scope};
 
@@ -26,6 +27,23 @@ pub(super) struct Use {
     pub name: SharedString,
     opened_at: Option<SystemTime>,
     tables: Vec<Name>,
+    /// Those of their columns it names.
+    columns: BTreeSet<Box<str>>,
+}
+
+/// The columns of `tables` that `sql` names, in any case.
+fn columns_named(sql: &[Box<str>], tables: &[Name], catalog: &Catalog) -> BTreeSet<Box<str>> {
+    let words: BTreeSet<String> = sql
+        .iter()
+        .flat_map(|sql| sql.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .map(str::to_lowercase)
+        .collect();
+    let all = tables.iter().filter_map(|name| catalog.get(name));
+    all.flat_map(|table| &table.columns)
+        .filter(|column| words.contains(&column.name.to_lowercase()))
+        // What is kept owns its names.
+        .map(|column| column.name.clone())
+        .collect()
 }
 
 impl Use {
@@ -38,9 +56,11 @@ impl Use {
             .collect();
         tables.sort();
         tables.dedup();
+        let columns = columns_named(&kept.sql, &tables, &source.catalog);
         Self {
             what: kept.what,
             name: kept.name.into(),
+            columns,
             opened_at: kept.opened_at,
             tables,
         }
@@ -116,6 +136,18 @@ impl Uses {
                     .iter()
                     .any(|name| *name.schema == *schema && *name.table == *table)
         })
+    }
+
+    /// What reads one of `lines`: a table's column, or the table whole
+    /// where none is said. Questions first, then dashboards.
+    pub fn reading(&self, lines: &BTreeSet<(&Name, Option<&str>)>) -> Vec<&Use> {
+        let reads = |kept: &&Use| {
+            lines.iter().any(|(table, column)| {
+                kept.tables.contains(table)
+                    && column.is_none_or(|column| kept.columns.contains(column))
+            })
+        };
+        self.kept.iter().filter(reads).collect()
     }
 
     /// The questions and dashboards opened last, the newest first.
@@ -207,7 +239,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use sequelizer_context::{Catalog, Column, Table};
+    use sequelizer_context::{Column, Table};
 
     use super::*;
 
@@ -242,6 +274,12 @@ mod tests {
                     &["SELECT * FROM sales.orders"],
                 ),
                 kept(
+                    KeptAs::Question(3),
+                    "Ids",
+                    None,
+                    &["SELECT o.ID FROM sales.orders o"],
+                ),
+                kept(
                     KeptAs::Dashboard(1),
                     "Returns",
                     Some(9),
@@ -258,6 +296,15 @@ mod tests {
                 .map(|kept| &*kept.name)
                 .collect()
         };
+        let refunds = Name::new("sales", "refunds");
+        let orders = Name::new("sales", "orders");
+        let reading = |lines: &[(&Name, Option<&str>)]| -> Vec<String> {
+            let found = uses.reading(&lines.iter().copied().collect());
+            found.iter().map(|kept| kept.name.to_string()).collect()
+        };
+        assert_eq!(reading(&[(&refunds, None)]), ["Refunds", "Returns"]);
+        assert_eq!(reading(&[(&orders, Some("id"))]), ["Ids"]);
+        assert!(reading(&[(&refunds, Some("id"))]).is_empty(), "not named");
         assert_eq!(by(Sort::Questions, "refunds"), ["Refunds"]);
         assert_eq!(by(Sort::Dashboards, "refunds"), ["Returns"], "once");
         assert_eq!(by(Sort::Dashboards, "orders").len(), 0);

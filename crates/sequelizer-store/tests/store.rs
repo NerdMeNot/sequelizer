@@ -2264,6 +2264,7 @@ fn statistics_and_choices_are_kept_for_each_environment() {
         ("time:sent_at", Choice::Later),
         ("codes:status", Choice::Asked),
         ("leave-out:status <> 9", Choice::Here(Box::default())),
+        ("personal:email", Choice::NotPersonal),
     ];
     for (line, choice) in &said {
         store.choose_fit(scope, 4, &name, line, choice).unwrap();
@@ -2277,7 +2278,7 @@ fn statistics_and_choices_are_kept_for_each_environment() {
     store
         .forget_fits(scope, &name, &["unit:amount".to_owned()])
         .unwrap();
-    assert_eq!(store.fit_choices(scope, 4).unwrap()[&name].len(), 4);
+    assert_eq!(store.fit_choices(scope, 4).unwrap()[&name].len(), 5);
 }
 
 /// AI is on where both switches are: turning one connection or the whole

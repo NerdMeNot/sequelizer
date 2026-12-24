@@ -1558,12 +1558,18 @@ impl Shell {
                 TableEvent::Open { schema, name } => {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
-                TableEvent::Ask => {
-                    let table = {
+                TableEvent::Ask(column) => {
+                    let (table, begun) = {
                         let (schema, name) = view.read(cx).names();
-                        format!("{schema}.{name}")
+                        let begun = column.as_ref().map(|c| format!("{name}.{c}: "));
+                        (format!("{schema}.{name}"), begun)
                     };
                     shell.ask_about(Some(&table), window, cx);
+                    if let Some(begun) = begun.filter(|_| shell.converse_shown()) {
+                        shell
+                            .assistant
+                            .update(cx, |assistant, cx| assistant.compose(&begun, cx));
+                    }
                 }
                 TableEvent::Filtered => {
                     if let Some(connection) = shell.link.connection() {
@@ -1799,6 +1805,7 @@ impl Shell {
                 cx.notify();
             }
             ArrivedEvent::Meaning(table) => self.show_meaning_of(table, window, cx),
+            ArrivedEvent::OpenKept(what) => self.open_kept(*what, window, cx),
             ArrivedEvent::AboutSchema(name) => self.open_schema(name, window, cx),
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
             ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
@@ -1994,7 +2001,8 @@ impl Shell {
         } else {
             let catalog = self.explorer.read(cx).shared_catalog();
             let assistant = self.assistant.downgrade();
-            let view = cx.new(|cx| Meaning::new(place, catalog, assistant, cx));
+            let shared = (assistant, Entity::clone(&self.uses));
+            let view = cx.new(|cx| Meaning::new(place, catalog, shared, cx));
             let events = cx.subscribe(&view, |shell, view, event, cx| {
                 if let MeaningEvent::Compare(asked) = event {
                     shell.compare_meaning(&view, asked, cx);

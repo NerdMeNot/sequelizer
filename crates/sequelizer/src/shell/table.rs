@@ -144,8 +144,9 @@ pub(super) enum TableEvent {
     Kept(KeptAs),
     /// Open another table's tab.
     Open { schema: Box<str>, name: Box<str> },
-    /// A new conversation with this table added to its question.
-    Ask,
+    /// A new conversation with this table added to its question, begun
+    /// with one of its columns where that was asked about.
+    Ask(Option<Box<str>>),
     /// The table has no key to page by: show Data through the tab's own
     /// statement and the server cursor instead.
     NoKey,
@@ -315,6 +316,8 @@ impl TableView {
         let view = cx.new(|cx| TableMeaning::new(meaning, name, cx));
         let events = cx.subscribe(&view, |_, _, event, cx| match event {
             TableMeaningEvent::ChooseModel => cx.emit(TableEvent::ChooseModel),
+            // The events' own copies.
+            TableMeaningEvent::Ask(column) => cx.emit(TableEvent::Ask(Some(column.clone()))),
             TableMeaningEvent::History => cx.emit(TableEvent::History),
             // The events' own copies.
             TableMeaningEvent::Comments(name, comments) => {
@@ -817,7 +820,7 @@ impl TableView {
                             .icon(Icon::Chat)
                             .render(palette)
                             .debug_selector(|| "table-ask".to_owned())
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Ask)))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Ask(None))))
                     })),
             )
             .child(self.sub_tabs(window, palette, cx))

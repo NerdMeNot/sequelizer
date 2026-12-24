@@ -282,6 +282,14 @@ pub(super) enum Fits {
     Settled { key: Box<str>, said: String },
 }
 
+impl Known {
+    /// Whether a person said `column`, marked personal, isn't here.
+    pub(super) fn not_personal(&self, name: &Name, column: &str) -> bool {
+        let fit = self.compared.fits.get(name);
+        fit.is_some_and(|fit| fits::not_personal(&fit.choices, column))
+    }
+}
+
 impl Fits {
     /// How `column` of `name` fits the environment named `here`.
     pub(super) fn of(known: &Known, name: &Name, column: &str, here: &str) -> Self {

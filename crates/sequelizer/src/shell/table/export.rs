@@ -1,26 +1,32 @@
 //! Exporting a table's rows to a file: every row the filters let through,
 //! read by key a part at a time and written whole (no value is cut), in
-//! the format picked. Columns marked personal (a comment containing
-//! `[pii]`) ask for a reason first, which goes to the audit log with the
-//! export.
+//! the format picked. Columns marked personal, in Meaning or by a comment
+//! containing `[pii]`, ask for a reason first, which goes to the audit log
+//! with the export. A failed or stopped export leaves what was there
+//! before.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, KeyDownEvent,
     ParentElement, Styled, Subscription, Task, Window, div, prelude::*, px, rgb, rgba,
 };
+use sequelizer_context::facts::Facts;
+use sequelizer_engine::ColumnDetail;
 use sequelizer_engine::export::Format;
 
 use super::{TableEvent, TableView};
+use crate::assets::Icon;
 use crate::db::{Connection, Export};
 use crate::field::{FieldEvent, TextField};
+use crate::shell::export_rows::{Written, form_card};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S6};
+use crate::theme::size::{RADIUS_LARGE, S1, S2, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, popover_shadow};
 use crate::units;
+
+const CARD: f32 = 520.;
 
 /// Rows asked for in the first part: few, until their size is known.
 const FIRST_PART_ROWS: u32 = 50;
@@ -49,19 +55,58 @@ fn next_count(asked: u32, rows: u32, bytes: usize) -> u32 {
 }
 
 /// The formats offered, in the order shown.
-const CHOICES: [(Export, &str, &str); 5] = [
-    (Export::Text(Format::Csv), "CSV", "csv"),
-    (Export::Text(Format::Tsv), "TSV", "tsv"),
-    (Export::Text(Format::JsonLines), "JSON lines", "jsonl"),
-    (Export::Text(Format::Markdown), "Markdown", "md"),
-    (Export::Insert, "SQL INSERTs", "sql"),
+const CHOICES: [Choice; 5] = [
+    Choice::new(Export::Text(Format::Csv), "CSV", "csv", "Opens anywhere"),
+    Choice::new(
+        Export::Text(Format::Tsv),
+        "TSV",
+        "tsv",
+        "Tabs between values",
+    ),
+    Choice::new(
+        Export::Text(Format::JsonLines),
+        "JSON lines",
+        "jsonl",
+        "One object a row",
+    ),
+    Choice::new(
+        Export::Text(Format::Markdown),
+        "Markdown",
+        "md",
+        "A table for a document",
+    ),
+    Choice::new(Export::Insert, "SQL", "sql", "An INSERT a row"),
 ];
+
+/// A format, its name, its file's extension and a word on it.
+struct Choice {
+    how: Export,
+    name: &'static str,
+    extension: &'static str,
+    word: &'static str,
+}
+
+impl Choice {
+    const fn new(
+        how: Export,
+        name: &'static str,
+        extension: &'static str,
+        word: &'static str,
+    ) -> Self {
+        Self {
+            how,
+            name,
+            extension,
+            word,
+        }
+    }
+}
 
 fn choice(how: Export) -> (&'static str, &'static str) {
     CHOICES
         .iter()
-        .find(|(c, ..)| *c == how)
-        .map_or(("CSV", "csv"), |(_, name, extension)| (*name, *extension))
+        .find(|choice| choice.how == how)
+        .map_or(("CSV", "csv"), |choice| (choice.name, choice.extension))
 }
 
 /// The dialog's state.
@@ -101,6 +146,24 @@ fn marked_personal(comment: Option<&str>) -> bool {
     comment.is_some_and(|c| c.to_ascii_lowercase().contains("[pii]"))
 }
 
+/// The columns marked personal, by a comment or in what is known of the
+/// table, whatever name they were marked under.
+fn personal<'a>(columns: &'a [ColumnDetail], facts: Option<&Facts>) -> Vec<&'a str> {
+    let told = |name: &str| {
+        facts.is_some_and(|facts| {
+            let marked = facts.columns.iter().filter(|said| said.personal);
+            marked
+                .flat_map(|said| std::iter::once(&said.name).chain(&said.also))
+                .any(|marked| **marked == *name)
+        })
+    };
+    columns
+        .iter()
+        .filter(|c| marked_personal(c.comment.as_deref()) || told(&c.name))
+        .map(|c| &*c.name)
+        .collect()
+}
+
 /// The folder the save panel opens in: Downloads, else home.
 pub(in crate::shell) fn downloads() -> PathBuf {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
@@ -129,14 +192,18 @@ impl TableView {
             .read(cx)
             .columns()
             .map(|columns| columns.iter().map(|c| c.name.clone()).collect());
-        let personal: Vec<Box<str>> = table
-            .details()
-            .columns
-            .iter()
-            .filter(|c| marked_personal(c.comment.as_deref()))
-            .filter(|c| shown.as_ref().is_none_or(|names| names.contains(&c.name)))
+        let facts = self
+            .meaning
+            .as_ref()
+            .and_then(|(known, _)| known.read(cx).facts(cx));
+        let personal: Vec<Box<str>> = personal(&table.details().columns, facts)
+            .into_iter()
+            .filter(|name| {
+                let shown = shown.as_ref();
+                shown.is_none_or(|names| names.iter().any(|shown| **shown == **name))
+            })
             // The dialog's own copies of the names it lists.
-            .map(|c| c.name.clone())
+            .map(Into::into)
             .collect();
         let reason = (!personal.is_empty()).then(|| {
             cx.new(|cx| {
@@ -269,7 +336,7 @@ impl TableView {
                     .ok();
             };
             let created = cx
-                .background_spawn(async move { std::fs::File::create(&target) })
+                .background_spawn(async move { Written::new(target) })
                 .await;
             let mut file = match created {
                 Ok(file) => Some(file),
@@ -277,7 +344,7 @@ impl TableView {
             };
             // The part being written while the next is read: at most two
             // parts are held, whatever the table's size.
-            let mut writing: Option<(Task<std::io::Result<std::fs::File>>, u32)> = None;
+            let mut writing: Option<(Task<std::io::Result<Written>>, u32)> = None;
             let (mut after, mut count, mut rows) = (None, FIRST_PART_ROWS, 0_u64);
             loop {
                 let read = connection
@@ -303,11 +370,9 @@ impl TableView {
                 };
                 count = next_count(count, part.rows, part.text.len());
                 let (text, part_rows) = (part.text, part.rows);
-                if let Some(mut open) = file.take() {
+                if let Some(open) = file.take() {
                     writing = Some((
-                        cx.background_spawn(async move {
-                            open.write_all(text.as_bytes()).map(|()| open)
-                        }),
+                        cx.background_spawn(async move { open.with(text.as_bytes()) }),
                         part_rows,
                     ));
                 }
@@ -317,7 +382,10 @@ impl TableView {
                 }
             }
             if let Some((written, part_rows)) = writing.take() {
-                if let Err(error) = written.await {
+                let finished = cx
+                    .background_spawn(async move { written.await?.finish(None) })
+                    .await;
+                if let Err(error) = finished {
                     return failed(
                         format!("Writing the file failed after {rows} rows: {error}"),
                         cx,
@@ -380,21 +448,14 @@ impl TableView {
         cx.notify();
     }
 
-    /// Stop: the task is dropped, so no further part is read. What was
-    /// written stays in the file, and the dialog says how much.
+    /// Stop: the task is dropped, so no further part is read, and the
+    /// unfinished file goes with it.
     fn stop_export(&mut self, cx: &mut Context<Self>) {
         let Some(dialog) = self.export.as_mut() else {
             return;
         };
-        if let Step::Writing { path, rows, .. } = &dialog.step {
-            dialog.step = Step::Failed(
-                format!(
-                    "Stopped: {} has the first {}.",
-                    shown(path),
-                    units::count(*rows, "row", "rows")
-                )
-                .into(),
-            );
+        if matches!(dialog.step, Step::Writing { .. }) {
+            dialog.step = Step::Failed("Stopped. No file was left.".into());
         }
         cx.notify();
     }
@@ -411,22 +472,18 @@ impl TableView {
         let estimate = bar
             .estimate()
             .or_else(|| self.table().and_then(|t| t.details().about.rows));
-        let about =
-            estimate.map_or_else(String::new, |n| format!(" · about {}", units::grouped(n)));
-        let (scope, under) = if filters.is_empty() {
-            (
-                format!("Every row of {}{about}", self.name),
-                "no filters".to_owned(),
-            )
+        let title = estimate.map_or_else(
+            || format!("Export {}", self.name),
+            |n| format!("Export about {}", units::count(n, "row", "rows")),
+        );
+        let which = if filters.is_empty() {
+            format!("Every row of {}, every value whole", self.name)
         } else {
-            (
-                format!("All rows that match the filters{about}"),
-                filters
-                    .iter()
-                    .map(sequelizer_engine::filter::Filter::describe)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
+            let filters: Vec<String> = filters
+                .iter()
+                .map(sequelizer_engine::filter::Filter::describe)
+                .collect();
+            format!("Those that match: {}", filters.join(", "))
         };
         let card = div()
             .id("export")
@@ -436,48 +493,27 @@ impl TableView {
                     view.close_export(window, cx);
                 }
             }))
-            .w(px(560.))
+            .w(px(CARD))
             .max_w_full()
+            .p(px(20.))
             .flex()
             .flex_col()
-            .gap(px(S3))
-            .p(px(S6))
+            .gap(px(S4))
             .rounded(px(RADIUS_LARGE))
             .bg(rgb(palette.work))
             .border_1()
             .border_color(rgb(palette.border))
             .shadow(popover_shadow(palette))
+            .text_color(rgb(palette.work_text))
+            .body()
             .child(
                 div()
-                    .title()
-                    .semibold()
-                    .child(format!("Export rows from {}", self.name)),
+                    .child(div().title().child(title))
+                    .child(div().small().text_color(rgb(palette.muted)).child(which)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(S3))
-                    .rounded(px(RADIUS))
-                    .border_1()
-                    .border_color(rgb(palette.accent))
-                    .bg(rgb(palette.chip))
-                    .child(div().semibold().child(scope))
-                    .child(
-                        div()
-                            .caption()
-                            .text_color(rgb(palette.muted))
-                            .child(format!(
-                                "{under}; read by key about {} at a time and written as it comes, every value whole",
-                                units::bytes(u64::try_from(PART_BYTES).unwrap_or(u64::MAX))
-                            )),
-                    ),
-            )
-            .child(div().semibold().child("Format"))
-            .child(Self::format_chips(dialog, palette, cx))
-            .child(Self::personal_view(dialog, palette))
-            .children(Self::export_state(dialog, palette))
+            .child(Self::forms(dialog, palette, cx))
+            .children(Self::personal_view(dialog, palette))
+            .child(Self::export_state(dialog, palette))
             .child(Self::export_buttons(dialog, palette, cx));
         div()
             .id("export-scrim")
@@ -493,102 +529,92 @@ impl TableView {
             .into_any_element()
     }
 
-    fn format_chips(
-        dialog: &ExportDialog,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn forms(dialog: &ExportDialog, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let busy = matches!(
             dialog.step,
             Step::Asking { .. } | Step::Chosen(_) | Step::Writing { .. }
         );
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(S2))
-            .children(CHOICES.iter().map(|&(how, name, extension)| {
-                let picked = dialog.how == how;
-                let id = format!("export-{extension}");
-                div()
-                    .id(gpui::SharedString::from(id.clone()))
-                    .debug_selector(move || id)
-                    .px(px(S2))
-                    .py(px(S1))
-                    .rounded(px(RADIUS))
-                    .border_1()
-                    .border_color(rgb(if picked {
-                        palette.accent
-                    } else {
-                        palette.border
+        let card = |choice: &'static Choice| {
+            let (how, extension) = (choice.how, choice.extension);
+            form_card((choice.name, choice.word), dialog.how == how, palette)
+                .debug_selector(move || format!("export-{extension}"))
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(dialog) = view.export.as_mut() {
+                            dialog.how = how;
+                            // What was written is another file's story.
+                            if matches!(dialog.step, Step::Done { .. } | Step::Failed(_)) {
+                                dialog.step = Step::Choosing;
+                            }
+                            cx.notify();
+                        }
                     }))
-                    .when(picked, |d| d.bg(rgb(palette.chip)))
-                    .when(!busy, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(palette.hover)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(dialog) = view.export.as_mut() {
-                                    dialog.how = how;
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child(name)
-            }))
-    }
-
-    fn personal_view(dialog: &ExportDialog, palette: &Palette) -> impl IntoElement {
-        let words = if dialog.personal.is_empty() {
-            "No column here is marked personal. A column is marked by a comment containing [pii]; exporting one asks for a reason, kept in the audit log.".to_owned()
-        } else {
-            format!(
-                "{} marked personal. Say why they are leaving the database: the reason is kept in the audit log with the export.",
-                dialog.personal.join(", ")
-            )
+                })
         };
+        let (first, rest) = CHOICES.split_at(3);
         div()
             .flex()
             .flex_col()
-            .gap(px(S1))
-            .child(div().semibold().child("Personal data"))
-            .child(div().caption().text_color(rgb(palette.muted)).child(words))
-            .children(dialog.reason.as_ref().map(|field| {
-                div()
-                    .debug_selector(|| "export-reason".to_owned())
-                    // Entity handles are cheap references.
-                    .child(field.clone())
-            }))
+            .gap(px(S2))
+            .child(div().flex().gap(px(S2)).children(first.iter().map(card)))
+            .child(div().flex().gap(px(S2)).children(rest.iter().map(card)))
     }
 
-    /// Progress, the result, or why it failed.
-    fn export_state(dialog: &ExportDialog, palette: &Palette) -> Option<AnyElement> {
-        let (words, color) = match &dialog.step {
-            Step::Choosing | Step::Asking { .. } | Step::Chosen(_) => return None,
-            Step::Writing { path, rows, .. } => (
-                format!(
-                    "Writing to {}… {} so far",
-                    shown(path),
-                    units::count(*rows, "row", "rows")
+    /// Why personal columns are leaving, asked only where there are some.
+    fn personal_view(dialog: &ExportDialog, palette: &Palette) -> Option<impl IntoElement> {
+        // Entity handles are cheap references.
+        let reason = dialog.reason.clone()?;
+        let (are, they) = if dialog.personal.len() == 1 {
+            ("is", "it is")
+        } else {
+            ("are", "they are")
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S1 + 2.))
+                .child(div().small().medium().child(format!(
+                    "{} {are} personal. Why {they} leaving?",
+                    dialog.personal.join(", ")
+                )))
+                .child(
+                    div()
+                        .debug_selector(|| "export-reason".to_owned())
+                        .child(reason),
+                )
+                .child(
+                    div()
+                        .small()
+                        .text_color(rgb(palette.muted))
+                        .child("Kept in the audit log with the export."),
                 ),
-                palette.work_text,
+        )
+    }
+
+    /// How it goes, or went. Its line is always there, so nothing moves.
+    fn export_state(dialog: &ExportDialog, palette: &Palette) -> impl IntoElement {
+        let (words, ink) = match &dialog.step {
+            Step::Choosing | Step::Asking { .. } | Step::Chosen(_) => {
+                (String::new(), palette.muted)
+            }
+            Step::Writing { rows, .. } => (
+                format!("Writing… {}", units::count(*rows, "row", "rows")),
+                palette.muted,
             ),
             Step::Done { path, rows } => (
-                format!(
-                    "Wrote {} to {}.",
-                    units::count(*rows, "row", "rows"),
-                    shown(path)
-                ),
+                format!("{} in {}.", units::count(*rows, "row", "rows"), shown(path)),
                 palette.ok,
             ),
             Step::Failed(message) => (message.to_string(), palette.danger),
         };
-        Some(
-            div()
-                .body()
-                .tabular()
-                .text_color(rgb(color))
-                .child(words)
-                .into_any_element(),
-        )
+        div()
+            .debug_selector(|| "export-state".to_owned())
+            .min_h(px(S4))
+            .small()
+            .tabular()
+            .text_color(rgb(ink))
+            .child(words)
     }
 
     fn export_buttons(
@@ -596,7 +622,6 @@ impl TableView {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (name, _) = choice(dialog.how);
         let writing = matches!(dialog.step, Step::Writing { .. });
         let done = match &dialog.step {
             Step::Done { path, .. } => Some(path.clone()),
@@ -604,16 +629,16 @@ impl TableView {
         };
         let close = Button::new(
             "export-close",
-            if done.is_some() { "Close" } else { "Cancel" },
+            if done.is_some() { "Done" } else { "Cancel" },
         )
-        .kind(Kind::Secondary)
-        .keys("esc")
+        .kind(Kind::Quiet)
         .render(palette)
         .debug_selector(|| "export-close".to_owned())
         .on_click(cx.listener(|view, _, window, cx| view.close_export(window, cx)));
         let main = if writing {
             Button::new("export-stop", "Stop")
                 .kind(Kind::Secondary)
+                .icon(Icon::Stop)
                 .render(palette)
                 .debug_selector(|| "export-stop".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.stop_export(cx)))
@@ -624,8 +649,9 @@ impl TableView {
                 .debug_selector(|| "export-reveal".to_owned())
                 .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
         } else {
-            Button::new("export-go", format!("Export as {name}…"))
+            Button::new("export-go", "Save…")
                 .kind(Kind::Primary)
+                .icon(Icon::Download)
                 .disabled(!Self::may_export(dialog, cx))
                 .render(palette)
                 .debug_selector(|| "export-go".to_owned())
@@ -642,6 +668,46 @@ impl TableView {
 
 #[cfg(test)]
 mod tests {
+    use sequelizer_context::facts::{ColumnFacts, Facts};
+    use sequelizer_engine::ColumnDetail;
+
+    /// A column marked in Meaning asks for a reason as one marked by its
+    /// comment does, whatever name it was marked under.
+    #[test]
+    fn personal_columns_are_those_marked_either_way() {
+        let column = |name: &str, comment: Option<&str>| ColumnDetail {
+            name: name.into(),
+            comment: comment.map(Into::into),
+            ..crate::shell::table::ui_tests::column(name, "text")
+        };
+        let columns = [
+            column("id", None),
+            column("phone", Some("[pii]")),
+            column("mail", None),
+            column("street", None),
+        ];
+        assert_eq!(super::personal(&columns, None), ["phone"]);
+        let facts = Facts {
+            columns: vec![
+                ColumnFacts {
+                    personal: true,
+                    also: vec!["mail".into()],
+                    ..ColumnFacts::named("email")
+                },
+                ColumnFacts {
+                    personal: true,
+                    ..ColumnFacts::named("street")
+                },
+                ColumnFacts::named("id"),
+            ],
+            ..Facts::default()
+        };
+        assert_eq!(
+            super::personal(&columns, Some(&facts)),
+            ["phone", "mail", "street"]
+        );
+    }
+
     #[test]
     fn a_comment_marks_a_column_personal() {
         assert!(super::marked_personal(Some("Customer email [PII]")));

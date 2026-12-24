@@ -16,7 +16,7 @@ use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine};
 use sequelizer_context::renamed::{self as rename, Names};
 use sequelizer_context::{Catalog, Name, Table, knowledge};
 use sequelizer_engine::{AiAccess, AiScope, Protection};
-use sequelizer_store::{ConnectionAi, Error, Scope, Store, Write};
+use sequelizer_store::{Actor, Audit, ConnectionAi, Error, Scope, Store, Write};
 
 use super::fit::{self, Compared, keep_here};
 use super::renamed::{self, Renames};
@@ -725,19 +725,28 @@ pub(super) fn edited(
             .filter_map(|line| Watch::from_words(line, table))
             .fold(Facts::default(), |facts, watch| facts.with_watch(watch))
     };
-    Ok(edit
-        .kept(table, &before, column, catalog)
-        .map(|after| (before, after)))
+    let marked = before.column(column).is_some_and(|c| c.personal);
+    let after = edit.kept(table, &before, column, catalog);
+    Ok(after.map(|after| {
+        // Unmarked for this environment alone, it stays marked for all.
+        let after = if marked && place.alone().is_some() {
+            after.marked_personal(column)
+        } else {
+            after
+        };
+        (before, after)
+    }))
 }
 
 /// Keeps a column's line as a person edited it, but for the fields
-/// `held` back; says what is wrong with it when it can't be.
+/// `held` back; what it means and points to for this environment `alone`,
+/// where that is asked. Says what is wrong with it when it can't be.
 pub(super) fn keep_edit(
     store: &mut Store,
     place: &Place,
     catalog: &Catalog,
     (name, column): (&Name, &str),
-    edit: &ColumnEdit,
+    (edit, alone): (&ColumnEdit, bool),
     held: &[Field],
 ) -> Result<Result<(), String>, Error> {
     let (before, after) = match edited(store, place, catalog, name, column, edit)? {
@@ -745,12 +754,85 @@ pub(super) fn keep_edit(
         Err(wrong) => return Ok(Err(wrong)),
     };
     let after = against::kept(&before, &after, held);
+    keep_personal(
+        store,
+        place,
+        catalog,
+        (name, column),
+        (&before, edit.personal),
+    )?;
+    let after = match place.alone() {
+        Some(here) => {
+            let at = (place.scope(), here.id);
+            // What was said for here before gives way to this, unless this
+            // is still being asked about.
+            for key in fits::own_keys(column) {
+                let asked = held.iter().any(|field| match field {
+                    Field::Means(_) => key.starts_with("means:"),
+                    Field::Join(..) => key.starts_with("joins:"),
+                    _ => false,
+                });
+                if !asked {
+                    fit::unchoose(store, at, catalog, (name, &key))?;
+                }
+            }
+            if alone {
+                for (key, said) in fits::only_here(&before, &after, column) {
+                    let said = Choice::Here(Box::new(said));
+                    fit::choose(store, at, catalog, (name, &key), &said)?;
+                }
+                // Marked personal, it is on every environment.
+                let marked = after.column(column).is_some_and(|c| c.personal);
+                if marked {
+                    before.clone().marked_personal(column)
+                } else {
+                    before.clone()
+                }
+            } else {
+                after
+            }
+        }
+        None => after,
+    };
     if !facts::changes(&before, &after).is_empty() {
         let shape = catalog.get(name).map(knowledge::shape);
         let what = format!("{EDITED}{column}");
         keep_here(store, place, name, shape.as_deref(), &after, (&what, false))?;
     }
     Ok(Ok(()))
+}
+
+/// Keeps whether `column`, marked personal for every environment, is on
+/// this one. Letting the AI read it is noted in the audit log.
+fn keep_personal(
+    store: &Store,
+    place: &Place,
+    catalog: &Catalog,
+    (name, column): (&Name, &str),
+    (before, personal): (&Facts, bool),
+) -> Result<(), Error> {
+    let marked = before.column(column).is_some_and(|c| c.personal);
+    let Some(here) = place.alone().filter(|_| marked) else {
+        return Ok(());
+    };
+    let (at, key) = ((place.scope(), here.id), fits::personal_key(column));
+    if personal {
+        return fit::unchoose(store, at, catalog, (name, &key));
+    }
+    fit::choose(store, at, catalog, (name, &key), &Choice::NotPersonal)?;
+    store.audit(&Audit {
+        scope: Scope {
+            connection: &place.label,
+            database: &place.database,
+        },
+        actor: Actor::Person,
+        surface: sequelizer_engine::Surface::Work,
+        sql: &format!("{name}.{column} isn't personal on {}", here.name),
+        question: None,
+        approved_by: None,
+        outcome: "ok",
+    })?;
+    Ok(())
 }
 
 /// Lets go of what is known of `column`, which the table doesn't have.

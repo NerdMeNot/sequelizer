@@ -2,6 +2,7 @@
 //! time, each with what it changed and Undo, and each earlier day to go
 //! back to. In place of the page until closed.
 
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -11,9 +12,10 @@ use gpui::{
 use sequelizer_context::Name;
 use sequelizer_context::history::{LineChange, Step};
 
-use super::Meaning;
 use super::page::card;
 use super::steps::{self, Steps, Undone};
+use super::{Meaning, MeaningEvent};
+use crate::shell::uses::Sort;
 use crate::theme::Palette;
 use crate::theme::size::{CARD_ROW, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -27,6 +29,8 @@ const TIME: f32 = 72.;
 const ABOUT: f32 = 260.;
 /// Lines shown of what a step changed, and more at each press.
 const LINES: usize = 40;
+/// What reads a changed line, named under it at most.
+const READING: usize = 6;
 
 /// History, while open.
 pub(super) struct Past {
@@ -37,6 +41,9 @@ pub(super) struct Past {
     open: Option<(i64, usize)>,
     /// What the last press came to.
     said: Option<SharedString>,
+    /// `SEQUELIZER_DEV_MEANING=history!`: the newest step's lines are
+    /// shown once read.
+    pub dev_unfold: bool,
 }
 
 /// A step's name while the list is read again.
@@ -79,6 +86,7 @@ impl Meaning {
             steps: None,
             open: None,
             said: None,
+            dev_unfold: false,
         });
         self.load_past(cx);
         cx.notify();
@@ -98,6 +106,9 @@ impl Meaning {
             |store, place| steps::read(store, place.scope()),
             |meaning, steps, cx| {
                 if let Some(past) = &mut meaning.past {
+                    if std::mem::take(&mut past.dev_unfold) {
+                        past.open = steps.steps.first().map(|step| (id_of(step), LINES));
+                    }
                     past.steps = Some(steps);
                     cx.notify();
                 }
@@ -327,6 +338,57 @@ impl Meaning {
                     .child(self.undo_button(step, palette, cx)),
             )
             .children(shown.map(|shown| Self::lines(step, shown, palette, cx)))
+            .children(shown.and_then(|_| self.reading(step, palette, cx)))
+    }
+
+    /// The questions, dashboards and answers that read what a step
+    /// changed; nothing where it only wrote what wasn't there.
+    fn reading(&self, step: &Step, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let changed = step.parts.iter().filter_map(|part| {
+            let about = part.about.as_ref().filter(|name| !name.table.is_empty())?;
+            let lines = part.lines.iter().filter(|line| line.before.is_some());
+            Some(lines.map(move |line| (about, column_of(&line.key))))
+        });
+        let changed: BTreeSet<(&Name, Option<&str>)> = changed.flatten().collect();
+        let reading = self.uses.read(cx).reading(&changed);
+        if reading.is_empty() {
+            return None;
+        }
+        let more = reading.len().saturating_sub(READING);
+        let each = reading.into_iter().take(READING).enumerate();
+        Some(
+            div()
+                .debug_selector(|| "meaning-reading".to_owned())
+                .px(px(S4))
+                .py(px(S2))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(S2))
+                .border_t_1()
+                .border_color(rgb(palette.line))
+                .bg(rgb(palette.page))
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(
+                    div()
+                        .w(px(ABOUT + S1))
+                        .flex_none()
+                        .child("These read what changed"),
+                )
+                .children(each.map(|(at, kept)| {
+                    let what = kept.what;
+                    Button::new(("meaning-reading", at), kept.name.clone())
+                        .icon(Sort::of(what).icon())
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .debug_selector(move || format!("meaning-reading-{at}"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(MeaningEvent::OpenKept(what));
+                        }))
+                }))
+                .when(more > 0, |d| d.child(format!("and {more} more"))),
+        )
     }
 
     /// Undo, or why there is nothing to undo.
@@ -384,6 +446,17 @@ impl Meaning {
     }
 }
 
+/// The column a table's line is about; `None` for one of the whole
+/// table.
+fn column_of(key: &str) -> Option<&str> {
+    let (kind, rest) = key.split_once(':')?;
+    match kind {
+        "means" | "unit" | "currency" | "time" | "personal" | "avoid" => Some(rest),
+        "code" | "join" => rest.split(':').next(),
+        _ => None,
+    }
+}
+
 /// An element's number for a version's.
 fn index(id: i64) -> usize {
     usize::try_from(id).unwrap_or(0)
@@ -438,4 +511,17 @@ pub(super) fn change(about: Option<&Name>, line: &LineChange, palette: &Palette)
                     None => div().text_color(rgb(palette.muted)).child("Removed"),
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_of_its_column_or_of_the_whole_table() {
+        assert_eq!(column_of("means:amount"), Some("amount"));
+        assert_eq!(column_of("code:status:9"), Some("status"));
+        assert_eq!(column_of("leave-out:status <> 9"), None);
+        assert_eq!(column_of("row"), None);
+    }
 }

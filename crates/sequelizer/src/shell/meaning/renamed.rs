@@ -66,6 +66,24 @@ fn lacks(facts: &Facts, table: &Table) -> bool {
     facts.columns.iter().any(|c| gone(&c))
 }
 
+/// The database's other environments, as last read on this Mac, whose
+/// `table` has no `column`.
+pub(super) fn without(
+    store: &Store,
+    place: &Place,
+    table: &Name,
+    column: &str,
+) -> Result<Vec<Box<str>>, Error> {
+    let (Some((group, _)), Some(here)) = (place.group, &place.environment) else {
+        return Ok(Vec::new());
+    };
+    let all = others(store, group, here)?.into_iter();
+    Ok(all
+        .filter(|o| o.catalog.get(table).is_some_and(|t| !has(t, column)))
+        .map(|o| o.name)
+        .collect())
+}
+
 /// The columns of `table` that look renamed: against the other
 /// environments, and the table as it was when it was described.
 fn looks(

@@ -371,7 +371,7 @@ impl Setup {
                         (sequelizer_ai::display_name(vendor), "With your API key")
                     }
                     Who::OnThisMac => ("On this Mac", "Ollama or llama.cpp"),
-                    Who::Others => ("Others…", "With their API key"),
+                    Who::Others => ("Others…", "Every provider"),
                 };
                 let hover = palette.hover;
                 div()
@@ -523,9 +523,9 @@ impl Render for Setup {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(S1))
-                        .child(div().headline().child("Talk to your database"))
-                        .child(div().text_color(rgb(palette.muted)).child(
+                        .gap(px(S2))
+                        .child(div().greeting().child("Talk to your database"))
+                        .child(div().body().text_color(rgb(palette.muted)).child(
                             "Choose who answers. Your key stays on this Mac, and nothing is sent until you ask.",
                         )),
                 )
@@ -547,18 +547,23 @@ impl Render for Setup {
             .when(self.aim == Aim::Start, |d| {
                 d.child(
                     div()
+                        .pt(px(S4))
+                        .border_t_1()
+                        .border_color(rgb(palette.line))
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S2))
+                        .flex_wrap()
+                        .gap(px(S1))
+                        .body()
                         .text_color(rgb(palette.muted))
-                        .child(div().small().child("Everything else works without this."))
+                        .child("Everything else works without this.")
                         .child(
-                            Button::new("setup-no-ai", "I don't want AI in Sequelizer")
-                                .kind(Kind::Quiet)
-                                .small()
-                                .render(palette)
+                            div()
+                                .id("setup-no-ai")
                                 .debug_selector(|| "setup-no-ai".to_owned())
+                                .text_color(rgb(palette.accent))
+                                .underline()
+                                .cursor_pointer()
+                                .child("I don\u{2019}t want AI in Sequelizer")
                                 .on_click(|_, _, cx| {
                                     crate::windows::show_settings(
                                         crate::settings::Page::General,

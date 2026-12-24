@@ -6540,3 +6540,238 @@ async fn who_owns_what_a_login_may_not_touch_can_be_asked() {
     setup.run("ROLLBACK", 1).await.unwrap();
     setup.run("DROP TABLE public.sqz_owned", 1).await.unwrap();
 }
+
+/// A table read whole for a few rows, one whose index a function hides,
+/// and an index nobody reads, as Optimise finds them, tries the index and
+/// leaves nothing behind.
+#[cfg(test)]
+mod optimise {
+    use sequelizer_engine::health::Statement;
+    use sequelizer_engine::optimise::{Facts, Finding, Same, Trial, TrialStep, What, findings};
+    use sequelizer_pg::Error;
+    use sequelizer_pg::optimise::{CantTry, change_sql};
+
+    use super::setup::{admin, server};
+
+    fn statement(id: i64, query: &str) -> Statement {
+        Statement {
+            id,
+            login: "app".into(),
+            query: query.into(),
+            calls: 90_000,
+            total_ms: 2_700_000.,
+            rows: 0,
+        }
+    }
+
+    const BY_CUSTOMER: &str = "SELECT * FROM sqz_opt.orders o WHERE o.customer_id = $1 \
+         AND o.status = $2 ORDER BY o.placed_at DESC LIMIT $3";
+    const REPORT_MONTH: &str = "SELECT o.status, count(*) FROM sqz_opt.orders o \
+         WHERE to_char(o.placed_at, 'YYYY-MM') = $1 GROUP BY o.status";
+
+    async fn seed() -> tokio_postgres::Client {
+        let db = admin().await;
+        db.batch_execute(
+            "DROP SCHEMA IF EXISTS sqz_opt CASCADE; CREATE SCHEMA sqz_opt;
+             CREATE TABLE sqz_opt.orders (id bigint PRIMARY KEY, customer_id bigint NOT NULL,
+                 status varchar(12) NOT NULL, placed_at timestamp NOT NULL, note text);
+             INSERT INTO sqz_opt.orders SELECT n, (n * 7919) % 3000,
+                 CASE WHEN n % 3 = 0 THEN 'paid' ELSE 'open' END,
+                 '2026-01-01'::timestamp + (n % 360) * interval '1 day', repeat('x', 60)
+                 FROM generate_series(1, 60000) n;
+             CREATE INDEX orders_placed ON sqz_opt.orders (placed_at);
+             CREATE INDEX orders_note ON sqz_opt.orders (note, id);
+             CREATE INDEX orders_lower ON sqz_opt.orders (status, lower(note));",
+        )
+        .await
+        .unwrap();
+        db.batch_execute("VACUUM ANALYZE sqz_opt.orders")
+            .await
+            .unwrap();
+        db
+    }
+
+    async fn facts(server: &sequelizer_pg::Server) -> Facts {
+        let statements = [
+            statement(1, BY_CUSTOMER),
+            statement(2, REPORT_MONTH),
+            statement(
+                3,
+                "SELECT count(*) FROM pg_catalog.pg_class WHERE relname = $1",
+            ),
+            // Cut short, two at once, and one that isn't a query.
+            statement(4, "SELECT * FROM sqz_opt.orders WHERE cust"),
+            statement(5, "SELECT 1; DROP TABLE sqz_opt.orders"),
+            statement(6, "VACUUM sqz_opt.orders"),
+        ];
+        server
+            .optimise(&statements, 7. * 86_400., 1e8)
+            .await
+            .unwrap()
+    }
+
+    /// One test, as the parts share the schema.
+    #[tokio::test]
+    async fn an_index_is_found_tried_and_undone() {
+        let db = seed().await;
+        let server = server().await;
+        let facts = facts(&server).await;
+        // The catalog's own is left out; what can't be planned keeps its
+        // times.
+        let ids: Vec<i64> = facts.queries.iter().map(|q| q.id).collect();
+        assert_eq!(ids, [1, 2, 4, 5, 6]);
+        let table = facts.table("sqz_opt", "orders").unwrap();
+        assert!(table.rows >= 60_000 && table.pages > 100);
+        let keys: Vec<(&str, usize, bool)> = table
+            .indexes
+            .iter()
+            .map(|i| (&*i.name, i.columns.len(), i.rule))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("orders_lower", 1, false),
+                ("orders_note", 2, false),
+                ("orders_pkey", 1, true),
+                ("orders_placed", 1, false),
+            ]
+        );
+
+        let found = findings(&facts);
+        let titles: Vec<String> = found.iter().map(Finding::title).collect();
+        assert!(
+            titles.contains(&"Index orders by customer and status".to_owned()),
+            "{titles:?}"
+        );
+        let finding = found
+            .iter()
+            .find(|f| matches!(f.what, What::Index(_)))
+            .unwrap();
+        assert!(
+            change_sql(finding)
+                .unwrap()
+                .ends_with("ON sqz_opt.orders (customer_id, status, placed_at DESC);"),
+            "{:?}",
+            change_sql(finding)
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| matches!(&f.what, What::Hidden { hidden, .. }
+            if &*hidden.column == "placed_at")),
+            "{found:?}"
+        );
+
+        let What::Index(index) = &finding.what else {
+            unreachable!()
+        };
+        let trial = Trial {
+            schema: "sqz_opt".into(),
+            table: "orders".into(),
+            index: index.clone(),
+            query: facts.query(1).unwrap().clone(),
+            others: vec![
+                facts.query(2).unwrap().clone(),
+                facts.query(4).unwrap().clone(),
+            ],
+        };
+        let steps = std::sync::Mutex::new(Vec::new());
+        let tried = server
+            .try_index(&trial, |step| steps.lock().unwrap().push(step))
+            .await
+            .unwrap();
+        assert_eq!((tried.before.len(), tried.after.len()), (20, 20));
+        assert_eq!(tried.used, 20);
+        assert!(tried.helped() && tried.faster() > 3., "{tried:?}");
+        assert_eq!(tried.others.len(), 1, "the one cut short isn't run");
+        assert!(tried.bytes > 500_000);
+        assert_eq!(tried.rows, 60_000);
+        let steps = steps.into_inner().unwrap();
+        assert_eq!(steps.first(), Some(&TrialStep::Before(1)));
+        assert_eq!(steps.last(), Some(&TrialStep::Undoing));
+        let left: i64 = db
+            .query_one(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname = 'sqz_opt'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(left, 4, "nothing is left behind");
+
+        // A write, or a value nobody can choose, isn't tried; the session
+        // goes on.
+        for sql in [
+            "UPDATE sqz_opt.orders SET note = 'y' WHERE customer_id = $1 AND status = $2",
+            "SELECT * FROM sqz_opt.orders WHERE customer_id = $1 AND status = $2 AND note LIKE $3",
+        ] {
+            let mut trial = trial.clone();
+            trial.query.sql = sql.into();
+            let refused = server.try_index(&trial, |_| {}).await.unwrap_err();
+            let Error::CantTry(why) = &refused else {
+                panic!("{refused}");
+            };
+            assert!(
+                matches!(**why, CantTry::NoValues(_) | CantTry::Writes),
+                "{refused}"
+            );
+        }
+
+        rewrite(&server, &facts).await;
+        db.batch_execute("DROP SCHEMA sqz_opt CASCADE")
+            .await
+            .unwrap();
+    }
+
+    async fn rewrite(server: &sequelizer_pg::Server, facts: &Facts) {
+        let report = facts.query(2).unwrap();
+        let range = "SELECT o.status, count(*) FROM sqz_opt.orders o \
+             WHERE o.placed_at >= to_date($1, 'YYYY-MM') \
+             AND o.placed_at < to_date($1, 'YYYY-MM') + interval '1 month' GROUP BY o.status;";
+        let compared = server.compare_rewrite(report, range).await.unwrap();
+        assert_eq!(compared.len(), 6);
+        assert!(
+            compared.iter().all(|c| c.same == Same::Yes && c.rows == 2),
+            "{compared:?}"
+        );
+        assert_eq!(&*compared[0].values, "2026-12");
+        // As the server's statistics have it, without its constants: the
+        // format is one only a person can say.
+        let mut bare = report.clone();
+        bare.sql = report.sql.replace("'YYYY-MM'", "$2").into();
+        for scan in &mut bare.scans {
+            for hidden in &mut scan.hidden {
+                hidden.expression = "to_char(placed_at, $2)".into();
+            }
+        }
+        let range_2 = range.replace("'YYYY-MM'", "$2");
+        let refused = server.compare_rewrite(&bare, &range_2).await.unwrap_err();
+        let Error::CantTry(why) = &refused else {
+            panic!("{refused}");
+        };
+        assert!(
+            matches!(&**why, CantTry::NoValues(missing) if **missing == [2]),
+            "{refused}"
+        );
+        bare.given = vec![(2, "YYYY-MM".into())];
+        let compared = server.compare_rewrite(&bare, &range_2).await.unwrap();
+        assert!(
+            compared.len() == 6 && compared.iter().all(|c| c.same == Same::Yes),
+            "{compared:?}"
+        );
+        let wrong = range.replace("1 month", "2 days");
+        let compared = server.compare_rewrite(report, &wrong).await.unwrap();
+        assert!(compared.iter().any(|c| matches!(c.same, Same::No { .. })));
+        for bad in [
+            "DELETE FROM sqz_opt.orders WHERE status = $1 RETURNING 1",
+            "SELECT 1) x; DROP TABLE sqz_opt.orders; --",
+            "SELECT pg_terminate_backend(0), $1",
+        ] {
+            assert!(server.compare_rewrite(report, bad).await.is_err(), "{bad}");
+        }
+        assert_eq!(
+            server.compare_rewrite(report, range).await.unwrap().len(),
+            6
+        );
+    }
+}

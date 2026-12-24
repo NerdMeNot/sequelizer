@@ -30,6 +30,7 @@ pub mod import;
 pub mod keyset;
 pub mod object;
 mod objects;
+pub mod optimise;
 mod overview;
 mod personal;
 mod problem;
@@ -109,6 +110,9 @@ pub enum Error {
          (PostgreSQL 16 and later can plan it without them)"
     )]
     Parameters(usize),
+    /// A change can't be tried, in words for the person.
+    #[error(transparent)]
+    CantTry(Box<optimise::CantTry>),
 }
 
 impl Error {
@@ -205,6 +209,12 @@ impl Error {
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
         Self::Postgres(Box::new(error))
+    }
+}
+
+impl From<optimise::CantTry> for Error {
+    fn from(why: optimise::CantTry) -> Self {
+        Self::CantTry(Box::new(why))
     }
 }
 

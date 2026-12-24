@@ -46,6 +46,19 @@ pub enum Opening {
 }
 
 impl Opening {
+    /// Where it goes, for the window to keep: only one that isn't saved,
+    /// as a saved connection says so itself.
+    pub fn unsaved(&self) -> Option<Target> {
+        match self {
+            Self::Connect {
+                target,
+                saved: None,
+                ..
+            } => Some(target.clone()),
+            Self::Connect { .. } | Self::Open { .. } => None,
+        }
+    }
+
     pub const fn saved_id(&self) -> Option<i64> {
         match self {
             Self::Connect { saved, .. } => match saved {

@@ -17,6 +17,7 @@ use tokio_postgres::SimpleQueryMessage;
 use crate::{Error, Result, Server};
 
 mod plain;
+pub(crate) mod scans;
 
 /// Inside the person's transaction, an explain is undone to this.
 const SAVEPOINT_BEGIN: &str = "SAVEPOINT sequelizer_explain";
@@ -109,15 +110,41 @@ impl Server {
 
 /// A plan from `EXPLAIN (FORMAT JSON)`'s document.
 pub fn read(document: &str, kind: PlanKind) -> Result<Plan> {
+    let Read {
+        builders,
+        planning_ms,
+        execution_ms,
+    } = nodes(document)?;
+    let writes = builders.iter().any(|b| b.operation.is_some());
+    let joined: Vec<Option<Box<str>>> = (0..builders.len())
+        .map(|at| brings_in(&builders, at))
+        .collect();
+    let mut steps: Vec<Step> = builders
+        .into_iter()
+        .zip(joined)
+        .map(|(builder, joined)| builder.finish(joined.as_deref()))
+        .collect();
+    share_out_workers(&mut steps);
+    Ok(Plan {
+        kind,
+        steps,
+        planning_ms,
+        execution_ms,
+        writes,
+    })
+}
+
+/// A plan's document, its steps in tree order; never none.
+struct Read {
+    builders: Vec<Builder>,
+    planning_ms: Option<f64>,
+    execution_ms: Option<f64>,
+}
+
+fn nodes(document: &str) -> Result<Read> {
     let unreadable = || Error::Unexpected("a plan in a form this build cannot read".into());
     let lines = json::lines(document).ok_or_else(unreadable)?;
-    let mut plan = Plan {
-        kind,
-        steps: Vec::new(),
-        planning_ms: None,
-        execution_ms: None,
-        writes: false,
-    };
+    let (mut planning_ms, mut execution_ms) = (None, None);
     // The steps read so far down to the current one: each one's place
     // (its index under each "Plans") and its index in the plan.
     let mut open: Vec<(Vec<usize>, usize)> = Vec::new();
@@ -133,8 +160,8 @@ pub fn read(document: &str, kind: PlanKind) -> Result<Plan> {
             [Path::Key(key)] => {
                 let number = line.scalar.as_ref().and_then(number);
                 match &**key {
-                    "Planning Time" => plan.planning_ms = number,
-                    "Execution Time" => plan.execution_ms = number,
+                    "Planning Time" => planning_ms = number,
+                    "Execution Time" => execution_ms = number,
                     _ => {}
                 }
             }
@@ -158,20 +185,14 @@ pub fn read(document: &str, kind: PlanKind) -> Result<Plan> {
             _ => {}
         }
     }
-    plan.writes = builders.iter().any(|b| b.operation.is_some());
-    let joined: Vec<Option<Box<str>>> = (0..builders.len())
-        .map(|at| brings_in(&builders, at))
-        .collect();
-    plan.steps = builders
-        .into_iter()
-        .zip(joined)
-        .map(|(builder, joined)| builder.finish(joined.as_deref()))
-        .collect();
-    share_out_workers(&mut plan.steps);
-    if plan.steps.is_empty() {
+    if builders.is_empty() {
         return Err(unreadable());
     }
-    Ok(plan)
+    Ok(Read {
+        builders,
+        planning_ms,
+        execution_ms,
+    })
 }
 
 /// The table a join at `at` brings to the rows it has: what its second
@@ -287,6 +308,7 @@ struct Builder {
     join_type: Option<Box<str>>,
     strategy: Option<Box<str>>,
     backward: bool,
+    schema: Option<Box<str>>,
     relation: Option<Box<str>>,
     alias: Option<Box<str>>,
     index: Option<Box<str>>,
@@ -314,6 +336,7 @@ impl Builder {
             join_type: None,
             strategy: None,
             backward: false,
+            schema: None,
             relation: None,
             alias: None,
             index: None,
@@ -348,6 +371,7 @@ impl Builder {
             "Join Type" => self.join_type = owned(),
             "Strategy" => self.strategy = owned(),
             "Scan Direction" => self.backward = text(scalar) == Some("Backward"),
+            "Schema" => self.schema = owned(),
             "Relation Name" => self.relation = owned(),
             "Alias" => self.alias = owned(),
             "Index Name" => self.index = owned(),

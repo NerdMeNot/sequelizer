@@ -77,6 +77,7 @@ impl Shell {
         if tab.waiting.is_some() || tab.object.is_some() {
             return self.object_area(tab, palette, cx);
         }
+        let under = self.optimise_under(tab, palette, cx);
         div()
             .flex_1()
             .min_w_0()
@@ -85,6 +86,7 @@ impl Shell {
             .relative()
             .child(self.tab_strip(palette, cx))
             .children(self.came_bar(palette, cx))
+            .children(self.optimise_bar(palette, cx))
             .child(
                 div()
                     .flex_1()
@@ -114,11 +116,14 @@ impl Shell {
                             .relative()
                             .children(Self::results_bar(tab, palette, cx))
                             .child(div().flex_1().min_h_0().map(|d| match tab.panel {
+                                _ if under.is_some() => d.children(under),
                                 _ if !Self::has_results(tab, cx) => d.child(rows_here(palette)),
                                 // Entity handles are cheap references.
                                 Panel::Result(_) => d.child(tab.shown().clone()),
                                 Panel::Chart => d.child(tab.chart.clone()),
                                 Panel::Plan => d.child(tab.plan.clone()),
+                                // Drawn above, once there is something to say.
+                                Panel::Check => d,
                             }))
                             .children(self.carried_card(tab, palette, cx)),
                     ),

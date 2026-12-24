@@ -14,6 +14,7 @@
 //! environment other than this window's, only once the database's name is
 //! typed, as for carried SQL. Nothing is written either way.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -123,7 +124,7 @@ pub(super) struct CompareView {
     /// This window's saved connection: a query runs here without asking.
     here: i64,
     /// This database's environments, to compare with another.
-    others: Vec<SavedConnection>,
+    others: Rc<[SavedConnection]>,
     choosing: bool,
     compared: Option<Compared>,
     /// This Mac's offset from UTC, for when each side was read.
@@ -142,7 +143,7 @@ impl CompareView {
     pub(super) fn new(
         what: What,
         (left, right): (SavedConnection, SavedConnection),
-        others: Vec<SavedConnection>,
+        others: Rc<[SavedConnection]>,
         cx: &mut Context<Self>,
     ) -> Self {
         let asking = cx.global::<Local>().ask(|store| store.local_offset().ok());
@@ -1081,10 +1082,10 @@ impl super::Shell {
         let Some(other) = later.or(earlier) else {
             return;
         };
-        // The view's own copies of both connections' settings and of the
-        // database's environments.
+        // The view's own copies of both connections' settings; the
+        // database's environments are shared.
         let sides = (here.clone(), other.clone());
-        let others = siblings.clone();
+        let others = Rc::clone(siblings);
         let view = cx.new(|cx| CompareView::new(what, sides, others, cx));
         // The table's name or "Query", and beside it the two environments.
         let title = view.read(cx).tab_title();

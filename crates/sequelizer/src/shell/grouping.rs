@@ -47,7 +47,12 @@ impl Shell {
             if let Some(Ok(members)) = reading.await {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.siblings = members;
+                        shell.siblings = members.into();
+                        let shared = std::rc::Rc::clone(&shell.siblings);
+                        shell
+                            .optimise
+                            .view
+                            .update(cx, |view, cx| view.set_siblings(shared, cx));
                         shell.dev_step(cx);
                         shell.dev_compare(cx);
                         cx.notify();

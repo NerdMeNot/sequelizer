@@ -91,6 +91,7 @@ impl Shell {
         self.questions
             .view
             .update(cx, |view, cx| view.set_place(key, id, cx));
+        self.place_optimise(cx);
     }
 
     /// The catalog was read: Questions finds columns and filters in it.
@@ -98,6 +99,10 @@ impl Shell {
         // The section holds a source of its own; the catalog is shared.
         let source = self.source.clone();
         let same = source.clone(); // Dashboards' own; the catalog is shared
+        let also = source.clone(); // and Optimise's
+        self.optimise
+            .view
+            .update(cx, |view, cx| view.set_source(also, cx));
         self.dashboards
             .view
             .update(cx, |view, cx| view.set_source(same, cx));

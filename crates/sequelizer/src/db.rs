@@ -21,6 +21,7 @@ use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::health::Health;
+use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
 use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
@@ -309,6 +310,24 @@ type Rows = (Box<[sequelizer_pg::ResultColumn]>, Page);
 const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 enum Request {
+    /// What Optimise works from: see `Server::optimise`.
+    Optimise {
+        statements: Vec<sequelizer_engine::health::Statement>,
+        span: f64,
+        busy_ms: f64,
+        reply: oneshot::Sender<Result<Facts, Error>>,
+    },
+    /// Tries an index and rolls it back, saying how far it has got.
+    TryIndex {
+        trial: Box<Trial>,
+        steps: mpsc::UnboundedSender<TrialStep>,
+        reply: oneshot::Sender<Result<Tried, Error>>,
+    },
+    CompareRewrite {
+        query: Box<Query>,
+        rewritten: Box<str>,
+        reply: oneshot::Sender<Result<Vec<Comparison>, Error>>,
+    },
     /// The secret the connection signed in with, for one opened like it.
     Secret {
         which: Secret,
@@ -1468,6 +1487,58 @@ impl Connection {
         self.request(move |reply| Request::Signal { pid, signal, reply })
     }
 
+    /// How the server would plan `statements`, and what it has counted
+    /// about their tables, over `span` seconds in which every statement
+    /// took `busy_ms`. For a session of Sequelizer's own.
+    pub fn optimise(
+        &self,
+        statements: Vec<sequelizer_engine::health::Statement>,
+        span: f64,
+        busy_ms: f64,
+    ) -> impl Future<Output = Result<Facts, Error>> + 'static {
+        self.request(move |reply| Request::Optimise {
+            statements,
+            span,
+            busy_ms,
+            reply,
+        })
+    }
+
+    /// Tries `trial`'s index and rolls it back: each step as it is
+    /// reached, then what it showed. For a session of its own; ending it
+    /// undoes the trial.
+    pub fn try_index(
+        &self,
+        trial: Trial,
+    ) -> (
+        mpsc::UnboundedReceiver<TrialStep>,
+        impl Future<Output = Result<Tried, Error>> + 'static,
+    ) {
+        let (steps, heard) = mpsc::unbounded_channel();
+        let tried = self.request(move |reply| Request::TryIndex {
+            trial: Box::new(trial),
+            steps,
+            reply,
+        });
+        (heard, tried)
+    }
+
+    /// `query` beside `rewritten`, run with the same values, read-only.
+    /// For a session of its own.
+    pub fn compare_rewrite(
+        &self,
+        query: Query,
+        rewritten: &str,
+    ) -> impl Future<Output = Result<Vec<Comparison>, Error>> + 'static {
+        // The request's own copy: it outlives this borrow.
+        let rewritten = rewritten.into();
+        self.request(move |reply| Request::CompareRewrite {
+            query: Box::new(query),
+            rewritten,
+            reply,
+        })
+    }
+
     /// What the statistics say of each column of `schema.table`: one
     /// round trip, no table rows read.
     pub fn profile(
@@ -1952,6 +2023,42 @@ async fn answer_admin(server: &mut Server, request: Request) {
 /// What a table's rows look like, from the server.
 async fn answer_statistics(server: &Server, request: Request) {
     match request {
+        // Whoever asked may have looked away: nothing is waiting then.
+        Request::Optimise {
+            statements,
+            span,
+            busy_ms,
+            reply,
+        } => {
+            let facts = server.optimise(&statements, span, busy_ms).await;
+            reply.send(facts).ok();
+        }
+        Request::TryIndex {
+            trial,
+            steps,
+            reply,
+        } => {
+            let say = |step| {
+                // Nobody watches the steps any more.
+                steps.send(step).ok();
+            };
+            // Whoever asked stopped it: what is under way is left, and undone.
+            let mut reply = reply;
+            tokio::select! {
+                tried = server.try_index(&trial, say) => {
+                    reply.send(tried).ok();
+                }
+                () = reply.closed() => server.undo_trial().await,
+            }
+        }
+        Request::CompareRewrite {
+            query,
+            rewritten,
+            reply,
+        } => {
+            let compared = server.compare_rewrite(&query, &rewritten).await;
+            reply.send(compared).ok();
+        }
         Request::ColumnStats { asked, reply } => {
             reply.send(server.column_stats(&asked).await).ok();
         }
@@ -2021,9 +2128,7 @@ async fn answer(server: &mut Server, request: Request) {
             reply.send(server.read_only_rows(&sql, count).await).ok();
         }
         request if request.is_admin() => answer_admin(server, request).await,
-        request @ (Request::ColumnStats { .. } | Request::Profile { .. }) => {
-            answer_statistics(server, request).await;
-        }
+        request if request.is_statistics() => answer_statistics(server, request).await,
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();
         }
@@ -2070,6 +2175,18 @@ async fn answer(server: &mut Server, request: Request) {
 }
 
 impl Request {
+    /// Those `answer_statistics` answers.
+    const fn is_statistics(&self) -> bool {
+        matches!(
+            self,
+            Self::ColumnStats { .. }
+                | Self::Profile { .. }
+                | Self::Optimise { .. }
+                | Self::TryIndex { .. }
+                | Self::CompareRewrite { .. }
+        )
+    }
+
     /// Admin's requests, answered by `answer_admin`.
     const fn is_admin(&self) -> bool {
         matches!(

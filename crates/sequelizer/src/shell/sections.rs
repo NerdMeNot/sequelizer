@@ -4,15 +4,15 @@
 //! front says it, unless one of the full pages covers the tabs.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Action, AnyElement, Context, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_engine::Engine;
 
 use super::{
     HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse, ShowDashboards,
-    ShowQuestions,
+    ShowOptimise, ShowQuestions,
 };
 use crate::assets::Icon;
 use crate::connect::engine_mark;
@@ -31,6 +31,7 @@ pub(super) enum Section {
     Converse,
     Dashboards,
     Questions,
+    Optimise,
     Atlas,
     Admin,
 }
@@ -65,6 +66,8 @@ impl Shell {
             Section::Dashboards
         } else if self.questions_shown() {
             Section::Questions
+        } else if self.optimise_shown() {
+            Section::Optimise
         } else if self.atlas_shown() {
             Section::Atlas
         } else if self.admin_shown() {
@@ -165,6 +168,12 @@ impl Shell {
                     shell.show_section(section, window, cx);
                 }))
         };
+        // A section that covers the tabs, by the action that shows it.
+        let page = |section, id, (which, label), said, keys, action: fn() -> Box<dyn Action>| {
+            item(id, which, label, front == section, palette)
+                .tooltip(tip(said, keys))
+                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        };
         div()
             .w(px(RAIL))
             .flex_none()
@@ -193,49 +202,47 @@ impl Shell {
                 "Query: write and run SQL",
             ))
             .children(self.ai_on(cx).then(|| {
-                item(
+                page(
+                    Section::Converse,
                     "rail-converse",
-                    Icon::Chat,
-                    "Converse",
-                    front == Section::Converse,
-                    palette,
+                    (Icon::Chat, "Converse"),
+                    "Converse: ask about this database",
+                    None,
+                    || Box::new(ShowConverse),
                 )
-                .tooltip(tip("Converse: ask about this database", None))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowConverse), cx))
             }))
-            .child(
-                item(
-                    "rail-dashboards",
-                    Icon::Overview,
-                    "Dashboards",
-                    front == Section::Dashboards,
-                    palette,
-                )
-                .tooltip(tip("Dashboards: questions side by side", None))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowDashboards), cx)),
-            )
-            .child(
-                item(
-                    "rail-questions",
-                    Icon::Question,
-                    "Questions",
-                    front == Section::Questions,
-                    palette,
-                )
-                .tooltip(tip("Questions: queries worth keeping", None))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowQuestions), cx)),
-            )
-            .child(
-                item(
-                    "rail-atlas",
-                    Icon::Database,
-                    "Atlas",
-                    front == Section::Atlas,
-                    palette,
-                )
-                .tooltip(tip("Atlas: what is understood about it", Some("⇧⌘U")))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowAtlas), cx)),
-            )
+            .child(page(
+                Section::Dashboards,
+                "rail-dashboards",
+                (Icon::Overview, "Dashboards"),
+                "Dashboards: questions side by side",
+                None,
+                || Box::new(ShowDashboards),
+            ))
+            .child(page(
+                Section::Questions,
+                "rail-questions",
+                (Icon::Question, "Questions"),
+                "Questions: queries worth keeping",
+                None,
+                || Box::new(ShowQuestions),
+            ))
+            .child(page(
+                Section::Optimise,
+                "rail-optimise",
+                (Icon::Gauge, "Optimise"),
+                "Optimise: what is slow, and what to do about it",
+                None,
+                || Box::new(ShowOptimise),
+            ))
+            .child(page(
+                Section::Atlas,
+                "rail-atlas",
+                (Icon::Database, "Atlas"),
+                "Atlas: what is understood about it",
+                Some("⇧⌘U"),
+                || Box::new(ShowAtlas),
+            ))
             .children(
                 self.has_admin()
                     .then(|| self.rail_admin(front == Section::Admin, palette)),

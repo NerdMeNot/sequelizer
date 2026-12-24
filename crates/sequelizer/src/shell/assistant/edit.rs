@@ -478,6 +478,42 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     proposed(&job, &text, spend, model)
 }
 
+/// `sql` changed as `instruction` asks, for whoever isn't editing it:
+/// the model's SQL, or why there is none.
+pub(in crate::shell) fn rewritten<V: 'static>(
+    place: Place,
+    catalog: Arc<Catalog>,
+    sql: Box<str>,
+    instruction: Box<str>,
+    cx: &Context<V>,
+) -> impl Future<Output = Result<Box<str>, String>> + use<V> {
+    let rules = read_rules(&place, Arc::clone(&catalog), cx);
+    let cx = cx.to_async();
+    async move {
+        let whole = Arc::clone(&catalog);
+        let rules = super::compared(rules.await, &place, whole, &cx).await;
+        let job = Job {
+            place,
+            catalog,
+            before: sql,
+            instruction,
+        };
+        match rewrite(job, rules, &cx).await {
+            Stage::Ready { after, .. } => Ok(after),
+            Stage::Failed { trouble, .. } => {
+                Err(
+                    format!("{}. {}", trouble.said.trim_end_matches('.'), trouble.fix)
+                        .trim_end()
+                        .to_owned(),
+                )
+            }
+            Stage::Unchanged(_) | Stage::Asking | Stage::Working => {
+                Err("The AI found no other way to write it.".to_owned())
+            }
+        }
+    }
+}
+
 /// The model's reply as a change: its SQL block, and its words.
 fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
     let parts = sequelizer_context::parts(text);

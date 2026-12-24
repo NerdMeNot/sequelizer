@@ -105,6 +105,29 @@ impl Reader {
         Err(Waiting(receive))
     }
 
+    /// The session, once it is open.
+    pub(in crate::shell) async fn open(
+        reader: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+    ) -> Result<Connection, SharedString> {
+        let gone = || SharedString::from("The connection is closed.");
+        match reader.update(cx, Self::session).map_err(|_| gone())? {
+            Ok(session) if session.has_ended() => {
+                // Ended while nobody was reading: opened again, once.
+                let afresh = reader.update(cx, |reader, cx| {
+                    reader.state = State::Closed;
+                    reader.session(cx)
+                });
+                match afresh.map_err(|_| gone())? {
+                    Ok(session) => Ok(session),
+                    Err(waiting) => waiting.0.await.map_err(|_| gone())?,
+                }
+            }
+            Ok(session) => Ok(session),
+            Err(waiting) => waiting.0.await.map_err(|_| gone())?,
+        }
+    }
+
     /// `sql`'s first rows, one past [`MOST`] so a cut answer is known for
     /// one. A session found closed is opened again, once.
     pub(in crate::shell) async fn read(
@@ -112,12 +135,7 @@ impl Reader {
         sql: &str,
         cx: &mut AsyncApp,
     ) -> Result<(Box<[ResultColumn]>, Page), SharedString> {
-        let gone = || SharedString::from("The connection is closed.");
-        let session = reader.update(cx, Self::session).map_err(|_| gone())?;
-        let session = match session {
-            Ok(session) => session,
-            Err(waiting) => waiting.0.await.map_err(|_| gone())??,
-        };
+        let session = Self::open(reader, cx).await?;
         let read = session.read_only_rows(sql, MOST + 1).await;
         if read.is_err() && session.has_ended() {
             reader

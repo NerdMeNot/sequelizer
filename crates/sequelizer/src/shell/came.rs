@@ -123,40 +123,44 @@ impl Shell {
         cx: &Context<Self>,
         back: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Option<Div> {
-        self.ai_on(cx).then(|| {
-            div()
-                .debug_selector(|| "came-from".to_owned())
-                .flex_none()
-                .h(px(TOOLBAR))
-                .pl(px(PAGE))
-                .pr(px(S2 + S1))
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .bg(rgb(palette.dock))
-                .text_color(rgb(palette.chip_text))
-                .child(icon(Icon::Chat, ICON, palette.chip_text))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .body()
-                        // The words are shared: a cheap reference.
-                        .child(SharedString::clone(&came.words)),
-                )
-                .child(
-                    Button::new("came-back", "Back to it")
-                        .kind(Kind::Quiet)
-                        .icon(Icon::Back)
-                        .render(palette)
-                        .debug_selector(|| "came-back".to_owned())
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            back(shell, window, cx);
-                        })),
-                )
-        })
+        // The words are shared: a cheap reference.
+        let words = SharedString::clone(&came.words);
+        self.ai_on(cx)
+            .then(|| bar_back(Icon::Chat, words, palette, cx, back))
     }
+}
+
+/// A bar under the tabs that says where one came from, and `back` to it.
+pub(super) fn bar_back(
+    which: Icon,
+    words: SharedString,
+    palette: &Palette,
+    cx: &Context<Shell>,
+    back: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> Div {
+    div()
+        .debug_selector(|| "came-from".to_owned())
+        .flex_none()
+        .h(px(TOOLBAR))
+        .pl(px(PAGE))
+        .pr(px(S2 + S1))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .bg(rgb(palette.dock))
+        .text_color(rgb(palette.chip_text))
+        .child(icon(which, ICON, palette.chip_text))
+        .child(div().flex_1().min_w_0().truncate().body().child(words))
+        .child(
+            Button::new("came-back", "Back to it")
+                .kind(Kind::Quiet)
+                .icon(Icon::Back)
+                .render(palette)
+                .debug_selector(|| "came-back".to_owned())
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    back(shell, window, cx);
+                })),
+        )
 }
 
 #[cfg(test)]

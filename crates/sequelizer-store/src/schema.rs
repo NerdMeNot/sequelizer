@@ -815,6 +815,32 @@ const MIGRATIONS: &[&str] = &[
             REFERENCES dashboard_tile (dashboard, tile) ON DELETE CASCADE
     ) WITHOUT ROWID;
     ",
+    // Optimise: the changes a person set aside, and those they made with
+    // what was expected of each. `server` is as for a health reading.
+    "
+    CREATE TABLE optimise_aside (
+        server TEXT    NOT NULL,
+        key    TEXT    NOT NULL,
+        title  TEXT    NOT NULL,
+        said   TEXT    NOT NULL,
+        saves  REAL    NOT NULL,
+        at     INTEGER NOT NULL,
+        PRIMARY KEY (server, key)
+    ) WITHOUT ROWID;
+    CREATE TABLE optimise_made (
+        id          INTEGER PRIMARY KEY,
+        server      TEXT    NOT NULL,
+        key         TEXT    NOT NULL,
+        title       TEXT    NOT NULL,
+        at          INTEGER NOT NULL,
+        query       INTEGER,
+        before_ms   REAL    NOT NULL,
+        expected_ms REAL    NOT NULL,
+        calls_a_day REAL    NOT NULL,
+        undo        TEXT
+    );
+    CREATE INDEX optimise_made_server ON optimise_made (server, at);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -64,6 +64,7 @@ impl Shell {
                             }
                         })),
                 )
+                .child(Self::optimise_button(tab, running || blank, palette, cx))
             })
             .children(self.link_note(palette, cx))
             .children(self.transaction_marker(running, palette, cx))
@@ -249,6 +250,7 @@ impl Shell {
         tab.running.is_some()
             || tab.plan.read(cx).has_anything()
             || !tab.results.read(cx).is_empty()
+            || tab.panel == Panel::Check
     }
 
     /// Over the rows: each result and the plan to pick from, the rows and
@@ -260,13 +262,13 @@ impl Shell {
     ) -> Option<Div> {
         let panels = Self::panels(tab, palette, cx);
         // A plan alone says everything itself: nothing to pick from.
-        let nothing = panels.is_none() && matches!(tab.panel, Panel::Plan);
+        let nothing = panels.is_none() && matches!(tab.panel, Panel::Plan | Panel::Check);
         if nothing || !Self::has_results(tab, cx) {
             return None;
         }
         let running = tab.running.is_some();
         let shown = tab.shown().read(cx).summary();
-        let on_rows = !matches!(tab.panel, Panel::Plan);
+        let on_rows = !matches!(tab.panel, Panel::Plan | Panel::Check);
         let (countable, counting) = shown
             .as_ref()
             .filter(|_| on_rows)
@@ -374,8 +376,13 @@ impl Shell {
             .read(cx)
             .has_anything()
             .then(|| (Panel::Plan, "Plan".into(), None));
+        let compares = tab.from.as_ref().is_some_and(|f| f.compares());
+        let checked = (tab.check.is_some() || (compares && tab.panel == Panel::Check)).then(|| {
+            let label = if compares { "Compared" } else { "Optimise" };
+            (Panel::Check, label.into(), None)
+        });
         let choices: Vec<(Panel, SharedString, Option<u32>)> =
-            results.chain(chart).chain(plan).collect();
+            results.chain(chart).chain(plan).chain(checked).collect();
         if choices.len() < 2 {
             return None;
         }

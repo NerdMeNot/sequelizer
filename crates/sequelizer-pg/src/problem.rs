@@ -30,9 +30,11 @@ impl Error {
             }
             Self::Network(error) => from_io(error),
             Self::Ssh(failure) => failure.problem,
-            Self::Refused(_) | Self::Unexpected(_) | Self::Parameters(_) | Self::Password(_) => {
-                ConnectProblem::Other
-            }
+            Self::Refused(_)
+            | Self::Unexpected(_)
+            | Self::Parameters(_)
+            | Self::Password(_)
+            | Self::CantTry(_) => ConnectProblem::Other,
         }
     }
 }

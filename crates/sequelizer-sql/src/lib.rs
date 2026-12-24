@@ -11,12 +11,14 @@ pub mod build;
 mod complete;
 mod dialect;
 pub mod keywords;
+mod lay_out;
 mod learn;
 mod lex;
 mod scope;
 mod split;
 
 pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};
+pub use lay_out::lay_out;
 pub use learn::{Learned, LearnedFilter, LearnedJoin, learn};
 pub use lex::{
     Highlight, LineState, StringKind, Token, TokenKind, Tokens, highlights, highlights_in,

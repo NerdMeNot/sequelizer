@@ -173,6 +173,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::ShowQuestions),
         ),
         (
+            "Optimise: what is slow, and what to do about it",
+            Box::new(shell::ShowOptimise),
+        ),
+        (
             "Same SQL in the next environment's window",
             Box::new(shell::NextEnvironment),
         ),

@@ -84,6 +84,8 @@ const ICONS: &[(&str, &str)] = &[
     icon!("dots-six-vertical.svg"),
     icon!("text-h.svg"),
     icon!("text-t.svg"),
+    icon!("gauge.svg"),
+    icon!("flask.svg"),
 ];
 
 /// The engines' own logos, kept apart from the icons: they are not
@@ -150,6 +152,9 @@ pub enum Icon {
     Grip,
     Heading,
     Text,
+    /// Optimise, and trying one of its changes.
+    Gauge,
+    Flask,
     Edit,
     Retry,
     /// Back to where the person came from.
@@ -221,6 +226,8 @@ impl Icon {
             Self::Grip => "icons/dots-six-vertical.svg",
             Self::Heading => "icons/text-h.svg",
             Self::Text => "icons/text-t.svg",
+            Self::Gauge => "icons/gauge.svg",
+            Self::Flask => "icons/flask.svg",
             Self::Edit => "icons/pencil-simple.svg",
             Self::Back => "icons/arrow-u-up-left.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
@@ -342,6 +349,8 @@ mod tests {
             Icon::Grip,
             Icon::Heading,
             Icon::Text,
+            Icon::Gauge,
+            Icon::Flask,
             Icon::Edit,
             Icon::Retry,
             Icon::Back,

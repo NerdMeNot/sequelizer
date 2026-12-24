@@ -44,6 +44,7 @@ pub mod health;
 pub mod import;
 pub mod json;
 mod object;
+pub mod optimise;
 pub mod overview;
 pub mod plan;
 pub mod profile;
@@ -442,6 +443,9 @@ pub enum Surface {
     /// Questions side by side, with filters they share. Reads only, when a
     /// person opens one or refreshes it, in Questions' session.
     Dashboards,
+    /// What is worth changing, tried where nothing depends on it before a
+    /// person runs it. Reads statistics and plans; a trial is rolled back.
+    Optimise,
 }
 
 /// How a connection is secured on the wire.

@@ -27,6 +27,7 @@ mod left_off;
 mod meaning;
 mod moving;
 mod object;
+mod optimise;
 mod overview;
 mod peek;
 mod places;
@@ -127,6 +128,7 @@ actions!(
         ShowConverse,
         ShowQuestions,
         ShowDashboards,
+        ShowOptimise,
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
@@ -172,6 +174,7 @@ pub fn bind_keys(cx: &mut App) {
     saved::bind_keys(cx);
     questions::bind_keys(cx);
     dashboards::bind_keys(cx);
+    optimise::bind_keys(cx);
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
@@ -230,7 +233,7 @@ pub struct Shell {
     asked: Option<(Entity<crate::field::TextField>, Subscription)>,
     /// The other environments and replicas of this connection's database,
     /// with it, in pipeline order.
-    siblings: Vec<SavedConnection>,
+    siblings: std::rc::Rc<[SavedConnection]>,
     places: places::Places,
     /// The server and login of a window opened without being saved, for
     /// Admin to sign in to (its password isn't kept).
@@ -286,6 +289,7 @@ pub struct Shell {
     /// Questions: queries worth keeping, a page of their own.
     questions: questions::window::QuestionsHold,
     dashboards: dashboards::window::DashboardsHold,
+    optimise: optimise::window::OptimiseHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -355,6 +359,10 @@ pub(super) struct QueryTab {
     arrived: Option<carried::Arrived>,
     /// The conversation it was opened from.
     came: Option<came::CameFrom>,
+    /// The finding in Optimise it was opened from.
+    from: Option<Box<optimise::window::FromOptimise>>,
+    /// Its statement looked into, once asked for.
+    check: Option<(Entity<optimise::check::CheckView>, Subscription)>,
     /// When it was last shown, as [`Shell::shows`] counts: going back to
     /// a section goes to the tab seen last in it.
     seen: u64,
@@ -389,7 +397,7 @@ impl QueryTab {
     fn shown(&self) -> &Entity<ResultGrid> {
         match self.panel {
             Panel::Result(index) => self.grid(index).unwrap_or(&self.results),
-            Panel::Chart | Panel::Plan => &self.results,
+            Panel::Chart | Panel::Plan | Panel::Check => &self.results,
         }
     }
 
@@ -652,6 +660,8 @@ pub(super) enum Panel {
     /// The one result, drawn.
     Chart,
     Plan,
+    /// Whether it could be faster, or how two versions of it compare.
+    Check,
 }
 
 /// What the status bar says about a tab's last statement.
@@ -757,14 +767,7 @@ impl Shell {
         let (conversations, conversation_events) = Self::conversation_view(window, cx);
         let (finder, finder_events) =
             Self::finder_view((&explorer, &saved_sql, &conversations), window, cx);
-        let unsaved_target = match &opening {
-            Opening::Connect {
-                target,
-                saved: None,
-                ..
-            } => Some(target.clone()),
-            Opening::Connect { .. } | Opening::Open { .. } => None,
-        };
+        let unsaved_target = opening.unsaved();
         let (history, history_events, preview, preview_events) = Self::history_views(window, cx);
         let (link, saved, first_sight) =
             Self::link_of(opening, (&explorer, &saved_sql, &history), cx);
@@ -774,6 +777,7 @@ impl Shell {
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
         let questions = questions::window::QuestionsHold::new(window, cx);
         let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
+        let optimise = optimise::window::OptimiseHold::new(&questions, window, cx);
         let mut shell = Self {
             _switched: switched,
             pending_table: None,
@@ -800,6 +804,7 @@ impl Shell {
             converse,
             questions,
             dashboards,
+            optimise,
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -834,7 +839,7 @@ impl Shell {
             saved,
             group_suggestion: None,
             asked: None,
-            siblings: Vec::new(),
+            siblings: std::rc::Rc::default(),
             places: places::Places::default(),
             unsaved_target,
             list_open: true,
@@ -1003,6 +1008,8 @@ impl Shell {
             question: None,
             arrived: None,
             came: None,
+            from: None,
+            check: None,
             waiting: None,
             seen: 0,
             _events: [run, finished, moved, confirm],
@@ -2102,6 +2109,7 @@ impl Shell {
             || self.converse_shown()
             || self.questions_shown()
             || self.dashboards_shown()
+            || self.optimise_shown()
     }
 
     /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
@@ -3565,6 +3573,7 @@ impl Shell {
         if !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
             self.look.owe();
         }
+        let ran = (!last.failed && tab.from.is_some()).then(|| Box::clone(&sql));
         tab.batch.ended(last);
         // A whole run of several went through: show it from the first.
         if !last.failed
@@ -3607,6 +3616,9 @@ impl Shell {
             if self.history_shown() {
                 self.load_history(cx);
             }
+        }
+        if let Some(sql) = ran {
+            self.ran_for_optimise(number, &sql, took, cx);
         }
         // Asked before the next statement is sent: the connection answers
         // in order, so this is the session as this statement left it.
@@ -3795,13 +3807,13 @@ impl Shell {
     // ---- The assistant ----
 
     /// Tells the assistant which connection the window is on.
-    fn place_assistant(&self, cx: &mut Context<Self>) {
+    /// Where the window is, for what works on its database.
+    fn place_here(&self) -> Option<Place> {
         let Link::Open { label, connection } = &self.link else {
-            return;
+            return None;
         };
-        let place = Place {
-            // The assistant's own copies: it outlives none of them, but
-            // reads them in its tasks.
+        Some(Place {
+            // Copies of whoever asks: read in tasks of their own.
             label: label.clone(),
             database: connection.database().into(),
             engine: format!(
@@ -3815,6 +3827,12 @@ impl Shell {
             saved: self.saved.clone(),
             knowledge: self.knowledge_scope(label, connection.database()).key,
             connection: Connection::clone(connection),
+        })
+    }
+
+    fn place_assistant(&self, cx: &mut Context<Self>) {
+        let Some(place) = self.place_here() else {
+            return;
         };
         Self::dev_remember(&place, cx);
         self.refresh_tray(cx);
@@ -4274,6 +4292,14 @@ impl Shell {
             self.surface = Surface::Dashboards;
             cx.notify();
         }
+        // `SEQUELIZER_DEV_OPTIMISE=<step>;…` walks Optimise.
+        if std::env::var_os("SEQUELIZER_DEV_OPTIMISE").is_some() {
+            self.surface = Surface::Optimise;
+            self.optimise
+                .view
+                .update(cx, optimise::Optimise::read_if_old);
+            cx.notify();
+        }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
@@ -4388,6 +4414,11 @@ impl Shell {
                     .child(div().flex_1().min_h_0().child(view)),
             );
         }
+        if self.optimise_shown() {
+            // An entity handle is a cheap reference.
+            let view = self.optimise.view.clone();
+            return row.child(div().flex_1().min_w_0().h_full().child(view));
+        }
         if self.questions_shown() {
             // Entity handles are cheap references.
             let view = self.questions.view.clone();
@@ -4453,6 +4484,22 @@ impl Shell {
     }
 
     /// Shows one of the active tab's results, or its plan.
+    /// Hides or shows the list beside the rail, whichever section is in
+    /// front.
+    fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.list_open = !self.list_open;
+        let open = self.list_open;
+        if let Some(admin) = &self.admin {
+            admin.view.update(cx, |view, cx| view.set_list(open, cx));
+        }
+        let (questions, dashboards) = (&self.questions.view, &self.dashboards.view);
+        questions.update(cx, |view, cx| view.set_list(open, cx));
+        dashboards.update(cx, |view, cx| view.set_list(open, cx));
+        let optimise = &self.optimise.view;
+        optimise.update(cx, |view, cx| view.set_list(open, cx));
+        cx.notify();
+    }
+
     fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.panel = panel;
@@ -4564,6 +4611,9 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &ShowDashboards, window, cx| {
                 shell.open_dashboards(window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ShowOptimise, window, cx| {
+                shell.open_optimise(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowQuestions, window, cx| {
                 shell.open_questions(window, cx);
             }))
@@ -4634,23 +4684,7 @@ impl Render for Shell {
                 let previous = shell.tab_along(-1);
                 shell.show_tab(previous, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &ToggleList, _, cx| {
-                shell.list_open = !shell.list_open;
-                if let Some(admin) = &shell.admin {
-                    let open = shell.list_open;
-                    admin.view.update(cx, |view, cx| view.set_list(open, cx));
-                }
-                let open = shell.list_open;
-                shell
-                    .questions
-                    .view
-                    .update(cx, |view, cx| view.set_list(open, cx));
-                shell
-                    .dashboards
-                    .view
-                    .update(cx, |view, cx| view.set_list(open, cx));
-                cx.notify();
-            }))
+            .on_action(cx.listener(|shell, _: &ToggleList, _, cx| shell.toggle_list(cx)))
             .on_action(|_: &ToggleAppearance, _, cx| theme::toggle_look(cx))
             .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
                 shell.go_to_object("", window, cx);

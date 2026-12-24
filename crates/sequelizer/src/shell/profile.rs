@@ -6,7 +6,7 @@
 //!
 //! The statistics are read once, the first time the tab is shown, in one
 //! round trip ([`crate::db::Connection::profile`]), and again on Refresh.
-//! Bringing them up to date is ANALYZE, an Admin action: the screen says
+//! Bringing them up to date is ANALYZE, run in Query: the screen says
 //! how old they are, and never offers to run it.
 
 use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, Task, div, prelude::*, px, rgb};
@@ -65,7 +65,7 @@ pub(super) fn cards(
     if profile.columns.is_empty() {
         let why = if details.about.analyzed.is_none() {
             "The table has never been analysed, so there are no statistics to show. \
-             ANALYZE runs by itself once enough rows change; asking for it is an Admin action."
+             ANALYZE runs by itself once enough rows change; ANALYZE in Query does it now."
         } else {
             "No column’s statistics can be read: pg_stats shows only the columns this login \
              may SELECT."

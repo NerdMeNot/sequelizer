@@ -142,7 +142,7 @@ impl Settings {
             ),
             (
                 "Never",
-                "Schema changes, Admin actions, ending sessions, settings.",
+                "Schema changes, roles and grants, ending sessions, settings.",
                 "At any level, on any connection. Shown as text to copy.",
                 ("always", palette.danger),
             ),
@@ -663,7 +663,7 @@ fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
             ],
             vec![
                 "A write running without your approval",
-                "Schema changes, Admin actions",
+                "Schema changes, roles and grants",
                 "Ending other sessions",
                 "Running without the timeouts",
             ],
@@ -690,7 +690,7 @@ fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
             ],
             vec![
                 "INSERT, UPDATE, DELETE (that is Draft writes)",
-                "Schema changes, Admin actions",
+                "Schema changes, roles and grants",
                 "Ending other sessions",
                 "Running without the timeouts",
             ],
@@ -760,7 +760,7 @@ fn scope_words(conn: &Conn, scope: &AiScope) -> RaiseWords {
         ],
         never: vec![
             "INSERT, UPDATE, DELETE without your approval",
-            "Schema changes, Admin actions",
+            "Schema changes, roles and grants",
             "Another login: it is always the connection's own",
         ],
         allow: "Allow it",

@@ -6,9 +6,8 @@
 //! [`Capabilities`], and hide or explain what it lacks. Adding an
 //! engine means adding a variant here and a driver crate, not touching views.
 //!
-//! Each screen also belongs to one [`Surface`]: everyday work, or
-//! administration. Admin operations live apart from regular ones so that
-//! nobody ends a session or drops an index from the place they browse data.
+//! Each screen belongs to one [`Surface`]. None changes the server itself:
+//! roles, settings and vacuum are SQL a person runs in Query.
 //!
 //! How far the AI may touch a database is [`AiAccess`], chosen per connection.
 //! The checks here decide what to *offer*; the driver enforces it in the
@@ -17,12 +16,12 @@
 
 use std::fmt;
 
-pub mod admin;
 pub mod arrival;
 pub mod chart;
 mod check;
 pub mod compare;
 pub mod dashboard;
+pub mod sessions;
 pub mod trouble;
 pub use session::Transaction;
 mod session;
@@ -50,7 +49,6 @@ pub mod overview;
 pub mod plan;
 pub mod profile;
 pub mod question;
-pub mod roles;
 pub mod rows_file;
 pub mod search;
 pub use object::{
@@ -296,18 +294,19 @@ impl Capabilities {
         self.containers.contains(&Container::Schema)
     }
 
-    /// The object kinds that belong on a Work screen's explorer, in order.
+    /// The object kinds the explorer lists, in order.
     pub fn work_kinds(self) -> impl Iterator<Item = ObjectKind> {
         self.object_kinds
             .iter()
             .copied()
-            .filter(|kind| kind.surface() == Surface::Work)
+            .filter(|kind| kind.is_listed())
     }
 
-    /// Whether this engine has anything for the Admin surface to show.
+    /// Whether a server of this engine says what it is doing now, for
+    /// Monitor.
     #[must_use]
-    pub const fn has_admin(self) -> bool {
-        self.live_sessions || self.roles || self.vacuum || self.replication
+    pub const fn has_monitor(self) -> bool {
+        self.live_sessions || self.replication
     }
 }
 
@@ -399,7 +398,7 @@ impl ObjectKind {
     }
 
     /// The scope level it is listed under: most kinds live in a schema;
-    /// event triggers and the Admin kinds belong to the whole database.
+    /// event triggers and the server's own arrangements belong to the whole database.
     #[must_use]
     pub const fn container(self) -> Container {
         match self {
@@ -412,25 +411,23 @@ impl ObjectKind {
         }
     }
 
-    /// Which surface shows it. Installing extensions, replication and
-    /// foreign servers change the server, so they are Admin.
+    /// Whether the explorer lists it. Replication and foreign servers are
+    /// the server's own arrangements, not what a database holds.
     #[must_use]
-    pub const fn surface(self) -> Surface {
-        match self {
-            Self::Publication | Self::Subscription | Self::ForeignServer => Surface::Admin,
-            _ => Surface::Work,
-        }
+    pub const fn is_listed(self) -> bool {
+        !matches!(
+            self,
+            Self::Publication | Self::Subscription | Self::ForeignServer
+        )
     }
 }
 
-/// Where a screen lives. Admin operations are kept apart from everyday work.
+/// Where a screen lives: which page of the window. None changes the server
+/// itself: that is SQL a person runs in Query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Surface {
     /// Browse, query, chart, explain: reading and ordinary edits.
     Work,
-    /// Sessions and locks, roles and grants, maintenance, settings,
-    /// replication: operations on the server itself.
-    Admin,
     /// Conversations about the database, a page of their own: questions,
     /// their answers as live previews, and the ways on from each.
     Converse,
@@ -544,7 +541,7 @@ pub enum StatementKind {
     /// Changes the schema: CREATE, ALTER, DROP, TRUNCATE, GRANT.
     Ddl,
     /// Acts on the server or other sessions: VACUUM, ending a session,
-    /// settings. These live on the Admin surface.
+    /// settings.
     Admin,
 }
 
@@ -607,7 +604,7 @@ impl AiAccess {
     }
 
     /// What the AI may do with a statement of `kind` at this level. Schema
-    /// changes and Admin operations are never run from the AI's side, at any
+    /// changes and server operations are never run from the AI's side, at any
     /// level.
     #[must_use]
     pub const fn verdict(self, kind: StatementKind) -> AiVerdict {
@@ -769,13 +766,12 @@ mod tests {
     }
 
     #[test]
-    fn the_work_explorer_lists_no_admin_kinds() {
+    fn the_explorer_lists_what_a_database_holds() {
         let caps = Engine::Postgres.capabilities(Version::new(16, 4));
         let work: Vec<ObjectKind> = caps.work_kinds().collect();
         assert_eq!(work.first(), Some(&ObjectKind::Table));
-        assert!(work.iter().all(|kind| kind.surface() == Surface::Work));
         assert!(!work.contains(&ObjectKind::Publication));
-        // What is installed is for anyone to see; installing is Admin's.
+        // What is installed is for anyone to see.
         assert!(work.contains(&ObjectKind::Extension));
     }
 

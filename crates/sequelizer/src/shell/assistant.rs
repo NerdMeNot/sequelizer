@@ -42,7 +42,7 @@ use gpui::{
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Job, Spend, Tool, Trouble};
 use sequelizer_context::fits::{self, Choice, Difference};
-use sequelizer_context::{AdminPage, Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
+use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
 use sequelizer_pg::Limits;
 use sequelizer_sql::blanks;
@@ -141,7 +141,6 @@ pub enum Going {
         /// The column it is about, when the link names one.
         column: Option<Box<str>>,
     },
-    Admin(AdminPage),
 }
 
 /// A question waiting to be asked: what it is about, and the person's own
@@ -1163,8 +1162,7 @@ impl Assistant {
     }
 
     /// Where a link in an answer leads, when it leads somewhere in this
-    /// window: a table only if the catalog has it (one, by that name),
-    /// Admin's pages only where the connection has Admin.
+    /// window: a table only if the catalog has it (one, by that name).
     pub(super) fn going(&self, place: sequelizer_context::Place<'_>) -> Option<Going> {
         use sequelizer_context::Place as To;
         match place {
@@ -1173,11 +1171,6 @@ impl Assistant {
             To::Saved => Some(Going::Saved),
             To::Monitor => Some(Going::Monitor),
             To::Optimise => Some(Going::Optimise),
-            To::Admin(page) => self
-                .place
-                .as_ref()
-                .is_some_and(|place| place.connection.capabilities().has_admin())
-                .then_some(Going::Admin(page)),
             To::Table(name) => self.table_going(name).or_else(|| {
                 // Not a table: perhaps a column of one.
                 let (table, column) = name.rsplit_once('.')?;
@@ -2036,7 +2029,6 @@ fn prepare(
         about,
         knowledge: &knowledge,
         drafts_writes: rules.access == AiAccess::DraftWrites,
-        admin: place.connection.capabilities().has_admin(),
         unread: match &assistant.tables {
             Tables::Unread(why) => Some(why),
             Tables::Reading | Tables::Read => None,
@@ -2688,9 +2680,6 @@ fn starters(tray: &[Chip]) -> Vec<SharedString> {
     if has("Error").is_some() {
         return vec!["Explain this error".into(), "How do I fix it?".into()];
     }
-    if let Some(admin) = has("Screen").filter(|chip| chip.text.starts_with("Admin › ")) {
-        return admin_starters(&admin.text);
-    }
     if let Some(table) = has("Table") {
         return vec![
             format!("What is in {}?", table.text).into(),
@@ -2710,56 +2699,6 @@ fn starters(tray: &[Chip]) -> Vec<SharedString> {
         "Which tables have no primary key?".into(),
         "How are the main tables related?".into(),
     ]
-}
-
-/// Good questions on one of Admin's pages, from the tray's
-/// "Admin › <page>…".
-fn admin_starters(text: &str) -> Vec<SharedString> {
-    let page = text.strip_prefix("Admin › ").unwrap_or(text);
-    let three: [&str; 3] = if page.starts_with("Sessions") {
-        [
-            "Is anything blocked right now?",
-            "Which session has been open longest, and is that a problem?",
-            "How do I stop idle transactions holding locks?",
-        ]
-    } else if page.starts_with("Health") {
-        [
-            "Where does the database spend most of its time?",
-            "Which tables most need a vacuum?",
-            "Is any replica falling behind?",
-        ]
-    } else if page.starts_with("Maintenance") {
-        [
-            "Which job should I run first, and why?",
-            "What will a vacuum lock while it runs?",
-            "Why isn't autovacuum keeping up?",
-        ]
-    } else if page.starts_with("Server settings") {
-        [
-            "Which settings are worth changing here?",
-            "What does work_mem do, and what should it be?",
-            "Which changes need a restart?",
-        ]
-    } else if page.starts_with("Roles") {
-        [
-            "Who can read personal data?",
-            "Which logins can do more than read?",
-            "How do I give someone read-only access?",
-        ]
-    } else if page.starts_with("This login") {
-        [
-            "What can't this login do here?",
-            "What is the smallest grant for what I need?",
-            "Why can't I end other sessions?",
-        ]
-    } else {
-        [
-            "What needs attention first?",
-            "Is the server healthy?",
-            "What changed since yesterday?",
-        ]
-    };
-    three.into_iter().map(SharedString::from).collect()
 }
 
 #[cfg(test)]
@@ -2889,13 +2828,5 @@ mod tests {
             "Explain this query"
         );
         assert_eq!(starters(&[]).len(), 3);
-        assert_eq!(
-            starters(&[chip("Screen", "Admin › Sessions and locks: 3 of 100")])[0],
-            "Is anything blocked right now?"
-        );
-        assert_eq!(
-            starters(&[chip("Screen", "Admin › Overview")])[0],
-            "What needs attention first?"
-        );
     }
 }

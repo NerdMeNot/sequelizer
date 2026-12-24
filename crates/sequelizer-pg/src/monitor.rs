@@ -3,10 +3,9 @@
 //! memory, and the copies that follow it. Statistics only: no table row
 //! is read, and nothing is changed.
 
-use sequelizer_engine::monitor::{Copied, Now};
+use sequelizer_engine::monitor::{Copied, Now, Upstream};
 use tokio_postgres::Row;
 
-use crate::health::{UPSTREAM, read_upstream};
 use crate::overview::seconds;
 use crate::table::unsigned;
 use crate::{Error, Result, Server};
@@ -15,6 +14,12 @@ const SERVER: &str = "SELECT current_user::text,
         pg_catalog.date_part('epoch', pg_catalog.now())::int8,
         100.0::float8 * d.blks_hit / NULLIF(d.blks_hit + d.blks_read, 0)
      FROM pg_catalog.pg_stat_database d WHERE d.datname = pg_catalog.current_database()";
+
+/// Whether this server is itself a copy, and how far behind.
+const UPSTREAM: &str = "SELECT pg_catalog.pg_is_in_recovery(),
+        pg_catalog.date_part('epoch', pg_catalog.now()
+            - pg_catalog.pg_last_xact_replay_timestamp())::float8,
+        EXISTS (SELECT 1 FROM pg_catalog.pg_stat_wal_receiver)";
 
 /// The copies: how far behind (a copy that has replayed all it was sent
 /// is not behind, though the server then says nothing of its lag), what
@@ -62,6 +67,14 @@ impl Server {
             copies: copies.iter().map(copied).collect::<Result<_>>()?,
         })
     }
+}
+
+fn read_upstream(row: &Row) -> Result<Option<Upstream>> {
+    let replaying: bool = row.try_get(0)?;
+    Ok(replaying.then(|| Upstream {
+        lag: seconds(row.try_get(1).ok().flatten()),
+        receiving: row.try_get(2).unwrap_or(false),
+    }))
 }
 
 fn copied(row: &Row) -> Result<Copied> {

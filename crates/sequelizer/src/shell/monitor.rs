@@ -20,8 +20,8 @@ use gpui::{
     KeyBinding, ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, actions,
     div, prelude::*, px, rgb,
 };
-use sequelizer_engine::admin::Session;
 use sequelizer_engine::monitor::{Now, Which};
+use sequelizer_engine::sessions::Session;
 
 use self::replicas::Track;
 use super::assistant::Place;
@@ -454,7 +454,7 @@ async fn read(reader: &WeakEntity<Reader>, cx: &mut AsyncApp) -> Result<Now, Sha
 /// Whether a session has a transaction open that ending it would undo.
 const fn has_open(session: &Session) -> bool {
     session.transaction_for.is_some()
-        || matches!(session.state, sequelizer_engine::admin::State::Hidden)
+        || matches!(session.state, sequelizer_engine::sessions::State::Hidden)
 }
 
 /// How many sessions wait on `pid`, one behind another counted too.

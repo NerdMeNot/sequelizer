@@ -11,8 +11,8 @@ use gpui::{
 use sequelizer_engine::Engine;
 
 use super::{
-    HistoryPreview, QueryTab, Shell, ShowAdmin, ShowConverse, ShowDashboards, ShowMonitor,
-    ShowOptimise, ShowQuestions,
+    HistoryPreview, QueryTab, Shell, ShowConverse, ShowDashboards, ShowMonitor, ShowOptimise,
+    ShowQuestions,
 };
 use crate::assets::Icon;
 use crate::connect::engine_mark;
@@ -33,7 +33,6 @@ pub(super) enum Section {
     Questions,
     Optimise,
     Monitor,
-    Admin,
 }
 
 /// Which of Query's lists is shown.
@@ -70,8 +69,6 @@ impl Shell {
             Section::Optimise
         } else if self.monitor_shown() {
             Section::Monitor
-        } else if self.admin_shown() {
-            Section::Admin
         } else {
             self.active_tab().map_or(Section::Query, QueryTab::section)
         }
@@ -236,19 +233,9 @@ impl Shell {
                 || Box::new(ShowOptimise),
             ))
             .children(
-                self.has_admin()
+                self.has_monitor()
                     .then(|| self.rail_monitor(front == Section::Monitor, palette)),
             )
-            .children(self.has_admin().then(|| {
-                page(
-                    Section::Admin,
-                    "rail-admin",
-                    (Icon::Wrench, "Admin"),
-                    "Admin: roles, upkeep and settings",
-                    Some("⇧⌘A"),
-                    || Box::new(ShowAdmin),
-                )
-            }))
             .child(div().flex_1())
             .child(rail_settings(palette))
     }

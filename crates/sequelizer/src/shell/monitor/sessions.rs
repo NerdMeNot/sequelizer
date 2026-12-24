@@ -5,8 +5,8 @@ use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
     prelude::*, px, rgb, uniform_list,
 };
-use sequelizer_engine::admin::{Session, State};
 use sequelizer_engine::monitor::{Now, Which};
+use sequelizer_engine::sessions::{Session, State};
 use sequelizer_sql::Dialect;
 
 use super::now::why;

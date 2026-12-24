@@ -9,9 +9,9 @@ Snowflake, ClickHouse and others may follow, possibly engines that are not
 SQL. Screens ask an engine what it can do (`sequelizer-engine`'s `Capabilities`),
 never which engine it is, so a new engine is a driver, not a rewrite.
 
-Every database has two separate surfaces: **Work** (browse, query, chart,
-explain) and **Admin** (sessions and locks, roles and grants, maintenance,
-settings, replication). Admin operations never sit next to everyday ones.
+Everything a login may do is done as that login. Roles, grants, server
+settings and vacuum have no screens of their own: they are SQL in Query, and
+Converse can write it.
 
 Design: the storyboard canvas, <https://claude.ai/artifact/NHqrXJDT81iCUfh3eCo3Nd>.
 
@@ -53,7 +53,7 @@ ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/clau
 | Path | What |
 |---|---|
 | `crates/sequelizer` | The app: GPUI views. |
-| `crates/sequelizer-engine` | Engines, supported versions, capabilities, Work vs Admin, AI access levels. |
+| `crates/sequelizer-engine` | Engines, supported versions, capabilities, AI access levels. |
 | `crates/sequelizer-context` | The assistant's context: catalog facts, choosing tables for a question. |
 | `crates/sequelizer-pg` | PostgreSQL: connecting, reading the catalog, the AI's read-only session. |
 | `crates/sequelizer-store` | Sequelizer's own SQLite file: history, audit log, table memory, cached catalogs. |

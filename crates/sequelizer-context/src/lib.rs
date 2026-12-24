@@ -37,7 +37,7 @@ mod likeness;
 pub mod meaning;
 pub use likeness::{Likeness, likeness};
 mod place;
-pub use place::{AdminPage, Place};
+pub use place::Place;
 mod rank;
 pub mod renamed;
 

@@ -108,9 +108,6 @@ pub enum ExplorerEvent {
     /// Show the database's environments (only from
     /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it).
     Environments,
-    /// Show Admin (only from `SEQUELIZER_DEV_ADMIN`: the list offers no
-    /// Admin action).
-    Admin,
     /// `SEQUELIZER_DEV_FIND`: open ⌘P with this typed, for screenshots.
     Find(Box<str>),
 }
@@ -391,6 +388,19 @@ impl Explorer {
             .map_or_else(|| "public".into(), |schema| Box::clone(&schema.name))
     }
 
+    /// Opens the statement for the table at `line`, unrun.
+    fn open_care(&self, line: usize, care: Care, cx: &mut Context<Self>) {
+        let Some(Line::Object { at, .. }) = self.lines.get(line) else {
+            return;
+        };
+        if let Some(object) = self.listing.objects().get(*at)
+            && let Some(schema) = self.listing.schema_at(object.schema)
+        {
+            let sql = care_sql(care, &schema.name, &object.name);
+            cx.emit(ExplorerEvent::Query(sql.into()));
+        }
+    }
+
     /// Lists `schema`'s tables, whatever kind was shown or looked for.
     pub(super) fn show_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
         if let Some(schema) = self.listing.schema(schema) {
@@ -548,10 +558,6 @@ impl Explorer {
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
         if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
             cx.emit(ExplorerEvent::Environments);
-        }
-        // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
-        if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {
-            cx.emit(ExplorerEvent::Admin);
         }
         // SEQUELIZER_DEV_FIND=<text>: ⌘P with that typed.
         if let Ok(text) = std::env::var("SEQUELIZER_DEV_FIND") {
@@ -1008,16 +1014,25 @@ fn grouped(n: usize) -> String {
     units::grouped(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// What the row says about a table that wants care, for its tooltip.
+/// What the mark on a table that wants care says.
 fn care_words(care: Care) -> String {
     match care {
         Care::Bloat { dead_percent } => {
-            format!("{dead_percent}% of its rows are dead. Vacuuming is on Admin › Maintenance.")
+            format!("{dead_percent}% of its rows are dead. Press for the VACUUM, in Query.")
         }
-        Care::Wraparound => "Past autovacuum_freeze_max_age: it needs a freezing vacuum. \
-             See Admin › Maintenance."
+        Care::Wraparound => "Its rows are old enough that the server will freeze them by itself, \
+             whatever the hour. Press for the VACUUM that does it now, in Query."
             .to_owned(),
     }
+}
+
+/// The statement that puts it right, for the person to run.
+fn care_sql(care: Care, schema: &str, table: &str) -> String {
+    let what = match care {
+        Care::Bloat { .. } => "ANALYZE",
+        Care::Wraparound => "FREEZE, ANALYZE",
+    };
+    format!("VACUUM ({what}) {};", qualified(schema, table))
 }
 
 impl Explorer {
@@ -1168,9 +1183,18 @@ impl Explorer {
             .children(object.care.map(|care| {
                 div()
                     .id(("care", index))
+                    .debug_selector(move || format!("care-{index}"))
                     .flex_none()
+                    .p(px(S1))
+                    .rounded(px(RADIUS))
+                    .hover(|mark| mark.bg(rgb(palette.border)))
                     .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
                     .tooltip(tip(care_words(care), None))
+                    .on_click(cx.listener(move |explorer, _, _, cx| {
+                        // The row under it isn't pressed too.
+                        cx.stop_propagation();
+                        explorer.open_care(index, care, cx);
+                    }))
             }))
             .children(self.said_beside(object, place, cx).map(|text| {
                 aside(text, palette).when(object.care.is_some(), |d| {
@@ -1948,10 +1972,10 @@ impl Render for Explorer {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::{DatabaseObject, Listing, Object, ObjectKind, Schema};
+    use sequelizer_engine::{Care, DatabaseObject, Listing, Object, ObjectKind, Schema};
     use sequelizer_store::Pin;
 
-    use super::{Line, Place, database_lines, default_schema, lines, qualified};
+    use super::{Line, Place, care_sql, database_lines, default_schema, lines, qualified};
 
     fn listing() -> Listing {
         let schema = |name: &str, can_create| Schema {
@@ -1992,6 +2016,18 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_table_that_wants_care_opens_the_statement_for_it() {
+        assert_eq!(
+            care_sql(Care::Bloat { dead_percent: 31 }, "sales", "orders"),
+            "VACUUM (ANALYZE) sales.orders;"
+        );
+        assert_eq!(
+            care_sql(Care::Wraparound, "public", "Order Lines"),
+            "VACUUM (FREEZE, ANALYZE) public.\"Order Lines\";"
+        );
     }
 
     #[test]

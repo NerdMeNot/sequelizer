@@ -1,7 +1,6 @@
-//! Admin's Health: where the database spends its time, vacuum and freeze,
-//! replication and IO, as facts any engine's driver can fill in. Times are
-//! seconds since 1970 on the server's clock, so readings taken on this Mac
-//! compare with the server's own reset times.
+//! Where a database spends its time, as facts any engine's driver can fill
+//! in. Times are seconds since 1970 on the server's clock, so readings
+//! taken on this Mac compare with the server's own reset times.
 //!
 //! The statistics a server keeps about its statements are totals since
 //! they were last reset. What happened over the last day or week is the
@@ -10,17 +9,12 @@
 //! [`keep_now`] and [`stale`] decide which readings to use and keep.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
-/// Everything Health shows, read at `at`.
+/// The statement statistics, read at `at`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Health {
     pub at: i64,
     pub statements: Statements,
-    pub tables: Vec<TableHealth>,
-    pub vacuum: VacuumFacts,
-    pub replication: Replication,
-    pub io: Io,
 }
 
 /// The server's statement statistics, or why there are none.
@@ -216,82 +210,6 @@ pub fn stale(taken: &[i64], now: i64) -> Vec<i64> {
                 || (now - t > 2 * DAY && newest_of_day.get(&t.div_euclid(DAY)) != Some(&t))
         })
         .collect()
-}
-
-/// A table worth watching for vacuum or freeze.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableHealth {
-    pub schema: Box<str>,
-    pub table: Box<str>,
-    /// Transactions since its rows were last frozen.
-    pub age: u64,
-    pub live: u64,
-    pub dead: u64,
-    /// Since it was last vacuumed, by hand or by autovacuum.
-    pub vacuumed: Option<Duration>,
-    /// How often it has been vacuumed since the statistics were reset.
-    pub vacuums: u64,
-}
-
-/// The settings that decide when autovacuum acts.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct VacuumFacts {
-    pub freeze_max: u64,
-    pub scale: f64,
-    pub threshold: u64,
-}
-
-/// The server's place in replication.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Replication {
-    /// This server replays another's changes.
-    pub upstream: Option<Upstream>,
-    /// Servers replaying this one's.
-    pub replicas: Vec<Replica>,
-    /// The write-ahead log archive, when archiving is on.
-    pub archive: Option<Archive>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Upstream {
-    /// How far behind the last replayed change is.
-    pub lag: Option<Duration>,
-    /// Changes are arriving now.
-    pub receiving: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Replica {
-    pub name: Box<str>,
-    pub state: Box<str>,
-    /// `async`, `sync`, `quorum` or `potential`.
-    pub sync: Box<str>,
-    pub replay_lag: Option<Duration>,
-    /// Its state and lag are hidden from this login.
-    pub hidden: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Archive {
-    pub archived: u64,
-    pub last_archived: Option<i64>,
-    pub failed: u64,
-    pub last_failed: Option<i64>,
-}
-
-/// Reads, the cache and temporary files.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Io {
-    /// Reads found in the buffer cache, of all reads.
-    pub hit: Option<f64>,
-    pub temp_bytes: u64,
-    pub temp_files: u64,
-    pub deadlocks: u64,
-    /// Since when these are counted.
-    pub since: Option<i64>,
-    /// Reads from disk by kind of process, most first, where the engine
-    /// keeps them.
-    pub reads: Option<Vec<(Box<str>, u64)>>,
 }
 
 #[cfg(test)]

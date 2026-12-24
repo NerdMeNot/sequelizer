@@ -13,9 +13,6 @@ use std::sync::Arc;
 
 use sequelizer_context::fits::Stats;
 use sequelizer_context::{Catalog, Column, Name};
-use sequelizer_engine::admin::{
-    Access, Activity, Applies, Progress as WorkProgress, Setting, Signal, Upkeep, Work,
-};
 use sequelizer_engine::arrival::Arrival;
 use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
@@ -25,7 +22,6 @@ use sequelizer_engine::monitor::Now;
 use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
-use sequelizer_engine::roles::{Reach, Roles, RowSecurity, Who};
 use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
@@ -36,8 +32,7 @@ pub use sequelizer_pg::edit::{Applied, Statement, script};
 pub use sequelizer_pg::import::{
     Imported, Progress, Rejected, Report, may_hold, type_for, words_for,
 };
-pub use sequelizer_pg::roles::Owner;
-use sequelizer_pg::roles::RolePlan;
+pub use sequelizer_pg::owner::Owner;
 use sequelizer_pg::whole::WholeRows;
 
 /// The batches a reader thread sends, as the driver takes them.
@@ -110,7 +105,6 @@ pub struct ImportPlan {
     pub create: bool,
     pub key: Vec<Box<str>>,
 }
-use sequelizer_pg::admin::Signalled;
 pub use sequelizer_pg::keyset::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
@@ -163,11 +157,6 @@ pub struct Spare {
 }
 
 impl Spare {
-    /// Whether the connection is still open to ask.
-    pub fn alive(&self) -> bool {
-        self.requests.strong_count() > 0
-    }
-
     /// The secret the connection signed in with, if it had one.
     async fn secret(&self, which: Secret) -> Result<Option<Box<str>>, Error> {
         let requests = self.requests.upgrade().ok_or_else(gone)?;
@@ -388,78 +377,11 @@ enum Request {
         count: u32,
         reply: oneshot::Sender<Result<Rows, Error>>,
     },
-    Activity {
-        reply: oneshot::Sender<Result<Activity, Error>>,
-    },
     Now {
         reply: oneshot::Sender<Result<Now, Error>>,
     },
-    Access {
-        reply: oneshot::Sender<Result<Access, Error>>,
-    },
-    Upkeep {
-        reply: oneshot::Sender<Result<Upkeep, Error>>,
-    },
-    BackendPid {
-        reply: oneshot::Sender<Result<i32, Error>>,
-    },
-    RunWork {
-        work: Work,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    Progress {
-        pid: i32,
-        reply: oneshot::Sender<Result<Option<WorkProgress>, Error>>,
-    },
-    Settings {
-        reply: oneshot::Sender<Result<Vec<Setting>, Error>>,
-    },
     Health {
         reply: oneshot::Sender<Result<Health, Error>>,
-    },
-    CreateStatementStats {
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    Roles {
-        reply: oneshot::Sender<Result<Roles, Error>>,
-    },
-    WhoCanSee {
-        schema: Box<str>,
-        table: Box<str>,
-        reply: oneshot::Sender<Result<Option<Who>, Error>>,
-    },
-    RowSecurity {
-        reply: oneshot::Sender<Result<RowSecurity, Error>>,
-    },
-    Reach {
-        role: Option<Box<str>>,
-        reply: oneshot::Sender<Result<Reach, Error>>,
-    },
-    CreateRole {
-        plan: Box<RolePlan>,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    CountAs {
-        role: Box<str>,
-        schema: Box<str>,
-        table: Box<str>,
-        reply: oneshot::Sender<Result<u64, Error>>,
-    },
-    ChangeSetting {
-        name: Box<str>,
-        value: Option<Box<str>>,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    IdleTimeout {
-        applies: Applies,
-        database: Box<str>,
-        minutes: u32,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    Signal {
-        pid: i32,
-        signal: Signal,
-        reply: oneshot::Sender<Result<Signalled, Error>>,
     },
     ColumnStats {
         asked: Vec<(Name, Vec<Box<str>>)>,
@@ -845,7 +767,7 @@ pub fn read_address(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedU
 }
 
 /// Where older builds kept a second login's password for saved connection
-/// `id`: the AI's own login's, and the one Admin signed in as. One login
+/// `id`: the AI's own login's, and the one for administration. One login
 /// per connection now (the person decided, 2026-12-13): they are only
 /// ever forgotten, when the connection is next edited or forgotten.
 pub fn retired_accounts_for(id: i64) -> [Box<str>; 2] {
@@ -1341,154 +1263,14 @@ impl Connection {
         (heard, read)
     }
 
-    /// The sessions on the database and what they wait on: one round
-    /// trip, statistics only.
-    pub fn activity(&self) -> impl Future<Output = Result<Activity, Error>> + 'static {
-        self.request(|reply| Request::Activity { reply })
-    }
-
     /// The server as Monitor shows it: one round trip, statistics only.
     pub fn now(&self) -> impl Future<Output = Result<Now, Error>> + 'static {
         self.request(|reply| Request::Now { reply })
     }
 
-    /// What this login may see and do on the Admin surface: one round
-    /// trip.
-    pub fn access(&self) -> impl Future<Output = Result<Access, Error>> + 'static {
-        self.request(|reply| Request::Access { reply })
-    }
-
-    /// What needs doing on this database, and the overview's facts.
-    pub fn upkeep(&self) -> impl Future<Output = Result<Upkeep, Error>> + 'static {
-        self.request(|reply| Request::Upkeep { reply })
-    }
-
-    /// The server's id for this connection's session.
-    pub fn backend_pid(&self) -> impl Future<Output = Result<i32, Error>> + 'static {
-        self.request(|reply| Request::BackendPid { reply })
-    }
-
-    /// Runs one maintenance job: an Admin action, once confirmed. Hours,
-    /// for a large table: run it on a connection of its own.
-    pub fn run_work(&self, work: Work) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.request(move |reply| Request::RunWork { work, reply })
-    }
-
-    /// How far session `pid`'s job has got.
-    pub fn progress(
-        &self,
-        pid: i32,
-    ) -> impl Future<Output = Result<Option<WorkProgress>, Error>> + 'static {
-        self.request(move |reply| Request::Progress { pid, reply })
-    }
-
-    /// Every server setting this login may see.
-    pub fn settings(&self) -> impl Future<Output = Result<Vec<Setting>, Error>> + 'static {
-        self.request(|reply| Request::Settings { reply })
-    }
-
-    /// Everything Admin's Health shows.
+    /// Where the database spends its time, by its own statistics.
     pub fn health(&self) -> impl Future<Output = Result<Health, Error>> + 'static {
         self.request(|reply| Request::Health { reply })
-    }
-
-    /// Creates the statement statistics in this database: an Admin
-    /// action, once confirmed.
-    pub fn create_statement_stats(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.request(|reply| Request::CreateStatementStats { reply })
-    }
-
-    /// Every role, for Admin's Roles and access.
-    pub fn roles(&self) -> impl Future<Output = Result<Roles, Error>> + 'static {
-        self.request(|reply| Request::Roles { reply })
-    }
-
-    /// Who can read `schema.table`, column by column (`None`: no such
-    /// table).
-    pub fn who_can_see(
-        &self,
-        schema: Box<str>,
-        table: Box<str>,
-    ) -> impl Future<Output = Result<Option<Who>, Error>> + 'static {
-        self.request(move |reply| Request::WhoCanSee {
-            schema,
-            table,
-            reply,
-        })
-    }
-
-    /// The tables with row security on, and their policies.
-    pub fn row_security(&self) -> impl Future<Output = Result<RowSecurity, Error>> + 'static {
-        self.request(|reply| Request::RowSecurity { reply })
-    }
-
-    /// What `role` may read (`None`: through `PUBLIC` alone).
-    pub fn reach(
-        &self,
-        role: Option<Box<str>>,
-    ) -> impl Future<Output = Result<Reach, Error>> + 'static {
-        self.request(move |reply| Request::Reach { role, reply })
-    }
-
-    /// Creates a role: an Admin action, once confirmed.
-    pub fn create_role(
-        &self,
-        plan: Box<RolePlan>,
-    ) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.request(move |reply| Request::CreateRole { plan, reply })
-    }
-
-    /// Counts the rows of `schema.table` that `role` sees: run as it,
-    /// read-only, rolled back.
-    pub fn count_as(
-        &self,
-        role: Box<str>,
-        schema: Box<str>,
-        table: Box<str>,
-    ) -> impl Future<Output = Result<u64, Error>> + 'static {
-        self.request(move |reply| Request::CountAs {
-            role,
-            schema,
-            table,
-            reply,
-        })
-    }
-
-    /// Changes a server setting (`None`: back to its default) and reloads
-    /// the configuration: an Admin action, once confirmed.
-    pub fn change_setting(
-        &self,
-        name: Box<str>,
-        value: Option<Box<str>>,
-    ) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.request(move |reply| Request::ChangeSetting { name, value, reply })
-    }
-
-    /// Ends idle transactions after `minutes` in new sessions of one login
-    /// or of this database: an Admin action, once the person confirmed it.
-    pub fn set_idle_timeout(
-        &self,
-        applies: Applies,
-        minutes: u32,
-    ) -> impl Future<Output = Result<(), Error>> + 'static {
-        // The database's name crosses to the IO thread with the request.
-        let database = Box::clone(&self.database);
-        self.request(move |reply| Request::IdleTimeout {
-            applies,
-            database,
-            minutes,
-            reply,
-        })
-    }
-
-    /// Cancels session `pid`'s statement or ends it: an Admin action, run
-    /// on Admin's own connection once the person confirmed it.
-    pub fn signal(
-        &self,
-        pid: i32,
-        signal: Signal,
-    ) -> impl Future<Output = Result<Signalled, Error>> + 'static {
-        self.request(move |reply| Request::Signal { pid, signal, reply })
     }
 
     /// How the server would plan `statements`, and what it has counted
@@ -1942,91 +1724,6 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
 
 /// Answers one request. A reply nobody waits for any more (the view went
 /// away) is fine to drop.
-/// The Admin surface's requests.
-async fn answer_admin(server: &mut Server, request: Request) {
-    match request {
-        Request::Activity { reply } => {
-            reply.send(server.activity().await).ok();
-        }
-        Request::Now { reply } => {
-            reply.send(server.now().await).ok();
-        }
-        Request::Access { reply } => {
-            reply.send(server.access().await).ok();
-        }
-        Request::Upkeep { reply } => {
-            reply.send(server.upkeep().await).ok();
-        }
-        Request::BackendPid { reply } => {
-            reply.send(server.backend_pid().await).ok();
-        }
-        Request::RunWork { work, reply } => {
-            reply.send(server.run_work(&work).await).ok();
-        }
-        Request::Progress { pid, reply } => {
-            reply.send(server.progress(pid).await).ok();
-        }
-        Request::Settings { reply } => {
-            reply.send(server.settings().await).ok();
-        }
-        Request::Health { reply } => {
-            reply.send(server.health().await).ok();
-        }
-        Request::CreateStatementStats { reply } => {
-            reply.send(server.create_statement_stats().await).ok();
-        }
-        Request::Roles { reply } => {
-            reply.send(server.roles().await).ok();
-        }
-        Request::WhoCanSee {
-            schema,
-            table,
-            reply,
-        } => {
-            reply.send(server.who_can_see(&schema, &table).await).ok();
-        }
-        Request::RowSecurity { reply } => {
-            reply.send(server.row_security().await).ok();
-        }
-        Request::Reach { role, reply } => {
-            reply.send(server.reach(role.as_deref()).await).ok();
-        }
-        Request::CreateRole { plan, reply } => {
-            reply.send(server.create_role(&plan).await).ok();
-        }
-        Request::CountAs {
-            role,
-            schema,
-            table,
-            reply,
-        } => {
-            reply
-                .send(server.count_as(&role, &schema, &table).await)
-                .ok();
-        }
-        Request::ChangeSetting { name, value, reply } => {
-            reply
-                .send(server.change_setting(&name, value.as_deref()).await)
-                .ok();
-        }
-        Request::IdleTimeout {
-            applies,
-            database,
-            minutes,
-            reply,
-        } => {
-            reply
-                .send(server.set_idle_timeout(&applies, &database, minutes).await)
-                .ok();
-        }
-        Request::Signal { pid, signal, reply } => {
-            reply.send(server.signal(pid, signal).await).ok();
-        }
-        // Only Admin's requests are sent here.
-        _ => {}
-    }
-}
-
 /// What a table's rows look like, from the server.
 async fn answer_statistics(server: &Server, request: Request) {
     match request {
@@ -2131,7 +1828,12 @@ async fn answer(server: &mut Server, request: Request) {
         Request::ReadOnlyRows { sql, count, reply } => {
             reply.send(server.read_only_rows(&sql, count).await).ok();
         }
-        request if request.is_admin() => answer_admin(server, request).await,
+        Request::Now { reply } => {
+            reply.send(server.now().await).ok();
+        }
+        Request::Health { reply } => {
+            reply.send(server.health().await).ok();
+        }
         request if request.is_statistics() => answer_statistics(server, request).await,
         Request::Objects { reply } => {
             reply.send(server.objects().await).ok();
@@ -2188,32 +1890,6 @@ impl Request {
                 | Self::Optimise { .. }
                 | Self::TryIndex { .. }
                 | Self::CompareRewrite { .. }
-        )
-    }
-
-    /// Admin's requests, answered by `answer_admin`.
-    const fn is_admin(&self) -> bool {
-        matches!(
-            self,
-            Self::Activity { .. }
-                | Self::Now { .. }
-                | Self::Access { .. }
-                | Self::Upkeep { .. }
-                | Self::BackendPid { .. }
-                | Self::RunWork { .. }
-                | Self::Progress { .. }
-                | Self::Settings { .. }
-                | Self::Health { .. }
-                | Self::CreateStatementStats { .. }
-                | Self::Roles { .. }
-                | Self::WhoCanSee { .. }
-                | Self::RowSecurity { .. }
-                | Self::Reach { .. }
-                | Self::CreateRole { .. }
-                | Self::CountAs { .. }
-                | Self::ChangeSetting { .. }
-                | Self::IdleTimeout { .. }
-                | Self::Signal { .. }
         )
     }
 }
@@ -2396,7 +2072,7 @@ pub(crate) mod server_tests {
         ))
         .unwrap();
         let spare = first.spare();
-        assert!(spare.alive());
+        assert!(spare.requests.strong_count() > 0);
         let second = wait(Connection::open(
             &io,
             Target {
@@ -2415,7 +2091,7 @@ pub(crate) mod server_tests {
         ))
         .unwrap();
         drop((first, third));
-        assert!(!spare.alive());
+        assert_eq!(spare.requests.strong_count(), 0);
         let after = wait(Connection::open(
             &io,
             target(),

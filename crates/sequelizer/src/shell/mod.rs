@@ -3,7 +3,6 @@
 //! status bar. The assistant dock and the bottom panel's other views come
 //! with their screens.
 
-mod admin;
 mod arrived;
 mod assistant;
 mod batch;
@@ -71,7 +70,6 @@ use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette, size};
 use crate::windows::{self, Opening};
-use admin::{AdminEvent, AdminView};
 use arrived::{ArrivedEvent, ArrivedView};
 use assistant::about::{About, Origin};
 use assistant::converse::{ConverseEvent, ConverseView};
@@ -123,7 +121,6 @@ actions!(
         ShowChanged,
         ToggleAssistant,
         EditWithAi,
-        ShowAdmin,
         ShowHistory,
         ShowConverse,
         ShowQuestions,
@@ -162,7 +159,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleList, None),
         KeyBinding::new("cmd-i", ToggleAssistant, None),
         KeyBinding::new("cmd-shift-i", EditWithAi, None),
-        KeyBinding::new("cmd-shift-a", ShowAdmin, None),
         KeyBinding::new("ctrl-cmd-down", NextEnvironment, None),
         KeyBinding::new("ctrl-cmd-up", PreviousEnvironment, None),
         KeyBinding::new("cmd-o", GoToObject, None),
@@ -235,7 +231,7 @@ pub struct Shell {
     siblings: std::rc::Rc<[SavedConnection]>,
     places: places::Places,
     /// The server and login of a window opened without being saved, for
-    /// Admin to sign in to (its password isn't kept).
+    /// more connections like it (its password isn't kept).
     unsaved_target: Option<Target>,
     /// The list beside the rail.
     explorer: Entity<Explorer>,
@@ -244,9 +240,6 @@ pub struct Shell {
     /// The tabs, or the full page that covers them. With the tab in front
     /// it says which section the window is in (`sections.rs`).
     surface: Surface,
-    /// Admin, once opened: it keeps its connection and page while Work is
-    /// shown, and reads only while it is drawn.
-    admin: Option<AdminHold>,
     /// What is known about the database, once its page was shown: a
     /// description under way goes on with the page closed.
     meaning: Option<MeaningHold>,
@@ -499,12 +492,6 @@ fn watch_grid(
 }
 
 /// The view an object's tab shows, and the subscription to it.
-/// Admin's view and the shell's ear on it.
-struct AdminHold {
-    view: Entity<AdminView>,
-    _events: Subscription,
-}
-
 struct MeaningHold {
     view: Entity<Meaning>,
     _events: Subscription,
@@ -838,7 +825,6 @@ impl Shell {
             unsaved_target,
             list_open: true,
             surface: Surface::Work,
-            admin: None,
             meaning: None,
             dragging: false,
             txn: Txn::default(),
@@ -1028,7 +1014,7 @@ impl Shell {
             Some(object) => object.focus(window, cx),
             None => tab.editor.read(cx).focus_handle(cx).focus(window, cx),
         }
-        // A tab is Work's: showing one leaves Admin.
+        // A tab is Work's: showing one leaves a full page.
         if self.surface != Surface::Work {
             self.read_uses(cx);
         }
@@ -1381,7 +1367,6 @@ impl Shell {
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
-            ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
                 let mode = if std::env::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
@@ -1605,7 +1590,7 @@ impl Shell {
     /// Commits a table's reviewed edits. The connection holds one cursor,
     /// which committing ends: the tab reading from it stops reading.
     /// Keeps what the person did in the audit log: from a table view (a
-    /// Work screen) or from Admin.
+    /// Work screen) or another section.
     fn audit(&self, what: &str, outcome: &str, surface: Surface, cx: &Context<Self>) {
         let Link::Open { label, connection } = &self.link else {
             return;
@@ -2011,127 +1996,35 @@ impl Shell {
 
     /// Whether Work (the list and the tabs) is out of view.
     pub(super) fn off_work(&self) -> bool {
-        self.admin_shown()
-            || self.converse_shown()
+        self.converse_shown()
             || self.questions_shown()
             || self.dashboards_shown()
             || self.optimise_shown()
             || self.monitor_shown()
     }
 
-    /// Whether Admin is shown: the rail's section is lit.
-    pub(super) fn admin_shown(&self) -> bool {
-        self.surface == Surface::Admin && self.admin.is_some()
-    }
-
-    /// Whether this connection has an Admin surface: the rail shows its
-    /// section, and ⇧⌘A opens it, only then.
-    pub(super) fn has_admin(&self) -> bool {
+    /// Whether this server says what it is doing now: the rail shows
+    /// Monitor, and trouble is watched for, only then.
+    pub(super) fn has_monitor(&self) -> bool {
         self.link
             .connection()
-            .is_some_and(|connection| connection.capabilities().has_admin())
+            .is_some_and(|connection| connection.capabilities().has_monitor())
     }
 
-    /// Where Admin's own connection goes and how it signs in: the
-    /// window's login, on the window's database.
-    fn admin_login(&self, connection: &Connection) -> Option<(Target, admin::Own)> {
-        let (target, or) = self.admin_login_from_scratch(connection)?;
-        // Asked of the window's open connection first: no Keychain read,
-        // and a window opened from a URL needs no password typed again.
-        let own = admin::Own::Like {
-            spare: connection.spare(),
-            or: Box::new(or),
+    /// Where the window's connection goes: its server and login, on the
+    /// database it is on now.
+    fn target_here(&self, connection: &Connection) -> Option<Target> {
+        let target = match &self.saved {
+            Some(saved) => windows::target_of(saved),
+            None => match dev_target() {
+                Some((target, _)) => target,
+                // A copy, given the database below.
+                None => self.unsaved_target.clone()?,
+            },
         };
-        Some((target, own))
-    }
-
-    /// Admin's target, and where its secret is found when the window's
-    /// connection has gone.
-    fn admin_login_from_scratch(&self, connection: &Connection) -> Option<(Target, admin::Own)> {
-        let database: Box<str> = connection.database().into();
-        if let Some(saved) = &self.saved {
-            return Some((
-                Target {
-                    database,
-                    ..windows::target_of(saved)
-                },
-                admin::Own::Saved(saved.id),
-            ));
-        }
-        if let Some((target, password)) = dev_target() {
-            return Some((Target { database, ..target }, admin::Own::of(password)));
-        }
-        // Opened from a URL: its password wasn't kept, so only the open
-        // connection can lend it.
-        self.unsaved_target.as_ref().map(|target| {
-            (
-                Target {
-                    database,
-                    // The window's server and login, copied for Admin.
-                    ..target.clone()
-                },
-                admin::Own::Nothing,
-            )
-        })
-    }
-
-    /// Shows Admin in place of the list and the tabs, opening it (and
-    /// its own connection) the first time. With `sessions`, on Sessions
-    /// and locks (a Work screen's link to a blocking session).
-    fn open_admin(&mut self, sessions: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.admin.is_none() {
-            let Some(hold) = self.new_admin(window, cx) else {
-                return;
-            };
-            self.admin = Some(hold);
-        }
-        let Some(admin) = &self.admin else {
-            return;
-        };
-        if sessions {
-            admin.view.update(cx, AdminView::show_sessions);
-        }
-        let open = self.list_open;
-        admin.view.update(cx, |view, cx| view.set_list(open, cx));
-        admin.view.read(cx).focus_handle(cx).focus(window, cx);
-        self.surface = Surface::Admin;
-        self.refresh_tray(cx);
-        cx.notify();
-    }
-
-    /// Admin for this window's connection, if it has an Admin surface.
-    fn new_admin(&self, window: &Window, cx: &mut Context<Self>) -> Option<AdminHold> {
-        let Link::Open { label, connection } = &self.link else {
-            return None;
-        };
-        if !connection.capabilities().has_admin() {
-            return None;
-        }
-        let (target, own) = self.admin_login(connection)?;
-        let place = admin::Place {
-            label: Box::clone(label),
-            production: self.protected(),
-            target,
-            own,
-            io_stats: connection.capabilities().io_stats,
-        };
-        let view = cx.new(|cx| AdminView::new(place, cx));
-        let events =
-            cx.subscribe_in(
-                &view,
-                window,
-                |shell, _, event: &AdminEvent, window, cx| match event {
-                    AdminEvent::Audit { sql, outcome } => {
-                        shell.audit(sql, outcome, Surface::Admin, cx);
-                    }
-                    // Opened in Work: a new tab leaves Admin.
-                    AdminEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
-                    AdminEvent::Moved | AdminEvent::Read => shell.refresh_tray(cx),
-                },
-            );
-        Some(AdminHold {
-            view,
-            _events: events,
+        Some(Target {
+            database: connection.database().into(),
+            ..target
         })
     }
 
@@ -2165,12 +2058,6 @@ impl Shell {
                     (column, shown.map(|object| &object.view))
                 {
                     view.update(cx, |view, cx| view.point_at(column, cx));
-                }
-            }
-            assistant::Going::Admin(page) => {
-                self.open_admin(false, window, cx);
-                if let Some(admin) = &self.admin {
-                    admin.view.update(cx, |view, cx| view.show_page(*page, cx));
                 }
             }
         }
@@ -3845,13 +3732,6 @@ impl Shell {
 
     /// What the active tab shows, for the assistant's tray.
     fn looking_at(&self, cx: &App) -> Vec<Chip> {
-        if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
-            return vec![Chip {
-                label: "Screen",
-                text: admin.view.read(cx).where_text().into(),
-                sql: false,
-            }];
-        }
         if self.converse_shown() {
             return self.converse.view.read(cx).tray();
         }
@@ -3902,7 +3782,7 @@ impl Shell {
         if self.dock == Dock::Assistant || self.converse_shown() {
             let tray = self.looking_at(cx);
             let added = self.converse_shown();
-            // An answer's SQL applies to the query tab in front, not in Admin.
+            // An answer's SQL applies to the query tab in front, not one a full page covers.
             let target = self
                 .active_tab()
                 .filter(|tab| tab.object.is_none() && !self.off_work())
@@ -3978,13 +3858,7 @@ impl Shell {
             self.open_assistant(window, cx);
         } else if self.dock == Dock::Assistant {
             self.dock = Dock::Hidden;
-            // Back to what was in front: Admin stays Admin.
-            if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
-                admin.view.read(cx).focus_handle(cx).focus(window, cx);
-                cx.notify();
-            } else {
-                self.show_tab(self.active, window, cx);
-            }
+            self.show_tab(self.active, window, cx);
         } else {
             self.open_assistant(window, cx);
         }
@@ -4147,14 +4021,6 @@ impl Shell {
         .on_action(cx.listener(|shell, _: &EditWithAi, window, cx| {
             shell.edit_with_ai(window, cx);
         }))
-        .on_action(cx.listener(|shell, _: &ShowAdmin, window, cx| {
-            // ⇧⌘A switches between Work and Admin.
-            if shell.admin_shown() {
-                shell.show_tab(shell.active, window, cx);
-            } else {
-                shell.open_admin(false, window, cx);
-            }
-        }))
     }
 
     /// `SEQUELIZER_DEV_EDIT_AI`, once the catalog is read: opening the edit
@@ -4300,7 +4166,7 @@ impl Shell {
     }
 
     /// Between the title and status bars: the rail, then Work's list and
-    /// tabs or Admin in their place, then the assistant's dock.
+    /// tabs or a full page in their place, then the assistant's dock.
     fn middle(&self, work: impl IntoElement, palette: &Palette, cx: &Context<Self>) -> gpui::Div {
         let row = div()
             .flex()
@@ -4336,44 +4202,29 @@ impl Shell {
             let bar = self.question_came_bar(palette, cx);
             return row.child(came::over_page(bar, self.list_open, view));
         }
-        let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
-            // Admin takes the list's and the tabs' place, edged in the
-            // warning colour.
-            Some(admin) => row.child(
+        let row = row
+            .when(self.list_open, |row| row.child(self.list(palette, cx)))
+            .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
-                    .flex_col()
-                    .child(div().h(px(2.)).flex_none().bg(gpui::rgb(palette.warning)))
-                    // Entity handles are cheap references.
-                    .child(div().flex_1().min_h_0().child(admin.view.clone())),
-            ),
-            None => row
-                .when(self.list_open, |row| row.child(self.list(palette, cx)))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .child(work)
-                        .when(self.preview.read(cx).is_shown(), |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    // Below the tabs, so the one Add goes to shows.
-                                    .top(px(size::TABS + size::S2))
-                                    .left(px(size::S3))
-                                    .right(px(size::S3))
-                                    // Entity handles are cheap references.
-                                    .child(self.preview.clone()),
-                            )
-                        }),
-                ),
-        };
+                    .child(work)
+                    .when(self.preview.read(cx).is_shown(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                // Below the tabs, so the one Add goes to shows.
+                                .top(px(size::TABS + size::S2))
+                                .left(px(size::S3))
+                                .right(px(size::S3))
+                                // Entity handles are cheap references.
+                                .child(self.preview.clone()),
+                        )
+                    }),
+            );
         // Entity handles are cheap references.
         row.when(self.dock == Dock::Assistant, |row| {
             row.child(self.assistant.clone())
@@ -4386,9 +4237,6 @@ impl Shell {
     fn toggle_list(&mut self, cx: &mut Context<Self>) {
         self.list_open = !self.list_open;
         let open = self.list_open;
-        if let Some(admin) = &self.admin {
-            admin.view.update(cx, |view, cx| view.set_list(open, cx));
-        }
         let (questions, dashboards) = (&self.questions.view, &self.dashboards.view);
         questions.update(cx, |view, cx| view.set_list(open, cx));
         dashboards.update(cx, |view, cx| view.set_list(open, cx));
@@ -4564,7 +4412,7 @@ impl Render for Shell {
                 shell.new_tab("", window, cx);
             }))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
-                // ⌘W in Admin goes back to Work; it never closes a tab
+                // ⌘W on a full page goes back to Work; it never closes a tab
                 // that isn't in view.
                 if shell.off_work() {
                     shell.show_tab(shell.active, window, cx);

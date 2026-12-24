@@ -34,6 +34,6 @@ fn a_fence_or_a_link_being_typed_is_held_back() {
         drawable("See [Open Sessions](sequelizer:adm"),
         ("See ", None)
     );
-    let link = "See [Open Sessions](sequelizer:admin/sessions) now";
+    let link = "See [Open Monitor](sequelizer:monitor) now";
     assert_eq!(drawable(link), (link, None));
 }

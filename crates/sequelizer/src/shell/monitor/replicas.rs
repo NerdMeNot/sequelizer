@@ -212,7 +212,7 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sequelizer_engine::admin::Activity;
+    use sequelizer_engine::sessions::Activity;
 
     fn now(at: i64, name: &str, behind: u64, sent: u64) -> Now {
         Now {

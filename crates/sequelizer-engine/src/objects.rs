@@ -20,7 +20,7 @@ pub struct Schema {
 }
 
 /// Why a table wants looking after. It shows as a mark on its row that
-/// leads to maintenance, which is an Admin screen.
+/// opens the statement that puts it right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Care {
     /// Over a fifth of its rows are dead and it is large enough to matter.

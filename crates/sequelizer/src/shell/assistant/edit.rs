@@ -360,7 +360,6 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
         about,
         knowledge: &knowledge,
         drafts_writes: false,
-        admin: false,
         unread: None,
     };
     let preamble = brief

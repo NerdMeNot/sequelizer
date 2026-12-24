@@ -5,7 +5,7 @@
 /// How carefully an environment is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Protection {
-    /// Production and anything like it: edits and Admin actions are
+    /// Production and anything like it: edits are
     /// confirmed by typing the database's name; the AI starts at suggest
     /// only and sends no values.
     Protected,
@@ -67,7 +67,7 @@ impl Protection {
     pub const fn describe(self) -> &'static str {
         match self {
             Self::Protected => {
-                "Production and anything like it. Edits and Admin actions are confirmed by typing the database's name; the AI starts at suggest only and sends no values."
+                "Production and anything like it. Edits are confirmed by typing the database's name; the AI starts at suggest only and sends no values."
             }
             Self::Shared => {
                 "Copies others rely on. Edits are confirmed with a press; the AI may read, with personal columns redacted."

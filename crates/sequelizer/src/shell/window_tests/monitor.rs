@@ -4,6 +4,7 @@
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::Surface;
+use sequelizer_pg::{Cell, Outcome};
 
 use super::{click, open, shop_converse, until};
 use crate::db::Connection;
@@ -16,6 +17,13 @@ use crate::shell::Shell;
 fn stuck(name: &'static str, cx: &mut VisualTestContext) -> (Connection, i32) {
     cx.update(|_, cx| {
         let holder = open(cx.global::<Io>(), name);
+        let Ok(Outcome::Rows(read)) = wait(holder.run("SELECT pg_backend_pid()", 1)) else {
+            panic!("the session says its id");
+        };
+        let Some(Cell::Text { text, .. }) = read.first.cell(0, 0) else {
+            panic!("an id");
+        };
+        let pid = text.parse().unwrap();
         for sql in [
             "SET application_name = 'returns-worker'",
             "BEGIN",
@@ -23,7 +31,6 @@ fn stuck(name: &'static str, cx: &mut VisualTestContext) -> (Connection, i32) {
         ] {
             wait(holder.run(sql, 1)).unwrap();
         }
-        let pid = wait(holder.backend_pid()).unwrap();
         (holder, pid)
     })
 }

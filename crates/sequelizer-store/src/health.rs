@@ -1,4 +1,4 @@
-//! Readings of a server's statement totals, kept for Admin's Health so it
+//! Readings of a server's statement totals, kept so Optimise
 //! can tell what happened over a day, a week or a month. A reading holds
 //! each statement's id, calls and time, never its text. `server` is the
 //! server and database it was read from (`host:port/database`).

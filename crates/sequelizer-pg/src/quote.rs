@@ -1,13 +1,5 @@
-//! Names and text put into SQL Sequelizer writes itself (grants, roles,
-//! settings): always quoted, so any name is safe.
-
-/// One statement Sequelizer runs, and what a person sees of it.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Statement {
-    pub(crate) run: Box<str>,
-    /// Set when `run` holds a password verifier.
-    pub(crate) shown: Option<Box<str>>,
-}
+//! Names and text put into SQL Sequelizer writes itself: always
+//! quoted, so any name is safe.
 
 /// An identifier, always quoted, so any name is safe in the SQL.
 pub(crate) fn quote_ident(name: &str) -> String {

@@ -14,7 +14,6 @@
 //! Everything here is `async` on tokio: call it from a background task,
 //! inside a tokio runtime, never from the UI thread.
 
-pub mod admin;
 pub mod ai;
 pub mod atlas;
 mod catalog;
@@ -33,17 +32,16 @@ pub mod object;
 mod objects;
 pub mod optimise;
 mod overview;
+pub mod owner;
 mod personal;
 mod problem;
 mod quote;
 pub mod results;
-pub mod roles;
-pub mod settings;
+mod sessions;
 mod ssh;
 pub mod table;
 pub mod table_overview;
 mod tls;
-pub mod upkeep;
 mod url;
 pub mod values;
 pub mod whole;

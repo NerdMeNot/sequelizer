@@ -1,7 +1,7 @@
 //! Sequelizer's own store on this Mac: one SQLite file.
 //!
 //! It holds what Sequelizer learns and does, never the user's table rows:
-//! query history (searchable), the audit log of what the AI and Admin ran,
+//! query history (searchable), the audit log of what the AI ran and people changed,
 //! notes about tables ("table memory"), and each database's cached
 //! [`Catalog`] so the assistant starts warm.
 //!
@@ -159,7 +159,8 @@ pub struct HistoryEntry {
     pub error: Option<Box<str>>,
 }
 
-/// An action for the audit log: anything the AI ran, and every Admin action.
+/// An action for the audit log: anything the AI ran, and what the
+/// person did that changed something.
 #[derive(Debug, Clone, Copy)]
 pub struct Audit<'a> {
     pub scope: Scope<'a>,
@@ -1230,7 +1231,6 @@ fn non_negative(n: i64) -> Result<u64> {
 const fn surface_str(surface: Surface) -> &'static str {
     match surface {
         Surface::Work => "work",
-        Surface::Admin => "admin",
         Surface::Converse => "converse",
         Surface::Questions => "questions",
         Surface::Dashboards => "dashboards",
@@ -1241,9 +1241,9 @@ const fn surface_str(surface: Surface) -> &'static str {
 
 fn parse_surface(text: &str) -> Result<Surface> {
     match text {
-        // The Atlas was a page of its own once, and read as Work does.
-        "work" | "atlas" => Ok(Surface::Work),
-        "admin" => Ok(Surface::Admin),
+        // The Atlas and Admin were pages of their own once; what was done
+        // there stays in the log.
+        "work" | "atlas" | "admin" => Ok(Surface::Work),
         "converse" => Ok(Surface::Converse),
         "questions" => Ok(Surface::Questions),
         "dashboards" => Ok(Surface::Dashboards),

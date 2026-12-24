@@ -220,10 +220,31 @@ pub(crate) enum Open {
     TheirTransaction,
 }
 
-/// Whether `sql` is a query a cursor can hold: it starts (after comments
-/// and parentheses) with SELECT, VALUES, TABLE or WITH. Anything else runs
-/// as written.
+/// Whether `sql` is a query a cursor can hold. Anything else runs as
+/// written.
 fn is_query(sql: &str) -> bool {
+    matches!(
+        first_word(sql).as_str(),
+        "SELECT" | "VALUES" | "TABLE" | "WITH"
+    )
+}
+
+/// How many rows `sql` touched, if it is one that touches rows. The driver
+/// says 0 for a statement that counts none (GRANT, VACUUM, SET), which
+/// mustn't read as "0 rows".
+fn touched(sql: &str, said: Option<u64>) -> Option<u64> {
+    said.filter(|rows| {
+        *rows > 0
+            || matches!(
+                first_word(sql).as_str(),
+                "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "COPY" | "WITH"
+            )
+    })
+}
+
+/// The word `sql` starts with, after comments and parentheses, in
+/// capitals; at most its first seven letters.
+fn first_word(sql: &str) -> String {
     let mut rest = sql;
     loop {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
@@ -235,13 +256,11 @@ fn is_query(sql: &str) -> bool {
             break;
         }
     }
-    let word: String = rest
-        .chars()
+    rest.chars()
         .take_while(char::is_ascii_alphabetic)
         .take(7)
         .map(|c| c.to_ascii_uppercase())
-        .collect();
-    matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE" | "WITH")
+        .collect()
 }
 
 /// Past a (nested) block comment at the start of `text`.
@@ -731,7 +750,9 @@ impl Server {
                 SimpleQueryMessage::CommandComplete(n) => Some(*n),
                 _ => None,
             });
-            return Ok(Outcome::Done { rows });
+            return Ok(Outcome::Done {
+                rows: touched(sql, rows),
+            });
         };
         let columns: Box<[ResultColumn]> = described
             .iter()
@@ -754,7 +775,22 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Page, is_query};
+    use super::{Cell, Page, is_query, touched};
+
+    #[test]
+    fn only_a_statement_that_touches_rows_says_how_many() {
+        for sql in [
+            "GRANT SELECT ON t TO app",
+            "-- weekly\nVACUUM t",
+            "ALTER ROLE app SET x = 1",
+        ] {
+            assert_eq!(touched(sql, Some(0)), None, "{sql}");
+        }
+        assert_eq!(touched("update t set a = 1", Some(0)), Some(0));
+        assert_eq!(touched("/* old */ DELETE FROM t", Some(3)), Some(3));
+        assert_eq!(touched("CREATE TABLE u AS TABLE t", Some(12)), Some(12));
+        assert_eq!(touched("INSERT INTO t VALUES (1)", None), None);
+    }
 
     #[test]
     fn long_columns_are_cut_on_the_server_and_short_ones_left_alone() {

@@ -64,7 +64,7 @@ for v in $versions; do
     docker exec -u 0 "$name" sh -c "chown postgres $data/server.crt $data/server.key && chmod 600 $data/server.key"
     docker exec "$name" psql -U postgres -qAt \
         -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()" >/dev/null
-    # Admin's Health reads pg_stat_statements, which loads only at start.
+    # Optimise reads pg_stat_statements, which loads only at start.
     docker exec "$name" psql -U postgres -qAt \
         -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" >/dev/null
     # The tests make dozens of databases: without this their log alone may

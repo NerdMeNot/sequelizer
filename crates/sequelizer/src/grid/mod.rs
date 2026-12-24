@@ -793,7 +793,7 @@ impl ResultGrid {
 
     /// Says who could do what this login may not, once it is known.
     fn find_owner(
-        asked: impl Future<Output = Result<sequelizer_pg::roles::Owner, sequelizer_pg::Error>> + 'static,
+        asked: impl Future<Output = Result<crate::db::Owner, sequelizer_pg::Error>> + 'static,
         cx: &Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {

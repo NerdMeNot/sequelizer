@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
     px, rgb, rgba,
 };
-use sequelizer_engine::admin::{Chain, Session, State};
 use sequelizer_engine::monitor::{Now, Which};
+use sequelizer_engine::sessions::{Chain, Session, State};
 
 use super::{Monitor, MonitorEvent, has_open, one_line};
 use crate::assets::Icon;
@@ -600,7 +600,7 @@ pub(super) fn why(now: &Now, chain: &Chain) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sequelizer_engine::admin::Activity;
+    use sequelizer_engine::sessions::Activity;
 
     fn session(pid: i32, state: State, secs: u64, on: &[i32]) -> Session {
         let long = Some(Duration::from_secs(secs));
@@ -615,9 +615,6 @@ mod tests {
             waiting: None,
             blocked_by: on.into(),
             query: Some("UPDATE refunds SET email = 'someone@example.com'".into()),
-            may_signal: true,
-            superuser: false,
-            idle_timeout: None,
             since: None,
             ours: false,
         }

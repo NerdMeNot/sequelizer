@@ -164,8 +164,6 @@ pub struct Brief<'a> {
     /// The person may approve writes the AI drafts (INSERT, UPDATE,
     /// DELETE), each one, to run.
     pub drafts_writes: bool,
-    /// The connection has Admin's pages to send the person to.
-    pub admin: bool,
     /// Why the database's tables couldn't be read, if they couldn't: the
     /// model is told, rather than shown an empty catalog it would take
     /// for an empty database.
@@ -497,7 +495,7 @@ impl Brief<'_> {
              - If something kept from you (a withheld column, a query refused, a row limit) limits the answer, say so in one short line, so the person knows the answer is partial.\n",
         );
         text.push_str(LIMIT_RULE);
-        write_places(text, self.admin)?;
+        write_places(text);
         if !self.looking_at.is_empty() {
             text.push_str("\nThe person is looking at:\n");
             for (label, value) in self.looking_at {
@@ -805,7 +803,7 @@ pub fn drawable(streaming: &str) -> (&str, Option<Writing>) {
     )
 }
 
-/// Words, split at each link to a place: `[Open it](sequelizer:admin/sessions)`
+/// Words, split at each link to a place: `[Open it](sequelizer:monitor)`
 /// becomes a `Go`. A link to anything else keeps only its words.
 fn words<'a>(text: &'a str, parts: &mut Vec<Part<'a>>) {
     const LINK: &str = "](sequelizer:";
@@ -850,7 +848,6 @@ mod tests {
             about: None,
             knowledge: &[],
             drafts_writes: false,
-            admin: false,
             unread: None,
         };
         let text = brief.edit_preamble(
@@ -913,7 +910,6 @@ mod tests {
             about: None,
             knowledge: &[],
             drafts_writes: false,
-            admin: false,
             unread: None,
         };
         let text = brief.preamble(&catalog(), "orders", Budget::default());
@@ -938,7 +934,6 @@ mod tests {
             about: None,
             knowledge: &[],
             drafts_writes: false,
-            admin: false,
             unread: None,
         };
         let text = brief.preamble(&catalog(), "orders total", Budget::default());
@@ -987,7 +982,6 @@ mod tests {
             about,
             knowledge,
             drafts_writes: false,
-            admin: false,
             unread: None,
         }
     }
@@ -1316,12 +1310,12 @@ mod tests {
 
     #[test]
     fn links_to_places_become_buttons_and_others_stay_words() {
-        let answer = "Something holds a lock.\n[Open Sessions and locks](sequelizer:admin/sessions)\nOr [see this](https://example.com) and [Run it](sequelizer:admin/end-all).";
+        let answer = "Something holds a lock.\n[Open Monitor](sequelizer:monitor)\nOr [see this](https://example.com) and [Run it](sequelizer:end-all).";
         assert_eq!(
             parts(answer),
             vec![
                 Part::Text("Something holds a lock."),
-                Part::Go(Place::Admin(crate::AdminPage::Sessions)),
+                Part::Go(Place::Monitor),
                 Part::Text("Or [see this](https://example.com) and"),
                 Part::Text("Run it"),
                 Part::Text("."),
@@ -1335,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn the_brief_lists_admin_pages_only_where_there_is_admin() {
+    fn the_brief_lists_the_screens_there_are() {
         let brief = Brief {
             engine: "PostgreSQL 17",
             database: "shop",
@@ -1345,18 +1339,11 @@ mod tests {
             about: None,
             knowledge: &[],
             drafts_writes: false,
-            admin: true,
             unread: None,
         };
         let with = brief.preamble(&catalog(), "x", Budget::default());
         assert!(with.contains("sequelizer:<id>"));
-        assert!(with.contains("admin/sessions"));
-        let without = Brief {
-            admin: false,
-            ..brief
-        }
-        .preamble(&catalog(), "x", Budget::default());
-        assert!(!without.contains("admin/sessions"));
+        assert!(with.contains("- monitor:"));
         // Editing a statement is about the statement alone.
         let edit = brief.edit_preamble(&catalog(), "SELECT 1", "x", Budget::default());
         assert!(!edit.contains("sequelizer:"));

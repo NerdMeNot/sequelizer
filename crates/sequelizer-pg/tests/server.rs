@@ -79,11 +79,34 @@ async fn connects_and_knows_the_version() {
 }
 
 #[tokio::test]
+async fn a_statement_that_touches_no_rows_is_only_done() {
+    let mut server = server().await;
+    for (sql, touched) in [
+        ("CREATE TEMP TABLE sqz_done (id int)", None),
+        ("GRANT SELECT ON sqz_done TO pg_monitor", None),
+        ("VACUUM (ANALYZE) sqz_done", None),
+        ("DELETE FROM sqz_done", Some(0)),
+        ("INSERT INTO sqz_done VALUES (1), (2)", Some(2)),
+    ] {
+        let Outcome::Done { rows } = server.run(sql, 1).await.unwrap() else {
+            panic!("{sql} returns no rows");
+        };
+        assert_eq!(rows, touched, "{sql}");
+    }
+}
+
+#[tokio::test]
 async fn says_at_once_when_the_server_ends_the_connection() {
-    let server = server().await;
+    let mut server = server().await;
     let mut ended = server.ended();
     assert!(!*ended.borrow());
-    let pid = server.backend_pid().await.unwrap();
+    let Outcome::Rows(pid) = server.run("SELECT pg_backend_pid()", 1).await.unwrap() else {
+        panic!("expected rows");
+    };
+    let Some(Cell::Text { text: pid, .. }) = pid.first.cell(0, 0) else {
+        panic!("a pid");
+    };
+    let pid: i32 = pid.parse().unwrap();
     admin()
         .await
         .execute("SELECT pg_terminate_backend($1)", &[&pid])
@@ -5502,10 +5525,10 @@ async fn a_timed_plan_runs_read_only_and_keeps_the_personal_checks() {
 #[cfg(test)]
 async fn activity_until(
     server: &Server,
-    ready: impl Fn(&sequelizer_engine::admin::Activity) -> bool,
-) -> sequelizer_engine::admin::Activity {
+    ready: impl Fn(&sequelizer_engine::sessions::Activity) -> bool,
+) -> sequelizer_engine::sessions::Activity {
     for _ in 0..50 {
-        let activity = server.activity().await.unwrap();
+        let activity = server.now().await.unwrap().activity;
         if ready(&activity) {
             return activity;
         }
@@ -5514,11 +5537,11 @@ async fn activity_until(
     panic!("the sessions never reached the state the test waits for");
 }
 
-/// A login without `pg_read_all_stats` or `pg_signal_backend` sees the
-/// sessions but not what they run, and the server refuses its signal.
+/// A login without `pg_read_all_stats` sees the sessions but not what
+/// they run.
 #[cfg(test)]
-async fn a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid: i32) {
-    use sequelizer_engine::admin::{Signal, State};
+async fn a_plain_login_sees_the_holder_hidden(holder_pid: i32) {
+    use sequelizer_engine::sessions::State;
 
     let nobody = Server::connect(
         &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_admin_nobody", "postgres")
@@ -5528,17 +5551,8 @@ async fn a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid: i32
     )
     .await
     .unwrap();
-    let limited = nobody.activity().await.unwrap();
+    let limited = nobody.now().await.unwrap().activity;
     assert!(!limited.sees_all);
-    let access = nobody.access().await.unwrap();
-    assert_eq!(&*access.login, "sqz_admin_nobody");
-    assert_eq!(access.rights, sequelizer_engine::admin::Rights::Own);
-    assert_eq!(
-        access
-            .area(sequelizer_engine::admin::AreaKey::EndSession)
-            .and_then(|area| area.needs.as_deref()),
-        Some("GRANT pg_signal_backend TO \"sqz_admin_nobody\";")
-    );
     // A background worker with a login (the logical replication
     // launcher) has no database: it isn't taken for a hidden client.
     let workers: Vec<i32> = admin()
@@ -5556,18 +5570,11 @@ async fn a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid: i32
     let hidden = limited.session(holder_pid).unwrap();
     assert_eq!(hidden.state, State::Hidden);
     assert_eq!(hidden.query, None);
-    assert!(!hidden.may_signal);
-    let refused = nobody
-        .signal(holder_pid, Signal::Terminate)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
 }
 
 #[tokio::test]
-async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended() {
-    use sequelizer_engine::admin::{Signal, State};
-    use sequelizer_pg::admin::Signalled;
+async fn an_idle_transaction_holding_a_lock_heads_its_waiters_until_it_ends() {
+    use sequelizer_engine::sessions::State;
 
     let setup = admin().await;
     setup
@@ -5622,9 +5629,6 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended()
     })
     .await;
     assert!(activity.sees_all);
-    let access = server.access().await.unwrap();
-    assert_eq!(access.rights, sequelizer_engine::admin::Rights::Superuser);
-    assert!(!access.limited());
     assert!(activity.max >= activity.total && activity.total >= 2);
     let held = activity.session(holder_pid).unwrap();
     assert_eq!(held.state, State::IdleInTransaction);
@@ -5634,8 +5638,6 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended()
         "{held:?}"
     );
     assert!(held.transaction_for.is_some());
-    assert!(held.may_signal);
-    assert!(!held.cancel_helps());
     let waits = activity.session(waiter_pid).unwrap();
     assert_eq!(waits.state, State::Active);
     assert!(waits.waiting.as_deref().unwrap().starts_with("Lock"));
@@ -5646,13 +5648,13 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended()
         .unwrap();
     assert_eq!(chain.waiters, vec![(waiter_pid, 1)]);
 
-    a_plain_login_sees_the_holder_hidden_and_may_not_end_it(holder_pid).await;
+    a_plain_login_sees_the_holder_hidden(holder_pid).await;
 
     // Ending the holder rolls its UPDATE back and lets checkout through.
-    assert_eq!(
-        server.signal(holder_pid, Signal::Terminate).await.unwrap(),
-        Signalled::Sent
-    );
+    setup
+        .execute("SELECT pg_terminate_backend($1)", &[&holder_pid])
+        .await
+        .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), 1);
     let status: String = setup
         .query_one("SELECT status FROM sqz_admin_lock WHERE id = 1", &[])
@@ -5661,341 +5663,8 @@ async fn an_idle_transaction_holding_a_lock_heads_its_waiters_and_can_be_ended()
         .get(0);
     assert_eq!(status, "paid");
     activity_until(&server, |activity| activity.session(holder_pid).is_none()).await;
-    assert_eq!(
-        server.signal(holder_pid, Signal::Terminate).await.unwrap(),
-        Signalled::Gone
-    );
     setup
         .batch_execute("DROP TABLE sqz_admin_lock; DROP ROLE sqz_admin_nobody;")
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn cancelling_stops_a_running_statement_and_keeps_the_session() {
-    use sequelizer_engine::admin::Signal;
-    use sequelizer_pg::admin::Signalled;
-
-    let sleeper = admin().await;
-    let pid: i32 = sleeper
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await
-        .unwrap()
-        .get(0);
-    let sleeper = std::sync::Arc::new(sleeper);
-    let running = {
-        let sleeper = std::sync::Arc::clone(&sleeper);
-        tokio::spawn(async move { sleeper.batch_execute("SELECT pg_sleep(30)").await })
-    };
-    let server = server().await;
-    activity_until(&server, |activity| {
-        activity
-            .session(pid)
-            .is_some_and(sequelizer_engine::admin::Session::cancel_helps)
-    })
-    .await;
-    assert_eq!(
-        server.signal(pid, Signal::Cancel).await.unwrap(),
-        Signalled::Sent
-    );
-    let error = running.await.unwrap().unwrap_err();
-    assert_eq!(
-        error.code(),
-        Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
-    );
-    // Still connected.
-    sleeper.batch_execute("SELECT 1").await.unwrap();
-}
-
-#[tokio::test]
-async fn a_session_timeout_is_set_for_one_login_and_refused_without_the_right() {
-    use sequelizer_engine::admin::Applies;
-
-    let setup = admin().await;
-    setup
-        .batch_execute(
-            "DROP ROLE IF EXISTS sqz_timeout_app; CREATE ROLE sqz_timeout_app LOGIN PASSWORD 'sqz';
-             DROP ROLE IF EXISTS sqz_timeout_ro; CREATE ROLE sqz_timeout_ro LOGIN PASSWORD 'sqz';",
-        )
-        .await
-        .unwrap();
-    let applies = Applies::Login("sqz_timeout_app".into());
-    let server = server().await;
-    server
-        .set_idle_timeout(&applies, "postgres", 5)
-        .await
-        .unwrap();
-    let set: Vec<String> = setup
-        .query_one(
-            "SELECT s.setconfig FROM pg_db_role_setting s
-             JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = 'sqz_timeout_app'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(set, ["idle_in_transaction_session_timeout=5min"]);
-    // A session of that login, idle in a transaction, shows the timeout
-    // its login now has. (Other logins on a shared server may have their
-    // own, so only this one is checked.)
-    let (app, connection) = tokio_postgres::connect(
-        &format!(
-            "host=127.0.0.1 port={} user=sqz_timeout_app password=sqz dbname=postgres \
-             application_name=sqz_timeout_head",
-            setup::port()
-        ),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
-    let running = tokio::spawn(connection);
-    app.batch_execute("BEGIN; SELECT 1").await.unwrap();
-    let seen = server.activity().await.unwrap();
-    let head = seen
-        .sessions
-        .iter()
-        .find(|s| &*s.application == "sqz_timeout_head")
-        .unwrap();
-    assert_eq!(head.idle_timeout.as_deref(), Some("5min"));
-    drop(app);
-    running.await.unwrap().unwrap();
-    // A login without CREATEROLE may not set another login's defaults.
-    let plain = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_timeout_ro", "postgres")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    let refused = plain
-        .set_idle_timeout(&applies, "postgres", 1)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
-    drop(plain);
-    creator_needs_admin_option(&applies).await;
-    setup
-        .batch_execute(&sequelizer_pg::admin::idle_timeout_undo_sql(
-            &applies, "postgres",
-        ))
-        .await
-        .unwrap();
-    setup
-        .batch_execute("DROP ROLE sqz_timeout_app; DROP ROLE sqz_timeout_ro;")
-        .await
-        .unwrap();
-}
-
-/// A CREATEROLE login sets another login's timeout before 16; from 16 it
-/// is refused until it holds that login WITH ADMIN OPTION, which is the
-/// grant the refusal names, and that grant is enough.
-#[cfg(test)]
-async fn creator_needs_admin_option(applies: &sequelizer_engine::admin::Applies) {
-    let setup = admin().await;
-    setup
-        .batch_execute(
-            "DROP ROLE IF EXISTS sqz_timeout_creator;
-             CREATE ROLE sqz_timeout_creator LOGIN CREATEROLE PASSWORD 'sqz';",
-        )
-        .await
-        .unwrap();
-    let creator = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_timeout_creator", "postgres")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    if creator.version() >= Version::new(16, 0) {
-        let refused = creator
-            .set_idle_timeout(applies, "postgres", 2)
-            .await
-            .unwrap_err();
-        assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
-        let remedy =
-            sequelizer_pg::admin::idle_timeout_refused(applies, "sqz_timeout_creator", "postgres");
-        let grant = remedy
-            .split_once("run ")
-            .and_then(|(_, rest)| rest.split_once(';'))
-            .unwrap()
-            .0;
-        setup.batch_execute(grant).await.unwrap();
-    }
-    creator
-        .set_idle_timeout(applies, "postgres", 2)
-        .await
-        .unwrap();
-    drop(creator);
-    setup
-        .batch_execute("DROP OWNED BY sqz_timeout_creator; DROP ROLE sqz_timeout_creator;")
-        .await
-        .unwrap();
-}
-
-#[cfg(test)]
-async fn upkeep_until(
-    what: &str,
-    server: &Server,
-    ready: impl Fn(&sequelizer_engine::admin::Upkeep) -> bool,
-) -> sequelizer_engine::admin::Upkeep {
-    // An idle session hands its statistics over within about 10 s.
-    for _ in 0..300 {
-        let upkeep = server.upkeep().await.unwrap();
-        if ready(&upkeep) {
-            return upkeep;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let last = server.upkeep().await.unwrap();
-    panic!("the statistics never showed {what}: {last:#?}");
-}
-
-#[tokio::test]
-async fn dead_rows_become_a_vacuum_job_that_runs_and_a_plain_login_may_not() {
-    use sequelizer_engine::admin::WorkKind;
-
-    let setup = admin().await;
-    // One statement at a time: before PostgreSQL 15, rows inserted and
-    // deleted in one transaction aren't counted as dead.
-    for statement in [
-        "DROP TABLE IF EXISTS sqz_upkeep",
-        "CREATE TABLE sqz_upkeep (id int) WITH (autovacuum_enabled = false)",
-        "INSERT INTO sqz_upkeep SELECT g FROM generate_series(1, 20000) g",
-        "ANALYZE sqz_upkeep",
-        "DELETE FROM sqz_upkeep",
-        "DROP ROLE IF EXISTS sqz_upkeep_ro",
-        "CREATE ROLE sqz_upkeep_ro LOGIN PASSWORD 'sqz'",
-    ] {
-        setup.batch_execute(statement).await.unwrap();
-    }
-    // Before 15 a session sends its statistics at most every 500 ms, and
-    // only when a statement ends: one more, later, sends the delete's.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    setup.batch_execute("SELECT 1").await.unwrap();
-    let ours = |u: &sequelizer_engine::admin::Upkeep| {
-        u.jobs
-            .iter()
-            .find(|j| &*j.work.table == "sqz_upkeep" && j.work.kind == WorkKind::Vacuum)
-            .cloned()
-    };
-    let server = server().await;
-    let upkeep = upkeep_until("the dead rows", &server, |u| ours(u).is_some()).await;
-    let job = ours(&upkeep).unwrap();
-    assert!(job.may);
-    assert_eq!(&*job.sql, "VACUUM (ANALYZE, VERBOSE) public.sqz_upkeep;");
-    // The live count is the server's estimate, so only the dead rows are
-    // certain.
-    assert!(job.why.starts_with("20,000 dead rows ("), "{}", job.why);
-    assert!(upkeep.oldest.is_some());
-
-    // A login that doesn't own the table is told so, not offered Run.
-    let plain = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_upkeep_ro", "postgres")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    let theirs = upkeep_until("the dead rows to a plain login", &plain, |u| {
-        ours(u).is_some()
-    })
-    .await;
-    assert!(!ours(&theirs).unwrap().may);
-    drop(plain);
-
-    // A job runs on a connection of its own, which Admin follows by pid.
-    let runner = setup::server().await;
-    assert!(runner.backend_pid().await.unwrap() > 0);
-    assert_eq!(
-        server
-            .progress(runner.backend_pid().await.unwrap())
-            .await
-            .unwrap(),
-        None
-    );
-    runner.run_work(&job.work).await.unwrap();
-    // Its ANALYZE leaves the catalog's estimate of live rows at none. (The
-    // dead rows themselves may stay counted while another session's
-    // transaction, older than the delete, can still see them.)
-    let live: f32 = setup
-        .query_one(
-            "SELECT reltuples FROM pg_class WHERE oid = 'public.sqz_upkeep'::regclass",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(live < 1.0, "{live}");
-    setup
-        .batch_execute("DROP TABLE sqz_upkeep; DROP ROLE sqz_upkeep_ro;")
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn settings_are_read_with_their_defaults_and_changed_only_by_who_may() {
-    use sequelizer_engine::admin::Effect;
-
-    let setup = admin().await;
-    setup
-        .batch_execute(
-            "DROP ROLE IF EXISTS sqz_settings_ro; CREATE ROLE sqz_settings_ro LOGIN PASSWORD 'sqz';",
-        )
-        .await
-        .unwrap();
-    let server = server().await;
-    let settings = server.settings().await.unwrap();
-    let find = |list: &[sequelizer_engine::admin::Setting], name: &str| {
-        list.iter().find(|s| &*s.name == name).cloned().unwrap()
-    };
-    let buffers = find(&settings, "shared_buffers");
-    // Its built-in default is 8MB on 14, 128MB from 15.
-    assert!(
-        matches!(&*buffers.default, "8MB" | "128MB"),
-        "{}",
-        buffers.default
-    );
-    assert_eq!(buffers.effect, Effect::Restart);
-    assert!(buffers.may);
-    assert_eq!(find(&settings, "server_version").effect, Effect::Fixed);
-
-    server
-        .change_setting("log_min_duration_statement", Some("10s"))
-        .await
-        .unwrap();
-    // The reload reaches new sessions.
-    let fresh = setup::server().await;
-    let changed = find(
-        &fresh.settings().await.unwrap(),
-        "log_min_duration_statement",
-    );
-    assert_eq!(&*changed.value, "10s");
-    assert!(changed.changed);
-    server
-        .change_setting("log_min_duration_statement", None)
-        .await
-        .unwrap();
-
-    let plain = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_settings_ro", "postgres")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    assert!(!find(&plain.settings().await.unwrap(), "work_mem").may);
-    let refused = plain
-        .change_setting("work_mem", Some("8MB"))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.sql_state(), Some("42501"), "{refused}");
-    drop(plain);
-    setup
-        .batch_execute("DROP ROLE sqz_settings_ro;")
         .await
         .unwrap();
 }
@@ -6019,17 +5688,6 @@ async fn health_reads_the_statements_once_created_and_hides_others_text() {
     let health = server.health().await.unwrap();
     assert_eq!(health.statements, Statements::NotCreated { may: true });
     assert!(health.at > 0);
-    // A database just created may have no blocks counted yet (on 14 the
-    // stats collector reports late): then there is no ratio, never a wrong one.
-    assert!(health.io.hit.is_none_or(|hit| (0.0..=1.0).contains(&hit)));
-    assert_eq!(
-        health.io.reads.is_some(),
-        server.version() >= Version::new(16, 0),
-        "pg_stat_io comes with 16"
-    );
-    assert!(health.replication.upstream.is_none());
-    assert!(health.replication.archive.is_none(), "archive_mode is off");
-    assert!(health.vacuum.freeze_max > 0);
 
     let db = admin_of("sqz_health").await;
     db.batch_execute(
@@ -6053,24 +5711,8 @@ async fn health_reads_the_statements_once_created_and_hides_others_text() {
     let marker = totals.statements.iter().find(|s| ours(&s.query)).unwrap();
     assert_eq!(marker.calls, 3);
     assert_eq!(&*marker.login, "postgres");
-    // Once statements have read blocks, the ratio is there (allowing the
-    // stats collector on 14 time to report them).
-    let mut hit = health.io.hit;
-    for _ in 0..40 {
-        if hit.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        hit = server.health().await.unwrap().io.hit;
-    }
-    assert!(hit.is_some_and(|hit| (0.0..=1.0).contains(&hit)), "{hit:?}");
     assert!(totals.all.calls >= 3);
     assert!(totals.reset.is_some());
-    assert!(
-        health.tables.iter().any(|t| &*t.table == "sqz_health_t"),
-        "{:?}",
-        health.tables
-    );
     // A reading taken now, then three more calls: the span has them alone.
     let then = totals.reading(health.at);
     for _ in 0..3 {
@@ -6106,265 +5748,6 @@ async fn health_reads_the_statements_once_created_and_hides_others_text() {
     ] {
         admin.batch_execute(sql).await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn roles_who_can_see_row_security_and_a_new_role() {
-    // Roles are the server's, shared by every test: these are named apart.
-    let roles = [
-        "sqz_roles_new",
-        "sqz_roles_admin",
-        "sqz_roles_reader",
-        "sqz_roles_support",
-        "sqz_roles_group",
-        "sqz_roles_pii",
-    ];
-    let admin = admin().await;
-    admin
-        .batch_execute("DROP DATABASE IF EXISTS sqz_roles WITH (FORCE)")
-        .await
-        .unwrap();
-    for role in roles {
-        admin
-            .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
-            .await
-            .unwrap();
-    }
-    admin
-        .batch_execute(
-            "CREATE ROLE sqz_roles_group NOLOGIN;
-             CREATE ROLE sqz_roles_pii NOLOGIN;
-             CREATE ROLE sqz_roles_reader LOGIN IN ROLE sqz_roles_group;
-             COMMENT ON ROLE sqz_roles_reader IS 'BI tool';
-             CREATE ROLE sqz_roles_support LOGIN IN ROLE sqz_roles_pii;
-             CREATE ROLE sqz_roles_admin LOGIN CREATEROLE PASSWORD 'sqz';",
-        )
-        .await
-        .unwrap();
-    admin
-        .batch_execute("CREATE DATABASE sqz_roles")
-        .await
-        .unwrap();
-    let db = admin_of("sqz_roles").await;
-    db.batch_execute(
-        "CREATE TABLE cards (id int PRIMARY KEY, holder text, exp text, brand text);
-         COMMENT ON COLUMN cards.holder IS 'Cardholder name [pii]';
-         COMMENT ON COLUMN cards.exp IS '[pii]';
-         INSERT INTO cards SELECT g, 'h', 'e', 'b' FROM generate_series(1, 4) g;
-         GRANT SELECT (id, brand) ON cards TO sqz_roles_group;
-         GRANT SELECT ON cards TO sqz_roles_pii;
-         ALTER TABLE cards ENABLE ROW LEVEL SECURITY;
-         CREATE POLICY recent ON cards FOR SELECT TO sqz_roles_pii USING (id > 2);",
-    )
-    .await
-    .unwrap();
-    let mut server = Server::connect(&options_for("sqz_roles")).await.unwrap();
-
-    roles_and_who_can_see(&server).await;
-    row_security_and_counts(&mut server).await;
-    a_new_role(&mut server, &db).await;
-    grantable_by_version(&admin).await;
-
-    drop((server, db));
-    admin
-        .batch_execute("DROP DATABASE sqz_roles WITH (FORCE)")
-        .await
-        .unwrap();
-    for role in roles {
-        admin
-            .batch_execute(&format!("DROP ROLE {role}"))
-            .await
-            .unwrap();
-    }
-}
-
-/// The roles listed, and who can read each column of a personal table.
-#[cfg(test)]
-async fn roles_and_who_can_see(server: &Server) {
-    let all = server.roles().await.unwrap();
-    let find = |name: &str| all.roles.iter().find(|r| &*r.name == name).unwrap();
-    let support = find("sqz_roles_support");
-    assert!(support.login);
-    assert_eq!(&*support.member_of, [Box::from("sqz_roles_pii")]);
-    assert_eq!(support.personal, 2);
-    assert_eq!(find("sqz_roles_reader").personal, 0);
-    assert_eq!(find("sqz_roles_reader").about(), "BI tool");
-    assert_eq!(find("sqz_roles_group").about(), "group of 1 role");
-    assert!(all.builtin > 5, "the pg_* roles are counted, not listed");
-    assert!(all.roles.iter().all(|r| !r.name.starts_with("pg_")));
-    assert!(
-        all.personal_tables
-            .iter()
-            .any(|t| &*t.table == "cards" && t.columns == 2)
-    );
-    assert!(all.grantable.iter().any(|g| &**g == "sqz_roles_group"));
-
-    let who = server
-        .who_can_see("public", "cards")
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(who.row_security);
-    assert_eq!(
-        who.columns,
-        [
-            ("id".into(), false),
-            ("holder".into(), true),
-            ("exp".into(), true),
-            ("brand".into(), false)
-        ]
-    );
-    let row = |login: &str| who.logins.iter().find(|w| &*w.login == login).unwrap();
-    assert_eq!(row("sqz_roles_support").can, [true; 4]);
-    assert_eq!(&*row("sqz_roles_support").via, [Box::from("sqz_roles_pii")]);
-    assert_eq!(
-        &*row("sqz_roles_support").personal_via,
-        [Box::from("sqz_roles_pii")]
-    );
-    // Its grant names no personal column: it gives none.
-    assert_eq!(row("sqz_roles_reader").personal_via.len(), 0);
-    assert_eq!(row("sqz_roles_reader").can, [true, false, false, true]);
-    assert_eq!(
-        &*row("sqz_roles_reader").via,
-        [Box::from("sqz_roles_group")]
-    );
-    assert_eq!(&*row("postgres").via, [Box::from("superuser")]);
-    let personal: Vec<&str> = who.reading_personal().iter().map(|w| &*w.login).collect();
-    assert!(personal.contains(&"sqz_roles_support"));
-    assert!(!personal.contains(&"sqz_roles_reader"));
-    assert!(
-        server
-            .who_can_see("public", "nope")
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-/// The policies, and the rows a role sees, counted as it and rolled back.
-#[cfg(test)]
-async fn row_security_and_counts(server: &mut Server) {
-    let rls = server.row_security().await.unwrap();
-    let cards = rls.tables.iter().find(|t| &*t.table == "cards").unwrap();
-    assert_eq!(cards.policies.len(), 1);
-    let policy = &cards.policies[0];
-    assert_eq!(
-        (&*policy.name, &*policy.command, policy.permissive),
-        ("recent", "SELECT", true)
-    );
-    assert_eq!(&*policy.roles, [Box::from("sqz_roles_pii")]);
-    assert_eq!(policy.using.as_deref(), Some("(id > 2)"));
-    assert!(rls.bypass.iter().any(|r| &**r == "postgres"));
-    assert!(rls.settable.iter().any(|r| &**r == "sqz_roles_pii"));
-
-    // Counted as the role: the policy shows it two of four; a role no
-    // policy names sees none.
-    assert_eq!(
-        server
-            .count_as("sqz_roles_pii", "public", "cards")
-            .await
-            .unwrap(),
-        2
-    );
-    assert_eq!(
-        server
-            .count_as("sqz_roles_group", "public", "cards")
-            .await
-            .unwrap(),
-        0
-    );
-    // Rolled back: the connection is itself again.
-    let me = server.reach(None).await.unwrap();
-    assert_eq!(me.personal, 0, "PUBLIC reads no personal column");
-    let reach = server.reach(Some("sqz_roles_pii")).await.unwrap();
-    assert!(reach.tables >= 1 && reach.personal == 2, "{reach:?}");
-}
-
-/// A role made as planned in one transaction, or not at all.
-#[cfg(test)]
-async fn a_new_role(server: &mut Server, db: &tokio_postgres::Client) {
-    use sequelizer_engine::roles::NewRole;
-    use sequelizer_pg::roles::plan_role;
-
-    let plan = plan_role(&NewRole {
-        name: "sqz_roles_new".into(),
-        login: true,
-        password: Some("pw-1234".into()),
-        valid_until: Some("2099-01-01".into()),
-        member_of: Some("sqz_roles_group".into()),
-        connection_limit: Some(3),
-        statement_timeout_s: Some(60),
-        read_only: true,
-    });
-    server.create_role(&plan).await.unwrap();
-    let made = db
-        .query_one(
-            "SELECT r.rolconnlimit, pg_catalog.pg_has_role('sqz_roles_new', 'sqz_roles_group', 'MEMBER'),
-                    r.rolconfig::text[]
-             FROM pg_catalog.pg_roles r WHERE r.rolname = 'sqz_roles_new'",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(made.get::<_, i32>(0), 3);
-    assert!(made.get::<_, bool>(1));
-    let config: Vec<String> = made.get(2);
-    assert!(
-        config.contains(&"statement_timeout=60s".to_owned()),
-        "{config:?}"
-    );
-    assert!(config.contains(&"default_transaction_read_only=on".to_owned()));
-    // The verifier is the password's: the new login signs in with it.
-    let new = Server::connect(
-        &sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_roles_new", "sqz_roles")
-            .with_port(setup::port())
-            .with_password("pw-1234")
-            .with_tls(Tls::Off),
-    )
-    .await
-    .unwrap();
-    drop(new);
-    // A grant that fails leaves no half-made role.
-    let broken = plan_role(&NewRole {
-        name: "sqz_roles_broken".into(),
-        member_of: Some("sqz_roles_missing".into()),
-        ..NewRole::default()
-    });
-    assert!(server.create_role(&broken).await.is_err());
-    let left = db
-        .query_one(
-            "SELECT pg_catalog.count(*) FROM pg_catalog.pg_roles WHERE rolname = 'sqz_roles_broken'",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(left.get::<_, i64>(0), 0);
-}
-
-/// The groups a CREATEROLE login is offered, by the server's version.
-#[cfg(test)]
-async fn grantable_by_version(admin: &tokio_postgres::Client) {
-    // A CREATEROLE login may grant any group before 16; from 16 only
-    // those it holds WITH ADMIN OPTION.
-    let creator_options =
-        sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_roles_admin", "sqz_roles")
-            .with_port(setup::port())
-            .with_password("sqz")
-            .with_tls(Tls::Off);
-    let creator = Server::connect(&creator_options).await.unwrap();
-    let sixteen = creator.version() >= Version::new(16, 0);
-    let offered = |roles: &sequelizer_engine::roles::Roles| {
-        roles.grantable.iter().any(|g| &**g == "sqz_roles_group")
-    };
-    assert_eq!(offered(&creator.roles().await.unwrap()), !sixteen);
-    if sixteen {
-        admin
-            .batch_execute("GRANT sqz_roles_group TO sqz_roles_admin WITH ADMIN OPTION")
-            .await
-            .unwrap();
-        assert!(offered(&creator.roles().await.unwrap()));
-    }
-    drop(creator);
 }
 
 #[tokio::test]
@@ -6962,8 +6345,8 @@ mod optimise {
 }
 
 mod monitor {
-    use sequelizer_engine::admin::State;
     use sequelizer_engine::monitor::{Now, Which};
+    use sequelizer_engine::sessions::State;
 
     use super::setup::{admin, port, server};
 

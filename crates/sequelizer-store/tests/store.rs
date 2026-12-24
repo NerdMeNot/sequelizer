@@ -119,6 +119,23 @@ fn search_text_with_quotes_and_operators_is_safe() {
     assert!(store.history(PROD, Some("\" OR NEAR( *"), 10).is_ok());
 }
 
+/// There was an Admin section once: what was done there is still told.
+#[test]
+fn what_admin_did_is_still_read_from_the_log() {
+    let file = TempFile::new("audit-admin");
+    let store = Store::open(&file.0).unwrap();
+    let raw = rusqlite::Connection::open(&file.0).unwrap();
+    raw.execute(
+        "INSERT INTO audit (at, connection, database, actor, surface, sql, outcome)
+         VALUES (1, ?1, ?2, 'person', 'admin', 'SELECT pg_terminate_backend(7);', 'ok')",
+        rusqlite::params![PROD.connection, PROD.database],
+    )
+    .unwrap();
+    let log = store.audit_log(PROD, 10).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log.first().unwrap().surface, Surface::Work);
+}
+
 #[test]
 fn the_audit_log_cannot_be_changed_or_deleted() {
     let file = TempFile::new("audit");

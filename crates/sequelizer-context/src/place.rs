@@ -1,11 +1,9 @@
 //! The places in Sequelizer the assistant may send the person to.
 //!
 //! The assistant never moves anyone: it writes a link in its answer,
-//! `[Open Sessions and locks](sequelizer:admin/sessions)`, and the app shows
+//! `[Open Monitor](sequelizer:monitor)`, and the app shows
 //! a button the person may press. Only the places listed here become
 //! buttons; any other link stays plain words.
-
-use std::fmt::Write as _;
 
 /// Where a link may lead. Engine-neutral: a screen the app has, not a
 /// statement to run.
@@ -24,85 +22,12 @@ pub enum Place<'a> {
     /// One table's screen, by its name as written (`sales.orders`), or at
     /// one of its columns (`sales.orders.status`).
     Table(&'a str),
-    /// One of Admin's pages.
-    Admin(AdminPage),
-}
-
-/// Admin's pages, as the person sees them listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdminPage {
-    Overview,
-    Health,
-    Sessions,
-    Maintenance,
-    Settings,
-    Roles,
-    Access,
-}
-
-impl AdminPage {
-    pub const ALL: [Self; 7] = [
-        Self::Overview,
-        Self::Health,
-        Self::Sessions,
-        Self::Maintenance,
-        Self::Settings,
-        Self::Roles,
-        Self::Access,
-    ];
-
-    /// The page's name in Admin's list.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Overview => "Admin overview",
-            Self::Health => "Health",
-            Self::Sessions => "Sessions and locks",
-            Self::Maintenance => "Maintenance",
-            Self::Settings => "Server settings",
-            Self::Roles => "Roles and access",
-            Self::Access => "This login's access",
-        }
-    }
-
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Overview => "overview",
-            Self::Health => "health",
-            Self::Sessions => "sessions",
-            Self::Maintenance => "maintenance",
-            Self::Settings => "settings",
-            Self::Roles => "roles",
-            Self::Access => "access",
-        }
-    }
-
-    /// What the page is for, so the model knows when to send someone.
-    const fn purpose(self) -> &'static str {
-        match self {
-            Self::Overview => "what needs an admin now, most urgent first",
-            Self::Health => {
-                "where the database spends its time, slow statements, vacuum and freeze, replication"
-            }
-            Self::Sessions => {
-                "who is connected and doing what, sessions blocking others, ending or cancelling one"
-            }
-            Self::Maintenance => "vacuum, analyze and freeze jobs, with their locks, to run",
-            Self::Settings => "the server's configuration, what is worth changing, changing it",
-            Self::Roles => {
-                "roles and logins, who can read a table's columns, row security, creating a role"
-            }
-            Self::Access => "what the login Admin uses may see and do, and the grant for the rest",
-        }
-    }
 }
 
 impl<'a> Place<'a> {
     /// The place a link's target names, if it is one: `sequelizer:` then
-    /// `query`, `database`, `saved`, `monitor`, `optimise`,
-    /// `table/<schema.table>`,
-    /// a column after it or not, or
-    /// `admin/<page>`.
+    /// `query`, `database`, `saved`, `monitor`, `optimise` or
+    /// `table/<schema.table>`, a column after it or not.
     #[must_use]
     pub fn parse(target: &'a str) -> Option<Self> {
         let id = target.trim().strip_prefix("sequelizer:")?;
@@ -111,19 +36,13 @@ impl<'a> Place<'a> {
             // What it was called in conversations kept before.
             "database" | "overview" => Some(Self::Database),
             "saved" => Some(Self::Saved),
-            "monitor" => Some(Self::Monitor),
-            "optimise" => Some(Self::Optimise),
+            // The others led to pages of an Admin section there was once.
+            "monitor" | "admin/overview" | "admin/sessions" => Some(Self::Monitor),
+            "optimise" | "admin/health" | "admin/maintenance" => Some(Self::Optimise),
             _ => {
-                if let Some(table) = id.strip_prefix("table/") {
-                    let table = table.trim();
-                    return (!table.is_empty() && !table.contains(char::is_whitespace))
-                        .then_some(Self::Table(table));
-                }
-                let page = id.strip_prefix("admin/")?;
-                AdminPage::ALL
-                    .into_iter()
-                    .find(|p| p.id() == page)
-                    .map(Self::Admin)
+                let table = id.strip_prefix("table/")?.trim();
+                (!table.is_empty() && !table.contains(char::is_whitespace))
+                    .then_some(Self::Table(table))
             }
         }
     }
@@ -138,13 +57,12 @@ impl<'a> Place<'a> {
             Self::Monitor => "Open Monitor".to_owned(),
             Self::Optimise => "Open Optimise".to_owned(),
             Self::Table(name) => format!("Open {name}"),
-            Self::Admin(page) => format!("Open {}", page.title()),
         }
     }
 }
 
-/// The brief's list of places, Admin's only where the connection has it.
-pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
+/// The brief's list of places, and how what no screen does is done.
+pub(crate) fn write_places(text: &mut String) {
     text.push_str(
         "\nSequelizer's screens. When a question is better answered or acted on in another screen than the one the person is on, answer what you can in a sentence or two, then link to it on its own line as [Open <screen>](sequelizer:<id>). The person decides whether to go; a link never does anything by itself. Link only to these, and only when it helps:\n\
          - query: a new query tab, to write and run SQL\n\
@@ -154,15 +72,9 @@ pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
          - optimise: what would make it faster: slow queries, indexes to add or drop, tables to vacuum\n\
          - table/<schema.table>: one table's columns, data, indexes and grants; add .<column> to point at one column\n",
     );
-    if admin {
-        for page in AdminPage::ALL {
-            writeln!(text, "- admin/{}: {}", page.id(), page.purpose())?;
-        }
-        text.push_str("Admin actions (ending a session, vacuum, settings, roles) are the person's: send them to the page, never do it or say it is done.\n");
-    } else {
-        text.push_str("This connection has no Admin pages. Ending sessions, vacuum, server settings and roles need an admin: write the SQL for the person to hand to one, and say it needs an admin's rights.\n");
-    }
-    Ok(())
+    text.push_str(
+        "No screen changes the server. Roles and logins, grants, row security, server settings, vacuum and ending a session are done by SQL the person runs in Query, as far as this connection's login may. Asked for one, write that SQL: each statement whole and in a ```sql block, with the least rights that do what was asked, to a role rather than each login where that fits. Say in a line what it changes and what rights it needs, never that it has run. Never make up a password: write 'choose-a-password' for the person to replace.\n",
+    );
 }
 
 #[cfg(test)]
@@ -171,10 +83,16 @@ mod tests {
 
     #[test]
     fn only_known_places_parse() {
+        // Kept conversations still lead somewhere.
         assert_eq!(
             Place::parse("sequelizer:admin/sessions"),
-            Some(Place::Admin(AdminPage::Sessions))
+            Some(Place::Monitor)
         );
+        assert_eq!(
+            Place::parse("sequelizer:admin/maintenance"),
+            Some(Place::Optimise)
+        );
+        assert_eq!(Place::parse("sequelizer:admin/roles"), None);
         assert_eq!(
             Place::parse("sequelizer:table/sales.orders"),
             Some(Place::Table("sales.orders"))
@@ -190,21 +108,18 @@ mod tests {
 
     #[test]
     fn buttons_use_the_apps_words() {
-        assert_eq!(
-            Place::Admin(AdminPage::Sessions).button(),
-            "Open Sessions and locks"
-        );
+        assert_eq!(Place::Monitor.button(), "Open Monitor");
         assert_eq!(Place::Table("sales.orders").button(), "Open sales.orders");
     }
 
     #[test]
-    fn admin_pages_are_listed_only_where_there_is_admin() {
-        let mut with = String::new();
-        write_places(&mut with, true).unwrap();
-        assert!(with.contains("admin/sessions"));
-        let mut without = String::new();
-        write_places(&mut without, false).unwrap();
-        assert!(!without.contains("admin/"));
-        assert!(without.contains("table/<schema.table>"));
+    fn what_no_screen_does_is_written_as_sql() {
+        let mut text = String::new();
+        write_places(&mut text);
+        assert!(text.contains("grants, row security, server settings"));
+        assert!(
+            !text.contains("admin/"),
+            "there is no Admin to send anyone to"
+        );
     }
 }

@@ -5,9 +5,17 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::admin::{Activity, Chain, Session, State};
-use crate::health::Upstream;
+use crate::sessions::{Activity, Chain, Session, State};
 use crate::trouble::Trouble;
+
+/// The server this one replays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upstream {
+    /// How far behind the last replayed change is.
+    pub lag: Option<Duration>,
+    /// Changes are arriving now.
+    pub receiving: bool,
+}
 
 /// The shortest wait worth saying: a lock is taken and given many times a
 /// second on a healthy server.
@@ -217,9 +225,6 @@ mod tests {
             waiting: None,
             blocked_by: blocked_by.into(),
             query: None,
-            may_signal: true,
-            superuser: false,
-            idle_timeout: None,
             since: None,
             ours: false,
         }

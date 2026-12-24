@@ -52,7 +52,7 @@ impl Shell {
         let here = column.map(|column| format!("The {column} column is here."));
         let came = self.came_from(here.as_deref(), cx);
         open(self, window, cx);
-        // Admin and the lists aren't tabs, and have their own way back.
+        // The full pages and the lists aren't tabs, and have their own way back.
         if self.surface == sequelizer_engine::Surface::Work
             && let Some(came) = came
             && let Some(tab) = self.tabs.get_mut(self.active)

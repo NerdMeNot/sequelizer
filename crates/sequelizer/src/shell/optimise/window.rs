@@ -136,7 +136,7 @@ impl Shell {
         let Some(place) = self.place_here() else {
             return;
         };
-        let Some((target, _)) = self.admin_login(&place.connection) else {
+        let Some(target) = self.target_here(&place.connection) else {
             return;
         };
         // As Health names its readings, which are read here too.

@@ -364,7 +364,7 @@ impl Shell {
             .child(self.card_facts(palette))
             .child(self.card_buttons(palette, cx))
             .child(card_others(others, palette))
-            .children(self.has_admin().then(|| self.watch_line(palette, cx)))
+            .children(self.has_monitor().then(|| self.watch_line(palette, cx)))
             .child(
                 div()
                     .px(px(S4))

@@ -96,7 +96,7 @@ impl Shell {
     /// Starts reading, or stops, as things now are.
     fn watch_again(&mut self, cx: &Context<Self>) {
         let connection = self.link.connection();
-        let has_page = connection.is_some_and(|c| c.capabilities().has_admin());
+        let has_page = connection.is_some_and(|c| c.capabilities().has_monitor());
         if self.watch.off || !self.watch.in_front || !has_page {
             self.watch.reading = None;
             return;

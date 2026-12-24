@@ -332,7 +332,7 @@ impl Shell {
                         .child(environment.name.to_string()),
                 )
         });
-        // Work's facts (the last run, edits, the cursor) aren't Admin's.
+        // Work's facts (the last run, edits, the cursor) aren't a full page's.
         let tab = self.active_tab().filter(|_| !self.off_work());
         let last = tab.and_then(|tab| match (&tab.running, tab.last) {
             (Some(_), _) => Some(("Running…".to_owned(), palette.accent)),

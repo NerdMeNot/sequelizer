@@ -15,9 +15,7 @@ use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::theme::Palette;
-use crate::theme::size::{
-    ICON_SMALL, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TITLE_BAR, TOOLBAR,
-};
+use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, icon_button, tip};
 use crate::units;
@@ -149,6 +147,7 @@ impl Shell {
             .flex_col()
             .relative()
             .child(self.tab_strip(palette, cx))
+            .children(self.lost_banner(palette, cx))
             .children(self.came_bar(palette, cx))
             .child(div().flex_1().min_h_0().w_full().map(|area| {
                 if unread && self.link.connection().is_none() {
@@ -159,14 +158,6 @@ impl Shell {
                     // Read on the next frame.
                     area.bg(rgb(palette.work))
                 }
-            }))
-            .children(self.lost_banner(palette, cx).map(|banner| {
-                banner
-                    .absolute()
-                    .top(px(TABS))
-                    .left_0()
-                    .right_0()
-                    .h(px(TOOLBAR))
             }))
     }
 

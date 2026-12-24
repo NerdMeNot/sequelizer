@@ -286,7 +286,7 @@ fn view_menu() -> Menu {
             MenuItem::action("Commands…", shell::Commands),
             MenuItem::action("Show or Hide the List", shell::ToggleList),
             MenuItem::action("Saved SQL", shell::ShowSaved),
-            MenuItem::action("Database Overview", shell::ShowOverview),
+            MenuItem::action("Database", shell::ShowDatabase),
             MenuItem::action("What Changed", shell::ShowChanged),
             MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
             MenuItem::separator(),

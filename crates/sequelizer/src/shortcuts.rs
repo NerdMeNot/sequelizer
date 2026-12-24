@@ -140,7 +140,7 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Save the SQL", Box::new(shell::SaveSql)),
         ("Save it under a new name", Box::new(shell::SaveSqlAs)),
         ("Show saved SQL", Box::new(shell::ShowSaved)),
-        ("Database overview", Box::new(shell::ShowOverview)),
+        ("The database's own page", Box::new(shell::ShowDatabase)),
         ("What changed in the database", Box::new(shell::ShowChanged)),
         ("Admin: sessions and locks", Box::new(shell::ShowAdmin)),
         ("New query tab", Box::new(shell::NewTab)),

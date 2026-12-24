@@ -28,7 +28,6 @@ mod monitor;
 mod moving;
 mod object;
 mod optimise;
-mod overview;
 mod peek;
 mod places;
 mod plan;
@@ -36,7 +35,6 @@ mod profile;
 mod query_chart;
 mod questions;
 mod run_bar;
-mod sample;
 mod saved;
 mod sections;
 mod table;
@@ -52,8 +50,9 @@ use gpui::{
     MouseButton, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
     Window, actions, div, prelude::*, px,
 };
+use sequelizer_context::Catalog;
 use sequelizer_engine::plan::Explain;
-use sequelizer_engine::{ConnectProblem, ObjectKind, Surface};
+use sequelizer_engine::{ConnectProblem, Engine, ObjectKind, Surface, Version};
 use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
@@ -86,7 +85,6 @@ use finder::{Finder, FinderEvent, Mode};
 use history::{HistoryEvent, HistoryList, HistoryPreview, PreviewEvent};
 use meaning::{Meaning, MeaningEvent};
 use object::{ObjectEvent, ObjectView};
-use overview::{OverviewEvent, OverviewView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
 use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
@@ -118,7 +116,7 @@ actions!(
         SaveSql,
         SaveSqlAs,
         ShowSaved,
-        ShowOverview,
+        ShowDatabase,
         ShowChanged,
         ToggleAssistant,
         EditWithAi,
@@ -518,11 +516,28 @@ pub(super) struct ObjectTab {
     _events: Subscription,
 }
 
-/// A table's screen, another kind's, or the database's Overview.
+/// The first table of an empty database, for the person to change and run.
+const FIRST_TABLE: &str = "CREATE TABLE public.new_table (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+";
+
+/// What an editor completes from until the catalog is read: its engine's
+/// own words.
+fn unread_source() -> Source {
+    Source {
+        dialect: Engine::Postgres.capabilities(Version::new(17, 0)).dialect,
+        catalog: Arc::new(Catalog::default()),
+        search_path: vec!["public".into()],
+    }
+}
+
+/// A table's screen, another kind's, or one of the database's own.
 enum Shown {
     Table(Entity<TableView>),
     Other(Entity<ObjectView>),
-    Overview(Entity<OverviewView>),
     /// The database's own page, what a saved connection opens on.
     Arrived(Entity<ArrivedView>),
     Database(Entity<DatabaseView>),
@@ -537,7 +552,6 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Changed(view) => view.read(cx).focus_handle(cx).focus(window, cx),
@@ -546,7 +560,7 @@ impl ObjectTab {
     }
 
     /// Reads it again, on `connection` (another database, perhaps).
-    fn reload(&self, label: &str, connection: &Connection, cx: &mut App) {
+    fn reload(&self, connection: &Connection, cx: &mut App) {
         match &self.view {
             Shown::Table(view) => view.update(cx, |view, cx| {
                 view.load(connection, cx);
@@ -554,7 +568,6 @@ impl ObjectTab {
             Shown::Other(view) => view.update(cx, |view, cx| {
                 view.load(connection, cx);
             }),
-            Shown::Overview(view) => view.update(cx, |view, cx| view.load(label, connection, cx)),
             Shown::Arrived(view) => view.update(cx, |view, cx| view.load(connection, cx)),
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
@@ -568,7 +581,6 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => Some(view),
             Shown::Other(_)
-            | Shown::Overview(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
             | Shown::Changed(_)
@@ -582,7 +594,6 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(view) => view.clone().into(),
             Shown::Other(view) => view.clone().into(),
-            Shown::Overview(view) => view.clone().into(),
             Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
             Shown::Changed(view) => view.clone().into(),
@@ -602,7 +613,6 @@ impl ObjectTab {
         match &self.view {
             Shown::Table(_) | Shown::Compare(_) => (Icon::Table, kinds.table),
             Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
-            Shown::Overview(_) => (Icon::Overview, kinds.database),
             Shown::Arrived(_) | Shown::Database(_) | Shown::Changed(_) => {
                 (Icon::Database, kinds.database)
             }
@@ -625,24 +635,6 @@ impl ObjectTab {
     /// Whether the tab is what changed.
     const fn is_changed(&self) -> bool {
         matches!(self.view, Shown::Changed(_))
-    }
-
-    /// Whether the tab is the database's Overview.
-    const fn is_overview(&self) -> bool {
-        matches!(self.view, Shown::Overview(_))
-    }
-
-    /// The Overview's view, when the tab is the Overview.
-    const fn overview(&self) -> Option<&Entity<OverviewView>> {
-        match &self.view {
-            Shown::Overview(view) => Some(view),
-            Shown::Table(_)
-            | Shown::Other(_)
-            | Shown::Arrived(_)
-            | Shown::Database(_)
-            | Shown::Changed(_)
-            | Shown::Compare(_) => None,
-        }
     }
 }
 
@@ -825,7 +817,7 @@ impl Shell {
             active: 0,
             next_tab: 1,
             shows: 0,
-            source: sample::sample_source(),
+            source: unread_source(),
             link,
             cursor_owner: None,
             // The window keeps its own: a saved connection's is read once.
@@ -887,7 +879,7 @@ impl Shell {
             self.ask_left_off(window, cx);
             cx.on_release(|kept, cx| kept.keep_tabs(cx)).detach();
         } else {
-            self.new_tab(sample::SAMPLE_SQL, window, cx);
+            self.new_tab("", window, cx);
         }
     }
 
@@ -1148,7 +1140,7 @@ impl Shell {
                             // Open tables are read again from the new database.
                             for tab in &mut shell.tabs {
                                 if let Some(object) = &tab.object {
-                                    object.reload(&label, &connection, cx);
+                                    object.reload(&connection, cx);
                                     if object.is_arrived() {
                                         // The tab's own copy of the name.
                                         tab.title = Some(connection.database().to_owned().into());
@@ -1263,7 +1255,7 @@ impl Shell {
     /// Completion moves from the sample to the real catalog once it is
     /// read, in every tab, and the explorer peeks from it. The store
     /// compares it with the one it cached for `label`'s database and keeps
-    /// what changed, for the Overview.
+    /// what changed.
     fn load_catalog(connection: &Connection, label: &str, cx: &Context<Self>) {
         let dialect = connection.capabilities().dialect;
         let reading = connection.catalog();
@@ -1350,21 +1342,6 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| shell.changes_noted(&found, unseen, cx))
                 .ok();
-            // An Overview already open read its changes before these were
-            // kept: it reads them again.
-            if !found.is_empty() {
-                shell
-                    .update(cx, |shell, cx| {
-                        for view in shell
-                            .tabs
-                            .iter()
-                            .filter_map(|t| t.object.as_ref()?.overview())
-                        {
-                            view.update(cx, OverviewView::read_changes);
-                        }
-                    })
-                    .ok();
-            }
         })
         .detach();
     }
@@ -1384,7 +1361,6 @@ impl Shell {
             ExplorerEvent::Refresh => self.read_structure(cx),
             ExplorerEvent::Changed => self.open_changed(window, cx),
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
-            ExplorerEvent::Overview => self.open_overview(window, cx),
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
@@ -1707,65 +1683,6 @@ impl Shell {
         })
     }
 
-    /// Shows the database's Overview: its tab if one is open, otherwise a
-    /// new one, read now.
-    fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.object.as_ref().is_some_and(ObjectTab::is_overview))
-        {
-            self.show_tab(index, window, cx);
-            return;
-        }
-        let Link::Open { label, connection } = &self.link else {
-            return;
-        };
-        let opened = overview::Opened {
-            label: Box::clone(label),
-            server: format!(
-                "{} {}",
-                connection.capabilities().dialect.display_name(),
-                connection.version()
-            ),
-        };
-        let view = cx.new(|cx| {
-            let mut view = OverviewView::new(opened, cx);
-            view.load(label, connection, cx);
-            view
-        });
-        let events = cx.subscribe_in(
-            &view,
-            window,
-            |shell, view, event: &OverviewEvent, window, cx| match event {
-                OverviewEvent::Refresh => {
-                    if let Link::Open { label, connection } = &shell.link {
-                        view.update(cx, |view, cx| view.load(label, connection, cx));
-                    }
-                }
-                OverviewEvent::OpenTable { schema, name } => {
-                    shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
-                }
-                OverviewEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
-                OverviewEvent::OpenSessions => shell.open_admin(true, window, cx),
-            },
-        );
-        self.new_tab("", window, cx);
-        let Some(tab) = self.tabs.last_mut() else {
-            return;
-        };
-        tab.object = Some(ObjectTab {
-            view: Shown::Overview(view),
-            _events: events,
-        });
-        tab.title = Some("Overview".into());
-        if let Some(object) = &tab.object {
-            object.focus(window, cx);
-        }
-        self.refresh_tray(cx);
-        cx.notify();
-    }
-
     /// The database's own page, as the window's first tab; `new` says what
     /// it was saved as. Still connecting, it is read once that is done, as
     /// every open tab is.
@@ -1812,6 +1729,7 @@ impl Shell {
             object.focus(window, cx);
         }
         self.place_meaning(cx);
+        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -1834,6 +1752,7 @@ impl Shell {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
+            ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
             // Converse asks who answers while no model does.
             ArrivedEvent::ChooseModel => self.open_converse(window, cx),
@@ -2156,7 +2075,7 @@ impl Shell {
     fn go(&mut self, going: &assistant::Going, window: &mut Window, cx: &mut Context<Self>) {
         match going {
             assistant::Going::Query => self.new_tab("", window, cx),
-            assistant::Going::Overview => self.open_overview(window, cx),
+            assistant::Going::Database => self.show_page(window, cx),
             assistant::Going::Saved => {
                 self.show_query_list(QueryList::Saved, window, cx);
             }
@@ -2685,7 +2604,7 @@ impl Shell {
         Subscription,
     ) {
         let list = cx.new(HistoryList::new);
-        let preview = cx.new(|cx| HistoryPreview::new(sample::sample_source(), cx));
+        let preview = cx.new(|cx| HistoryPreview::new(unread_source(), cx));
         let list_events = cx.subscribe_in(
             &list,
             window,
@@ -3885,7 +3804,6 @@ impl Shell {
                     let (schema, name) = view.read(cx).names();
                     chip("Table", &format!("{schema}.{name}"), false)
                 }
-                Shown::Overview(_) => chip("Screen", "Database overview", false),
                 Shown::Arrived(_) => chip(
                     "Screen",
                     "The database's own page: its tables, most used first",
@@ -4144,13 +4062,13 @@ impl Shell {
     }
 
     /// The assistant's keys: ⌘I shows it, ⇧⌘I edits with it.
-    /// Saved SQL and the Overview: places the window shows.
+    /// Saved SQL and the database's own page: places the window shows.
     fn place_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
             shell.show_query_list(QueryList::Saved, window, cx);
         }))
-        .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
-            shell.open_overview(window, cx);
+        .on_action(cx.listener(|shell, _: &ShowDatabase, window, cx| {
+            shell.show_page(window, cx);
         }))
         .on_action(cx.listener(|shell, _: &ShowChanged, window, cx| {
             shell.open_changed(window, cx);

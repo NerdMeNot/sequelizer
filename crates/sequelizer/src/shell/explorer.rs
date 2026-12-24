@@ -98,8 +98,6 @@ pub enum ExplorerEvent {
     Refresh,
     /// Connect to another database on the same server.
     Database(Box<str>),
-    /// Show this database's Overview.
-    Overview,
     /// Show what is known about the database: its own page.
     Known,
     /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
@@ -510,10 +508,6 @@ impl Explorer {
         // SEQUELIZER_DEV_CHANGED=1: what changed.
         if std::env::var_os("SEQUELIZER_DEV_CHANGED").is_some() {
             cx.emit(ExplorerEvent::Changed);
-        }
-        // SEQUELIZER_DEV_OVERVIEW=1: the database's Overview.
-        if std::env::var_os("SEQUELIZER_DEV_OVERVIEW").is_some() {
-            cx.emit(ExplorerEvent::Overview);
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
         if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
@@ -1532,25 +1526,13 @@ impl Explorer {
                 .into_any_element()
         });
         let shown: Vec<AnyElement> = others.collect();
-        let overview = item(
-            ("database-overview", 0),
-            format!("{} Overview", self.database),
-            "size, activity, what needs attention".to_owned(),
-            false,
-        )
-        .debug_selector(|| "database-overview".to_owned())
-        .on_click(cx.listener(|explorer, _, _, cx| {
-            explorer.menu = None;
-            cx.emit(ExplorerEvent::Overview);
-            cx.notify();
-        }))
-        .into_any_element();
         let known = item(
             ("database-known", 0),
-            format!("About {}", self.database),
-            "its facts, schemas, terms".to_owned(),
+            self.database.to_string(),
+            "its tables, and what they mean".to_owned(),
             false,
         )
+        .debug_selector(|| "database-page".to_owned())
         .on_click(cx.listener(|explorer, _, _, cx| {
             explorer.menu = None;
             cx.emit(ExplorerEvent::Known);
@@ -1570,10 +1552,7 @@ impl Explorer {
         } else {
             shown
         };
-        [overview, known, switch]
-            .into_iter()
-            .chain(others)
-            .collect()
+        [known, switch].into_iter().chain(others).collect()
     }
 
     /// What can be done with an object, where it was pressed.

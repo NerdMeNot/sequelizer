@@ -22,7 +22,7 @@ use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::meaning::{Meaning, MeaningEvent, Stage};
-use crate::theme::size::{CARD_HEAD, CARD_ROW, ICON, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{CARD_HEAD, CARD_ROW, ICON, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, icon, icon_button, popover_shadow, tip};
@@ -34,6 +34,8 @@ pub(super) enum ArrivedEvent {
     Ask,
     /// A new, empty query tab.
     NewQuery,
+    /// A query tab with a first table to change and run.
+    CreateTable,
     /// Read its tables again.
     Refresh,
     /// No model answers yet: where one is picked.
@@ -438,11 +440,16 @@ impl ArrivedView {
             Read::Ready(arrival) => format!(
                 "{} · {} · ",
                 units::bytes(arrival.bytes),
-                units::count(arrival.tables, "table", "tables")
+                if arrival.tables == 0 {
+                    "no tables".to_owned()
+                } else {
+                    units::count(arrival.tables, "table", "tables")
+                }
             ),
             Read::Waiting | Read::Reading { .. } | Read::Failed(_) => String::new(),
         };
         div()
+            .debug_selector(|| "page-head".to_owned())
             .flex_none()
             .flex()
             .items_center()
@@ -541,6 +548,11 @@ impl ArrivedView {
                 };
                 let (open, shut): (Vec<_>, Vec<_>) =
                     arrival.listed.iter().partition(|table| table.readable);
+                let head = if shut.is_empty() {
+                    head
+                } else {
+                    "You may open"
+                };
                 let more = |listed: &[&Listed], of: u64| {
                     of.saturating_sub(u64::try_from(listed.len()).unwrap_or(of))
                 };
@@ -564,7 +576,7 @@ impl ArrivedView {
     /// is the usual reason.
     fn empty(others: &[Elsewhere], palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let said = if others.is_empty() {
-            "No tables in here yet. New query is the place to create one."
+            "No tables in here yet."
         } else {
             "No tables in here yet. Did you mean another database on this server?"
         };
@@ -588,14 +600,30 @@ impl ArrivedView {
                                 .child(SharedString::from(other.name.to_string())),
                         )
                         .child(figure(units::bytes(other.bytes)))
+                        .child(icon(Icon::ChevronRight, ICON_SMALL, palette.muted))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ArrivedEvent::Switch(Box::clone(&name)));
                         }))
                 }))
                 .into_any_element()
         });
+        let start = div()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .text_color(rgb(palette.muted))
+            .child("Or start here:")
+            .child(
+                Button::new("page-create", "Create a table")
+                    .icon(Icon::Code)
+                    .render(palette)
+                    .debug_selector(|| "page-create".to_owned())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::CreateTable))),
+            )
+            .into_any_element();
         std::iter::once(div().prose().child(said).into_any_element())
             .chain(list)
+            .chain([start])
             .collect()
     }
 
@@ -639,7 +667,7 @@ impl ArrivedView {
         };
         let sql = allow.to_owned();
         band(
-            Icon::Alert,
+            Icon::Lock,
             &which,
             "An admin can allow the rest, for reading only. The lines to send them are ready.",
             palette,
@@ -1069,7 +1097,15 @@ fn table_list(
                 (if table.readable { "table" } else { "closed" }, i),
                 palette,
             )
-            .child(icon(Icon::Table, ICON, palette.muted))
+            .child(icon(
+                if table.readable {
+                    Icon::Table
+                } else {
+                    Icon::Lock
+                },
+                ICON,
+                palette.muted,
+            ))
             .child(
                 div()
                     .flex_1()

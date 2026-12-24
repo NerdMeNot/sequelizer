@@ -14,7 +14,7 @@ mod optimise;
 mod questions;
 
 use super::sections::Section;
-use super::{ObjectTab, Shell, ShowOverview};
+use super::{ObjectTab, Shell, ShowDatabase};
 use crate::db::server_tests::{target, wait};
 use crate::db::{Connection, Credentials, Password};
 use crate::io::Io;
@@ -57,15 +57,16 @@ fn open(io: &Io, database: &str) -> Connection {
     .unwrap()
 }
 
-/// How many tabs are the Overview, and whether the active one is.
-fn overviews(shell: &Entity<Shell>, cx: &VisualTestContext) -> (usize, bool) {
+/// How many tabs are the database's own page, and whether the active one
+/// is.
+fn own_pages(shell: &Entity<Shell>, cx: &VisualTestContext) -> (usize, bool) {
     shell.read_with(cx, |shell, _| {
         let is = |i: usize| {
             shell
                 .tabs
                 .get(i)
                 .and_then(|t| t.object.as_ref())
-                .is_some_and(ObjectTab::is_overview)
+                .is_some_and(ObjectTab::is_arrived)
         };
         (
             (0..shell.tabs.len()).filter(|&i| is(i)).count(),
@@ -74,19 +75,8 @@ fn overviews(shell: &Entity<Shell>, cx: &VisualTestContext) -> (usize, bool) {
     })
 }
 
-/// The changes the open Overview shows.
-fn changes(shell: &Entity<Shell>, cx: &VisualTestContext) -> Vec<String> {
-    shell.read_with(cx, |shell, cx| {
-        shell
-            .tabs
-            .iter()
-            .find_map(|t| t.object.as_ref()?.overview())
-            .map_or_default(|view| view.read(cx).changes())
-    })
-}
-
 #[gpui::test]
-fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mut TestAppContext) {
+fn the_databases_page_opens_from_its_menu_once_and_what_changed_is_noted(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let io = Io::start().unwrap();
     let admin = open(&io, "postgres");
@@ -157,33 +147,28 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
     // The database menu's first item opens it. The listing may still be
     // settling as the chip shows: click until the menu is open.
     until(cx, "the database menu", |cx| {
-        if cx.debug_bounds("database-overview").is_none() {
+        if cx.debug_bounds("database-page").is_none() {
             click("scope-database", cx);
         }
-        cx.debug_bounds("database-overview").is_some()
+        cx.debug_bounds("database-page").is_some()
     });
-    click("database-overview", cx);
-    assert_eq!(overviews(&shell, cx), (1, true));
-    until(cx, "the overview's figures", |cx| {
-        cx.debug_bounds("refresh-overview").is_some() && cx.debug_bounds("largest-0").is_some()
-    });
+    click("database-page", cx);
+    assert_eq!(own_pages(&shell, cx), (1, true));
 
-    // Asked again (View › Database Overview, ⌘K): the same tab, not another.
+    // Asked again (View › Database, ⌘K): the same tab, not another.
     let tabs = shell.read_with(cx, |s, _| s.tabs.len());
-    cx.dispatch_action(ShowOverview);
+    cx.dispatch_action(ShowDatabase);
     cx.run_until_parked();
-    assert_eq!(overviews(&shell, cx), (1, true));
+    assert_eq!(own_pages(&shell, cx), (1, true));
     assert_eq!(shell.read_with(cx, |s, _| s.tabs.len()), tabs);
 
     // The catalog read on connecting was compared with the one seeded,
     // whichever finished first.
-    until(cx, "the changes", |cx| changes(&shell, cx).len() == 2);
-    let mut seen = changes(&shell, cx);
-    seen.sort();
-    assert_eq!(
-        seen,
-        ["Table public.gone dropped", "public.orders: status added",]
-    );
+    until(cx, "the changes", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.changed.read(cx).unseen_words().as_deref() == Some("2 changes")
+        })
+    });
 
     cx.update(|window, _| window.remove_window());
     drop(shell);
@@ -195,7 +180,7 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
 }
 
 /// The assistant's "Looking at" follows the tab: a table opened from the
-/// explorer, then the Overview. Both set the tab's screen after the tab
+/// explorer, then the database's own page. Both set the tab's screen after the tab
 /// is shown, and the tray once read before that, showing the last tab's.
 #[gpui::test]
 fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
@@ -243,6 +228,9 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
     };
     // Until its switch is read, AI counts as off and ⌘I does nothing.
     until(cx, "the AI switch", |cx| cx.read(crate::ai_switch::in_app));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.new_tab("SELECT 1", window, cx);
+    });
     cx.dispatch_action(super::ToggleAssistant);
     cx.run_until_parked();
     assert_eq!(
@@ -264,11 +252,14 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(tray(cx), [("Table".to_owned(), "public.orders".to_owned())]);
 
-    cx.dispatch_action(ShowOverview);
+    cx.dispatch_action(ShowDatabase);
     cx.run_until_parked();
     assert_eq!(
         tray(cx),
-        [("Screen".to_owned(), "Database overview".to_owned())]
+        [(
+            "Screen".to_owned(),
+            "The database's own page: its tables, most used first".to_owned()
+        )]
     );
 
     cx.update(|window, _| window.remove_window());
@@ -884,13 +875,21 @@ fn a_dropped_connection_comes_back_by_itself_with_the_tabs_kept(cx: &mut TestApp
     until(cx, "the drop said", |cx| {
         shell.read_with(cx, |s, _| s.reconnecting().is_some())
     });
+    // Said over an object's page without covering it.
+    let query = shell.read_with(cx, |s, _| s.active);
+    shell.update_in(cx, Shell::show_page);
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("lost-bar").unwrap();
+    let page = cx.debug_bounds("page-head").unwrap();
+    assert!(bar.bottom() <= page.top(), "{bar:?} covers {page:?}");
+    shell.update_in(cx, |s, window, cx| s.show_tab(query, window, cx));
     until(cx, "the connection back", |cx| {
         shell.read_with(cx, |s, _| {
             s.reconnecting().is_none() && s.connection().is_some()
         })
     });
     shell.read_with(cx, |s, cx| {
-        assert_eq!(s.tabs.len(), tabs);
+        assert_eq!(s.tabs.len(), tabs + 1, "and the page opened since");
         let text = s
             .tabs
             .first()

@@ -30,7 +30,7 @@ use crate::grid::ResultGrid;
 use crate::io::Io;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS};
+use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4, S6, STATUS, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, badge, dot, icon, keys_chip, popover_shadow};
 use crate::units;
@@ -220,7 +220,7 @@ impl Shell {
         Self::opened(&connection, &label, saved, lists, cx);
         for tab in &self.tabs {
             if let Some(object) = &tab.object {
-                object.reload(&label, &connection, cx);
+                object.reload(&connection, cx);
             }
         }
         self.link = Link::Open {
@@ -279,18 +279,21 @@ impl Shell {
     /// lost, the try under way, and that nothing in the tabs was.
     pub(super) fn lost_banner(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let lost = self.moving.lost.as_ref()?;
-        let name = self.label();
         let when = lost
             .at
             .as_deref()
             .map_or_else(String::new, |at| format!(" at {at}"));
         let kept = if lost.ended_transaction {
-            "Your tabs are kept; the transaction you had open ended uncommitted."
+            "The transaction you had open ended uncommitted."
         } else {
-            "Your tabs, their SQL and the rows already read are kept."
+            "This is what was last read."
         };
+        let saved = self.saved.as_ref().map(|saved| saved.id);
         Some(
             div()
+                .debug_selector(|| "lost-bar".to_owned())
+                .flex_none()
+                .h(px(TOOLBAR))
                 .flex()
                 .items_center()
                 .gap(px(S2))
@@ -301,18 +304,22 @@ impl Shell {
                 .border_color(rgb(palette.border))
                 .body()
                 .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
-                .child(
-                    div()
-                        .flex_none()
-                        .semibold()
-                        .child(format!("Lost {name}{when}.")),
-                )
                 .child(div().flex_1().min_w_0().truncate().child(format!(
-                    "Reconnecting… try {} of {TRIES}. {kept}",
+                    "Lost the connection{when}. Trying again by itself, {} of {TRIES}. {kept}",
                     lost.attempt
                 )))
+                .children(saved.map(|id| {
+                    Button::new("lost-edit", "Edit connection")
+                        .small()
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            Self::show_launcher(Ask::Edit(id), cx);
+                        }))
+                }))
                 .child(
-                    Button::new("reconnect-now", "Reconnect now")
+                    Button::new("reconnect-now", "Try now")
+                        .icon(Icon::Retry)
                         .small()
                         .render(palette)
                         .on_click(cx.listener(|shell, _, _, cx| shell.reconnect_now(cx))),

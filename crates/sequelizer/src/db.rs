@@ -23,7 +23,6 @@ use sequelizer_engine::filter::Filter;
 use sequelizer_engine::health::Health;
 use sequelizer_engine::monitor::Now;
 use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
-use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::roles::{Reach, Roles, RowSecurity, Who};
@@ -365,9 +364,6 @@ enum Request {
     },
     Catalog {
         reply: oneshot::Sender<Result<(Box<str>, Catalog), Error>>,
-    },
-    Overview {
-        reply: oneshot::Sender<Result<Overview, Error>>,
     },
     Fingerprint {
         reply: oneshot::Sender<Result<Box<str>, Error>>,
@@ -1291,12 +1287,6 @@ impl Connection {
         self.request(|reply| Request::Fingerprint { reply })
     }
 
-    /// The database's overview, from its statistics: two round trips,
-    /// no table rows read.
-    pub fn overview(&self) -> impl Future<Output = Result<Overview, Error>> + 'static {
-        self.request(|reply| Request::Overview { reply })
-    }
-
     /// Whether something here needs a person: one row.
     pub fn trouble(&self) -> impl Future<Output = Result<Trouble, Error>> + 'static {
         self.request(|reply| Request::Trouble { reply })
@@ -2123,9 +2113,6 @@ async fn answer(server: &mut Server, request: Request) {
             // cached catalog changed.
             let read = tokio::try_join!(server.fingerprint(), server.catalog());
             reply.send(read).ok();
-        }
-        Request::Overview { reply } => {
-            reply.send(server.overview().await).ok();
         }
         Request::Fingerprint { reply } => {
             reply.send(server.fingerprint().await).ok();

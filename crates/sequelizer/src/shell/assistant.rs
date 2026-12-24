@@ -130,7 +130,8 @@ pub enum AssistantEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Going {
     Query,
-    Overview,
+    /// The database's own page.
+    Database,
     Saved,
     Monitor,
     Optimise,
@@ -1168,7 +1169,7 @@ impl Assistant {
         use sequelizer_context::Place as To;
         match place {
             To::Query => Some(Going::Query),
-            To::Overview => Some(Going::Overview),
+            To::Database => Some(Going::Database),
             To::Saved => Some(Going::Saved),
             To::Monitor => Some(Going::Monitor),
             To::Optimise => Some(Going::Optimise),

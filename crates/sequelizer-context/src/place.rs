@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 pub enum Place<'a> {
     /// A new query tab.
     Query,
-    /// The database's Overview.
-    Overview,
+    /// The database's own page.
+    Database,
     /// The Saved SQL list.
     Saved,
     /// The server as it is now.
@@ -99,7 +99,7 @@ impl AdminPage {
 
 impl<'a> Place<'a> {
     /// The place a link's target names, if it is one: `sequelizer:` then
-    /// `query`, `overview`, `saved`, `monitor`, `optimise`,
+    /// `query`, `database`, `saved`, `monitor`, `optimise`,
     /// `table/<schema.table>`,
     /// a column after it or not, or
     /// `admin/<page>`.
@@ -108,7 +108,8 @@ impl<'a> Place<'a> {
         let id = target.trim().strip_prefix("sequelizer:")?;
         match id {
             "query" => Some(Self::Query),
-            "overview" => Some(Self::Overview),
+            // What it was called in conversations kept before.
+            "database" | "overview" => Some(Self::Database),
             "saved" => Some(Self::Saved),
             "monitor" => Some(Self::Monitor),
             "optimise" => Some(Self::Optimise),
@@ -132,7 +133,7 @@ impl<'a> Place<'a> {
     pub fn button(&self) -> String {
         match self {
             Self::Query => "Open a new query tab".to_owned(),
-            Self::Overview => "Open the database overview".to_owned(),
+            Self::Database => "Open the database's page".to_owned(),
             Self::Saved => "Open Saved SQL".to_owned(),
             Self::Monitor => "Open Monitor".to_owned(),
             Self::Optimise => "Open Optimise".to_owned(),
@@ -147,7 +148,7 @@ pub(crate) fn write_places(text: &mut String, admin: bool) -> std::fmt::Result {
     text.push_str(
         "\nSequelizer's screens. When a question is better answered or acted on in another screen than the one the person is on, answer what you can in a sentence or two, then link to it on its own line as [Open <screen>](sequelizer:<id>). The person decides whether to go; a link never does anything by itself. Link only to these, and only when it helps:\n\
          - query: a new query tab, to write and run SQL\n\
-         - overview: the database's overview (size, biggest tables, signals)\n\
+         - database: the database's own page (its tables, most used first, and what they mean)\n\
          - saved: the SQL the person saved\n\
          - monitor: the server now: who is connected, what runs, who waits on whom, replicas\n\
          - optimise: what would make it faster: slow queries, indexes to add or drop, tables to vacuum\n\

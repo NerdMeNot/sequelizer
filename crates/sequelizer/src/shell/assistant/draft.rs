@@ -181,12 +181,7 @@ async fn probe(
     rules: Option<Rules>,
     cx: &mut AsyncApp,
 ) -> Probed {
-    let rules = rules.ok_or_else(|| {
-        refused(
-            "Sequelizer's own file couldn't be read",
-            "Try again. If it keeps failing, quit and reopen Sequelizer.",
-        )
-    })?;
+    let rules = rules.ok_or_else(|| refused(super::NO_RULES.0, super::NO_RULES.1))?;
     if rules.access == AiAccess::SuggestOnly {
         return Err(refused(
             "The AI may not read rows on this connection",
@@ -230,12 +225,7 @@ fn refused(said: &str, fix: &str) -> Trouble {
 /// Checks the rules allow it: a model, room under the month's limit,
 /// and (for values) reads and sample rows allowed here.
 fn allowed(rules: Option<Rules>, values: bool) -> Result<(Rules, Box<str>, &'static str), Trouble> {
-    let rules = rules.ok_or_else(|| {
-        refused(
-            "Sequelizer's own file couldn't be read",
-            "Try again. If it keeps failing, quit and reopen Sequelizer.",
-        )
-    })?;
+    let rules = rules.ok_or_else(|| refused(super::NO_RULES.0, super::NO_RULES.1))?;
     let model = rules.model.clone().ok_or_else(|| {
         refused(
             "No model drafts yet",
@@ -356,6 +346,10 @@ async fn written(
     most: u64,
     cx: &AsyncApp,
 ) -> Result<(String, u64), Trouble> {
+    // Turned off since the rules were read.
+    if cx.update(|cx| crate::ai_switch::is_off(rules.connection, cx)) {
+        return Err(refused(super::NO_RULES.0, super::NO_RULES.1));
+    }
     let connecting = cx.update(|cx| {
         ai::connect(
             cx.global::<Io>(),

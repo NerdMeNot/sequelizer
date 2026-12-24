@@ -2070,3 +2070,102 @@ fn statistics_and_choices_are_kept_for_each_environment() {
         .unwrap();
     assert_eq!(store.fit_choices(scope, 4).unwrap()[&name].len(), 4);
 }
+
+/// AI is on where both switches are: turning one connection or the whole
+/// app off is recorded, changes nothing else, and comes back as it was.
+#[test]
+fn ai_is_turned_off_for_a_connection_or_for_the_app() {
+    let mut store = Store::open_in_memory().unwrap();
+    let one = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let two = store
+        .save_connection(None, &settings("prod-billing"))
+        .unwrap();
+    let switches = store.ai_switches().unwrap();
+    assert!(switches.on(Some(one)) && switches.on(Some(two)) && switches.on(None));
+
+    let kept = store.connection_ai(one, Protection::Protected).unwrap();
+    let note = |sql| Audit {
+        scope: PROD,
+        actor: Actor::Person,
+        surface: Surface::Work,
+        sql,
+        question: None,
+        approved_by: Some("app_readonly"),
+        outcome: "ok",
+    };
+    store
+        .set_ai_on_connection(one, Protection::Protected, false, &note("-- off here"))
+        .unwrap();
+    let switches = store.ai_switches().unwrap();
+    assert!(!switches.on(Some(one)) && switches.on(Some(two)) && switches.on(None));
+    assert_eq!(
+        store.connection_ai(one, Protection::Protected).unwrap(),
+        kept,
+        "only the switch moved"
+    );
+
+    store.set_ai_in_app(false, &note("-- off")).unwrap();
+    let switches = store.ai_switches().unwrap();
+    assert!(!switches.on(Some(two)) && !switches.on(None));
+    // On again, the one turned off by itself stays off.
+    store.set_ai_in_app(true, &note("-- on")).unwrap();
+    let switches = store.ai_switches().unwrap();
+    assert!(!switches.on(Some(one)) && switches.on(Some(two)));
+    store
+        .set_ai_on_connection(one, Protection::Protected, true, &note("-- on here"))
+        .unwrap();
+    assert!(store.ai_switches().unwrap().on(Some(one)));
+
+    let told: Vec<_> = store
+        .audit_log(PROD, 10)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.sql)
+        .collect();
+    assert_eq!(
+        told.iter().map(|sql| &**sql).collect::<Vec<_>>(),
+        ["-- on here", "-- on", "-- off", "-- off here"]
+    );
+
+    store
+        .set_ai_on_connection(one, Protection::Protected, false, &note("-- off here"))
+        .unwrap();
+    store.forget_connection(one).unwrap();
+    assert!(store.ai_switches().unwrap().off.is_empty());
+}
+
+/// New protected connections start with AI off once asked to; the ones
+/// saved already, edits of them, and other environments are left alone.
+#[test]
+fn new_protected_connections_can_start_with_ai_off() {
+    let mut store = Store::open_in_memory().unwrap();
+    let before = store.save_connection(None, &settings("before")).unwrap();
+    let note = Audit {
+        scope: PROD,
+        actor: Actor::Person,
+        surface: Surface::Work,
+        sql: "-- start off",
+        question: None,
+        approved_by: None,
+        outcome: "ok",
+    };
+    store.set_ai_protected_start_off(true, &note).unwrap();
+    let after = store.save_connection(None, &settings("after")).unwrap();
+    let local = ConnectionSettings {
+        environment: 1,
+        ..settings("local")
+    };
+    let local = store.save_connection(None, &local).unwrap();
+    store
+        .save_connection(Some(before), &settings("before"))
+        .unwrap();
+    let switches = store.ai_switches().unwrap();
+    assert!(switches.protected_start_off);
+    assert_eq!(switches.off.into_iter().collect::<Vec<_>>(), [after]);
+    assert!(store.ai_switches().unwrap().on(Some(local)));
+
+    store.set_ai_protected_start_off(false, &note).unwrap();
+    assert!(!store.ai_switches().unwrap().protected_start_off);
+}

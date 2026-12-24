@@ -221,7 +221,25 @@ impl AtlasView {
     }
 
     /// Shows `page`.
+    /// Whether AI is on for this window's connection.
+    fn ai_on(&self, cx: &App) -> bool {
+        crate::ai_switch::on(self.scope.connection, cx)
+    }
+
+    /// AI was turned off here: a build under way stops, keeping what it
+    /// drafted, and the AI's own pages give way to the Map.
+    pub(super) fn turned_off(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+        if matches!(self.page, Page::Build | Page::Try) {
+            self.page = Page::Map;
+        }
+        cx.notify();
+    }
+
     pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if matches!(page, Page::Build | Page::Try) && !self.ai_on(cx) {
+            return;
+        }
         self.page = page;
         self.failed = None;
         if page == Page::Build {

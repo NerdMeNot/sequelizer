@@ -319,11 +319,7 @@ struct Setup {
 /// An `Err` is why not, and whether Settings can put it right.
 fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page>)> {
     let Some(rules) = rules else {
-        return Err(refusal(
-            "Sequelizer's own file couldn't be read",
-            "Try again. If it keeps failing, quit and reopen Sequelizer.",
-            None,
-        ));
+        return Err(refusal(super::NO_RULES.0, super::NO_RULES.1, None));
     };
     let Some(model) = rules.model.clone() else {
         return Err(refusal(

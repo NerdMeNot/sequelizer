@@ -536,6 +536,9 @@ impl Store {
             Some(rusqlite::ErrorCode::ConstraintViolation) => Error::NameTaken(name.into()),
             _ => error.into(),
         })?;
+        if id.is_none() {
+            connection_ai::start_new(&tx, saved, environment)?;
+        }
         group::forget_empty(&tx)?;
         if let Some(before) = before {
             group::carry_knowledge(&tx, before, group)?;

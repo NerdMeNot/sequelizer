@@ -255,7 +255,7 @@ fn bench(
             noted.update(cx, |events, _| events.push(event.clone()));
         })
         .detach();
-        finder.update(cx, |finder, cx| finder.open("", Mode::Go, window, cx));
+        finder.update(cx, |finder, cx| finder.open("", Mode::Go, true, window, cx));
     });
     cx.run_until_parked();
     (finder, events, cx)
@@ -306,7 +306,9 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
     explorer.update(cx, |explorer, cx| {
         explorer.opened("shop", "customers", ObjectKind::Table, cx);
     });
-    cx.update(|window, cx| finder.update(cx, |finder, cx| finder.open("", Mode::Go, window, cx)));
+    cx.update(|window, cx| {
+        finder.update(cx, |finder, cx| finder.open("", Mode::Go, true, window, cx));
+    });
     cx.run_until_parked();
     let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
     assert_eq!(lines.first(), Some(&Line::Caption("Opened lately".into())));
@@ -341,7 +343,7 @@ fn commands_with_nothing_typed_list_the_most_used_then_what_ran() {
     let labels = [
         "one", "two", "three", "four", "five", "six", "seven", "eight",
     ];
-    let lines = command_lines(&labels, 1, &listing, "");
+    let lines = command_lines(&labels, 1, &listing, "", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
@@ -362,9 +364,24 @@ fn commands_with_nothing_typed_list_the_most_used_then_what_ran() {
 }
 
 #[test]
+fn where_ai_is_off_nothing_offers_to_ask() {
+    let (listing, catalog) = (listing(), catalog());
+    let lines = command_lines(&LABELS, 0, &listing, "", false);
+    assert_eq!(
+        read(&listing, &catalog, &lines),
+        ["# Commands", "> 0", "> 1", "> 2", "> 3"]
+    );
+    let its = crate::shortcuts::commands()
+        .into_iter()
+        .filter(|(_, action)| crate::shortcuts::is_ai(action.as_ref()))
+        .count();
+    assert_eq!(its, 3, "the assistant, its edit and Converse");
+}
+
+#[test]
 fn commands_with_nothing_typed_list_every_command_then_asking() {
     let (listing, catalog) = (listing(), catalog());
-    let lines = command_lines(&LABELS, 2, &listing, "");
+    let lines = command_lines(&LABELS, 2, &listing, "", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
@@ -385,12 +402,12 @@ fn commands_with_nothing_typed_list_every_command_then_asking() {
 #[test]
 fn commands_typed_match_by_name_best_first_then_objects() {
     let (listing, catalog) = (listing(), catalog());
-    let lines = command_lines(&LABELS, 0, &listing, "tab");
+    let lines = command_lines(&LABELS, 0, &listing, "tab", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
         ["# Commands", "> 2", "> 3", "# Assistant", "ask"]
     );
-    let lines = command_lines(&LABELS, 1, &listing, "orders");
+    let lines = command_lines(&LABELS, 1, &listing, "orders", true);
     assert_eq!(
         read(&listing, &catalog, &lines),
         [
@@ -451,7 +468,9 @@ fn a_recalled_statement_reads_on_one_line() {
 fn commands_are_matched_as_typed_and_picked_by_index(cx: &mut TestAppContext) {
     let (finder, events, cx) = bench(cx);
     cx.update(|window, cx| {
-        finder.update(cx, |finder, cx| finder.open("", Mode::Commands, window, cx));
+        finder.update(cx, |finder, cx| {
+            finder.open("", Mode::Commands, true, window, cx);
+        });
     });
     cx.simulate_input("run them");
     cx.simulate_keystrokes("enter");

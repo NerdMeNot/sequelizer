@@ -513,7 +513,7 @@ impl AtlasView {
         cx.notify();
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(run) = &mut self.build.run {
             run.stopped = true;
             run.paused = false;

@@ -132,7 +132,7 @@ impl Shell {
                 bar.child(Self::go_to_button(palette, cx))
             })
             // The assistant opens on the right, so its switch is here.
-            .child(self.assist_button(palette, cx))
+            .children(self.ai_on(cx).then(|| self.assist_button(palette, cx)))
             // The environment's strip, over the bar's own edge.
             .children(marked.map(|color| {
                 div()
@@ -323,7 +323,7 @@ impl Shell {
                     shell.show_side(Side::Explorer, window, cx);
                 })),
             )
-            .child(self.rail_converse(palette, cx))
+            .children(self.ai_on(cx).then(|| self.rail_converse(palette, cx)))
             .child(self.rail_atlas(palette, cx))
             .children(
                 [
@@ -690,7 +690,7 @@ impl Shell {
             )
             .child(note.small().truncate())
             .children(self.transaction_marker(running, palette, cx))
-            .when(connected, |bar| {
+            .when(connected && self.ai_on(cx), |bar| {
                 // ⇧⌘I, where it can be seen: the bar above the statement.
                 bar.child(
                     Button::new("edit-with-ai", "Edit with AI")

@@ -13,11 +13,24 @@ use sequelizer_engine::{Hue, Protection};
 use super::form::{Form, Menu};
 use super::form_view::{label, note};
 use super::guess;
+use crate::ai_switch;
 use crate::assets::Icon;
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, popover_shadow};
+
+/// What a protected environment asks for, and what AI starts at there:
+/// said only where it starts on.
+fn protected_words(cx: &App) -> &'static str {
+    let suggests =
+        ai_switch::read(cx).is_some_and(|switches| switches.app && !switches.protected_start_off);
+    if suggests {
+        " Protected: changes need the database’s name typed, and the assistant only suggests."
+    } else {
+        " Protected: changes need the database’s name typed."
+    }
+}
 
 impl Form {
     pub(super) fn save_as(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -85,9 +98,9 @@ impl Form {
 
     /// Under the environments, when one is added to a saved database:
     /// what joining it shares, and what a protected one asks for.
-    pub(super) fn joining_words(&self) -> String {
+    pub(super) fn joining_words(&self, cx: &App) -> String {
         let care = if self.environment.is_protected() {
-            " Protected: changes need the database’s name typed, and the assistant only suggests."
+            protected_words(cx)
         } else {
             ""
         };
@@ -117,7 +130,7 @@ impl Form {
             }
         };
         let care = if environment.is_protected() {
-            " Protected: changes need the database’s name typed, and the assistant only suggests."
+            protected_words(cx)
         } else {
             ""
         };

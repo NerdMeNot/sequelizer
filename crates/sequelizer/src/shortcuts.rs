@@ -115,6 +115,14 @@ fn sections() -> [Section; 6] {
     ]
 }
 
+/// Whether `action` is the AI's: not offered while it is off.
+pub fn is_ai(action: &dyn Action) -> bool {
+    let action = action.as_any();
+    action.is::<shell::ToggleAssistant>()
+        || action.is::<shell::EditWithAi>()
+        || action.is::<shell::ShowConverse>()
+}
+
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a
 /// work window, most used first. Each acts where focus goes once the
 /// palette closes, the active tab's editor.
@@ -255,11 +263,13 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     pub fn new(appearance: Appearance, cx: &App) -> Self {
+        let ai = crate::ai_switch::in_app(cx);
         let rows = sections()
             .into_iter()
             .map(|(heading, actions)| {
                 let rows = actions
                     .into_iter()
+                    .filter(|(_, action)| ai || !is_ai(action.as_ref()))
                     .map(|(label, action)| (label, chords(action.as_ref(), cx)))
                     .filter(|(_, chords)| !chords.is_empty())
                     .collect();

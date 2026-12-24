@@ -84,6 +84,8 @@ pub struct KnowledgeScope {
     /// The database and this connection, when the text is the database's:
     /// to say how its other environments have the table.
     pub group: Option<(i64, i64)>,
+    /// The window's saved connection, on whichever database: its AI switch.
+    pub connection: Option<i64>,
     /// This window's environment and how far the AI may go on it: for
     /// what a draft may read.
     pub environment: Option<Environment>,
@@ -879,12 +881,12 @@ impl KnowledgeView {
                     .render(palette)
                     .on_click(cx.listener(|view, _, _, cx| view.open_history(cx))),
             )
-            .child(
+            .children(self.ai_on(cx).then(|| {
                 Button::new("knowledge-improve", "Fill in with AI…")
                     .small()
                     .render(palette)
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
-            )
+                    .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx)))
+            }))
             .child(
                 Button::new("knowledge-edit", "Edit")
                     .small()
@@ -954,13 +956,13 @@ impl KnowledgeView {
                                 "Questions still get this text whole. As facts, each goes only with the questions that touch its columns, and is checked against the table.",
                             )),
                     )
-                    .child(
+                    .children(self.ai_on(cx).then(|| {
                         Button::new("knowledge-convert", "Turn into facts with AI…")
                             .kind(Kind::Primary)
                             .small()
                             .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
-                    )
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx)))
+                    }))
                     .child(
                         Button::new("knowledge-fill", "Fill in yourself")
                             .small()
@@ -974,6 +976,11 @@ impl KnowledgeView {
                     .child(self.status_row(ready, status, palette, cx))
                     .child(div().p(px(S4)).child(markdown::view(self.text(), 0, palette))),
             )
+    }
+
+    /// Whether AI is on for this window's connection.
+    fn ai_on(&self, cx: &App) -> bool {
+        crate::ai_switch::on(self.scope.connection, cx)
     }
 
     fn empty_card(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -996,17 +1003,19 @@ impl KnowledgeView {
             .child(div().text_color(rgb(palette.muted)).child(
                 "A few fields go a long way: what a row is, what to leave out, what each unclear column means and in what unit, and what to watch out for. They go with every question that needs this table.",
             ))
-            .child(div().small().text_color(rgb(palette.muted)).child(has))
+            .when(self.ai_on(cx), |d| {
+                d.child(div().small().text_color(rgb(palette.muted)).child(has))
+            })
             .child(
                 div()
                     .flex()
                     .gap(px(S2))
-                    .child(
+                    .children(self.ai_on(cx).then(|| {
                         Button::new("knowledge-draft", "Fill in with AI…")
                             .kind(Kind::Primary)
                             .render(palette)
-                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx))),
-                    )
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_draft(cx)))
+                    }))
                     .child(
                         Button::new("knowledge-write", "Fill in yourself")
                             .disabled(self.table.is_none())
@@ -1203,6 +1212,9 @@ impl KnowledgeView {
             return side.child(Self::versions_card(history, palette, cx));
         }
         let text = self.text();
+        if !self.ai_on(cx) {
+            return side.children(self.environments_card(palette));
+        }
         if text.trim().is_empty() {
             return side.child(helps(palette));
         }
@@ -1434,6 +1446,7 @@ mod tests {
         let scope = KnowledgeScope {
             key: ("db".into(), "shop".into()),
             group: None,
+            connection: None,
             environment: None,
             access: AiAccess::SuggestOnly,
         };

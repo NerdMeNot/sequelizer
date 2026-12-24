@@ -1302,6 +1302,10 @@ impl Attempt {
                 return;
             }
         };
+        if new {
+            // Its window opens next: whether AI is on there is known first.
+            cx.update(crate::ai_switch::read_again).await;
+        }
         let keep = [
             (
                 db::account_for(saved.id),

@@ -19,15 +19,17 @@ use sequelizer_store::{
 use super::form_view::{check_box, label, note};
 use super::steps::{self, Check, CheckEvent, Who};
 use super::{Ask, Connections};
+use crate::ai_switch;
 use crate::assets::Icon;
 use crate::db::{self, Connection, Credentials, Password, Target};
 use crate::field::TextField;
 use crate::io::Io;
 use crate::local::Local;
+use crate::settings::ON_OFF;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
 use crate::theme::{Appearance, Palette};
-use crate::ui::{Button, Kind, dot, icon, icon_button, tip};
+use crate::ui::{Button, Kind, dot, icon, icon_button, segmented, tip};
 use crate::units;
 use crate::windows::{self, Opening};
 
@@ -220,7 +222,10 @@ impl Connections {
                     Some(problem) => page.card.state = State::Problem(problem),
                 }
                 // Every Connections window lists it no more.
-                cx.defer(windows::saved_changed);
+                cx.defer(|cx| {
+                    windows::saved_changed(cx);
+                    ai_switch::read_again(cx).detach();
+                });
                 cx.notify();
             })
             .ok();
@@ -288,6 +293,7 @@ impl Connections {
             .children(password)
             .children(outcome)
             .child(details(saved, palette))
+            .children(ai_switch::in_app(cx).then(|| ai_row(saved, palette, cx)))
             .child(self.recent(palette, cx))
             .child(self.actions(saved, open, palette, cx))
     }
@@ -782,6 +788,55 @@ impl Connections {
     }
 }
 
+/// Whether AI is on for it, and what it does there. Not shown while AI is
+/// off in the whole app.
+fn ai_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Connections>) -> Div {
+    let on = ai_switch::on(Some(saved.id), cx);
+    let said = match saved.ai_access {
+        _ if !on => {
+            "Off: Converse isn’t there, and nothing about this database is sent. Your conversations stay."
+        }
+        AiAccess::SuggestOnly => "Suggests SQL; only you run it.",
+        AiAccess::Read => "May read, in a read-only session.",
+        AiAccess::DraftWrites => "May read, and draft writes you approve.",
+    };
+    let id = saved.id;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .px(px(20.))
+        .py(px(S3))
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().medium().child("AI on this connection"))
+                .child(div().small().text_color(rgb(palette.muted)).child(said)),
+        )
+        .children(
+            ai_switch::trouble(cx)
+                .map(|why| div().small().text_color(rgb(palette.danger)).child(why)),
+        )
+        .child(div().flex_none().child(segmented(
+            palette,
+            "saved-ai",
+            ON_OFF,
+            on,
+            cx,
+            move |page, on, _, cx| {
+                let all = page.saved.as_deref().unwrap_or_default();
+                if let Some(saved) = all.iter().find(|saved| saved.id == id) {
+                    // The change's own copy: it is made on the store's thread.
+                    ai_switch::turn_connection(saved.clone(), on, cx);
+                }
+            },
+        )))
+}
+
 /// Everything kept about it, without opening the form.
 fn details(saved: &SavedConnection, palette: &Palette) -> Div {
     let fact = |name: &'static str, value: String, mono: bool, quiet: bool| {
@@ -816,11 +871,6 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
         TlsMode::Off => "Off",
         TlsMode::Require => "Required",
         TlsMode::Verify => "Required, and the server verified",
-    };
-    let assistant = match saved.ai_access {
-        AiAccess::SuggestOnly => "Suggests SQL; only you run it",
-        AiAccess::Read => "May read, in a read-only session",
-        AiAccess::DraftWrites => "May read, and draft writes you approve",
     };
     let tunnel = saved
         .route
@@ -858,7 +908,6 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
                     Some(tunnel) => fact("SSH tunnel", tunnel, true, false),
                     None => fact("SSH tunnel", "None".to_owned(), false, true),
                 })
-                .child(fact("Assistant", assistant.to_owned(), false, false))
                 .child(match server {
                     Some(server) => fact("Server", server, false, false),
                     None => fact("Server", "Not opened yet".to_owned(), false, true),

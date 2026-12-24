@@ -47,6 +47,7 @@ use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
 use crate::Cancel;
+use crate::ai_switch;
 use crate::assets::Icon;
 use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
@@ -191,6 +192,8 @@ const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 /// The root view: the connection, the saved list, the query tabs, and how
 /// the window is arranged. Everything it draws is derived from these.
 pub struct Shell {
+    /// AI turned on or off, here or in the app.
+    _switched: Subscription,
     appearance: Appearance,
     focus: FocusHandle,
     tabs: Vec<QueryTab>,
@@ -360,6 +363,9 @@ impl QueryTab {
 }
 
 /// A new, empty result area.
+/// What an empty line of a query says while AI is on.
+const AI_HINT: &str = "⇧⌘I to write or change SQL with AI";
+
 fn new_grid(appearance: Appearance, cx: &mut App) -> Entity<ResultGrid> {
     cx.new(|cx| {
         let mut results = ResultGrid::new(cx);
@@ -742,7 +748,9 @@ impl Shell {
         let (conversations, conversation_events) = Self::conversation_view(appearance, window, cx);
         let (assistant, assistant_events) = Self::assistant_view(appearance, window, cx);
         let converse = Self::converse_view(&assistant, &conversations, appearance, cx);
+        let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
         let mut shell = Self {
+            _switched: switched,
             pending_table: None,
             pending_compare: None,
             moving: moving::Moving {
@@ -888,15 +896,16 @@ impl Shell {
         let appearance = self.appearance;
         // Each editor holds the source; the catalog in it is shared.
         let source = self.source.clone();
+        let ai = self.ai_on(cx);
         let editor = cx.new(|cx| {
-            let mut editor =
-                SqlEditor::new(text, cx).with_hint("⇧⌘I to write or change SQL with AI");
+            let mut editor = SqlEditor::new(text, cx);
+            editor.set_hint(ai.then_some(AI_HINT), cx);
             editor.set_source(source, cx);
             editor.set_appearance(appearance, cx);
             editor
         });
         let results = new_grid(appearance, cx);
-        results.update(cx, |results, _| results.offer_fix());
+        results.update(cx, |results, _| results.offer_fix(ai));
         let run = cx.subscribe(
             &editor,
             move |shell, editor, event: &EditorEvent, cx| match event {
@@ -1730,6 +1739,9 @@ impl Shell {
     fn arrived(&mut self, event: &ArrivedEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ArrivedEvent::Ask => {
+                if !self.ai_on(cx) {
+                    return;
+                }
                 self.assistant.update(cx, Assistant::forget);
                 self.open_converse(window, cx);
                 self.converse_afresh(window, cx);
@@ -1835,6 +1847,7 @@ impl Shell {
         atlas::data::Place {
             key: scope.key,
             group: scope.group,
+            connection: scope.connection,
             label: label.into(),
             database: connection.database().into(),
             environment: scope.environment,
@@ -2197,6 +2210,9 @@ impl Shell {
     /// Shows Converse in place of the list and the tabs: the conversation
     /// as it was left, or a new one. The side panel gives way to it.
     fn open_converse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ai_on(cx) {
+            return;
+        }
         self.dock = Dock::Hidden;
         self.surface = Surface::Converse;
         self.load_conversations(cx);
@@ -2882,12 +2898,13 @@ impl Shell {
             return;
         };
         self.finding = true;
+        let ai = self.ai_on(cx);
         let scope = Scope {
             connection: label,
             database: connection.database(),
         };
         self.finder.update(cx, |finder, cx| {
-            finder.open(text, mode, window, cx);
+            finder.open(text, mode, ai, window, cx);
             finder.recall(scope, cx);
         });
         if mode == Mode::Go {
@@ -3264,6 +3281,7 @@ impl Shell {
     /// on.
     fn start_next(&mut self, number: u32, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let appearance = self.appearance;
+        let ai = self.ai_on(cx);
         let (Some(connection), Some(tab)) = (
             self.link.connection(),
             self.tabs.iter_mut().find(|tab| tab.number == number),
@@ -3276,7 +3294,7 @@ impl Shell {
                 return;
             };
             let grid = new_grid(appearance, cx);
-            grid.update(cx, |grid, _| grid.offer_fix());
+            grid.update(cx, |grid, _| grid.offer_fix(ai));
             let watching = watch_grid(number, at, &grid, window, cx);
             tab.more.push((grid, watching));
         }
@@ -3591,6 +3609,7 @@ impl Shell {
                     Box::default(),
                 ),
                 group: Some((saved.group.id, saved.id)),
+                connection: Some(saved.id),
                 // The scope's own copy, for the draft card.
                 environment: Some(saved.environment.clone()),
                 access: saved.ai_access,
@@ -3598,6 +3617,7 @@ impl Shell {
             None => table::knowledge::KnowledgeScope {
                 key: (label.into(), database.into()),
                 group: None,
+                connection: self.saved.as_ref().map(|saved| saved.id),
                 // The scope's own copy, for the draft card.
                 environment: self.environment.clone(),
                 access: sequelizer_engine::AiAccess::default_for(
@@ -3736,7 +3756,58 @@ impl Shell {
         }
     }
 
+    /// Whether AI is on for this window's connection: nothing of it is
+    /// shown or done otherwise.
+    fn ai_on(&self, cx: &App) -> bool {
+        ai_switch::on(self.saved.as_ref().map(|saved| saved.id), cx)
+    }
+
+    /// AI was turned on or off, here or in the whole app, or the window's
+    /// connection became another: what it shows of AI follows. Turned off,
+    /// what the AI is doing ends too, and what it did stays.
+    fn ai_switched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.ai_on(cx);
+        for tab in &self.tabs {
+            tab.editor.update(cx, |editor, cx| {
+                editor.set_hint(on.then_some(AI_HINT), cx);
+            });
+            for grid in tab.grids() {
+                grid.update(cx, |grid, cx| {
+                    grid.offer_fix(on);
+                    cx.notify();
+                });
+            }
+        }
+        if ai_switch::is_off(self.saved.as_ref().map(|saved| saved.id), cx) {
+            if self.editing.is_some() {
+                self.close_edit(false, window, cx);
+            }
+            self.assistant.update(cx, Assistant::turned_off);
+            if let Some(meaning) = &self.meaning {
+                meaning.view.update(cx, Meaning::turned_off);
+            }
+            if let Some(atlas) = &self.atlas {
+                atlas.view.update(cx, AtlasView::turned_off);
+            }
+            let docked = self.dock == Dock::Assistant;
+            self.dock = Dock::Hidden;
+            if self.converse_shown() {
+                self.show_tab(self.active, window, cx);
+            } else if docked && self.surface == Surface::Work && !self.finding {
+                // Typing was in the panel, perhaps: back to the tab.
+                self.show_tab(self.active, window, cx);
+            }
+        } else if on {
+            self.assistant
+                .update(cx, |assistant, cx| assistant.refresh(cx));
+        }
+        cx.notify();
+    }
+
     fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ai_on(cx) {
+            return;
+        }
         self.dock = Dock::Assistant;
         self.refresh_tray(cx);
         self.assistant
@@ -3769,6 +3840,9 @@ impl Shell {
 
     /// Asks the assistant `question` about what the active tab shows.
     fn ask_assistant(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ai_on(cx) {
+            return;
+        }
         if !self.converse_shown() {
             self.open_assistant(window, cx);
         }
@@ -3781,6 +3855,9 @@ impl Shell {
     /// or the selection. Again, or on a tab without SQL, closes it,
     /// undoing a change it shows.
     fn edit_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ai_on(cx) {
+            return;
+        }
         if self.editing.is_some() {
             self.close_edit(false, window, cx);
             return;
@@ -3966,7 +4043,7 @@ impl Shell {
         }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
-        if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() {
+        if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
             self.surface = Surface::Converse;
             self.load_conversations(cx);
             cx.notify();

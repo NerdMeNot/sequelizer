@@ -36,6 +36,8 @@ pub struct Place {
     pub key: (Box<str>, Box<str>),
     /// The database (its group) and this window's saved connection.
     pub group: Option<(i64, i64)>,
+    /// The window's saved connection, on whichever database: its AI switch.
+    pub connection: Option<i64>,
     /// This window's connection label and database: its history and
     /// cached catalog, when it isn't saved.
     pub label: Box<str>,

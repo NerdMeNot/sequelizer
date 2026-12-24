@@ -27,7 +27,12 @@ const SIDE: f32 = 320.;
 impl AtlasView {
     pub(super) fn map(&self, ready: &Ready, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let percent = ready.understanding.percent;
-        let guessing = ready.guesses.len();
+        // What the AI guesses says nothing while it is off.
+        let guessing = if self.ai_on(cx) {
+            ready.guesses.len()
+        } else {
+            0
+        };
         let title = match guessing {
             0 => format!("{percent}% understood"),
             1 => format!("{percent}% understood · 1 thing the AI keeps guessing"),
@@ -82,7 +87,10 @@ impl AtlasView {
                             .flex_col()
                             .gap(px(S4))
                             .child(self.next_card(ready, palette, cx))
-                            .child(Self::guessing_card(ready, palette, cx))
+                            .children(
+                                self.ai_on(cx)
+                                    .then(|| Self::guessing_card(ready, palette, cx)),
+                            )
                             .child(Self::review_card(ready, palette, cx)),
                     ),
             )
@@ -94,7 +102,8 @@ impl AtlasView {
     fn next_card(&self, ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {
         let teach = weakest(ready).map(|a| a.name.to_string());
         let schema = weakest_schema(ready);
-        let build = schema.as_deref().map(|s| {
+        let ai = self.ai_on(cx);
+        let build = schema.as_deref().filter(|_| ai).map(|s| {
             let tables = ready.catalog.as_ref().map_or(0, |c| {
                 c.tables().iter().filter(|t| &*t.name.schema == s).count()
             });
@@ -140,12 +149,12 @@ impl AtlasView {
                             )),
                     )
             }))
-            .child(
+            .children(ai.then(|| {
                 Button::new("atlas-try", "Try a question")
                     .kind(Kind::Quiet)
                     .render(palette)
-                    .on_click(cx.listener(|view, _, _, cx| view.show(Page::Try, cx))),
-            )
+                    .on_click(cx.listener(|view, _, _, cx| view.show(Page::Try, cx)))
+            }))
             .when_some(self.failed.as_ref(), |d, why| {
                 d.child(
                     div()

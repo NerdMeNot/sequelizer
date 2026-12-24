@@ -48,6 +48,7 @@ use self::run::Run;
 use self::telling::Telling;
 use super::assistant::Assistant;
 use super::atlas::data::Place;
+use crate::ai_switch;
 use crate::local::Local;
 use crate::theme::Appearance;
 
@@ -207,10 +208,25 @@ impl Meaning {
         self.asking.as_ref().map(|(asking, _)| asking)
     }
 
+    /// Whether AI is on for this connection.
+    fn ai_on(&self, cx: &gpui::App) -> bool {
+        ai_switch::on(self.place.connection, cx)
+    }
+
+    /// AI was turned off here: a description under way ends, keeping what
+    /// is done, and one being set up is put away.
+    pub(super) fn turned_off(&mut self, cx: &mut Context<Self>) {
+        self.setup = None;
+        if self.run.is_some() {
+            self.end(cx);
+        }
+        cx.notify();
+    }
+
     /// Where the person says what is wrong or missing, while a model
     /// answers.
-    pub(super) fn telling(&self) -> Option<&Entity<Telling>> {
-        let answers = self.known.as_ref().is_some_and(|k| k.model.is_some());
+    pub(super) fn telling(&self, cx: &gpui::App) -> Option<&Entity<Telling>> {
+        let answers = self.known.as_ref().is_some_and(|k| k.model.is_some()) && self.ai_on(cx);
         (answers && self.stage() == Stage::Described).then_some(&self.telling)
     }
 
@@ -349,7 +365,7 @@ impl Meaning {
 
     /// Describe it: what would be read is said first.
     pub(super) fn set_up(&mut self, cx: &mut Context<Self>) {
-        if self.run.is_none() {
+        if self.run.is_none() && self.ai_on(cx) {
             self.setup = Some(Setup::default());
             self.failed = None;
             // The rights may have changed since.

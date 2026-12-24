@@ -168,6 +168,7 @@ impl Settings {
                 palette,
                 "AI access",
                 "What the AI may run, chosen per connection. What it may see is AI privacy. Both start at the safe end.",
+                cx,
             ))
             .child(
                 div()
@@ -379,6 +380,7 @@ impl Settings {
                 palette,
                 "AI privacy",
                 "What the assistant may send to the model, per connection. Production starts at the strictest.",
+                cx,
             ))
             .child(
                 card(palette)
@@ -857,7 +859,7 @@ fn scope_editor(conn: &Conn, scoping: &Scoping, palette: &Palette, cx: &Context<
 }
 
 /// An environment, with its colour.
-fn environment_cell(palette: &Palette, environment: &Environment) -> Div {
+pub(super) fn environment_cell(palette: &Palette, environment: &Environment) -> Div {
     cell(110.)
         .flex()
         .items_center()

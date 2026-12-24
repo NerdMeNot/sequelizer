@@ -2,6 +2,7 @@
 
 mod ai;
 mod ai_reader;
+mod ai_switch;
 mod assets;
 mod connect;
 mod db;
@@ -88,6 +89,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     cx.set_global(io::Io::start()?);
     // Sequelizer's own file, opened on its own thread.
     cx.set_global(local::Local::start(local::default_path())?);
+    ai_switch::start(cx);
     cx.on_app_quit(|cx| {
         // Each window's tabs, before the store's thread ends.
         windows::keep_tabs(cx);

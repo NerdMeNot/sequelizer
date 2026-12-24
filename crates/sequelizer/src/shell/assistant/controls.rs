@@ -58,6 +58,8 @@ enum Shown {
     Panel,
     /// The models to pick from, in its place.
     Models,
+    /// Turning AI off for this connection, waiting to be meant.
+    Off,
     /// A step further on a protected environment, waiting for the
     /// database's name.
     Raise(Change),
@@ -786,6 +788,65 @@ impl Controls {
                             .render(palette)
                             .debug_selector(|| "controls-keys".to_owned())
                             .on_click(cx.listener(|view, _, _, cx| view.show_keys(cx))),
+                    )
+                    .child(div().flex_1())
+                    .children(self.saved_place().map(|(_, on)| {
+                        Button::new("controls-off", format!("Turn AI off for {on}"))
+                            .kind(Kind::Quiet)
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| "controls-off".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.shown = Shown::Off;
+                                cx.notify();
+                            }))
+                    })),
+            )
+    }
+
+    /// The saved connection shown, and its environment's name.
+    fn saved_place(&self) -> Option<(&sequelizer_store::SavedConnection, Box<str>)> {
+        let place = self.place.as_ref()?;
+        Some((place.saved.as_ref()?, super::ask::environment_of(place)))
+    }
+
+    /// "Turn AI off for Staging?": said once, since Converse goes with it.
+    fn off(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let on = self.saved_place().map_or_else(|| "it".into(), |(_, on)| on);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S3))
+            .child(div().semibold().child(format!("Turn AI off for {on}?")))
+            .child(div().text_color(rgb(palette.muted)).child(
+                "Converse and every Ask button go from this window, and nothing is sent. Your conversations stay. Turn it on again in Settings › AI.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(S2))
+                    .child(
+                        Button::new("controls-stay", "Keep it on")
+                            .render(palette)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.shown = Shown::Panel;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("controls-turn-off", "Turn off")
+                            .kind(Kind::Primary)
+                            .render(palette)
+                            .debug_selector(|| "controls-turn-off".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                // The change's own copy, for the store's thread.
+                                let saved = view.saved_place().map(|(saved, _)| saved.clone());
+                                view.close(cx);
+                                if let Some(saved) = saved {
+                                    crate::ai_switch::turn_connection(saved, false, cx);
+                                }
+                            })),
                     ),
             )
     }
@@ -1228,6 +1289,7 @@ impl Render for Controls {
             (Shown::Panel, Some(kept)) => self.panel(kept, palette, cx),
             (Shown::Models, Some(kept)) => self.model_list(kept, palette, cx),
             (Shown::Raise(change), Some(_)) => self.raise(*change, palette, cx),
+            (Shown::Off, Some(_)) => self.off(palette, cx),
         };
         root.child(
             menu_panel(palette)

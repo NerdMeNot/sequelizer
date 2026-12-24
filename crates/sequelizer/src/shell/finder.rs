@@ -237,6 +237,8 @@ pub(super) struct Finder {
     mode: Mode,
     /// ⌘K's commands, with their keys read when it opens.
     commands: Vec<Command>,
+    /// AI is on here: its commands and asking are offered.
+    asks: bool,
     recalled: Recalled,
     /// The pending search of history; replacing it drops it.
     recalling: Option<Task<()>>,
@@ -294,6 +296,7 @@ impl Finder {
             appearance,
             mode: Mode::Go,
             commands: Vec::new(),
+            asks: false,
             recalled: Recalled::default(),
             recalling: None,
             focus: cx.focus_handle(),
@@ -318,10 +321,12 @@ impl Finder {
         &mut self,
         text: &str,
         mode: Mode,
+        asks: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.mode = mode;
+        self.asks = asks;
         self.mentions = Mentions::default();
         self.searching = None;
         self.elsewhere = Elsewhere::default();
@@ -332,6 +337,7 @@ impl Finder {
             Mode::Go => Vec::new(),
             Mode::Commands => shortcuts::commands()
                 .into_iter()
+                .filter(|(_, action)| self.asks || !shortcuts::is_ai(action.as_ref()))
                 .map(|(label, action)| {
                     let keys = shortcuts::chords(action.as_ref(), cx)
                         .into_iter()
@@ -547,7 +553,7 @@ impl Finder {
                 } else {
                     0
                 };
-                command_lines(&labels, recalled, explorer.listing(), &query)
+                command_lines(&labels, recalled, explorer.listing(), &query, self.asks)
             }
         };
         self.selected = lines.iter().position(Line::pickable);
@@ -1223,8 +1229,14 @@ fn target<'a>(
 
 /// ⌘K's lines for `query`: matching commands (the most used, with
 /// nothing typed), the `recalled` statements from history, a few
-/// matching objects, then asking the assistant.
-fn command_lines(labels: &[&str], recalled: usize, listing: &Listing, query: &str) -> Vec<Line> {
+/// matching objects, then asking the assistant, where AI is on (`asks`).
+fn command_lines(
+    labels: &[&str],
+    recalled: usize,
+    listing: &Listing,
+    query: &str,
+    asks: bool,
+) -> Vec<Line> {
     let mut commands: Vec<(u32, usize)> = labels
         .iter()
         .enumerate()
@@ -1290,8 +1302,10 @@ fn command_lines(labels: &[&str], recalled: usize, listing: &Listing, query: &st
         lines.push(Line::Caption("Objects".into()));
         lines.extend(objects.into_iter().map(Line::Object));
     }
-    lines.push(Line::Caption("Assistant".into()));
-    lines.push(Line::Ask);
+    if asks {
+        lines.push(Line::Caption("Assistant".into()));
+        lines.push(Line::Ask);
+    }
     lines
 }
 

@@ -123,6 +123,7 @@ fn the_overview_opens_from_the_database_menu_once_and_shows_what_changed(cx: &mu
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
 
@@ -206,6 +207,7 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
     let mut target = target();
@@ -278,6 +280,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
     let opening = Opening::Connect {
@@ -453,6 +456,7 @@ fn work_window(cx: &mut TestAppContext, io: Io) -> (Entity<Shell>, &mut VisualTe
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
     let opening = Opening::Connect {
@@ -525,6 +529,9 @@ fn converse_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestCo
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     until(cx, "the tables", |cx| {
         assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    until(cx, "Converse", |cx| {
+        cx.debug_bounds("rail-converse").is_some()
     });
     click("rail-converse", cx);
     shell.read_with(cx, |s, _| assert!(s.converse_shown()));
@@ -651,6 +658,7 @@ fn production_converse(
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
         crate::field::bind_keys(cx);
     });
@@ -663,6 +671,9 @@ fn production_converse(
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
     until(cx, "the connection", |cx| {
         shell.read_with(cx, |s, _| s.link.connection().is_some())
+    });
+    until(cx, "Converse", |cx| {
+        cx.debug_bounds("rail-converse").is_some()
     });
     click("rail-converse", cx);
     until(cx, "the question box", |cx| {
@@ -821,6 +832,7 @@ fn a_dropped_connection_comes_back_by_itself_with_the_tabs_kept(cx: &mut TestApp
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
     let mut target = target();
@@ -952,6 +964,7 @@ fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
     let mut target = target();
@@ -1082,6 +1095,7 @@ fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
     });
 
@@ -1321,6 +1335,7 @@ fn shop_window<'a>(
     cx.update(|cx| {
         cx.set_global(io);
         cx.set_global(local);
+        crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
         crate::field::bind_keys(cx);
     });
@@ -1829,6 +1844,9 @@ fn shop_converse<'a>(
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     until(cx, "the tables", |cx| {
         assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    until(cx, "Converse", |cx| {
+        cx.debug_bounds("rail-converse").is_some()
     });
     click("rail-converse", cx);
     (shell, sent, cx)
@@ -2361,4 +2379,173 @@ fn a_guess_agreed_with_is_kept_and_not_made_again(cx: &mut TestAppContext) {
         cx.debug_bounds("guess-yes").is_none(),
         "a term, not a guess"
     );
+}
+
+/// Turns AI on or off for the window's connection, as its switch does.
+fn turn_ai(shell: &Entity<Shell>, on: bool, cx: &mut VisualTestContext) {
+    let saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
+    let id = saved.id;
+    cx.update(|_, cx| crate::ai_switch::turn_connection(saved, on, cx));
+    until(cx, "it kept", |cx| {
+        let asking = cx.read(|cx| cx.global::<Local>().ask(|store| store.ai_switches()));
+        wait(asking).unwrap().unwrap().on(Some(id)) == on
+            && cx.read(|cx| crate::ai_switch::on(Some(id), cx)) == on
+    });
+    cx.run_until_parked();
+}
+
+/// AI turned off in the middle of an answer: the answer ends, everything
+/// of the AI's goes from the window, its keys do nothing and nothing is
+/// sent, whoever asks. What people write still works, and turned on again
+/// the conversation is where it was.
+#[gpui::test]
+fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
+    const ITS: [&str; 3] = ["rail-converse", "assist-toggle", "edit-with-ai"];
+    let (shell, sent, cx) = shop_converse("sqz_window_ai_off", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    asks(&shell, "Which refunds look odd?", cx);
+    until(cx, "an answer", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    let before = sent.lock().unwrap().len();
+    assert!(before > 0);
+    assistant.update(cx, |a, cx| a.answer_never("Count the orders slowly", cx));
+    let asked = assistant.read_with(cx, |a, _| a.asked_count());
+
+    turn_ai(&shell, false, cx);
+    shell.read_with(cx, |shell, _| assert!(!shell.converse_shown()));
+    assert!(assistant.read_with(cx, |a, _| !a.busy()));
+    for its in ITS {
+        assert!(cx.debug_bounds(its).is_none(), "{its} is still there");
+    }
+    cx.dispatch_action(super::ToggleAssistant);
+    cx.dispatch_action(super::EditWithAi);
+    cx.dispatch_action(super::ShowConverse);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(matches!(shell.dock, super::Dock::Hidden));
+        assert!(shell.editing.is_none() && !shell.converse_shown());
+    });
+
+    // Past the buttons: the question itself is refused.
+    asks(&shell, "Which orders look odd?", cx);
+    until(cx, "it refused", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let heard = std::rc::Rc::clone(&answer);
+    assistant.update(cx, |assistant, cx| {
+        assistant.probe(
+            "SELECT 1".into(),
+            move |read, _| *heard.borrow_mut() = Some(read.is_err()),
+            cx,
+        );
+    });
+    until(cx, "the read refused", |_| answer.borrow().is_some());
+    assert_eq!(*answer.borrow(), Some(true));
+
+    // A table's meaning is still written by hand.
+    let table = sequelizer_engine::ObjectKind::Table;
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_object("sales", "refunds", table, true, true, window, cx);
+    });
+    until(cx, "the lines", |cx| {
+        cx.debug_bounds("meaning-column-3").is_some()
+    });
+    assert!(cx.debug_bounds("table-describe").is_none());
+    assert!(cx.debug_bounds("meaning-telling").is_none());
+    click("meaning-column-3", cx);
+    until(cx, "the line's dialog", |cx| {
+        cx.debug_bounds("meaning-edit-keep").is_some()
+    });
+    cx.simulate_input("Paid back");
+    click("meaning-edit-keep", cx);
+    let refunds = Name::new("sales", "refunds");
+    until(cx, "it kept", |cx| {
+        kept(&shell, &refunds, cx).0.column("amount").is_some()
+    });
+    assert_eq!(sent.lock().unwrap().len(), before, "nothing was sent");
+
+    turn_ai(&shell, true, cx);
+    until(cx, "Converse back", |cx| {
+        cx.debug_bounds("rail-converse").is_some()
+    });
+    until(cx, "Converse", |cx| {
+        cx.debug_bounds("rail-converse").is_some()
+    });
+    click("rail-converse", cx);
+    assert!(assistant.read_with(cx, |a, _| a.asked_count()) >= asked);
+    asks(&shell, "Which refunds look odd?", cx);
+    until(cx, "an answer again", |cx| {
+        sent.lock().unwrap().len() > before && assistant.read_with(cx, |a, _| !a.busy())
+    });
+}
+
+/// A description under way ends with it, keeping what is done, and the
+/// database's page offers none until it is on again.
+#[gpui::test]
+fn ai_turned_off_ends_a_description(cx: &mut TestAppContext) {
+    let access = sequelizer_engine::AiAccess::Read;
+    let (shell, sent, cx) = shop_window("sqz_window_ai_off_describe", access, cx);
+    click("meaning-start", cx);
+    let runs = |cx: &VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            let meaning = shell.meaning.as_ref().unwrap().view.read(cx);
+            meaning.progress().is_some()
+        })
+    };
+    assert!(runs(cx));
+    turn_ai(&shell, false, cx);
+    assert!(!runs(cx));
+    let then = sent.lock().unwrap().len();
+    assert!(then < 3, "it hadn't finished");
+    for its in ["page-ask", "page-describe", "page-describe-again"] {
+        assert!(cx.debug_bounds(its).is_none(), "{its} is still there");
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        sent.lock().unwrap().len() <= then + 1,
+        "only what was asked"
+    );
+    turn_ai(&shell, true, cx);
+    until(cx, "asking about it back", |cx| {
+        cx.debug_bounds("page-ask").is_some()
+    });
+}
+
+/// Turned off from Converse's own settings, once it is meant.
+#[gpui::test]
+fn ai_is_turned_off_from_converses_settings(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_ai_off_converse", cx);
+    let id = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().id);
+    let converse = shell.read_with(cx, |s, _| Entity::clone(&s.converse.view));
+    let place = shell.read_with(cx, |s, cx| s.assistant.read(cx).place().cloned());
+    let controls = converse.read_with(cx, |c, _| Entity::clone(c.controls()));
+    controls.update(cx, |controls, cx| controls.toggle(place.as_ref(), cx));
+    until(cx, "the settings", |cx| {
+        cx.debug_bounds("controls-off").is_some()
+    });
+    click("controls-off", cx);
+    assert!(
+        cx.read(|cx| crate::ai_switch::on(Some(id), cx)),
+        "asked first"
+    );
+    click("controls-turn-off", cx);
+    assert!(cx.read(|cx| crate::ai_switch::is_off(Some(id), cx)));
+    until(cx, "Converse gone", |cx| {
+        cx.debug_bounds("rail-converse").is_none()
+    });
+    let log = wait(cx.read(|cx| {
+        cx.global::<Local>().ask(|store| {
+            let name = "sqz_window_ai_off_converse";
+            let scope = Scope {
+                connection: name,
+                database: name,
+            };
+            store.audit_log(scope, 1).unwrap()
+        })
+    }))
+    .unwrap();
+    assert!(log[0].sql.starts_with("-- AI on") && log[0].sql.ends_with("off"));
 }

@@ -255,6 +255,7 @@ impl Settings {
                 palette,
                 "Environments",
                 "Name them as your team does. What Sequelizer allows in each comes from its kind, never its name.",
+                cx,
             ))
             .child(pipeline(&saved.environments, palette))
             .child(self.environment_table(saved, palette, cx))

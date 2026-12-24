@@ -2,10 +2,63 @@
 //! access level, its privacy, and what it may read. Every change lands in
 //! the audit log in the same transaction.
 
-use rusqlite::{OptionalExtension, params};
-use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Personal, Protection};
+use rusqlite::{Connection, OptionalExtension, params};
+use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, AiSwitches, Personal, Protection};
 
 use crate::{Audit, Error, Result, Store, insert_audit};
+
+/// The setting that says AI is off in the whole app.
+const APP: &str = "ai.off";
+/// The setting that says new protected connections start with AI off.
+const PROTECTED: &str = "ai.protected.off";
+
+/// Sets or forgets the setting `key`.
+fn flag(db: &Connection, key: &str, on: bool) -> Result<()> {
+    if on {
+        db.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, 'yes')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key],
+        )?;
+    } else {
+        db.execute("DELETE FROM setting WHERE key = ?1", [key])?;
+    }
+    Ok(())
+}
+
+/// Turns AI on or off for connection `id`. Its privacy, if it has none of
+/// its own yet, starts at its environment's defaults.
+fn switch(db: &Connection, id: i64, protection: Protection, on: bool) -> Result<()> {
+    let privacy = AiPrivacy::default_for(protection);
+    db.execute(
+        "INSERT INTO connection_ai (connection, query_text, sample_rows, personal, off)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (connection) DO UPDATE SET off = excluded.off",
+        params![
+            id,
+            privacy.query_text,
+            privacy.sample_rows,
+            privacy.personal.key(),
+            !on
+        ],
+    )?;
+    Ok(())
+}
+
+/// A connection just saved for the first time: off at once where the
+/// person has new protected ones start that way.
+pub(crate) fn start_new(db: &Connection, id: i64, environment: i64) -> Result<()> {
+    let starts_off: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM setting WHERE key = ?1)
+            AND EXISTS (SELECT 1 FROM environment WHERE id = ?2 AND protection = ?3)",
+        params![PROTECTED, environment, Protection::Protected.key()],
+        |row| row.get(0),
+    )?;
+    if starts_off {
+        switch(db, id, Protection::Protected, false)?;
+    }
+    Ok(())
+}
 
 /// A connection's AI settings beyond its access level.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +83,54 @@ impl ConnectionAi {
 }
 
 impl Store {
+    /// The app's AI switch and every connection's.
+    pub fn ai_switches(&self) -> Result<AiSwitches> {
+        Ok(AiSwitches {
+            app: self.setting(APP)?.is_none(),
+            off: self
+                .db
+                .prepare("SELECT connection FROM connection_ai WHERE off <> 0")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            protected_start_off: self.setting(PROTECTED)?.is_some(),
+        })
+    }
+
+    /// Turns AI on or off in the whole app, and records it. Nothing else
+    /// changes: conversations, keys and settings stay.
+    pub fn set_ai_in_app(&mut self, on: bool, audit: &Audit<'_>) -> Result<()> {
+        let tx = self.db.transaction()?;
+        flag(&tx, APP, !on)?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Turns AI on or off for connection `id`, and records it.
+    pub fn set_ai_on_connection(
+        &mut self,
+        id: i64,
+        protection: Protection,
+        on: bool,
+        audit: &Audit<'_>,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        switch(&tx, id, protection, on)?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether new connections to a protected environment start with AI
+    /// off, and records it. Those already saved are left as they are.
+    pub fn set_ai_protected_start_off(&mut self, off: bool, audit: &Audit<'_>) -> Result<()> {
+        let tx = self.db.transaction()?;
+        flag(&tx, PROTECTED, off)?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The AI settings of connection `id`, or its environment kind's defaults.
     pub fn connection_ai(&self, id: i64, protection: Protection) -> Result<ConnectionAi> {
         let row = self

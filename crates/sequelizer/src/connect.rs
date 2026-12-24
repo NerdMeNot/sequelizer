@@ -716,7 +716,7 @@ impl Connections {
 
 /// An engine's mark: its logo on its colour, or its short name where
 /// no logo is bundled.
-pub(super) fn engine_mark(engine: Engine, size: f32, palette: &Palette) -> Div {
+pub fn engine_mark(engine: Engine, size: f32, palette: &Palette) -> Div {
     let tile = div()
         .size(px(size))
         .flex_none()

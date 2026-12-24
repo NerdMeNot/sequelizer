@@ -46,6 +46,7 @@ use sequelizer_store::{
 
 use crate::ai::{self, Key};
 use crate::ai_reader::AiReader;
+use crate::ai_switch;
 use crate::db::{Connection, Credentials, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
@@ -151,6 +152,8 @@ impl Place {
 /// read from the store when the panel opens and before each question.
 #[derive(Debug, Clone)]
 pub(super) struct Rules {
+    /// The saved connection they are for: its AI switch.
+    connection: Option<i64>,
     /// `vendor/model`, or `None` when no model is set up for answers.
     model: Option<Box<str>>,
     key: KeyFrom,
@@ -761,6 +764,7 @@ impl Assistant {
         // put back the connection's own (on a busy machine, it did).
         self.loading = None;
         self.rules = Some(Rules {
+            connection: None,
             model: None,
             key: KeyFrom::None,
             address: None,
@@ -966,6 +970,25 @@ impl Assistant {
         // The conversation just left is listed under the starters.
         self.load_recent(cx);
         cx.emit(AssistantEvent::Kept);
+        cx.notify();
+    }
+
+    /// Whether AI is known to be off for this connection.
+    fn is_off(&self, cx: &gpui::App) -> bool {
+        self.place
+            .as_ref()
+            .is_some_and(|place| ai_switch::is_off(place.saved.as_ref().map(|s| s.id), cx))
+    }
+
+    /// AI was turned off here: what is under way ends and is kept as far
+    /// as it came, and the AI's connection closes. The conversation stays
+    /// for when it is turned on again.
+    pub fn turned_off(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+        self.reader = None;
+        self.rules = None;
+        self.loading = None;
+        self.setup = None;
         cx.notify();
     }
 
@@ -1491,7 +1514,9 @@ async fn compared(
     cx.update(|cx| read_rules(place, catalog, cx)).await
 }
 
-/// Reads the rules for `place` from the store.
+/// Reads the rules for `place` from the store: none where AI is off, so
+/// nothing is asked of a model there. Every answer, edit, draft and check
+/// starts from these.
 fn read_rules(
     place: &Place,
     catalog: Arc<Catalog>,
@@ -1507,7 +1532,14 @@ fn read_rules(
     // What fits is only asked of a saved connection's environment.
     let environment = place.saved.as_ref().and_then(|_| place.environment.clone());
     let group = place.saved.as_ref().map(|saved| saved.group.id);
-    cx.global::<Local>().ask(move |store| {
+    let connection = place.saved.as_ref().map(|saved| saved.id);
+    // Turned off a moment ago, or not kept: off all the same.
+    let off = ai_switch::is_off(connection, cx);
+    let asking = cx.global::<Local>().ask(move |store| {
+        // Unreadable: it may have been turned off, so it is.
+        if off || !store.ai_switches().is_ok_and(|s| s.on(connection)) {
+            return None;
+        }
         let scope = Scope {
             connection: &label,
             database: &database,
@@ -1556,7 +1588,8 @@ fn read_rules(
                 },
             ),
         };
-        Rules {
+        Some(Rules {
+            connection,
             model: provider.as_ref().and(model),
             key: provider.as_ref().map_or(KeyFrom::None, |p| p.key_from),
             address: provider.and_then(|p| p.address),
@@ -1568,8 +1601,9 @@ fn read_rules(
             knowledge: knowledge.into(),
             differs: differs.into(),
             wanted,
-        }
-    })
+        })
+    });
+    async move { asking.await.flatten() }
 }
 
 /// What a read does with personal columns: `personal`, as AI privacy has
@@ -1779,6 +1813,12 @@ async fn record_spend(model: Box<str>, spend: Spend, cx: &AsyncApp) {
     .await;
 }
 
+/// Why there are no rules to ask by, and what to do.
+const NO_RULES: (&str, &str) = (
+    "The AI can't be asked here",
+    "It is turned off in Settings › AI, or Sequelizer's own file couldn't be read.",
+);
+
 /// Checks the rules and gathers what the loop needs. An `Err` is the
 /// state the turn ends in.
 fn prepare(
@@ -1786,15 +1826,7 @@ fn prepare(
     rules: Option<Rules>,
     question: &str,
 ) -> Result<Asked, State> {
-    let rules = rules.ok_or_else(|| {
-        fail(
-            trouble(
-                "Sequelizer's own file couldn't be read",
-                "Try again. If it keeps failing, quit and reopen Sequelizer.",
-            ),
-            None,
-        )
-    })?;
+    let rules = rules.ok_or_else(|| fail(trouble(NO_RULES.0, NO_RULES.1), None))?;
     let Some(model) = rules.model.clone() else {
         return Err(fail(
             trouble(
@@ -2452,6 +2484,9 @@ async fn wait_for_person(
 /// Opens the AI's connection if it isn't open: as the connection's own
 /// login, in a read-only session.
 async fn open_reader(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) -> Result<(), String> {
+    if this.read_with(cx, Assistant::is_off).unwrap_or(true) {
+        return Err("AI is off for this connection".to_owned());
+    }
     let needed = this
         .update(cx, |assistant, cx| {
             if assistant.reader.is_some() {
@@ -2600,6 +2635,7 @@ mod tests {
     #[test]
     fn reads_need_the_access_and_rows() {
         let rules = |access, rows| Rules {
+            connection: None,
             model: None,
             key: KeyFrom::None,
             address: None,

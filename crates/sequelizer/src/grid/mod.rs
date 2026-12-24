@@ -543,9 +543,10 @@ impl ResultGrid {
     }
 
     /// The columns drawn as links, by name.
-    /// Offers "Fix it" on a failed statement.
-    pub const fn offer_fix(&mut self) {
-        self.fixable = true;
+    /// Whether a failed statement offers "Fix it" and "Explain this error",
+    /// which the AI does.
+    pub const fn offer_fix(&mut self, offer: bool) {
+        self.fixable = offer;
     }
 
     pub fn set_links(&mut self, links: Box<[Box<str>]>, cx: &mut Context<Self>) {
@@ -1663,30 +1664,28 @@ fn failed(
                     "The statement changed nothing."
                 }),
         )
-        .child(
+        .children(fixable.then(|| {
             div()
                 .flex()
                 .gap(px(S2))
-                .when(fixable, |d| {
-                    d.child(
-                        Button::new("fix-error", "Fix it")
-                            .icon(Icon::Sparkle)
-                            .small()
-                            .render(palette)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                // The event owns its words.
-                                cx.emit(ResultEvent::FixError(fix.clone()));
-                            })),
-                    )
-                })
+                .child(
+                    Button::new("fix-error", "Fix it")
+                        .icon(Icon::Sparkle)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            // The event owns its words.
+                            cx.emit(ResultEvent::FixError(fix.clone()));
+                        })),
+                )
                 .child(
                     Button::new("explain-error", "Explain this error")
                         .kind(Kind::Quiet)
                         .small()
                         .render(palette)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ResultEvent::ExplainError))),
-                ),
-        )
+                )
+        }))
 }
 
 /// A line of state over the empty result area.

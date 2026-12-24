@@ -82,7 +82,7 @@ impl AtlasView {
 
     /// Back to the sheet while editing; else Teach, Edit facts, History
     /// and AI, and Open in Work.
-    fn table_actions(page: &TablePage, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    fn table_actions(&self, page: &TablePage, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let name = &page.name;
         let (schema, table) = (Box::clone(&name.schema), Box::clone(&name.table));
         if page.editing {
@@ -109,10 +109,17 @@ impl AtlasView {
                         .on_click(cx.listener(|view, _, _, cx| view.editing(true, true, cx))),
                 )
                 .child(
-                    Button::new("atlas-table-more", "History and AI")
-                        .kind(Kind::Quiet)
-                        .render(palette)
-                        .on_click(cx.listener(|view, _, _, cx| view.editing(true, false, cx))),
+                    Button::new(
+                        "atlas-table-more",
+                        if self.ai_on(cx) {
+                            "History and AI"
+                        } else {
+                            "History"
+                        },
+                    )
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.editing(true, false, cx))),
                 )
                 .child(
                     Button::new("atlas-table-work", "Open in Work")
@@ -182,7 +189,7 @@ impl AtlasView {
                             .child(subtitle),
                     ),
             )
-            .child(Self::table_actions(page, palette, cx));
+            .child(self.table_actions(page, palette, cx));
         let body = if page.editing {
             div()
                 .flex_1()

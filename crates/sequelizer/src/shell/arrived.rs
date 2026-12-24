@@ -494,12 +494,13 @@ impl ArrivedView {
                     .render(palette)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::NewQuery))),
             )
-            .child(
+            .children(self.ai_on(cx).then(|| {
                 Button::new("page-ask", "Ask about it")
                     .icon(Icon::Chat)
                     .render(palette)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Ask))),
-            )
+                    .debug_selector(|| "page-ask".to_owned())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Ask)))
+            }))
             .children(self.describes(palette, cx))
             .child(
                 icon_button("page-refresh", Icon::Retry, palette.muted, palette)
@@ -508,8 +509,16 @@ impl ArrivedView {
             )
     }
 
+    /// Whether AI is on for this connection.
+    fn ai_on(&self, cx: &gpui::App) -> bool {
+        crate::ai_switch::on(self.saved.as_ref().map(|saved| saved.id), cx)
+    }
+
     /// Describe it, or Describe again; not while the offer below says it.
     fn describes(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !self.ai_on(cx) {
+            return None;
+        }
         let words = match (self.stage(cx), self.offer) {
             (Stage::Described, _) => "Describe again",
             (Stage::Nothing, Some(false)) => "Describe it",
@@ -541,7 +550,10 @@ impl ArrivedView {
                     Some(allow) => {
                         Some(self.limited(arrival.readable, arrival.tables, allow, palette, cx))
                     }
-                    None if self.offer == Some(true) && self.stage(cx) == Stage::Nothing => {
+                    None if self.offer == Some(true)
+                        && self.stage(cx) == Stage::Nothing
+                        && self.ai_on(cx) =>
+                    {
                         Some(Self::offered(palette, cx))
                     }
                     None => None,
@@ -830,12 +842,12 @@ impl ArrivedView {
                 saved.group.name, saved.environment.name
             )))
             .child(div().flex().flex_wrap().gap(px(S1)).children(pills))
-            .child(
+            .children(crate::ai_switch::on(Some(saved.id), cx).then(|| {
                 div()
                     .caption()
                     .text_color(rgb(palette.muted))
-                    .child("Into production, the assistant drops to suggest only."),
-            )
+                    .child("Into production, the assistant drops to suggest only.")
+            }))
             .child(
                 div()
                     .flex()
@@ -889,7 +901,7 @@ impl Render for ArrivedView {
         let meaning = self.meaning.as_ref().map(|(meaning, _)| meaning.clone());
         let (telling, asking) = meaning.as_ref().map_or((None, None), |meaning| {
             let meaning = meaning.read(cx);
-            (meaning.telling().cloned(), meaning.asking().cloned())
+            (meaning.telling(cx).cloned(), meaning.asking().cloned())
         });
         let page = div()
             .track_focus(&self.focus)

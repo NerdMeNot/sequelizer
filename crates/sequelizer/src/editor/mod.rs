@@ -280,12 +280,9 @@ impl SqlEditor {
     }
 
     /// Shows `hint` faintly on the cursor's line while it is empty.
-    #[must_use]
-    pub fn with_hint(self, hint: &'static str) -> Self {
-        Self {
-            hint: Some(hint.into()),
-            ..self
-        }
+    pub fn set_hint(&mut self, hint: Option<&'static str>, cx: &mut Context<Self>) {
+        self.hint = hint.map(Into::into);
+        cx.notify();
     }
 
     /// An editor that shows `text` and can't change it, as the DDL tab's.

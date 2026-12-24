@@ -222,10 +222,9 @@ impl Frame {
 
     /// Help › Keyboard Shortcuts.
     pub fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shortcuts.is_none() {
-            let appearance = self.appearance;
-            self.shortcuts = Some(cx.new(|cx| Shortcuts::new(appearance, cx)));
-        }
+        // Made each time: the AI's keys are listed only while it is on.
+        let appearance = self.appearance;
+        self.shortcuts = Some(cx.new(|cx| Shortcuts::new(appearance, cx)));
         self.go(Page::Shortcuts, window, cx);
     }
 

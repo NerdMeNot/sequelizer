@@ -27,7 +27,9 @@ const PAGES: [(Page, &str); 8] = [
 impl AtlasView {
     pub(super) fn nav(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let ready = self.ready();
-        let rows = PAGES.iter().map(|&(page, name)| {
+        let ai = self.ai_on(cx);
+        let pages = PAGES.iter().filter(|(page, _)| ai || *page != Page::Try);
+        let rows = pages.map(|&(page, name)| {
             // A table's page belongs to Tables; Teach me and a build to the Map.
             let on = self.page == page
                 || (page == Page::Tables && self.page == Page::Table)

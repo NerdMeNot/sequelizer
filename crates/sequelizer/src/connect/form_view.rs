@@ -644,7 +644,7 @@ impl Form {
                             )),
                     ),
             )
-            .child(note(palette, self.joining_words()))
+            .child(note(palette, self.joining_words(cx)))
     }
 
     /// The steps, while it connects and after a try that failed.

@@ -473,7 +473,7 @@ impl TableMeaning {
                                 })),
                         )
                     })
-                    .child(describe),
+                    .children(self.owner.read(cx).ai_on(cx).then_some(describe)),
             )
     }
 
@@ -577,12 +577,8 @@ impl TableMeaning {
         } else {
             why
         };
-        let tells = self
-            .owner
-            .read(cx)
-            .known
-            .as_ref()
-            .is_some_and(|k| k.model.is_some());
+        let owner = self.owner.read(cx);
+        let tells = owner.known.as_ref().is_some_and(|k| k.model.is_some()) && owner.ai_on(cx);
         let card = card(palette)
             .id("meaning-why")
             .occlude()
@@ -923,7 +919,7 @@ impl Render for TableMeaning {
                     })
             }
         };
-        let tells = owner.known.as_ref().is_some_and(|k| k.model.is_some());
+        let tells = owner.known.as_ref().is_some_and(|k| k.model.is_some()) && owner.ai_on(cx);
         let editing = self
             .editing
             .as_ref()

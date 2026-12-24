@@ -682,6 +682,11 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (connection, database, environment, schema, tbl, line)
     ) WITHOUT ROWID;
     ",
+    // Whether AI is turned off for a connection. The app's own switch is a
+    // setting.
+    "
+    ALTER TABLE connection_ai ADD COLUMN off INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -922,8 +927,8 @@ mod tests {
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM pragma_table_info('connection_ai')"),
-            6,
-            "privacy is left, and the scope and asking added after"
+            7,
+            "privacy is left, and the scope, asking and off added after"
         );
         assert_eq!(
             count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),

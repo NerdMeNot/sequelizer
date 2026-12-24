@@ -9,6 +9,9 @@
 
 mod access;
 mod environments;
+mod switches;
+
+pub use switches::ON_OFF;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +23,7 @@ use sequelizer_ai::{Checked, Group, Job, LocalModel, ModelInfo, ProviderInfo, Tr
 use sequelizer_store::{AiProvider, AiSpend, KeyFrom};
 
 use crate::ai::{self, Key};
+use crate::ai_switch;
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -69,7 +73,11 @@ struct Saved {
 
 /// A local Ollama server: looked for when the window opens.
 enum Ollama {
-    Looking { _task: Task<()> },
+    /// AI is off: not looked for.
+    Unasked,
+    Looking {
+        _task: Task<()>,
+    },
     Running(Vec<LocalModel>),
     Absent,
 }
@@ -105,6 +113,7 @@ pub struct Settings {
     /// What the AI may read on one connection, being changed in place.
     scoping: Option<access::Scoping>,
     environments: environments::EnvironmentsPage,
+    _switched: Subscription,
     _events: Vec<Subscription>,
 }
 
@@ -294,7 +303,18 @@ impl Settings {
                 cx.notify();
             }),
         ];
-        let ollama = Self::look_for_ollama(cx);
+        // Nothing is looked for while AI is off; turned on here, it is.
+        let ollama = if ai_switch::in_app(cx) {
+            Self::look_for_ollama(cx)
+        } else {
+            Ollama::Unasked
+        };
+        let switched = cx.observe_global::<ai_switch::Switches>(|settings, cx| {
+            if ai_switch::in_app(cx) && matches!(settings.ollama, Ollama::Unasked) {
+                settings.ollama = Self::look_for_ollama(cx);
+            }
+            cx.notify();
+        });
         let settings = Self {
             appearance,
             focus: cx.focus_handle(),
@@ -314,6 +334,7 @@ impl Settings {
             confirm,
             scoping: None,
             environments: environments::EnvironmentsPage::new(rename, add),
+            _switched: switched,
             _events: events,
         };
         Self::reload(cx);
@@ -692,8 +713,15 @@ impl Render for Settings {
         let palette = self.appearance.palette();
         let content: AnyElement = match (&self.saved, self.page) {
             (None, _) => div().into_any_element(),
+            // Not read yet: a moment.
+            (Some(_), page) if page != Page::Environments && ai_switch::read(cx).is_none() => {
+                div().into_any_element()
+            }
+            (Some(_), page) if page != Page::Environments && !ai_switch::in_app(cx) => {
+                self.off_page(palette, cx).into_any_element()
+            }
             (Some(saved), Page::Overview) if saved.providers.is_empty() => {
-                self.empty(palette, cx).into_any_element()
+                self.empty(saved, palette, cx).into_any_element()
             }
             (Some(saved), Page::Overview) => self.overview(saved, palette, cx).into_any_element(),
             (Some(_), Page::Add(picked)) => self.add(picked, palette, cx).into_any_element(),
@@ -926,40 +954,6 @@ fn pick_row(
 /// any name, so the app names it this.
 use crate::ai::{LLAMACPP, LLAMACPP_MODEL};
 
-/// What works without AI, and what waits for it.
-fn stays_off(palette: &Palette) -> Div {
-    card(palette)
-        .child(heading(palette, "What stays off until then", ""))
-        .children(
-            [
-                (
-                    "Assistant panel",
-                    "Says AI is off, with a link here. Every other panel works.",
-                ),
-                (
-                    "⇧⌘I in the editor",
-                    "Hidden. Completions come from the catalog and never used AI.",
-                ),
-                (
-                    "Database review",
-                    "Explains what it would do, and links here.",
-                ),
-                (
-                    "Table memory",
-                    "Your own notes still work; no cards are written.",
-                ),
-            ]
-            .into_iter()
-            .map(|(what, how)| {
-                div()
-                    .flex()
-                    .gap(px(S3))
-                    .child(div().w(px(160.)).flex_none().medium().child(what))
-                    .child(note(palette, how))
-            }),
-        )
-}
-
 /// What a failed check said, and what to do.
 fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
     div()
@@ -995,7 +989,9 @@ fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
 impl Settings {
     /// The sections: AI, and what the AI may run and see per connection.
     fn side(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        let ai = ai_switch::in_app(cx);
         let here = match self.page {
+            Page::Access | Page::Privacy if !ai => Page::Overview,
             Page::Overview | Page::Add(_) | Page::Provider(_) | Page::Pick(_) => Page::Overview,
             Page::Access => Page::Access,
             Page::Privacy => Page::Privacy,
@@ -1018,6 +1014,8 @@ impl Settings {
                     (Page::Environments, "Environments"),
                 ]
                 .into_iter()
+                // What it may do says nothing while it is off everywhere.
+                .filter(|(page, _)| ai || !matches!(page, Page::Access | Page::Privacy))
                 .map(|(page, name)| {
                     let on = page == here;
                     div()
@@ -1044,9 +1042,11 @@ impl Settings {
         palette: &Palette,
         title: impl Into<SharedString>,
         sub: impl Into<SharedString>,
+        cx: &App,
     ) -> Div {
         let (state, color) = match &self.saved {
-            Some(saved) if saved.providers.is_empty() => ("Off".to_owned(), palette.warning),
+            Some(_) if !ai_switch::in_app(cx) => ("Off".to_owned(), palette.muted),
+            Some(saved) if saved.providers.is_empty() => ("Not set up".to_owned(), palette.warning),
             Some(saved) => (
                 format!(
                     "On · {}",
@@ -1094,7 +1094,7 @@ impl Settings {
     }
 
     /// No provider yet: the ways in, what was found, and what stays off.
-    fn empty(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn empty(&self, saved: &Saved, palette: &Palette, cx: &Context<Self>) -> Div {
         let ways: [(&'static str, &'static str, &'static str, Page); 2] = [
             (
                 "Use an API key",
@@ -1114,11 +1114,12 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .child(self.title(palette, "AI", "Not set up."))
+            .child(self.title(palette, "AI", "Nobody answers yet: choose who does.", cx))
+            .child(Self::switches(saved, palette, cx))
             .child(
                 card(palette)
                     .child(div().child(
-                        "Sequelizer works fully without AI. Turn it on to get answers that explain plans and draft SQL, ⇧⌘I edits in the editor, the database review, and table memory.",
+                        "Sequelizer works fully without AI. With it, you can ask about your database, have SQL written and errors fixed in the editor, and have your tables described.",
                     ))
                     .child(div().flex().gap(px(S3)).children(ways.into_iter().enumerate().map(
                         |(i, (title, what, go, page))| {
@@ -1178,7 +1179,6 @@ impl Settings {
                             )
                     })),
             )
-            .child(stays_off(palette))
     }
 
     /// Providers found on this Mac but not set up: a running Ollama, and
@@ -1233,8 +1233,10 @@ impl Settings {
             .child(self.title(
                 palette,
                 "AI",
-                "Which models do which job, who provides them, and what it costs.",
+                "Where it is on, which models do which job, who provides them, and what it costs.",
+                cx,
             ))
+            .child(Self::switches(saved, palette, cx))
             .when_some(self.failure(), |d, trouble| d.child(trouble_box(palette, trouble)))
             .child(
                 card(palette)
@@ -1563,6 +1565,7 @@ impl Settings {
                 palette,
                 "Add a provider",
                 "Anything rig supports. Pick one; you can add more later.",
+                cx,
             ))
             .when_some(picked, |d, vendor| d.child(self.form(vendor, palette, cx)))
             .child(
@@ -1635,7 +1638,7 @@ impl Settings {
             return "Expected at localhost:8080, where llama-server listens unless told otherwise. No key needed; nothing leaves this Mac.".to_owned();
         }
         match &self.ollama {
-            Ollama::Looking { .. } => "Looking for it…".to_owned(),
+            Ollama::Unasked | Ollama::Looking { .. } => "Looking for it…".to_owned(),
             Ollama::Running(models) if models.is_empty() => {
                 "It's running, with no models yet. Pull one first: ollama pull qwen3:8b".to_owned()
             }
@@ -1760,6 +1763,7 @@ impl Settings {
                 palette,
                 name,
                 "Its key, its check, its address, and the models it offers.",
+                cx,
             ))
             .child(self.provider_details(provider, vendor, palette, cx))
             .child(self.models_card(saved, vendor, palette, cx))
@@ -2091,7 +2095,7 @@ impl Settings {
             .flex_col()
             .gap(px(S4))
             .child(Self::back(palette, "AI", Page::Overview, cx))
-            .child(self.title(palette, "Choose a model", job.title()))
+            .child(self.title(palette, "Choose a model", job.title(), cx))
             .child(
                 card(palette)
                     .child(note(palette, estimate))
@@ -2223,5 +2227,58 @@ mod tests {
         for (i, job) in Job::ALL.into_iter().enumerate() {
             assert_eq!(job_index(job), i);
         }
+    }
+
+    /// The app's switch, from Settings: off, the section shows it alone
+    /// and nothing is looked for; on again, everything is back.
+    #[gpui::test]
+    fn ai_is_turned_off_for_the_whole_app_here(cx: &mut gpui::TestAppContext) {
+        fn until(
+            cx: &mut gpui::VisualTestContext,
+            what: &str,
+            done: impl Fn(&mut gpui::VisualTestContext) -> bool,
+        ) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "waited for {what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+        }
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(Io::start().unwrap());
+            cx.set_global(Local::start(None).unwrap());
+            ai_switch::start(cx);
+        });
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            Settings::new(Appearance::default(), Page::Overview, window, cx)
+        });
+        until(cx, "the switch", |cx| cx.debug_bounds("ai-app-1").is_some());
+        assert!(cx.read(ai_switch::in_app));
+
+        press("ai-app-1", cx);
+        assert!(!cx.read(ai_switch::in_app), "at once");
+        // A page that would send something shows the switch instead.
+        settings.update_in(cx, |settings, window, cx| {
+            settings.show(Page::Add(Some("ollama")), window, cx);
+        });
+        until(cx, "the switch alone", |cx| {
+            cx.debug_bounds("ai-app-0").is_some()
+        });
+
+        press("ai-app-0", cx);
+        until(cx, "it kept", |cx| cx.read(ai_switch::in_app));
+        until(cx, "the page asked for", |cx| {
+            cx.debug_bounds("ai-app-0").is_none()
+        });
     }
 }

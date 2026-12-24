@@ -560,5 +560,29 @@ impl Render for Setup {
             )
             .children(self.outcome(palette))
             .child(self.check_row(palette, cx))
+            .when(self.aim == Aim::Start, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S2))
+                        .text_color(rgb(palette.muted))
+                        .child(div().small().child("Everything else works without this."))
+                        .child(
+                            Button::new("setup-no-ai", "I don't want AI in Sequelizer")
+                                .kind(Kind::Quiet)
+                                .small()
+                                .render(palette)
+                                .debug_selector(|| "setup-no-ai".to_owned())
+                                .on_click(|_, _, cx| {
+                                    crate::windows::show_settings(
+                                        crate::settings::Page::Overview,
+                                        cx,
+                                    );
+                                }),
+                        ),
+                )
+            })
     }
 }

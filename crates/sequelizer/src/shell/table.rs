@@ -13,7 +13,6 @@ mod add_row;
 mod export;
 pub(super) use export::{downloads, shown};
 mod import;
-pub(super) mod knowledge;
 mod parts;
 mod relations;
 mod review;

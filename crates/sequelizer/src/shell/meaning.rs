@@ -19,6 +19,7 @@ mod converse;
 mod data;
 pub(super) mod differs;
 pub(super) mod fit;
+pub(in crate::shell) mod kept;
 mod page;
 mod past;
 pub(super) mod renamed;
@@ -48,9 +49,9 @@ use self::past::Past;
 use self::run::Run;
 use self::telling::Telling;
 use super::assistant::Assistant;
-use super::atlas::data::Place;
 use crate::ai_switch;
 use crate::local::Local;
+use kept::Place;
 
 /// What Meaning asks of the window.
 pub(super) enum MeaningEvent {

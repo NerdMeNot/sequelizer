@@ -297,7 +297,7 @@ mod tests {
     use sequelizer_context::facts::{self, Facts};
 
     use super::*;
-    use crate::shell::atlas::data::keep_facts;
+    use crate::shell::meaning::kept::keep_facts;
 
     const SCOPE: Scope<'static> = Scope {
         connection: "database:1",

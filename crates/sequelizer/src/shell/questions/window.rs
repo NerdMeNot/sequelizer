@@ -76,7 +76,7 @@ impl Shell {
         let Link::Open { label, connection } = &self.link else {
             return;
         };
-        let key = self.knowledge_scope(label, connection.database()).key;
+        let key = self.knowledge_key(label, connection.database());
         let id = self.saved.as_ref().map(|saved| saved.id);
         // A handle on the connection's queue, and the reader's own copy of
         // where it goes.

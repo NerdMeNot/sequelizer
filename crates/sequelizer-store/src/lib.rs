@@ -1227,7 +1227,6 @@ const fn surface_str(surface: Surface) -> &'static str {
     match surface {
         Surface::Work => "work",
         Surface::Admin => "admin",
-        Surface::Atlas => "atlas",
         Surface::Converse => "converse",
         Surface::Questions => "questions",
         Surface::Dashboards => "dashboards",
@@ -1238,9 +1237,9 @@ const fn surface_str(surface: Surface) -> &'static str {
 
 fn parse_surface(text: &str) -> Result<Surface> {
     match text {
-        "work" => Ok(Surface::Work),
+        // The Atlas was a page of its own once, and read as Work does.
+        "work" | "atlas" => Ok(Surface::Work),
         "admin" => Ok(Surface::Admin),
-        "atlas" => Ok(Surface::Atlas),
         "converse" => Ok(Surface::Converse),
         "questions" => Ok(Surface::Questions),
         "dashboards" => Ok(Surface::Dashboards),

@@ -11,8 +11,8 @@ use gpui::{
 use sequelizer_engine::Engine;
 
 use super::{
-    HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse, ShowDashboards,
-    ShowMonitor, ShowOptimise, ShowQuestions,
+    HistoryPreview, QueryTab, Shell, ShowAdmin, ShowConverse, ShowDashboards, ShowMonitor,
+    ShowOptimise, ShowQuestions,
 };
 use crate::assets::Icon;
 use crate::connect::engine_mark;
@@ -33,7 +33,6 @@ pub(super) enum Section {
     Questions,
     Optimise,
     Monitor,
-    Atlas,
     Admin,
 }
 
@@ -71,8 +70,6 @@ impl Shell {
             Section::Optimise
         } else if self.monitor_shown() {
             Section::Monitor
-        } else if self.atlas_shown() {
-            Section::Atlas
         } else if self.admin_shown() {
             Section::Admin
         } else {
@@ -242,14 +239,6 @@ impl Shell {
                 self.has_admin()
                     .then(|| self.rail_monitor(front == Section::Monitor, palette)),
             )
-            .child(page(
-                Section::Atlas,
-                "rail-atlas",
-                (Icon::Database, "Atlas"),
-                "Atlas: what is understood about it",
-                Some("⇧⌘U"),
-                || Box::new(ShowAtlas),
-            ))
             .children(self.has_admin().then(|| {
                 page(
                     Section::Admin,

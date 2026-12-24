@@ -349,6 +349,9 @@ impl Meaning {
             .when(!known.database.terms.is_empty(), |d| {
                 d.child(words(known, palette))
             })
+            .when(!known.database.rules.is_empty(), |d| {
+                d.child(rules(known, palette))
+            })
             .child(schemas(known, palette))
             .into_any_element()
     }
@@ -802,6 +805,28 @@ fn words(known: &Known, palette: &Palette) -> Div {
                 Some(mark),
                 palette,
             )
+        }))
+}
+
+/// What every answer follows, as the person said it.
+fn rules(known: &Known, palette: &Palette) -> Div {
+    card(palette)
+        .child(
+            div()
+                .h(px(CARD_ROW + S1))
+                .px(px(S4))
+                .flex()
+                .items_center()
+                .child(div().body().semibold().child("Every answer follows")),
+        )
+        .children(known.database.rules.iter().map(|rule| {
+            div()
+                .px(px(S4))
+                .py(px(S2))
+                .border_t_1()
+                .border_color(rgb(palette.line))
+                .body()
+                .child(rule.to_string())
         }))
 }
 

@@ -4,7 +4,7 @@
 //! an earlier environment is on its way; one only the last has was made
 //! there alone.
 //!
-//! What is known about the database and its tables is the Atlas's.
+//! What is known about the database and its tables is Meaning's.
 //!
 //! Everything is read from Sequelizer's own file: the catalogs last read
 //! on each environment. Nothing here connects to another environment's

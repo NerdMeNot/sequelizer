@@ -1,13 +1,12 @@
-//! A table's knowledge drafted by the AI, when the person asks for it on
-//! the Knowledge tab: from the catalog alone, or with sample rows read on
-//! this window's environment (through the AI's read-only connection, its
-//! personal columns withheld or redacted as AI privacy says, the read
-//! audited). The draft waits as a proposal: nothing is kept until the
-//! person keeps it.
+//! What a table holds, written by the AI for Meaning: from the catalog
+//! alone, or with sample rows read on this window's environment (through
+//! the AI's read-only connection, its personal columns withheld or
+//! redacted as AI privacy says, the read audited). Meaning checks it and
+//! keeps it.
 
 use std::sync::Arc;
 
-use gpui::{AsyncApp, Context, WeakEntity};
+use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::facts::{self, Facts};
 use sequelizer_context::knowledge::{self, DraftFrom};
@@ -52,41 +51,6 @@ const WRITTEN: u64 = 8_000;
 /// The most a draft of the unclear columns may write.
 const DRAFTED: u64 = 1_500;
 
-/// The drafted facts as the store keeps them, or why there are none.
-pub type Drafted = Result<Box<str>, Trouble>;
-
-impl Assistant {
-    /// Drafts `ask`'s table's text and hands it to `done` on the UI
-    /// thread.
-    pub fn draft_knowledge(
-        &self,
-        ask: DraftAsk,
-        done: impl FnOnce(Drafted, &mut gpui::App) + 'static,
-        cx: &Context<Self>,
-    ) {
-        // The task's own copy: it outlives this borrow of the panel.
-        let place = self.place.clone();
-        let rules = place
-            .as_ref()
-            .map(|place| read_rules(place, Arc::clone(&self.whole), cx));
-        // Detached on purpose: it holds the assistant weakly and ends by
-        // itself; a closed window drops its answer.
-        cx.spawn(async move |this, cx| {
-            let drafted = match (place, rules) {
-                (Some(place), Some(rules)) => draft(&this, &place, ask, rules.await, cx)
-                    .await
-                    .map(|described| described.facts.to_yaml().into()),
-                _ => Err(refused(
-                    "Not connected yet",
-                    "Try again once the connection is open.",
-                )),
-            };
-            cx.update(|cx| done(drafted, cx));
-        })
-        .detach();
-    }
-}
-
 /// Writes what `ask`'s table holds, for Meaning, which keeps it itself.
 pub async fn describe(
     this: &WeakEntity<Assistant>,
@@ -97,7 +61,9 @@ pub async fn describe(
     draft(this, &place, ask, rules.await, cx).await
 }
 
-/// Runs one check of Meaning's as [`Assistant::probe`] does.
+/// Runs one check of what is known (`sequelizer_pg::atlas::probe_sql`)
+/// through the AI's read-only session, audited. Nothing of it goes to a
+/// model.
 pub async fn check(this: &WeakEntity<Assistant>, sql: &str, cx: &mut AsyncApp) -> Probed {
     let (place, rules) = where_and_how(this, cx)?;
     probe(this, &place, sql, rules.await, cx).await
@@ -143,37 +109,6 @@ pub type Probed = Result<Vec<Box<[Option<Box<str>>]>>, Trouble>;
 /// Rows a check reads at most: its statements group and count.
 const PROBE_ROWS: u32 = 100;
 
-impl Assistant {
-    /// Runs one of the Atlas's checks (`sequelizer_pg::atlas::probe_sql`)
-    /// through the AI's read-only session, audited, and hands its rows
-    /// to `done`. Nothing of it goes to a model.
-    pub fn probe(
-        &self,
-        sql: String,
-        done: impl FnOnce(Probed, &mut gpui::App) + 'static,
-        cx: &Context<Self>,
-    ) {
-        // The task's own copy: it outlives this borrow of the panel.
-        let place = self.place.clone();
-        let rules = place
-            .as_ref()
-            .map(|place| read_rules(place, Arc::clone(&self.whole), cx));
-        // Detached on purpose: it holds the assistant weakly and ends by
-        // itself; a closed window drops its answer.
-        cx.spawn(async move |this, cx| {
-            let probed = match (place, rules) {
-                (Some(place), Some(rules)) => probe(&this, &place, &sql, rules.await, cx).await,
-                _ => Err(refused(
-                    "Not connected yet",
-                    "Try again once the connection is open.",
-                )),
-            };
-            cx.update(|cx| done(probed, cx));
-        })
-        .detach();
-    }
-}
-
 async fn probe(
     this: &WeakEntity<Assistant>,
     place: &Place,
@@ -210,7 +145,7 @@ async fn probe(
         .ok_or_else(|| refused("Couldn't check", "The window closed."))?;
     let read = reading.await;
     let outcome: Box<str> = match &read {
-        Ok(read) => format!("ok, {} rows, an Atlas check", read.rows.len()).into(),
+        Ok(read) => format!("ok, {} rows, a check of what is known", read.rows.len()).into(),
         Err(error) => format!("refused or failed: {error}").into(),
     };
     audit(place, sql, outcome, cx).await;

@@ -2282,6 +2282,26 @@ fn what_the_rows_speak_against_is_kept_for_here_alone(cx: &mut TestAppContext) {
 /// A column marked personal in Meaning, with nothing said in the database:
 /// the AI's session keeps its values back from the next read on, a query
 /// that would tell them is refused, and no request to the model has them.
+/// Reads `sql` as a check of what is known does: through the AI's session.
+fn checked(
+    assistant: &Entity<super::assistant::Assistant>,
+    sql: &str,
+    cx: &mut VisualTestContext,
+) -> super::assistant::draft::Probed {
+    let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let heard = std::rc::Rc::clone(&answer);
+    let sql = sql.to_owned(); // the task outlives this call
+    assistant.update(cx, |_, cx| {
+        cx.spawn(async move |this, cx| {
+            let rows = super::assistant::draft::check(&this, &sql, cx).await;
+            *heard.borrow_mut() = Some(rows);
+        })
+        .detach();
+    });
+    until(cx, "the read", |_| answer.borrow().is_some());
+    answer.take().unwrap()
+}
+
 #[gpui::test]
 fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
     let access = sequelizer_engine::AiAccess::Read;
@@ -2309,19 +2329,8 @@ fn a_column_marked_personal_is_kept_from_the_ai(cx: &mut TestAppContext) {
         .unwrap();
     };
     let read = |sql: &str, cx: &mut VisualTestContext| {
-        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let heard = std::rc::Rc::clone(&answer);
-        shell.update(cx, |shell, cx| {
-            shell.assistant.update(cx, |assistant, cx| {
-                assistant.probe(
-                    sql.into(),
-                    move |rows, _| *heard.borrow_mut() = Some(rows),
-                    cx,
-                );
-            });
-        });
-        until(cx, "the read", |_| answer.borrow().is_some());
-        answer.take().unwrap()
+        let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+        checked(&assistant, sql, cx)
     };
     // A local environment sends personal columns unless told otherwise.
     let id = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().id);
@@ -2600,17 +2609,7 @@ fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
     until(cx, "it refused", |cx| {
         assistant.read_with(cx, |a, _| !a.busy())
     });
-    let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let heard = std::rc::Rc::clone(&answer);
-    assistant.update(cx, |assistant, cx| {
-        assistant.probe(
-            "SELECT 1".into(),
-            move |read, _| *heard.borrow_mut() = Some(read.is_err()),
-            cx,
-        );
-    });
-    until(cx, "the read refused", |_| answer.borrow().is_some());
-    assert_eq!(*answer.borrow(), Some(true));
+    assert!(checked(&assistant, "SELECT 1", cx).is_err());
 
     // A table's meaning is still written by hand.
     let table = sequelizer_engine::ObjectKind::Table;

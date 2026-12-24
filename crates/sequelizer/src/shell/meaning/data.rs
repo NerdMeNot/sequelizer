@@ -21,8 +21,7 @@ use sequelizer_store::{ConnectionAi, Error, Scope, Store, Write};
 use super::fit::{self, Compared, keep_here};
 use super::renamed::{self, Renames};
 use super::steps::{ANSWERED, EDITED, REMOVED, SAID};
-use crate::shell::atlas::data::{Place, learned, members, sorted};
-use crate::shell::table::knowledge::draft::estimate;
+use crate::shell::meaning::kept::{Place, learned, members, sorted};
 
 /// What History says of a description.
 pub(super) const BY_AI: &str = "Described by AI";
@@ -723,4 +722,23 @@ pub(super) fn drop_column(
         &after,
         (&what, false),
     )
+}
+
+/// About how many tokens a draft sends: the preamble, and the rows at a
+/// guessed eight tokens a value.
+fn estimate(table: &Table, current: &str, rows: Option<u16>) -> u64 {
+    let preamble = knowledge::draft_preamble(&knowledge::DraftFrom {
+        table,
+        current: Some(current),
+        samples: None,
+        environment: None,
+        note: None,
+        every_column: false,
+        queries: None,
+    });
+    let base = u64::try_from(knowledge::tokens(&preamble)).unwrap_or(u64::MAX);
+    let values = rows.map_or(0, |rows| {
+        u64::from(rows) * u64::try_from(table.columns.len()).unwrap_or(u64::MAX) * 8
+    });
+    base.saturating_add(values)
 }

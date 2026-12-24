@@ -17,7 +17,7 @@ use sequelizer_store::{Environment, Error, Scope, Store};
 use super::Meaning;
 use super::fit::keep_here;
 use super::table::TableMeaning;
-use crate::shell::atlas::data::Place;
+use crate::shell::meaning::kept::Place;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;

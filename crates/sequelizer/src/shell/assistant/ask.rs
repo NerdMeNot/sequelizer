@@ -659,8 +659,8 @@ impl Assistant {
                     },
                 )
                 .ok();
-            // Where a term came from is the Atlas's; the answer needs none of it.
-            crate::shell::atlas::note_terms(store, scope, &about, at).ok();
+            // Where a term came from is Meaning's; the answer needs none of it.
+            crate::shell::meaning::kept::note_terms(store, scope, &about, at).ok();
             wrote
         });
         cx.spawn(async move |_, cx| {

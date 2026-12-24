@@ -24,7 +24,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::draft::{self, DraftAsk};
-use crate::shell::atlas::data::Place;
+use crate::shell::meaning::kept::Place;
 use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};

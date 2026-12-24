@@ -148,10 +148,12 @@ impl Assistant {
                     at,
                 },
             )?;
-            // Where the new warning came from, for the Atlas.
+            // Where the new warning came from.
             if let Ok(after) = facts::read_table(&text) {
                 let before = facts::read_table(&before).unwrap_or_default();
-                crate::shell::atlas::note_written(store, scope, name, &before, &after, false, at)?;
+                crate::shell::meaning::kept::note_written(
+                    store, scope, name, &before, &after, false, at,
+                )?;
             }
             Ok::<_, sequelizer_store::Error>(Some(id))
         });

@@ -100,15 +100,13 @@ pub enum ExplorerEvent {
     Database(Box<str>),
     /// Show this database's Overview.
     Overview,
-    /// Show the Atlas, on Areas & schemas with this schema's form open
-    /// when one is named.
-    Known(Option<Box<str>>),
+    /// Show what is known about the database: its own page.
+    Known,
     /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
     Places,
     /// Show the database's environments (only from
-    /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it):
-    /// the Atlas instead when true.
-    Environments(bool),
+    /// `SEQUELIZER_DEV_DATABASE`; the title bar's switcher offers it).
+    Environments,
     /// Show Admin (only from `SEQUELIZER_DEV_ADMIN`: the list offers no
     /// Admin action).
     Admin,
@@ -405,7 +403,7 @@ impl Explorer {
         self.catalog.as_deref()
     }
 
-    /// The same, shared: the Atlas holds it too.
+    /// The same, shared: Meaning holds it too.
     pub(super) fn shared_catalog(&self) -> Option<Arc<Catalog>> {
         self.catalog.as_ref().map(Arc::clone)
     }
@@ -518,16 +516,8 @@ impl Explorer {
             cx.emit(ExplorerEvent::Overview);
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
-        // (`knowledge`: the Atlas; `schema:<name>`: that schema's form there).
-        if let Ok(page) = std::env::var("SEQUELIZER_DEV_DATABASE") {
-            match page.strip_prefix("schema:") {
-                Some(schema) => cx.emit(ExplorerEvent::Known(Some(schema.into()))),
-                None => cx.emit(ExplorerEvent::Environments(page == "knowledge")),
-            }
-        }
-        // SEQUELIZER_DEV_ATLAS=<page>: the Atlas on that page.
-        if std::env::var_os("SEQUELIZER_DEV_ATLAS").is_some() {
-            cx.emit(ExplorerEvent::Known(None));
+        if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
+            cx.emit(ExplorerEvent::Environments);
         }
         // SEQUELIZER_DEV_ADMIN=1: Admin's Sessions and locks.
         if std::env::var_os("SEQUELIZER_DEV_ADMIN").is_some() {
@@ -1563,7 +1553,7 @@ impl Explorer {
         )
         .on_click(cx.listener(|explorer, _, _, cx| {
             explorer.menu = None;
-            cx.emit(ExplorerEvent::Known(None));
+            cx.emit(ExplorerEvent::Known);
             cx.notify();
         }))
         .into_any_element();
@@ -1664,17 +1654,15 @@ impl Explorer {
             .and_then(|index| self.listing.schemas().get(usize::try_from(index).ok()?))
             .map(|schema| schema.name.to_string());
         let known = shown.map(|schema| {
-            // The menu's own copy, for its click.
-            let named: Box<str> = schema.as_str().into();
             item(
                 ("schema-known", 0),
                 format!("About {schema}"),
-                "what it holds, notes".to_owned(),
+                "what it holds".to_owned(),
                 false,
             )
-            .on_click(cx.listener(move |explorer, _, _, cx| {
+            .on_click(cx.listener(|explorer, _, _, cx| {
                 explorer.menu = None;
-                cx.emit(ExplorerEvent::Known(Some(named.clone())));
+                cx.emit(ExplorerEvent::Known);
                 cx.notify();
             }))
             .into_any_element()

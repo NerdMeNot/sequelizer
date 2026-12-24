@@ -6,7 +6,6 @@
 mod admin;
 mod arrived;
 mod assistant;
-mod atlas;
 mod batch;
 mod came;
 mod carried;
@@ -77,7 +76,6 @@ use assistant::about::{About, Origin};
 use assistant::converse::{ConverseEvent, ConverseView};
 use assistant::edit::{EditEvent, InlineEdit};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
-use atlas::{AtlasEvent, AtlasView};
 use batch::{Batch, Queued};
 use changed::{Changed, ChangedView, Look, Said};
 use conversations::{ConversationEvent, ConversationList};
@@ -122,7 +120,6 @@ actions!(
         ShowSaved,
         ShowOverview,
         ShowChanged,
-        ShowAtlas,
         ToggleAssistant,
         EditWithAi,
         ShowAdmin,
@@ -165,7 +162,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleAssistant, None),
         KeyBinding::new("cmd-shift-i", EditWithAi, None),
         KeyBinding::new("cmd-shift-a", ShowAdmin, None),
-        KeyBinding::new("cmd-shift-u", ShowAtlas, None),
         KeyBinding::new("ctrl-cmd-down", NextEnvironment, None),
         KeyBinding::new("ctrl-cmd-up", PreviousEnvironment, None),
         KeyBinding::new("cmd-o", GoToObject, None),
@@ -182,8 +178,6 @@ pub fn bind_keys(cx: &mut App) {
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
-    table::knowledge::bind_keys(cx);
-    atlas::bind_keys(cx);
     let chords = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ];
@@ -255,8 +249,6 @@ pub struct Shell {
     /// What is known about the database, once its page was shown: a
     /// description under way goes on with the page closed.
     meaning: Option<MeaningHold>,
-    /// The Atlas, once opened: it keeps its page while Work is shown.
-    atlas: Option<AtlasHold>,
     saved_sql: Entity<SavedList>,
     _saved_events: Subscription,
     /// Export, for a query's rows, while open.
@@ -512,11 +504,6 @@ struct AdminHold {
 
 struct MeaningHold {
     view: Entity<Meaning>,
-    _events: Subscription,
-}
-
-struct AtlasHold {
-    view: Entity<AtlasView>,
     _events: Subscription,
 }
 
@@ -856,7 +843,6 @@ impl Shell {
             surface: Surface::Work,
             admin: None,
             meaning: None,
-            atlas: None,
             dragging: false,
             txn: Txn::default(),
             keeping: left_off::Keeping::default(),
@@ -1327,11 +1313,6 @@ impl Shell {
                     shell.assistant.update(cx, |assistant, cx| {
                         assistant.set_catalog(Arc::clone(&catalog), cx);
                     });
-                    if let Some(atlas) = &shell.atlas {
-                        atlas
-                            .view
-                            .update(cx, |view, cx| view.set_catalog(Arc::clone(&catalog), cx));
-                    }
                     if let Some(meaning) = &shell.meaning {
                         meaning
                             .view
@@ -1404,10 +1385,8 @@ impl Shell {
             ExplorerEvent::Changed => self.open_changed(window, cx),
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
-            ExplorerEvent::Environments(true) => self.open_atlas(window, cx),
-            ExplorerEvent::Environments(false) => self.open_database(window, cx),
-            ExplorerEvent::Known(None) => self.show_page(window, cx),
-            ExplorerEvent::Known(schema) => self.open_known(schema.as_deref(), window, cx),
+            ExplorerEvent::Environments => self.open_database(window, cx),
+            ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Admin => self.open_admin(false, window, cx),
             ExplorerEvent::Find(text) => {
@@ -1917,46 +1896,20 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Atlas, in place of the list and the tabs; with a schema, on
-    /// Areas & schemas with that schema's form open.
-    fn open_known(&mut self, schema: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_atlas(window, cx);
-        if let (Some(schema), Some(atlas)) = (schema, &self.atlas) {
-            atlas
-                .view
-                .update(cx, |view, cx| view.edit_schema_page(schema, window, cx));
-        }
-    }
-
-    /// Shows the Atlas in place of the list and the tabs, opening it the
-    /// first time.
-    fn open_atlas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.atlas.is_none() {
-            let Some(hold) = self.new_atlas(window, cx) else {
-                return;
-            };
-            self.atlas = Some(hold);
-        }
-        let Some(atlas) = &self.atlas else {
-            return;
-        };
-        atlas.view.read(cx).focus_handle(cx).focus(window, cx);
-        self.surface = Surface::Atlas;
-        self.refresh_tray(cx);
-        cx.notify();
-    }
-
     /// Where what is known about the window's database is kept.
-    fn known_place(&self, label: &str, connection: &Connection) -> atlas::data::Place {
-        let scope = self.knowledge_scope(label, connection.database());
-        atlas::data::Place {
-            key: scope.key,
-            group: scope.group,
-            connection: scope.connection,
+    fn known_place(&self, label: &str, connection: &Connection) -> meaning::kept::Place {
+        let own = self.own_database(connection.database());
+        meaning::kept::Place {
+            key: self.knowledge_key(label, connection.database()),
+            group: own.map(|saved| (saved.group.id, saved.id)),
+            connection: self.saved.as_ref().map(|saved| saved.id),
             label: label.into(),
             database: connection.database().into(),
-            environment: scope.environment,
-            login: connection.user().into(),
+            // The place's own copy.
+            environment: own
+                .map(|saved| &saved.environment)
+                .or(self.environment.as_ref())
+                .cloned(),
             dialect: connection.capabilities().dialect,
         }
     }
@@ -2041,9 +1994,6 @@ impl Shell {
                     shell
                         .assistant
                         .update(cx, |assistant, cx| assistant.refresh(cx));
-                    if let Some(atlas) = &shell.atlas {
-                        atlas.view.update(cx, |view, cx| view.load(cx));
-                    }
                 }
             });
             self.assistant
@@ -2076,75 +2026,14 @@ impl Shell {
         }
     }
 
-    /// The Atlas for this window's database.
-    fn new_atlas(&self, window: &Window, cx: &mut Context<Self>) -> Option<AtlasHold> {
-        let Link::Open { label, connection } = &self.link else {
-            return None;
-        };
-        let scope = self.knowledge_scope(label, connection.database());
-        let place = self.known_place(label, connection);
-        let catalog = self.explorer.read(cx).shared_catalog();
-        let assistant = self.assistant.downgrade();
-        let view = cx.new(|cx| AtlasView::new(place, scope, catalog, assistant, cx));
-        let events =
-            cx.subscribe_in(
-                &view,
-                window,
-                |shell, _, event: &AtlasEvent, window, cx| match event {
-                    AtlasEvent::OpenTable { schema, name } => {
-                        shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
-                    }
-                    AtlasEvent::Changed => {
-                        shell
-                            .assistant
-                            .update(cx, |assistant, cx| assistant.refresh(cx));
-                    }
-                    AtlasEvent::Draft(knowledge) => shell.draft_knowledge(knowledge, cx),
-                },
-            );
-        Some(AtlasHold {
-            view,
-            _events: events,
-        })
-    }
-
-    /// Whether the Atlas is shown: the rail's section is lit.
-    pub(super) fn atlas_shown(&self) -> bool {
-        self.surface == Surface::Atlas && self.atlas.is_some()
-    }
-
     /// Whether Work (the list and the tabs) is out of view.
     pub(super) fn off_work(&self) -> bool {
         self.admin_shown()
-            || self.atlas_shown()
             || self.converse_shown()
             || self.questions_shown()
             || self.dashboards_shown()
             || self.optimise_shown()
             || self.monitor_shown()
-    }
-
-    /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
-    /// with AI.
-    fn draft_knowledge(
-        &self,
-        knowledge: &Entity<table::knowledge::KnowledgeView>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ask) = knowledge.read(cx).draft_ask() else {
-            return;
-        };
-        let tab = knowledge.downgrade();
-        self.assistant.update(cx, |assistant, cx| {
-            assistant.draft_knowledge(
-                ask,
-                move |drafted, cx| {
-                    // A tab closed meanwhile drops the draft.
-                    tab.update(cx, |tab, cx| tab.drafted(drafted, cx)).ok();
-                },
-                cx,
-            );
-        });
     }
 
     /// Whether Admin is shown: the rail's section is lit.
@@ -3881,7 +3770,7 @@ impl Shell {
             // The assistant's place outlives this borrow of the window.
             environment: self.environment.clone(),
             saved: self.saved.clone(),
-            knowledge: self.knowledge_scope(label, connection.database()).key,
+            knowledge: self.knowledge_key(label, connection.database()),
             connection: Connection::clone(connection),
         })
     }
@@ -3898,39 +3787,26 @@ impl Shell {
         });
     }
 
-    /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` adds a line to the
-    /// table's knowledge, as a person would on its Knowledge tab. The
-    /// store's jobs run in order, so the assistant reads it straight after.
-    /// Where knowledge about `database` is kept: its database's, when it
-    /// is this saved connection's own; else this connection's.
-    fn knowledge_scope(&self, label: &str, database: &str) -> table::knowledge::KnowledgeScope {
-        match self.saved.as_ref().filter(|s| *s.database == *database) {
-            Some(saved) => table::knowledge::KnowledgeScope {
-                key: (
-                    sequelizer_store::database_key(saved.group.id).into(),
-                    Box::default(),
-                ),
-                group: Some((saved.group.id, saved.id)),
-                connection: Some(saved.id),
-                // The scope's own copy, for the draft card.
-                environment: Some(saved.environment.clone()),
-                access: saved.ai_access,
-            },
-            None => table::knowledge::KnowledgeScope {
-                key: (label.into(), database.into()),
-                group: None,
-                connection: self.saved.as_ref().map(|saved| saved.id),
-                // The scope's own copy, for the draft card.
-                environment: self.environment.clone(),
-                access: sequelizer_engine::AiAccess::default_for(
-                    self.environment
-                        .as_ref()
-                        .map_or(sequelizer_engine::Protection::Protected, |e| e.protection),
-                ),
-            },
-        }
+    /// The saved connection, while the window is on its own database.
+    fn own_database(&self, database: &str) -> Option<&SavedConnection> {
+        self.saved.as_ref().filter(|s| *s.database == *database)
     }
 
+    /// Where knowledge about `database` is kept: its database's, when it
+    /// is this saved connection's own; else this connection's.
+    fn knowledge_key(&self, label: &str, database: &str) -> (Box<str>, Box<str>) {
+        self.own_database(database).map_or_else(
+            || (label.into(), database.into()),
+            |saved| {
+                let key = sequelizer_store::database_key(saved.group.id);
+                (key.into(), Box::default())
+            },
+        )
+    }
+
+    /// `SEQUELIZER_DEV_REMEMBER=<schema.table>:<note>` adds a line to what
+    /// is known of the table, as a person would. The store's jobs run in
+    /// order, so the assistant reads it straight after.
     fn dev_remember(place: &Place, cx: &App) {
         let Ok(given) = std::env::var("SEQUELIZER_DEV_REMEMBER") else {
             return;
@@ -3977,13 +3853,6 @@ impl Shell {
             return vec![Chip {
                 label: "Screen",
                 text: admin.view.read(cx).where_text().into(),
-                sql: false,
-            }];
-        }
-        if let Some(atlas) = self.atlas.as_ref().filter(|_| self.atlas_shown()) {
-            return vec![Chip {
-                label: "Screen",
-                text: atlas.view.read(cx).where_text().into(),
                 sql: false,
             }];
         }
@@ -4080,9 +3949,6 @@ impl Shell {
             if let Some(meaning) = &self.meaning {
                 meaning.view.update(cx, Meaning::turned_off);
             }
-            if let Some(atlas) = &self.atlas {
-                atlas.view.update(cx, AtlasView::turned_off);
-            }
             let docked = self.dock == Dock::Assistant;
             self.dock = Dock::Hidden;
             if self.converse_shown() {
@@ -4120,9 +3986,6 @@ impl Shell {
             // Back to what was in front: Admin stays Admin.
             if let Some(admin) = self.admin.as_ref().filter(|_| self.admin_shown()) {
                 admin.view.read(cx).focus_handle(cx).focus(window, cx);
-                cx.notify();
-            } else if let Some(atlas) = self.atlas.as_ref().filter(|_| self.atlas_shown()) {
-                atlas.view.read(cx).focus_handle(cx).focus(window, cx);
                 cx.notify();
             } else {
                 self.show_tab(self.active, window, cx);
@@ -4269,7 +4132,7 @@ impl Shell {
     }
 
     /// The assistant's keys: ⌘I shows it, ⇧⌘I edits with it.
-    /// Saved SQL, the Overview and the Atlas: places the window shows.
+    /// Saved SQL and the Overview: places the window shows.
     fn place_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
             shell.show_query_list(QueryList::Saved, window, cx);
@@ -4279,14 +4142,6 @@ impl Shell {
         }))
         .on_action(cx.listener(|shell, _: &ShowChanged, window, cx| {
             shell.open_changed(window, cx);
-        }))
-        .on_action(cx.listener(|shell, _: &ShowAtlas, window, cx| {
-            // ⇧⌘U switches between Work and the Atlas.
-            if shell.atlas_shown() {
-                shell.show_tab(shell.active, window, cx);
-            } else {
-                shell.open_atlas(window, cx);
-            }
         }))
     }
 
@@ -4500,7 +4355,6 @@ impl Shell {
                     .child(div().flex_1().min_h_0().child(view)),
             );
         }
-        let atlas = self.atlas.as_ref().filter(|_| self.atlas_shown());
         let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
             // Admin takes the list's and the tabs' place, edged in the
             // warning colour.
@@ -4515,11 +4369,6 @@ impl Shell {
                     // Entity handles are cheap references.
                     .child(div().flex_1().min_h_0().child(admin.view.clone())),
             ),
-            // The Atlas takes their place too.
-            None if atlas.is_some() => row.children(atlas.map(|atlas| {
-                // Entity handles are cheap references.
-                div().flex_1().min_w_0().h_full().child(atlas.view.clone())
-            })),
             None => row
                 .when(self.list_open, |row| row.child(self.list(palette, cx)))
                 .child(

@@ -18,7 +18,7 @@ use sequelizer_engine::{Marked, MarkedColumn};
 use sequelizer_store::{Environment, Error, Scope, Store, Written};
 
 use super::renamed;
-use crate::shell::atlas::data::{Place, keep_facts};
+use crate::shell::meaning::kept::{Place, keep_facts};
 
 /// One table's lines that differ here, and what was said of them.
 #[derive(Debug, Clone, Default)]
@@ -152,7 +152,7 @@ pub(in crate::shell) fn fitted(
     catalog: &Catalog,
     written: Vec<Written>,
 ) -> Result<Fitted, Error> {
-    let (all, ..) = crate::shell::atlas::data::sorted(&written);
+    let (all, ..) = crate::shell::meaning::kept::sorted(&written);
     let (all, ledger, names) = under_names(all, store.ledger(scope)?, catalog);
     let fits = differing(
         store,
@@ -285,7 +285,7 @@ pub(in crate::shell) fn marked(
 }
 
 fn marked_in(written: &[Written]) -> Vec<MarkedColumn> {
-    let (facts, ..) = crate::shell::atlas::data::sorted(written);
+    let (facts, ..) = crate::shell::meaning::kept::sorted(written);
     let mut all = Vec::new();
     for (name, facts) in &facts {
         for said in facts.columns.iter().filter(|c| c.personal) {
@@ -346,7 +346,7 @@ pub(in crate::shell) fn keep_stats(
     asked: &[(Name, Vec<Box<str>>)],
     mut found: BTreeMap<Name, Stats>,
 ) -> Result<(), Error> {
-    let (facts, ..) = crate::shell::atlas::data::sorted(&store.all_knowledge(scope)?);
+    let (facts, ..) = crate::shell::meaning::kept::sorted(&store.all_knowledge(scope)?);
     let (facts, ..) = under_names(facts, Ledger::default(), catalog);
     let asked: BTreeMap<&Name, &[Box<str>]> = asked.iter().map(|(n, c)| (n, &**c)).collect();
     let all: BTreeMap<Name, Stats> = facts

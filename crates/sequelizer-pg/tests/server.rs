@@ -2365,6 +2365,51 @@ async fn listing_survives_objects_dropped_while_it_reads() {
     );
 }
 
+/// Functions coming and going with the types they take, all the while the
+/// listing is read inside a person's transaction: it never fails, so the
+/// transaction is never ended by it.
+#[tokio::test]
+async fn listing_never_ends_a_transaction_while_functions_come_and_go() {
+    let db = admin().await;
+    db.batch_execute("DROP SCHEMA IF EXISTS sqz_churn CASCADE; CREATE SCHEMA sqz_churn;")
+        .await
+        .unwrap();
+    let churning = (0..6).map(|n| {
+        tokio::spawn(async move {
+            let db = admin().await;
+            loop {
+                db.batch_execute(&format!(
+                    "CREATE TYPE sqz_churn.t{n} AS ENUM ('a');
+                     CREATE FUNCTION sqz_churn.f{n}(x sqz_churn.t{n}) RETURNS int
+                         LANGUAGE sql AS 'SELECT 1';"
+                ))
+                .await
+                .unwrap();
+                db.batch_execute(&format!("DROP TYPE sqz_churn.t{n} CASCADE;"))
+                    .await
+                    .unwrap();
+            }
+        })
+    });
+    let churning: Vec<_> = churning.collect();
+    let mut server = server().await;
+    server.run("BEGIN", 10).await.unwrap();
+    for read in 0..150 {
+        if let Err(error) = server.objects().await {
+            panic!("read {read}: {error:?}");
+        }
+    }
+    server.run("ROLLBACK", 10).await.unwrap();
+    for churn in churning {
+        churn.abort();
+        // Stopped on purpose: how it ended says nothing.
+        churn.await.ok();
+    }
+    db.batch_execute("DROP SCHEMA sqz_churn CASCADE;")
+        .await
+        .unwrap();
+}
+
 /// A table read while its index, constraint and trigger are dropped
 /// doesn't fail on what went, as the listing doesn't.
 #[tokio::test]

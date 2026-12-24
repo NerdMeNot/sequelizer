@@ -98,10 +98,18 @@ const RELATIONS: &str = concat!(
 
 /// Functions, procedures and aggregates, named with their argument types,
 /// and what they return. The name is null for one dropped after the
-/// query's snapshot was taken: the catalog lookups see the drop.
+/// query's snapshot was taken: the catalog lookups see the drop. Naming a
+/// function whose argument's type has just gone is an error, which would
+/// end a transaction the person has open, so its types are looked up
+/// first, by the one function that says `???` for a type it can't find.
 const ROUTINES: &str = concat!(
     "SELECT n.nspname,
-            p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
+            CASE WHEN NOT EXISTS (
+                SELECT 1 FROM pg_catalog.unnest(
+                    coalesce(p.proallargtypes, p.proargtypes::pg_catalog.oid[])) a(type)
+                WHERE pg_catalog.format_type(a.type, NULL) = '???')
+            THEN p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+            END,
             p.prokind::text,
             CASE WHEN p.prokind = 'p' THEN NULL
                  ELSE pg_catalog.format_type(p.prorettype, NULL) END

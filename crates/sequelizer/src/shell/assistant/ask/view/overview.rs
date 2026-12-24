@@ -31,7 +31,7 @@ pub(super) fn overview_view(
         .flex_col()
         .gap(px(S2))
         .child(
-            super::card(palette)
+            super::card::card(palette)
                 .p(px(S3))
                 .gap(px(S3))
                 .child(headline(overview, palette))

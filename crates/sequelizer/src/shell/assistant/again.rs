@@ -209,16 +209,15 @@ impl Assistant {
     }
 }
 
-/// Under the newest answer: its versions (‹ 2 / 3 ›) and Retry.
+/// Beside the newest answer: its versions (‹ 2 of 3 ›), Retry, and Edit to
+/// ask it another way. A failed answer says Try again in its own words.
 pub(super) fn again_controls(
     this: &WeakEntity<Assistant>,
     turn: &Turn,
     palette: &Palette,
-    may: bool,
+    (may, retry): (bool, bool),
 ) -> Div {
     let (count, place) = (turn.again.count(), turn.again.place());
-    // A failed answer says Try again in its own words.
-    let retry = may && !matches!(turn.state, State::Failed { .. });
     div()
         .flex()
         .items_center()
@@ -237,7 +236,7 @@ pub(super) fn again_controls(
                     .caption()
                     .tabular()
                     .text_color(rgb(palette.muted))
-                    .child(format!("{} / {count}", place + 1)),
+                    .child(format!("{} of {count}", place + 1)),
             )
             .child(step_button(
                 this,
@@ -249,6 +248,7 @@ pub(super) fn again_controls(
             ))
         })
         .when(retry, |d| d.child(retry_button(this, turn.id, palette)))
+        .when(may, |d| d.child(edit_button(this, turn.id, palette)))
 }
 
 /// ‹ or ›: shows version `to`, greyed where there is none.
@@ -316,12 +316,8 @@ fn retry_button(this: &WeakEntity<Assistant>, id: u64, palette: &Palette) -> imp
         })
 }
 
-/// Beside the newest question, on hover: Edit, to ask it in other words.
-pub(super) fn edit_button(
-    this: &WeakEntity<Assistant>,
-    id: u64,
-    palette: &Palette,
-) -> impl IntoElement {
+/// Edit: the question in other words.
+fn edit_button(this: &WeakEntity<Assistant>, id: u64, palette: &Palette) -> impl IntoElement {
     let hover = palette.hover_side;
     let this = WeakEntity::clone(this);
     div()
@@ -367,61 +363,6 @@ pub(super) fn editing_line(this: &WeakEntity<Assistant>, palette: &Palette) -> D
                     this.update(cx, Assistant::cancel_edit).ok();
                 }),
         )
-}
-
-/// Over the question box once something was answered: what a follow-up
-/// builds on, in one line, and a way to start afresh. Hidden while the
-/// newest question is asked another way, or an answer is being written.
-pub(super) fn continuing_line(
-    assistant: &Assistant,
-    this: &WeakEntity<Assistant>,
-    palette: &Palette,
-) -> Option<Div> {
-    if assistant.editing() || assistant.answering.is_some() {
-        return None;
-    }
-    let newest = assistant.turns.len().checked_sub(1)?;
-    let (_, line) = assistant.carried(newest);
-    let line = line?;
-    let this = WeakEntity::clone(this);
-    let hover = palette.hover_side;
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(S1))
-            .caption()
-            .text_color(rgb(palette.muted))
-            .child(div().flex_none().child("Continuing:"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(palette.work_text))
-                    .child(line),
-            )
-            .child(
-                div()
-                    .id("continuing-afresh")
-                    .flex_none()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(RADIUS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover)))
-                    .tooltip(tip(
-                        "Start a new conversation: the next question stands alone",
-                        None,
-                    ))
-                    .child(icon(Icon::Close, ICON_SMALL - 2., palette.muted))
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, Assistant::forget).ok();
-                    }),
-            ),
-    )
 }
 
 #[cfg(test)]

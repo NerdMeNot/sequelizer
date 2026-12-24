@@ -16,6 +16,7 @@ use gpui::{
 use sequelizer_context::Part;
 
 use super::ask::view::{asked, mark_of, title_of};
+use super::ask::{Asking, Phase};
 use sequelizer_engine::AiAccess;
 
 use super::controls::{Controls, ControlsEvent};
@@ -723,6 +724,22 @@ fn made(turns: &[Turn]) -> Vec<Made> {
         .collect()
 }
 
+/// Where an answer is kept: "Saved in Returns, and on Returns".
+fn saved_said(asking: &Asking) -> String {
+    let Some((_, folder)) = &asking.kept else {
+        return "Not saved yet".to_owned();
+    };
+    let folder = if folder.is_empty() {
+        "Questions"
+    } else {
+        folder
+    };
+    match &asking.board {
+        Some((_, board)) => format!("Saved, and on {board}"),
+        None => format!("Saved in {folder}"),
+    }
+}
+
 /// What the answer of `turn`, the one at `at`, to `question` made.
 fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
     if let Some(described) = &turn.described {
@@ -743,23 +760,8 @@ fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
     }
     if let Some(asking) = &turn.ask {
         let said = match (&asking.ran, &asking.sql) {
-            (Some(_), _) if asking.kept.is_some() => {
-                let folder = asking.kept.as_ref().map_or("", |(_, folder)| folder);
-                if folder.is_empty() {
-                    "Saved as a question".to_owned()
-                } else {
-                    format!("Saved in {folder}")
-                }
-            }
-            (Some(ran), _) => format!(
-                "{} · {} ms",
-                units::count(
-                    u64::try_from(ran.rows.len()).unwrap_or(u64::MAX),
-                    "row",
-                    "rows"
-                ),
-                ran.ms
-            ),
+            (Some(_), _) => saved_said(asking),
+            (None, Some(_)) if asking.phase == Phase::Ready => "Waiting for you".to_owned(),
             (None, Some(_)) => "Not run".to_owned(),
             (None, None) => return None,
         };

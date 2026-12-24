@@ -7,6 +7,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_store::Scope;
 
+mod converse;
 mod dashboards;
 mod monitor;
 mod optimise;
@@ -1378,6 +1379,13 @@ fn describes_the_shop(asked: &str) -> String {
         } else {
             "data: no\n".to_owned()
         }
+    } else if asked.contains("Answer the question from these rows") {
+        "They come to **220**.".to_owned()
+    } else if asked.contains("Write one read-only query")
+        && asked.contains("by carrier")
+        && !asked.contains("does not exist")
+    {
+        "```sql\nSELECT carrier, sum(amount) FROM sales.refunds GROUP BY 1\n```".to_owned()
     } else if asked.contains("Write one read-only query") {
         "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
     } else if asked.contains("only 9 is real") && asked.contains("Write the facts") {

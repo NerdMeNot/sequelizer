@@ -8,7 +8,7 @@ mod parts;
 mod table;
 mod times;
 
-pub use table::{Listed, table};
+pub use table::{Listed, first_rows, table};
 pub use times::over_time;
 
 use gpui::{AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};

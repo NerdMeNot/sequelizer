@@ -782,6 +782,9 @@ impl Shell {
         let converse = Self::converse_view(&assistant, &conversations, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
         let questions = questions::window::QuestionsHold::new(window, cx);
+        assistant.update(cx, |assistant, _| {
+            assistant.read_through(&questions.reader());
+        });
         let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
         let optimise = optimise::window::OptimiseHold::new(&questions, window, cx);
         let monitor = monitor::window::MonitorHold::new(&optimise, window, cx);

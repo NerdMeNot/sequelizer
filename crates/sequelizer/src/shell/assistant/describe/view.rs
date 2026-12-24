@@ -4,25 +4,21 @@
 //! guessed.
 
 use gpui::{
-    AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*,
-    px, rgb,
+    AnyElement, Div, IntoElement, ParentElement, Styled, WeakEntity, div, prelude::*, px, rgb,
 };
 
 use super::{Against, Describing, Ended, Known, Told};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::ask::view::enter;
-use crate::shell::assistant::view::shimmer;
+use crate::shell::assistant::steps::{At, step, strip};
 use crate::shell::assistant::{Assistant, AssistantEvent, State, Turn};
 use crate::shell::meaning::{Finished, mine_label, says_otherwise};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 use crate::units;
-
-/// The room a step's mark takes.
-const STEP: f32 = 16.;
 
 fn many(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
@@ -31,30 +27,6 @@ fn many(n: usize) -> u64 {
 /// The word for `n` of something, said apart from the figure.
 const fn counted(n: usize, one: &'static str, more: &'static str) -> &'static str {
     if n == 1 { one } else { more }
-}
-
-/// Where a step is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum At {
-    Waiting,
-    Now,
-    Done,
-}
-
-/// One quiet line on the accent's own ground: something kept, or guessed.
-pub(in crate::shell::assistant) fn strip(mark: Icon, said: SharedString, palette: &Palette) -> Div {
-    div()
-        .min_h(px(44.))
-        .pl(px(S3))
-        .pr(px(S2))
-        .py(px(S1 + 2.))
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .rounded(px(RADIUS_LARGE))
-        .bg(rgb(palette.dock))
-        .child(icon(mark, ICON_SMALL, palette.accent))
-        .child(div().flex_1().min_w_0().child(said))
 }
 
 /// A turn that asked for a description.
@@ -143,38 +115,6 @@ fn steps(turn: &Turn, described: &Describing, palette: &Palette) -> Option<Div> 
             ))
             .child(step(("describe-lines", turn.id), last, wrote, palette)),
     )
-}
-
-fn step(id: (&'static str, u64), at: At, said: String, palette: &Palette) -> Div {
-    let mark = div()
-        .size(px(STEP))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .map(|d| match at {
-            At::Done => d.bg(rgb(palette.accent)).child(icon(
-                Icon::Check,
-                ICON_SMALL - 3.,
-                palette.on_accent,
-            )),
-            _ => d.border_1().border_color(rgb(palette.strong)),
-        });
-    let words = match at {
-        At::Now => shimmer(id, said, palette),
-        At::Waiting => div()
-            .text_color(rgb(palette.muted))
-            .child(said)
-            .into_any_element(),
-        At::Done => div().child(said).into_any_element(),
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .child(mark)
-        .child(div().flex_1().min_w_0().tabular().child(words))
 }
 
 fn card(

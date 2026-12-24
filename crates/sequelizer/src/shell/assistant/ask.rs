@@ -11,19 +11,21 @@
 mod flow;
 pub(super) mod view;
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use gpui::{AppContext as _, Context, Entity, Subscription};
+use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
 use sequelizer_ai::Gateway;
 use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::Running;
-use sequelizer_engine::chart::{Chart, Rows};
-use sequelizer_store::{KeptColumn, Scope, ValueWord, Write};
+use sequelizer_engine::chart::{Chart, Look, Rows};
+use sequelizer_store::{Actor, KeptColumn, Scope, ValueWord, Write};
 
 use super::{Assistant, Place, Rules};
+use crate::charts::{Drawn, Listed};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 
@@ -55,20 +57,54 @@ pub(super) struct Step {
     pub(super) what: Box<str>,
     pub(super) ms: u64,
     pub(super) tokens: u64,
+    /// The server refused what was tried: `what` says why.
+    pub(super) refused: bool,
 }
+
+impl Step {
+    pub(super) fn done(what: impl Into<Box<str>>, ms: u64) -> Self {
+        Self {
+            what: what.into(),
+            ms,
+            tokens: 0,
+            refused: false,
+        }
+    }
+
+    pub(super) fn refused(why: impl Into<Box<str>>, ms: u64) -> Self {
+        Self {
+            refused: true,
+            ..Self::done(why, ms)
+        }
+    }
+
+    pub(super) fn costing(self, tokens: u64) -> Self {
+        Self { tokens, ..self }
+    }
+}
+
+/// An answer that took this long is slow, and its card leads to Optimise.
+pub(super) const SLOW_MS: u64 = 1_000;
 
 /// The rows an answer's query returned.
 #[derive(Debug, Clone)]
 pub(super) struct Ran {
-    pub(super) columns: Box<[Box<str>]>,
-    pub(super) rows: Vec<Box<[Option<Box<str>>]>>,
+    /// Shared with the versions of the turn.
+    pub(super) listed: Rc<Listed>,
     pub(super) more: bool,
     pub(super) withheld: Box<[Box<str>]>,
     pub(super) ms: u64,
     /// What the rows look like, decided once they're in.
     pub(super) shape: ask::shape::Shape,
+    /// The rows as the chart that suits them; `None` where they stay a
+    /// table, or are a few figures.
+    pub(super) drawn: Option<Rc<Drawn>>,
     /// The same figures for the period before, when it was read.
     pub(super) before: Option<Before>,
+    /// The person pressed Run.
+    pub(super) by_you: bool,
+    /// How many of the rows went to the model.
+    pub(super) sent: usize,
 }
 
 /// A figure's period before: as a chip says it, and each column's value.
@@ -79,6 +115,31 @@ pub(super) struct Before {
 }
 
 impl Ran {
+    /// The rows of an answer that took `ms`, and how they are drawn.
+    pub(super) fn of(listed: Listed, ms: u64) -> Self {
+        let (columns, rows) = (&listed.columns, &listed.rows);
+        let shape = ask::shape::shape(columns, rows);
+        let chart = Rows::new(columns, rows).pick();
+        let few = matches!(shape, ask::shape::Shape::Figures(_));
+        let drawn = (!few && chart != Chart::Table && !rows.is_empty())
+            .then(|| Rc::new(Drawn::of(columns, rows, &Look::of(chart), None)));
+        Self {
+            listed: Rc::new(listed),
+            more: false,
+            withheld: Box::default(),
+            ms,
+            shape,
+            drawn,
+            before: None,
+            by_you: false,
+            sent: 0,
+        }
+    }
+
+    pub(super) const fn slow(&self) -> bool {
+        self.ms >= SLOW_MS
+    }
+
     /// Each figure's change against the period before, in percent: `None`
     /// where either is missing or the one before is zero.
     pub(super) fn changes(&self) -> Vec<Option<f64>> {
@@ -113,6 +174,11 @@ pub(super) fn taken_as(meaning: &ask::Meaning) -> &str {
     chip.split_once(" → ").map_or(chip, |(_, taken)| taken)
 }
 
+/// What is said once a word's meaning is kept.
+fn kept_said(words: &str, taken: &str) -> String {
+    format!("Remembered for this database: “{words}” is {taken}.")
+}
+
 /// What the line about a guessed word says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) enum Guess {
@@ -121,8 +187,14 @@ pub(super) enum Guess {
     Asked,
     /// Why it was taken.
     Why,
-    /// What became of the last one agreed with.
-    Agreed(Box<str>),
+}
+
+/// What the person's last word on a meaning came to.
+#[derive(Debug, Clone)]
+pub(super) struct Remembered {
+    pub(super) said: gpui::SharedString,
+    /// The term it was kept as, and the one it took the place of.
+    pub(super) undo: Option<(facts::Line, Option<facts::Term>)>,
 }
 
 /// A turn read in phases.
@@ -135,8 +207,8 @@ pub(super) struct Asking {
     /// The query as the model wrote it, values as `:v1`: what a follow-up
     /// is told, as values are never sent.
     pub(super) written: Option<Box<str>>,
-    /// Planner errors put right before the person saw the query.
-    pub(super) fixed: u8,
+    /// About how many rows the query reads, when its plan says.
+    pub(super) reads: Option<u64>,
     pub(super) ran: Option<Ran>,
     /// What the rows answer, in a sentence or two.
     pub(super) summary: String,
@@ -156,6 +228,7 @@ pub(super) struct Asking {
     pub(super) doubted: Vec<usize>,
     /// What the line about a guessed word says.
     pub(super) guess: Guess,
+    pub(super) remembered: Option<Remembered>,
     /// The question it was kept as, and that one's folder.
     pub(super) kept: Option<(i64, Box<str>)>,
     /// The dashboard that question is on, and its name.
@@ -175,9 +248,11 @@ impl Asking {
     /// The faces its card has, and the one shown: the drawing first, where
     /// the rows have a shape to draw.
     pub(super) fn faces(&self, ran: &Ran) -> (&'static [Face], Face) {
-        let faces: &[Face] = match ran.shape {
-            ask::shape::Shape::Rows => &[Face::Rows, Face::Sql],
-            _ => &[Face::Chart, Face::Rows, Face::Sql],
+        let few = matches!(ran.shape, ask::shape::Shape::Figures(_));
+        let faces: &[Face] = if few || ran.drawn.is_some() {
+            &[Face::Chart, Face::Rows, Face::Sql]
+        } else {
+            &[Face::Rows, Face::Sql]
         };
         let shown = self
             .face
@@ -193,7 +268,7 @@ impl Asking {
             phase: Phase::Reading,
             sql: None,
             written: None,
-            fixed: 0,
+            reads: None,
             ran: None,
             summary: String::new(),
             trail: Vec::new(),
@@ -205,8 +280,20 @@ impl Asking {
             overview: None,
             doubted: Vec::new(),
             guess: Guess::default(),
+            remembered: None,
             kept: None,
             board: None,
+        }
+    }
+
+    /// "Worked for 4 s · 5 steps": its own time, without the person's.
+    pub(super) fn worked(&self) -> String {
+        let ms = self.trail.iter().map(|step| step.ms).sum::<u64>();
+        let steps = u64::try_from(self.trail.len()).unwrap_or(u64::MAX);
+        let steps = crate::units::count(steps, "step", "steps");
+        match (ms + 500) / 1_000 {
+            0 => steps,
+            secs => format!("Worked for {} · {steps}", crate::units::secs_said(secs)),
         }
     }
 
@@ -247,6 +334,15 @@ impl Grounds {
             facts,
             about,
             values,
+        }
+    }
+
+    /// These, once `about` is what is known of the database.
+    fn with_about(&self, about: &DatabaseFacts) -> Self {
+        Self {
+            facts: self.facts.clone(),
+            about: Some(about.clone()), // the caller keeps its own to write
+            values: Arc::clone(&self.values),
         }
     }
 
@@ -400,24 +496,21 @@ impl Assistant {
             Some(Outcome::Several(meanings))
                 if matches!(meanings.get(pick).map(|m| &m.source), Some(Source::YearStart))
         );
-        let term = asking
-            .doubted
-            .contains(&part)
-            .then(|| {
-                let chosen = asking.reading.parts.get(part)?;
-                match &chosen.outcome {
-                    Outcome::Several(meanings) => ask::as_term(chosen, meanings.get(pick)?),
-                    _ => None,
-                }
-            })
-            .flatten();
+        let term = asking.reading.parts.get(part).and_then(|chosen| {
+            let Outcome::Several(meanings) = &chosen.outcome else {
+                return None;
+            };
+            let meaning = meanings.get(pick)?;
+            let said = kept_said(&chosen.words, taken_as(meaning));
+            Some((ask::as_term(chosen, meaning)?, said))
+        });
         if year {
             asking.year_open = true;
         } else {
             asking.reading.choose(part, pick);
         }
-        if let Some(term) = term {
-            self.keep_term(term, cx);
+        if let Some((term, said)) = term {
+            self.keep_term(term, said, cx);
         }
         self.settle_reading(cx);
     }
@@ -434,17 +527,16 @@ impl Assistant {
         };
         let term = agreed.meaning().and_then(|m| ask::as_term(agreed, m));
         let chip = agreed.meaning().map_or("", taken_as);
-        let said = if term.is_some() {
-            format!(
-                "Kept: “{}” is {chip}. Answers use it from now on.",
-                agreed.words
-            )
-        } else {
-            format!("“{}” is {chip}, for this conversation.", agreed.words)
-        };
-        asking.guess = Guess::Agreed(said.into());
+        let kept = kept_said(&agreed.words, chip);
+        let said = format!("“{}” is {chip}, for this conversation.", agreed.words);
+        asking.guess = Guess::default();
         if let Some(term) = term {
-            self.keep_term(term, cx);
+            self.keep_term(term, kept, cx);
+        } else {
+            asking.remembered = Some(Remembered {
+                said: said.into(),
+                undo: None,
+            });
         }
         cx.notify();
     }
@@ -454,7 +546,7 @@ impl Assistant {
         if let Some(asking) = self.asking_mut() {
             asking.guess = match asking.guess {
                 Guess::Why => Guess::Asked,
-                _ => Guess::Why,
+                Guess::Asked => Guess::Why,
             };
             cx.notify();
         }
@@ -462,28 +554,48 @@ impl Assistant {
 
     /// A measure the person confirmed becomes the team's term, so the next
     /// question that says it is read the same way; kept in the database's
-    /// facts, where Database › About shows and changes it.
-    fn keep_term(&mut self, term: facts::Term, cx: &Context<Self>) {
+    /// facts, where Database › About shows and changes it, and said so with
+    /// the way to take it back.
+    fn keep_term(&mut self, term: facts::Term, said: String, cx: &Context<Self>) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
         let mut about = session.grounds.about.clone().unwrap_or_default();
-        about.terms.retain(|kept| kept.name != term.name);
-        let said = format!("Kept “{}” as the team's term: {}", term.name, term.sql);
+        let at = about.terms.iter().position(|kept| kept.name == term.name);
+        let earlier = at.map(|at| about.terms.remove(at));
+        let name = term.name.clone(); // Undo finds the term by it
         about.terms.push(term);
-        session.grounds = Arc::new(Grounds {
-            facts: session.grounds.facts.clone(),
-            about: Some(about.clone()),
-            values: Arc::clone(&session.grounds.values),
-        });
+        session.grounds = Arc::new(session.grounds.with_about(&about));
         if let Some(asking) = self.asking_mut() {
-            asking.trail.push(Step {
-                what: said.into(),
-                ms: 0,
-                tokens: 0,
+            asking.remembered = Some(Remembered {
+                said: said.into(),
+                undo: Some((name, earlier)),
             });
         }
         self.keep_about(&about, "You confirmed what a word means", cx);
+    }
+
+    /// Takes back the word kept last: what it meant before, it means again.
+    pub(super) fn undo_word(&mut self, cx: &mut Context<Self>) {
+        let undo = self
+            .asking_mut()
+            .and_then(|asking| asking.remembered.as_mut())
+            .and_then(|kept| kept.undo.take());
+        let (Some((name, earlier)), Some(session)) = (undo, self.session.as_mut()) else {
+            return;
+        };
+        let mut about = session.grounds.about.clone().unwrap_or_default();
+        about.terms.retain(|kept| kept.name != name);
+        about.terms.extend(earlier);
+        session.grounds = Arc::new(session.grounds.with_about(&about));
+        if let Some(asking) = self.asking_mut() {
+            asking.remembered = Some(Remembered {
+                said: format!("Forgotten: “{name}” is asked about again next time.").into(),
+                undo: None,
+            });
+        }
+        self.keep_about(&about, "You took back what a word means", cx);
+        cx.notify();
     }
 
     /// The person said when their year starts: the quarter or year is
@@ -494,12 +606,7 @@ impl Assistant {
         };
         let mut about = session.grounds.about.clone().unwrap_or_default();
         about.year_starts = Some(month);
-        let grounds = Grounds {
-            facts: session.grounds.facts.clone(),
-            about: Some(about.clone()),
-            values: Arc::clone(&session.grounds.values),
-        };
-        session.grounds = Arc::new(grounds);
+        session.grounds = Arc::new(session.grounds.with_about(&about));
         let grounds = Arc::clone(&session.grounds);
         let catalog = Arc::clone(&session.catalog);
         if let Some(asking) = self.asking_mut() {
@@ -677,36 +784,68 @@ impl Assistant {
 
     /// Writes and checks the newest answer's query, once its reading settled.
     fn go_on(&mut self, cx: &mut Context<Self>) {
-        // The task keeps its own handle on the session (mostly `Arc`s).
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        self.asking_task = Some(cx.spawn(async move |this, cx| {
-            let state = flow::write(&this, &session, cx).await;
-            flow::finish(&this, state, cx);
-        }));
-        cx.notify();
+        self.on_newest(cx, async |this, session, cx| {
+            flow::write(this, session, cx).await
+        });
     }
 
-    /// The person pressed Run.
+    /// How many times the newest query was put right before it was shown.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn put_right(&self) -> usize {
+        let asking = self.turns.last().and_then(|turn| turn.ask.as_ref());
+        asking.map_or(0, |asking| {
+            asking.trail.iter().filter(|step| step.refused).count()
+        })
+    }
+
+    /// The person pressed Run: through the AI's session where it may read,
+    /// else as themselves, and the model sees none of the rows.
     pub(in crate::shell) fn run_asked(&mut self, cx: &mut Context<Self>) {
-        self.start_run("run by the person", cx);
+        if self.session.as_ref().is_some_and(Session::runs) {
+            self.start_run(Actor::Person, cx);
+        } else {
+            self.on_newest(cx, async |this, session, cx| {
+                flow::run_as_person(this, session, cx).await
+            });
+        }
     }
 
-    /// Runs the query waiting; `by` says for the audit log who started it.
-    fn start_run(&mut self, by: &'static str, cx: &mut Context<Self>) {
+    /// Has the model say what the newest answer's rows show: the person
+    /// sends them, for this answer alone.
+    pub(super) fn explain_rows(&mut self, cx: &mut Context<Self>) {
+        self.on_newest(cx, async |this, session, cx| {
+            flow::explain(this, session, cx).await
+        });
+    }
+
+    /// Goes on with the newest answer, one thing at a time. The answer itself
+    /// may still be ending: a query that runs without asking starts then.
+    fn on_newest(
+        &mut self,
+        cx: &mut Context<Self>,
+        doing: impl AsyncFnOnce(&WeakEntity<Self>, &Session, &mut AsyncApp) -> super::State + 'static,
+    ) {
         // The task keeps its own handle on the session (mostly `Arc`s).
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.asking_task.is_some() || !session.runs() {
+        if self.asking_task.is_some() {
             return;
         }
         self.asking_task = Some(cx.spawn(async move |this, cx| {
-            let state = flow::run(&this, &session, by, cx).await;
+            let state = doing(&this, &session, cx).await;
             flow::finish(&this, state, cx);
         }));
         cx.notify();
+    }
+
+    /// Runs the query waiting; `by` says for the audit log who started it.
+    fn start_run(&mut self, by: Actor, cx: &mut Context<Self>) {
+        if self.session.as_ref().is_some_and(Session::runs) {
+            self.on_newest(cx, async move |this, session, cx| {
+                flow::run(this, session, by, cx).await
+            });
+        }
     }
 
     /// Runs the newest answer's query where reads run without asking; what
@@ -717,7 +856,7 @@ impl Assistant {
             .as_ref()
             .is_some_and(|session| session.rules.running() == Running::Reads);
         if unasked && ready(self) {
-            self.start_run("run without asking, as set", cx);
+            self.start_run(Actor::Ai, cx);
         }
     }
 
@@ -726,6 +865,8 @@ impl Assistant {
     /// the first part read several ways, or says when the year starts.
     /// `SEQUELIZER_DEV_ASK_DOUBT=1`: presses the first assumed chip, once.
     /// `SEQUELIZER_DEV_ASK_AGREE=1`: presses That's right on the first guess.
+    /// `SEQUELIZER_DEV_ASK_OPEN=steps,rows|sql`: opens the newest answer's
+    /// steps, and turns its card.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
         if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
@@ -770,6 +911,14 @@ impl Assistant {
         if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
             self.run_asked(cx);
         }
+        if let Ok(open) = std::env::var("SEQUELIZER_DEV_ASK_OPEN")
+            && let Some(asking) = self.asking_mut()
+        {
+            asking.trail_open = open.contains("steps");
+            asking.face = [("rows", Face::Rows), ("sql", Face::Sql)]
+                .into_iter()
+                .find_map(|(name, face)| open.contains(name).then_some(face));
+        }
     }
 
     /// The SQL dialect answers are drawn in: the connection's own.
@@ -798,7 +947,7 @@ impl Assistant {
         let asking = turn.ask.as_ref()?;
         let ran = asking.ran.as_ref()?;
         let name = view::title_of(Some(ran), view::asked(&self.turns, at));
-        let chart = Rows::new(&ran.columns, &ran.rows).pick();
+        let chart = Rows::new(&ran.listed.columns, &ran.listed.rows).pick();
         Some((asking.sql.as_deref()?, name, chart))
     }
 
@@ -866,8 +1015,8 @@ impl Assistant {
             return;
         };
         let text = match (&asking.ran, &asking.sql) {
-            (Some(ran), _) if rows => std::iter::once(ran.columns.join("\t"))
-                .chain(ran.rows.iter().map(|row| {
+            (Some(ran), _) if rows => std::iter::once(ran.listed.columns.join("\t"))
+                .chain(ran.listed.rows.iter().map(|row| {
                     row.iter()
                         .map(|v| v.as_deref().unwrap_or(""))
                         .collect::<Vec<_>>()
@@ -1011,12 +1160,12 @@ pub(super) const fn waiting(phase: Phase) -> Option<&'static str> {
     }
 }
 
-/// Whether the window may run the newest answer now: for the ⌘↵ key.
+/// Whether the newest answer's query waits for Run: for the ⌘↵ key.
 pub(super) fn ready(assistant: &Assistant) -> bool {
     assistant
         .turns
         .last()
         .and_then(|t| t.ask.as_ref())
         .is_some_and(|a| a.phase == Phase::Ready)
-        && assistant.session.as_ref().is_some_and(Session::runs)
+        && assistant.session.is_some()
 }

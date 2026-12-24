@@ -74,11 +74,10 @@ pub(in crate::shell::assistant) async fn overview(
     let told = profile.text(with_values);
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
-            asking.trail.push(Step {
-                what: format!("Read {} on {}: {reads} queries", name.table, session.on).into(),
-                ms: millis(started),
-                tokens: 0,
-            });
+            asking.trail.push(Step::done(
+                format!("Read {} on {}: {reads} queries", name.table, session.on),
+                millis(started),
+            ));
             asking.overview = Some(Box::new(Profiled {
                 overview: profile,
                 next,

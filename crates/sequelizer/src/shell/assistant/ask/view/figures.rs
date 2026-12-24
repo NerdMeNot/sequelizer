@@ -1,0 +1,55 @@
+//! An answer that is a figure or a few: large, each with its change since
+//! the period before when that was read.
+
+use gpui::{Div, ParentElement, Styled, div, px, rgb};
+
+use crate::shell::assistant::ask::Ran;
+use crate::theme::Palette;
+use crate::theme::size::S4;
+use crate::theme::ty::Type as _;
+use crate::units::figure;
+
+/// One to three figures, large, each with its change since the period
+/// before when that was read.
+pub(super) fn figures(figures: &[(Box<str>, Box<str>)], (ran, palette): (&Ran, &Palette)) -> Div {
+    let changes = ran.changes();
+    let before = ran.before.as_ref().map(|b| &*b.said);
+    div()
+        .flex()
+        .gap(px(S4 * 2.))
+        .children(figures.iter().enumerate().map(|(at, (name, value))| {
+            let change = changes
+                .get(at)
+                .copied()
+                .flatten()
+                .zip(before)
+                .map(|(change, before)| change_said(change, before));
+            let shown = value
+                .trim()
+                .parse::<f64>()
+                .map_or_else(|_| value.to_string(), figure);
+            div()
+                .flex()
+                .flex_col()
+                .child(div().headline().tabular().child(shown))
+                .child(heading(&said(name), palette))
+                .children(change.map(|c| heading(&c, palette).tabular()))
+        }))
+}
+
+/// "up 8.2 % on 1 Oct – 31 Oct": said plainly, as up isn't always good.
+fn change_said(change: f64, before: &str) -> String {
+    let way = if change >= 0. { "up" } else { "down" };
+    format!("{way} {:.1} % on {before}", change.abs())
+}
+
+fn heading(text: &str, palette: &Palette) -> Div {
+    div()
+        .caption()
+        .text_color(rgb(palette.muted))
+        .child(text.to_owned())
+}
+
+fn said(column: &str) -> String {
+    column.replace('_', " ")
+}

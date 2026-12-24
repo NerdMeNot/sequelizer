@@ -10,7 +10,7 @@ use gpui::{
 use sequelizer_engine::chart::{Holds, Row, Rows};
 
 use crate::theme::size::FLAT_ROW;
-use crate::theme::ty::Type as _;
+use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 
 /// The least a column takes, and the space inside a cell.
@@ -59,11 +59,9 @@ fn cell(figure: bool) -> Div {
         .when(figure, Styled::justify_end)
 }
 
-/// The rows, filling what holds them.
-pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
-    let count = u16::try_from(listed.columns.len()).unwrap_or(u16::MAX);
-    let least = COLUMN * f32::from(count);
-    let head = line(palette)
+/// The columns' names, over the rows.
+fn head(listed: &Listed, palette: &Palette) -> Div {
+    line(palette)
         .flex_none()
         .bg(rgb(palette.stripe))
         .small()
@@ -77,7 +75,32 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
                 .map(|(name, figure)| {
                     cell(*figure).child(div().truncate().child(name.to_string()))
                 }),
-        );
+        )
+}
+
+/// How wide the columns are at the least.
+fn least(listed: &Listed) -> f32 {
+    COLUMN * f32::from(u16::try_from(listed.columns.len()).unwrap_or(u16::MAX))
+}
+
+/// The first `most` rows, as tall as they are: for a card, where the rest
+/// are a press away.
+pub fn first_rows(id: &str, listed: &Listed, most: usize, palette: &Palette) -> AnyElement {
+    let rows = listed.rows.iter().take(most);
+    div()
+        .id(SharedString::from(format!("{id}-across")))
+        .overflow_x_scroll()
+        .child(
+            div()
+                .min_w(px(least(listed)))
+                .child(head(listed, palette))
+                .children(rows.map(|row| drawn(row, &listed.figures, palette))),
+        )
+        .into_any_element()
+}
+
+/// The rows, filling what holds them.
+pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
     let rows = Rc::clone(listed);
     div()
         .id(SharedString::from(format!("{id}-across")))
@@ -86,10 +109,10 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
         .child(
             div()
                 .h_full()
-                .min_w(px(least))
+                .min_w(px(least(listed)))
                 .flex()
                 .flex_col()
-                .child(head)
+                .child(head(listed, palette))
                 .child(
                     uniform_list(
                         SharedString::from(format!("{id}-rows")),
@@ -112,13 +135,11 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
 
 fn drawn(row: &Row, figures: &[bool], palette: &Palette) -> Div {
     let faint: Hsla = rgb(palette.muted).into();
-    line(palette)
-        .mono()
-        .children(row.iter().zip(figures).map(|(value, figure)| {
-            let text = div().truncate();
-            cell(*figure).child(match value {
-                Some(value) => text.child(value.to_string()),
-                None => text.text_color(faint).child("NULL"),
-            })
-        }))
+    line(palette).children(row.iter().zip(figures).map(|(value, figure)| {
+        let text = div().truncate().when(*figure, Type::mono);
+        cell(*figure).child(match value {
+            Some(value) => text.child(value.to_string()),
+            None => text.text_color(faint).child("NULL"),
+        })
+    }))
 }

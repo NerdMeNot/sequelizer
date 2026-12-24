@@ -8,17 +8,21 @@ use std::time::Instant;
 use gpui::{AsyncApp, Task, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Trouble};
 use sequelizer_context::ask::{self, Outcome};
+use sequelizer_engine::AiAccess;
 use sequelizer_engine::plan::Explain;
 use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Asking, Grounds, Phase, Ran, Session, Step, environment_of};
+use super::{Asking, Grounds, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
+use crate::charts::Listed;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::{
     Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for, withheld,
 };
+use crate::shell::questions::answer_of;
+use crate::units;
 
 mod compare;
 mod profile;
@@ -71,7 +75,7 @@ pub(in crate::shell::assistant) async fn begin(
     record(
         this,
         &session,
-        "Split your question",
+        "Read your question",
         started,
         stepped.spend,
         cx,
@@ -81,7 +85,6 @@ pub(in crate::shell::assistant) async fn begin(
         drop_asking(this, cx);
         return None;
     };
-    let matched = Instant::now();
     let reading = ask::read(&split, &session.grounds.ground(&session.catalog));
     let reading = propose(this, &session, reading, cx).await;
     let phase = this
@@ -91,11 +94,6 @@ pub(in crate::shell::assistant) async fn begin(
                 .iter()
                 .position(|p| p.outcome == Outcome::Missing);
             let asking = assistant.asking_mut()?;
-            asking.trail.push(Step {
-                what: "Matched on this Mac".into(),
-                ms: millis(matched),
-                tokens: 0,
-            });
             asking.phase = if missing.is_some() {
                 Phase::Missing
             } else if reading.settled() {
@@ -319,6 +317,7 @@ pub(super) async fn write(
             assistant.update_turn(cx, |turn| turn.state = State::Working("Writing the query…"));
             let asking = assistant.asking_mut()?;
             asking.phase = Phase::Writing;
+            asking.trail.extend(found(&asking.reading));
             let ground = session.grounds.ground(&session.catalog);
             let request = ask::write_request(
                 &session.question,
@@ -376,13 +375,18 @@ pub(super) async fn write(
         set_phase(this, Phase::Checking, "Checking it…", cx);
         let checked = Instant::now();
         match check(this, session, &sql, cx).await {
-            Ok(()) => {
-                let planned = Step {
-                    what: format!("Planned on {}", session.on).into(),
-                    ms: millis(checked),
-                    tokens: 0,
-                };
-                ready(this, planned, (attempt, &sql, &written), cx);
+            Ok(reads) => {
+                let planned = Step::done(
+                    reads.map_or_else(
+                        || "Checked the plan".to_owned(),
+                        |rows| {
+                            let rows = units::count(rows, "row", "rows");
+                            format!("Checked the plan: reads about {rows}")
+                        },
+                    ),
+                    millis(checked),
+                );
+                ready(this, (planned, reads), (&sql, &written), cx);
                 return State::Done;
             }
             Err(error) => {
@@ -390,11 +394,7 @@ pub(super) async fn write(
                 let said = ask::redact(&error, &values);
                 this.update(cx, |assistant, _| {
                     if let Some(asking) = assistant.asking_mut() {
-                        asking.trail.push(Step {
-                            what: format!("The planner refused it: {said}").into(),
-                            ms: millis(checked),
-                            tokens: 0,
-                        });
+                        asking.trail.push(Step::refused(&*said, millis(checked)));
                     }
                 })
                 .ok();
@@ -419,7 +419,7 @@ pub(super) async fn write(
 pub(super) async fn run(
     this: &WeakEntity<Assistant>,
     session: &Session,
-    by: &'static str,
+    by: Actor,
     cx: &mut AsyncApp,
 ) -> State {
     set_phase(this, Phase::Running, "Running…", cx);
@@ -433,46 +433,179 @@ pub(super) async fn run(
         return State::Stopped("Closed".into());
     };
     let started = Instant::now();
-    let read = read_for(this, session, (&sql, SHOWN_ROWS, by), cx).await;
-    let rows = match read {
+    let why = match by {
+        Actor::Person => "run by the person",
+        Actor::Ai => "run without asking, as set",
+    };
+    let rows = match read_for(this, session, (&sql, SHOWN_ROWS, why), cx).await {
         Ok(rows) => rows,
         Err(why) => {
             failed(this, &format!("It didn't run: {why}"), cx);
             return State::Done;
         }
     };
-    let shape = ask::shape::shape(&rows.columns, &rows.rows);
+    let listed = Listed::new(rows.columns.into_vec(), rows.rows);
     let ran = Ran {
-        columns: rows.columns,
-        rows: rows.rows,
         more: rows.more,
         withheld: rows.withheld,
-        ms: millis(started),
-        shape,
-        before: None,
+        by_you: by == Actor::Person,
+        ..Ran::of(listed, millis(started))
     };
-    let ran = Ran {
-        before: compare::before(this, session, &ran, cx).await,
-        ..ran
+    let before = compare::before(this, session, &ran, cx).await;
+    let ran = Ran { before, ..ran };
+    let most = sent_now(this, session, cx);
+    let request = summary_request(session, most, &ran);
+    let sent = request
+        .as_ref()
+        .map_or(0, |_| ran.listed.rows.len().min(most));
+    landed(this, session, Ran { sent, ..ran }, cx);
+    if let Some(request) = request {
+        return sum_up(this, session, &request, cx).await;
+    }
+    set_phase(this, Phase::Done, "", cx);
+    State::Done
+}
+
+/// Runs the checked query as the person, where the AI may run nothing: in
+/// the window's read-only session, audited as theirs. No row goes to the
+/// model.
+pub(super) async fn run_as_person(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    cx: &mut AsyncApp,
+) -> State {
+    set_phase(this, Phase::Running, "Running…", cx);
+    let ready = this
+        .read_with(cx, |assistant, _| {
+            let sql = assistant.turns.last()?.ask.as_ref()?.sql.clone()?;
+            Some((sql, assistant.own.clone()?)) // the read outlives this look
+        })
+        .ok()
+        .flatten();
+    let Some((sql, reader)) = ready else {
+        return State::Stopped("Closed".into());
     };
-    let count = ran.rows.len();
-    let summary_request = summary_request(session, sent_now(this, session, cx), &ran);
+    let read = answer_of(&reader, &sql, None, cx).await;
+    let outcome = match &read {
+        Ok(read) => format!(
+            "ok, {}, run by the person",
+            rows_said(read.listed.rows.len(), read.more)
+        ),
+        Err(why) => format!("failed: {why}"),
+    };
+    audit(session, &sql, &outcome, Actor::Person, cx).await;
+    match read {
+        Ok(read) => {
+            let ms = u64::try_from(read.took.as_millis()).unwrap_or(u64::MAX);
+            let ran = Ran {
+                more: read.more,
+                by_you: true,
+                ..Ran::of(read.listed, ms)
+            };
+            landed(this, session, ran, cx);
+            set_phase(this, Phase::Done, "", cx);
+        }
+        Err(why) => failed(this, &format!("It didn't run: {why}"), cx),
+    }
+    State::Done
+}
+
+/// The most rows sent when the person has the model explain them.
+const EXPLAINED: u32 = 50;
+
+/// The person sends the newest answer's rows to the model, for this once.
+/// They are read again through the AI's own session, which keeps personal
+/// columns back: what the person sees may hold them.
+pub(super) async fn explain(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    cx: &mut AsyncApp,
+) -> State {
+    set_phase(this, Phase::Summing, "Reading the rows…", cx);
+    let sql: Option<Box<str>> = this
+        .read_with(cx, |assistant, _| {
+            assistant.turns.last()?.ask.as_ref()?.sql.clone()
+        })
+        .ok()
+        .flatten();
+    let Some(sql) = sql else {
+        return State::Stopped("Closed".into());
+    };
+    let started = Instant::now();
+    let why = "for the model to explain, sent by the person";
+    let read = read_with(this, session, (&sql, EXPLAINED, why), AiAccess::Read, cx).await;
+    let rows = match read {
+        Ok(rows) => rows,
+        Err(why) => {
+            this.update(cx, |assistant, cx| {
+                if let Some(asking) = assistant.asking_mut() {
+                    asking.phase = Phase::Done;
+                    asking.why = Some(format!("The rows weren't sent: {why}").into());
+                }
+                cx.notify();
+            })
+            .ok();
+            return State::Done;
+        }
+    };
+    let held = Ran {
+        more: rows.more,
+        withheld: rows.withheld,
+        ..Ran::of(
+            Listed::new(rows.columns.into_vec(), rows.rows),
+            millis(started),
+        )
+    };
+    let count = held.listed.rows.len();
+    let Some(request) = summary_request(session, count, &held) else {
+        set_phase(this, Phase::Done, "", cx);
+        return State::Done;
+    };
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
-            asking.trail.push(Step {
-                what: format!("Ran on {}: {}", session.on, rows_said(count, ran.more)).into(),
-                ms: ran.ms,
-                tokens: 0,
-            });
+            let rows = units::count(many(count), "row", "rows");
+            asking.trail.push(Step::done(
+                format!("You sent {rows} to the model"),
+                millis(started),
+            ));
+            if let Some(ran) = &mut asking.ran {
+                ran.sent = count;
+            }
+        }
+        cx.notify();
+    })
+    .ok();
+    sum_up(this, session, &request, cx).await
+}
+
+/// The rows are in: drawn, and said on the trail.
+fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut AsyncApp) {
+    let said = match ran.sent {
+        0 => format!("Read {}", session.on),
+        sent => format!(
+            "Read {}. Sent {} to the model",
+            session.on,
+            units::count(many(sent), "row", "rows")
+        ),
+    };
+    this.update(cx, |assistant, cx| {
+        if let Some(asking) = assistant.asking_mut() {
+            asking.trail.push(Step::done(said, ran.ms));
             asking.ran = Some(ran);
         }
         cx.notify();
     })
     .ok();
-    let Some(request) = summary_request else {
-        set_phase(this, Phase::Done, "", cx);
-        return State::Done;
-    };
+}
+
+/// Has the model answer from the rows in `request`, its words drawn as
+/// they arrive. The rows stand without them.
+async fn sum_up(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    request: &str,
+    cx: &mut AsyncApp,
+) -> State {
     set_phase(this, Phase::Summing, "Reading the rows…", cx);
     let started = Instant::now();
     let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
@@ -480,39 +613,30 @@ pub(super) async fn run(
     let (_, stepped) = one_shot(
         session,
         ask::SUMMARY_RULES,
-        asking(&request),
+        asking(request),
         Some(heard),
         cx,
     )
     .await;
     listening.await;
-    match stepped {
-        Ok(stepped) => {
-            record(
-                this,
-                session,
-                "Said what the rows answer",
-                started,
-                stepped.spend,
-                cx,
-            )
-            .await;
-            this.update(cx, |assistant, cx| {
-                let said = assistant.asking_mut().map(|asking| {
-                    stepped.text.trim().clone_into(&mut asking.summary);
-                    asking.phase = Phase::Done;
-                    told(asking.written.as_deref(), &asking.summary)
-                });
-                if let Some(said) = said {
-                    assistant.answered(&said);
-                }
-                cx.notify();
-            })
-            .ok();
+    let Ok(stepped) = stepped else {
+        set_phase(this, Phase::Done, "", cx);
+        return State::Done;
+    };
+    let what = "Answered from the rows";
+    record(this, session, what, started, stepped.spend, cx).await;
+    this.update(cx, |assistant, cx| {
+        let said = assistant.asking_mut().map(|asking| {
+            stepped.text.trim().clone_into(&mut asking.summary);
+            asking.phase = Phase::Done;
+            told(asking.written.as_deref(), &asking.summary)
+        });
+        if let Some(said) = said {
+            assistant.answered(&said);
         }
-        // The rows stand without a sentence.
-        Err(_) => set_phase(this, Phase::Done, "", cx),
-    }
+        cx.notify();
+    })
+    .ok();
     State::Done
 }
 
@@ -534,7 +658,7 @@ fn sent_now(this: &WeakEntity<Assistant>, session: &Session, cx: &AsyncApp) -> u
 /// What the model is told to say what the rows answer: the question, the
 /// rows AI privacy lets go, and what code noticed. `None` when no rows go.
 fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<String> {
-    let count = ran.rows.len();
+    let count = ran.listed.rows.len();
     (sent_rows > 0 && count > 0).then(|| {
         let noticed = ran.shape.noticed();
         let noticed = if noticed.is_empty() {
@@ -545,6 +669,7 @@ fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<Str
         let noticed = match &ran.before {
             Some(before) => {
                 let changes: Vec<String> = ran
+                    .listed
                     .columns
                     .iter()
                     .zip(&before.values)
@@ -569,8 +694,11 @@ fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<Str
             "The question: {}\n\nThe rows:\n{}{noticed}",
             session.question,
             sequelizer_context::result_text(
-                &ran.columns,
-                ran.rows.get(..count.min(sent_rows)).unwrap_or_default(),
+                &ran.listed.columns,
+                ran.listed
+                    .rows
+                    .get(..count.min(sent_rows))
+                    .unwrap_or_default(),
                 ran.more || count > sent_rows,
                 &ran.withheld,
             )
@@ -639,11 +767,9 @@ async fn record(
         if let Some(turn) = assistant.turns.last_mut() {
             turn.spend = turn.spend.plus(spend);
             if let Some(asking) = turn.ask.as_mut() {
-                asking.trail.push(Step {
-                    what: what.into(),
-                    ms: millis(started),
-                    tokens,
-                });
+                asking
+                    .trail
+                    .push(Step::done(what, millis(started)).costing(tokens));
             }
         }
     })
@@ -659,7 +785,7 @@ async fn check(
     session: &Session,
     sql: &str,
     cx: &mut AsyncApp,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     if !session.runs() {
         let explaining = this
             .read_with(cx, |assistant, _| {
@@ -675,7 +801,18 @@ async fn check(
             Some(connection) => connection
                 .explain(sql.into(), Explain::Plan)
                 .await
-                .map(|_| ())
+                .map(|plan| {
+                    let steps: Vec<(String, f64)> = plan
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let on = step.target.as_deref().unwrap_or_default();
+                            (format!("{} {on}", step.operation), step.estimated_rows)
+                        })
+                        .collect();
+                    let steps = steps.iter().map(|(does, rows)| (does.as_str(), *rows));
+                    ask::rows_read(steps, &session.catalog)
+                })
                 .map_err(|e| e.to_string()),
             None => Err("not connected".into()),
         };
@@ -691,14 +828,20 @@ async fn check(
         .ok()
         .flatten();
     let planned = match planning {
-        Some(planning) => planning.await.map(|_| ()).map_err(|e| e.to_string()),
+        Some(planning) => planning
+            .await
+            .map(|lines| {
+                let steps = lines.iter().filter_map(|line| ask::step_of(line));
+                ask::rows_read(steps, &session.catalog)
+            })
+            .map_err(|e| e.to_string()),
         None => Err(crate::ai_reader::gone().to_string()),
     };
     let outcome = match &planned {
-        Ok(()) => "ok, planned".to_owned(),
+        Ok(_) => "ok, planned".to_owned(),
         Err(error) => format!("refused or failed: {error}"),
     };
-    audit(session, &format!("EXPLAIN {sql}"), &outcome, cx).await;
+    audit(session, &format!("EXPLAIN {sql}"), &outcome, Actor::Ai, cx).await;
     planned
 }
 
@@ -707,7 +850,19 @@ async fn check(
 async fn read_for(
     this: &WeakEntity<Assistant>,
     session: &Session,
+    asked: (&str, u32, &str),
+    cx: &mut AsyncApp,
+) -> Result<sequelizer_pg::Rows, String> {
+    read_with(this, session, asked, session.rules.access, cx).await
+}
+
+/// As [`read_for`], with `access`: the connection's own, or for one
+/// statement what the person's press allows.
+async fn read_with(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
     (sql, most, why): (&str, u32, &str),
+    access: AiAccess,
     cx: &mut AsyncApp,
 ) -> Result<sequelizer_pg::Rows, String> {
     open_reader(this, cx).await?;
@@ -717,7 +872,7 @@ async fn read_for(
             assistant.reader.as_ref().map(|reader| {
                 reader.read(
                     sql,
-                    (session.rules.access, &session.rules.scope),
+                    (access, &session.rules.scope),
                     Limits::default().with_rows(most),
                     personal,
                 )
@@ -733,11 +888,11 @@ async fn read_for(
         Ok(rows) => format!("ok, {}, {why}", rows_said(rows.rows.len(), rows.more)),
         Err(error) => format!("refused or failed: {error}"),
     };
-    audit(session, sql, &outcome, cx).await;
+    audit(session, sql, &outcome, Actor::Ai, cx).await;
     read
 }
 
-async fn audit(session: &Session, sql: &str, outcome: &str, cx: &AsyncApp) {
+async fn audit(session: &Session, sql: &str, outcome: &str, actor: Actor, cx: &AsyncApp) {
     // Owned by the store's job.
     let (label, database, question) = (
         session.label.clone(),
@@ -753,7 +908,7 @@ async fn audit(session: &Session, sql: &str, outcome: &str, cx: &AsyncApp) {
                         connection: &label,
                         database: &database,
                     },
-                    actor: Actor::Ai,
+                    actor,
                     surface: sequelizer_engine::Surface::Work,
                     sql: &sql,
                     question: Some(&question),
@@ -819,6 +974,33 @@ fn failed(this: &WeakEntity<Assistant>, why: &str, cx: &mut AsyncApp) {
     .ok();
 }
 
+fn many(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// What the question's words were found to be, a step each: the tables
+/// picked, then each word that wasn't a plain name.
+fn found(reading: &ask::Reading) -> Vec<Step> {
+    let tables: Vec<String> = reading.tables().iter().map(ToString::to_string).collect();
+    let picked = (!tables.is_empty()).then(|| format!("Picked {}", tables.join(" and ")));
+    let read = reading.parts.iter().filter_map(|part| {
+        let meaning = part.meaning()?;
+        matches!(
+            meaning.source,
+            ask::Source::Term { .. }
+                | ask::Source::Value { .. }
+                | ask::Source::Code { .. }
+                | ask::Source::Period(_)
+        )
+        .then(|| format!("“{}” is {}", part.words, taken_as(meaning)))
+    });
+    picked
+        .into_iter()
+        .chain(read)
+        .map(|said| Step::done(said, 0))
+        .collect()
+}
+
 /// It wasn't a question for figures: the turn goes back to the usual loop.
 fn drop_asking(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) {
     this.update(cx, |assistant, _| {
@@ -864,14 +1046,14 @@ fn told(written: Option<&str>, summary: &str) -> String {
 /// The query passed the planner: it waits for Run.
 fn ready(
     this: &WeakEntity<Assistant>,
-    planned: Step,
-    (attempt, sql, written): (usize, &str, &str),
+    (planned, reads): (Step, Option<u64>),
+    (sql, written): (&str, &str),
     cx: &mut AsyncApp,
 ) {
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
             asking.trail.push(planned);
-            asking.fixed = u8::try_from(attempt).unwrap_or(u8::MAX);
+            asking.reads = reads;
             asking.sql = Some(sql.into());
             asking.written = Some(written.into());
             asking.phase = Phase::Ready;

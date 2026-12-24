@@ -12,6 +12,7 @@ use sequelizer_context::fits::{self, Difference};
 use sequelizer_engine::{AiAccess, Running};
 
 use super::describe::view::{against_view, described_view, told_view};
+use super::steps::{opened, trouble_strip, worked};
 use super::writes::{WriteStage, rows_said};
 use super::{
     Assistant, AssistantEvent, Chip, Decision, Going, Rules, State, Trace, Turn, starters,
@@ -453,7 +454,6 @@ impl Assistant {
             .when(self.editing(), |d| {
                 d.child(super::again::editing_line(&cx.entity().downgrade(), palette))
             })
-            .children(super::again::continuing_line(self, &cx.entity().downgrade(), palette))
             .children(self.waiting_line(palette, cx))
             .children(self.budget_line(palette))
             .children(super::ask::view::glimpses(self, palette))
@@ -708,7 +708,7 @@ pub(super) fn turn_view(
         .flex()
         .flex_col()
         .gap(px(S2 + 2.))
-        .child(question_row(assistant, this, (index, turn), palette, wide))
+        .child(question_row(assistant, (index, turn), palette, wide))
         .children(
             turn.told
                 .as_deref()
@@ -862,7 +862,7 @@ fn state_and_again(
     let (bar, row) = if in_bar {
         (controls, None)
     } else {
-        (None, controls)
+        (None, controls.map(Styled::self_end))
     };
     [
         Some(state_view(turn, queries, palette, this, (newest, bar))),
@@ -880,52 +880,36 @@ fn again_of(
     let newest = index + 1 == assistant.turns.len();
     let may = assistant.may_retry();
     let failed = matches!(turn.state, State::Failed { .. });
-    (newest
-        && ((may && !failed) || turn.again.count() > 1)
-        && !matches!(turn.state, State::Working(_)))
-    .then(|| super::again::again_controls(this, turn, palette, may))
+    (newest && (may || turn.again.count() > 1) && !matches!(turn.state, State::Working(_)))
+        .then(|| super::again::again_controls(this, turn, palette, (may, may && !failed)))
 }
 
-/// The person's question, on the right; the newest offers Edit on hover,
-/// and is outlined while it is asked another way.
+/// The person's question, on the right; outlined while it is asked another
+/// way.
 fn question_row(
     assistant: &Assistant,
-    this: &WeakEntity<Assistant>,
     (index, turn): (usize, &Turn),
     palette: &Palette,
     wide: bool,
 ) -> Div {
     let newest = index + 1 == assistant.turns.len();
     let editing = newest && assistant.editing();
-    div()
-        .self_end()
-        .flex()
-        .items_center()
-        .gap(px(S1))
-        .when(newest && !editing && assistant.may_retry(), |d| {
-            d.child(
-                div()
-                    .opacity(0.)
-                    .group_hover(turn_group(turn.id), |s| s.opacity(1.))
-                    .child(super::again::edit_button(this, turn.id, palette)),
-            )
-        })
-        .child(
-            div()
-                .max_w(px(if wide { 560. } else { 300. }))
-                .px(px(S3))
-                .py(px(S2))
-                .rounded(px(RADIUS_LARGE + 4.))
-                .border_1()
-                .border_color(rgb(if editing {
-                    palette.accent
-                } else {
-                    palette.chip
-                }))
-                .bg(rgb(palette.chip))
-                .prose()
-                .child(turn.question.to_string()),
-        )
+    div().self_end().child(
+        div()
+            .max_w(px(if wide { 560. } else { 300. }))
+            .px(px(S3))
+            .py(px(S2))
+            .rounded(px(RADIUS_LARGE + 4.))
+            .border_1()
+            .border_color(rgb(if editing {
+                palette.accent
+            } else {
+                palette.hover_side
+            }))
+            .bg(rgb(palette.hover_side))
+            .prose()
+            .child(turn.question.to_string()),
+    )
 }
 
 /// The steps an answer took, in one line: while it works, the newest
@@ -954,40 +938,22 @@ fn steps_view(
     div()
         .flex()
         .flex_col()
-        .gap(px(S1))
-        .child(
-            div()
-                .id(("steps", index))
-                .flex()
-                .items_center()
-                .gap(px(S1))
-                .small()
-                .text_color(rgb(palette.muted))
-                .cursor_pointer()
-                .hover(|d| d.text_color(rgb(palette.work_text)))
-                .child(said)
-                .child(
-                    icon(Icon::ChevronDown, ICON_SMALL - 2., palette.muted).with_transformation(
-                        gpui::Transformation::rotate(gpui::radians(if open {
-                            0.
-                        } else {
-                            -std::f32::consts::FRAC_PI_2
-                        })),
-                    ),
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |assistant, cx| assistant.toggle_steps(index, cx))
-                        .ok();
-                }),
-        )
+        .gap(px(S1 + 2.))
+        .child(worked(
+            ("steps", index),
+            said,
+            open,
+            palette,
+            move |_, _, cx| {
+                this.update(cx, |assistant, cx| assistant.toggle_steps(index, cx))
+                    // The window closed meanwhile.
+                    .ok();
+            },
+        ))
         .when(open, |d| {
             d.child(super::ask::view::enter(
                 ("steps-open", index),
-                div()
-                    .pl(px(S2 + 2.))
-                    .border_l_2()
-                    .border_color(rgb(palette.line))
-                    .child(trace_view(turn, palette, wide)),
+                opened(palette).child(trace_view(turn, palette, wide)),
             ))
         })
 }
@@ -1722,78 +1688,80 @@ fn failure_view(
     newest: bool,
 ) -> Div {
     let headline = super::headline(trouble.cause);
-    let again = newest && trouble.cause.passing();
+    let passing = newest && trouble.cause.passing();
     let afresh = newest && trouble.cause == sequelizer_ai::Cause::TooLong;
+    // A model that may answer again is tried again, or another one is.
+    let settings = settings.or_else(|| passing.then_some(Page::Pick(sequelizer_ai::Job::Answers)));
     let (on_again, on_afresh, on_settle) = (this.clone(), this.clone(), this.clone());
+    let kept = if passing {
+        " Your question is kept."
+    } else {
+        ""
+    };
+    let said = headline.map_or_else(
+        || trouble.said.to_string(),
+        |headline| format!("{headline}.{kept}"),
+    );
+    // What to do; the provider's own words are a hover away.
+    let own = headline.is_some().then(|| trouble.said.to_string());
+    let under = Some(&trouble.fix)
+        .filter(|fix| !fix.is_empty())
+        .or_else(|| own.as_ref().map(|_| &trouble.said))
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string);
     div()
         .flex()
         .flex_col()
-        .gap(px(S1))
-        .p(px(S2))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(rgb(palette.danger))
+        .gap(px(S1 + 2.))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S1))
-                .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
-                .child(
-                    div()
-                        .semibold()
-                        .child(headline.map_or_else(|| trouble.said.to_string(), str::to_owned)),
-                ),
-        )
-        .when(!trouble.fix.is_empty(), |d| {
-            d.child(div().small().child(trouble.fix.to_string()))
-        })
-        .when(headline.is_some() && !trouble.said.is_empty(), |d| {
-            d.child(
-                div()
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(trouble.said.to_string()),
-            )
-        })
-        .when(settings.is_some() || again || afresh, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .gap(px(S2))
-                    .when(again, |row| {
-                        row.child(
-                            Button::new("assistant-again", "Try again")
-                                .small()
-                                .render(palette)
-                                .on_click(move |_, _, cx| {
-                                    on_again.update(cx, Assistant::try_again).ok();
-                                }),
-                        )
-                    })
-                    .when(afresh, |row| {
-                        row.child(
-                            Button::new("assistant-afresh", "New conversation")
-                                .small()
-                                .render(palette)
-                                .on_click(move |_, _, cx| {
-                                    on_afresh.update(cx, Assistant::forget).ok();
-                                }),
-                        )
-                    })
-                    .children(settings.map(|page| {
-                        Button::new("assistant-settings", super::settings_words(page))
-                            .kind(Kind::Secondary)
-                            .small()
+            trouble_strip(said.into(), palette)
+                .children(settings.map(|page| {
+                    let words = match page {
+                        Page::Pick(_) if passing => "Use another model",
+                        page => super::settings_words(page),
+                    };
+                    Button::new("assistant-settings", words)
+                        .render(palette)
+                        .debug_selector(|| "assistant-settings".to_owned())
+                        .on_click(move |_, _, cx| {
+                            on_settle
+                                .update(cx, |_, cx| cx.emit(AssistantEvent::Settle(page)))
+                                // The window closed meanwhile.
+                                .ok();
+                        })
+                }))
+                .when(passing, |row| {
+                    row.child(
+                        Button::new("assistant-again", "Try again")
+                            .icon(Icon::Retry)
+                            .render(palette)
+                            .debug_selector(|| "assistant-again".to_owned())
+                            .on_click(move |_, _, cx| {
+                                // The window closed meanwhile.
+                                on_again.update(cx, Assistant::try_again).ok();
+                            }),
+                    )
+                })
+                .when(afresh, |row| {
+                    row.child(
+                        Button::new("assistant-afresh", "New conversation")
                             .render(palette)
                             .on_click(move |_, _, cx| {
-                                on_settle
-                                    .update(cx, |_, cx| cx.emit(AssistantEvent::Settle(page)))
-                                    .ok();
-                            })
-                    })),
-            )
-        })
+                                // The window closed meanwhile.
+                                on_afresh.update(cx, Assistant::forget).ok();
+                            }),
+                    )
+                }),
+        )
+        .children(under.map(|line| {
+            div()
+                .id("assistant-trouble")
+                .px(px(S3))
+                .small()
+                .text_color(rgb(palette.muted))
+                .when_some(own, |d, own| d.tooltip(tip(own, None)))
+                .child(line)
+        }))
 }
 
 /// Where the answer came from and what it cost.

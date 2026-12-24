@@ -22,6 +22,7 @@ pub mod draft;
 pub mod edit;
 mod keep;
 mod setup;
+mod steps;
 mod thread;
 mod view;
 pub(in crate::shell) mod writes;
@@ -55,6 +56,7 @@ use crate::textarea::TextArea;
 use crate::windows;
 
 use super::meaning::fit::{self, Fitted, fitted};
+use super::questions::reader::Reader;
 
 /// The most steps one answer may take: a look or two in the catalog, a
 /// few queries, and the answer. More means the model is going in circles.
@@ -475,6 +477,8 @@ pub struct Assistant {
     /// The conversation so far. `None` while a step has it on the IO thread.
     conversation: Option<Conversation>,
     reader: Option<AiReader>,
+    /// The window's own read-only session, for what the person runs here.
+    own: Option<WeakEntity<Reader>>,
     /// What became of "Keep this for next time?", by turn.
     kept: Vec<(u64, keep::Offer)>,
     answering: Option<Task<()>>,
@@ -573,6 +577,7 @@ impl Assistant {
             turns: Vec::new(),
             conversation: Some(Conversation::new()),
             reader: None,
+            own: None,
             kept: Vec::new(),
             answering: None,
             again_after: None,
@@ -601,6 +606,11 @@ impl Assistant {
             known: None,
             _events: events,
         }
+    }
+
+    /// What the person runs here is read through `reader`.
+    pub fn read_through(&mut self, reader: &Entity<Reader>) {
+        self.own = Some(reader.downgrade());
     }
 
     /// Shows "Choose a model to start" while no model answers questions,

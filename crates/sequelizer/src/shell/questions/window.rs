@@ -153,6 +153,7 @@ impl Shell {
             QuestionsEvent::Listed => self.questions_listed(cx),
             QuestionsEvent::Kept(id, folder, from) => {
                 self.question_kept(*id, folder, from, cx);
+                self.read_uses(cx);
                 if let KeptFrom::Put { on, .. } = from {
                     self.put_question(*id, on, window, cx);
                 }

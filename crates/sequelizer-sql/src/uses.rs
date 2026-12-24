@@ -1,0 +1,84 @@
+//! Which tables a statement reads, wherever in it: joins, subqueries and
+//! the queries a `WITH` names.
+
+use std::ops::Range;
+
+use sequelizer_context::{Catalog, Name};
+
+use crate::Dialect;
+use crate::blanks::with_blanks;
+use crate::dialect::rules;
+use crate::scope::{Cte, Statement};
+
+/// The tables of `catalog` that `sql` reads, each once, by name. What isn't
+/// in the catalog is left out; `:name` blanks may stand anywhere.
+#[must_use]
+pub fn tables_in(
+    dialect: Dialect,
+    sql: &str,
+    catalog: &Catalog,
+    search_path: &[&str],
+) -> Vec<Name> {
+    let sigs = with_blanks(dialect, sql);
+    tables_read(&Statement::new(rules(dialect), sigs, catalog, search_path))
+}
+
+/// The same, of a statement already taken apart.
+pub(crate) fn tables_read(statement: &Statement<'_>) -> Vec<Name> {
+    let sigs = &statement.sigs;
+    let starts = std::iter::once(0).chain(
+        (0..sigs.len())
+            .filter(|&i| statement.is_query_paren(i))
+            .map(|paren| paren + 1),
+    );
+    let mut read: Vec<Name> = starts
+        .flat_map(|at| {
+            let levels = statement.levels(at);
+            let Some(level) = levels.last() else {
+                return Vec::new();
+            };
+            let named = named_at(statement, &levels);
+            statement
+                .refs(level, &named)
+                .iter()
+                .filter_map(|r| {
+                    let table = r.table.as_deref()?;
+                    // A name a WITH defines hides the table called the same.
+                    let hidden = r.schema.is_none()
+                        && named
+                            .iter()
+                            .any(|cte| statement.rules().same(&cte.name, table));
+                    let found = statement.table(r.schema.as_deref(), table);
+                    // The answer's own name.
+                    found.filter(|_| !hidden).map(|found| found.name.clone())
+                })
+                .collect()
+        })
+        .collect();
+    read.sort();
+    read.dedup();
+    read
+}
+
+/// The names each `WITH` around the innermost of `levels` gives it: its own,
+/// and of an outer one those defined before it. A query being defined sees
+/// its own name only in a `WITH RECURSIVE`; without it, that is the table.
+fn named_at<'a>(statement: &Statement<'a>, levels: &[Range<usize>]) -> Vec<Cte<'a>> {
+    let outer = levels.windows(2).flat_map(|pair| {
+        let [outer, inner] = pair else {
+            return Vec::new();
+        };
+        let mut named = statement.ctes(&(outer.start..inner.start), &[]);
+        let word = |at: usize, word| statement.sig(at).is_some_and(|sig| sig.is_kw(word));
+        let before = inner.start.saturating_sub(2);
+        let defines = word(before, "as") || word(before, "materialized");
+        if defines && !word(outer.start + 1, "recursive") {
+            named.pop();
+        }
+        named
+    });
+    let own = levels
+        .last()
+        .map_or_else(Vec::new, |level| statement.ctes(level, &[]));
+    outer.chain(own).collect()
+}

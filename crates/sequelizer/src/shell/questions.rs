@@ -23,6 +23,7 @@ mod write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::uses::opened;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
     ParentElement, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions,
@@ -32,7 +33,7 @@ use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom};
 use sequelizer_pg::Cell;
-use sequelizer_store::{NewQuestion, Question, Scope, Version};
+use sequelizer_store::{KeptAs, NewQuestion, Question, Scope, Version};
 
 use self::reader::{MOST, Reader};
 use self::sheet::{Missing, Sheet};
@@ -568,6 +569,7 @@ impl Questions {
         let Some(question) = self.list.iter().find(|q| q.id == id) else {
             return;
         };
+        opened(KeptAs::Question(id), cx);
         // The page's own copy: the list is read again under it.
         let look = question.look.clone();
         let open = Open {

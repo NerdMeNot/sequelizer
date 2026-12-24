@@ -860,6 +860,12 @@ const MIGRATIONS: &[&str] = &[
         since    TEXT
     );
     ",
+    // When a person last opened a question or a dashboard. A question's
+    // `ran_at` also moves when a dashboard reads it.
+    "
+    ALTER TABLE question ADD COLUMN opened_at INTEGER;
+    ALTER TABLE dashboard ADD COLUMN opened_at INTEGER;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

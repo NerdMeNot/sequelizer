@@ -27,6 +27,7 @@ mod questions;
 mod schema;
 mod shift;
 mod threads;
+mod uses;
 mod values;
 mod verified;
 
@@ -44,6 +45,7 @@ pub use shift::Unseen;
 pub use threads::{
     AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadSummary, ThreadTurn, Whose,
 };
+pub use uses::{Kept, KeptAs};
 pub use values::{KeptColumn, ValueWord};
 pub use verified::Verified;
 

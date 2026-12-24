@@ -17,6 +17,7 @@ mod lex;
 mod scope;
 mod split;
 mod typed;
+mod uses;
 
 pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};
 pub use lay_out::lay_out;
@@ -27,6 +28,7 @@ pub use lex::{
 };
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
 pub use typed::{Narrowed, is_sql, narrowing, without_values};
+pub use uses::tables_in;
 
 /// Which SQL a text is written in. Defined with the engine facts so a
 /// connection's `Capabilities` can name it.

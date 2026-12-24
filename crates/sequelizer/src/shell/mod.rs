@@ -39,6 +39,7 @@ mod saved;
 mod sections;
 mod table;
 mod txn;
+mod uses;
 mod value;
 mod watch;
 
@@ -273,6 +274,8 @@ pub struct Shell {
     /// What changed in the structure since it was read last: the list and
     /// its page both read it.
     changed: Entity<Changed>,
+    /// What is kept that reads each table: a table's foot and the list say it.
+    uses: Entity<uses::Uses>,
     /// When the structure is looked at again.
     look: Look,
     /// The rail's History list: the connection's, not a tab's.
@@ -748,7 +751,7 @@ impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (changed, explorer, explorer_events) = Self::explorer_view(window, cx);
+        let (changed, uses, explorer, explorer_events) = Self::explorer_view(window, cx);
         let (saved_sql, saved_events) = Self::saved_view(window, cx);
         let (conversations, conversation_events) = Self::conversation_view(window, cx);
         let (finder, finder_events) =
@@ -840,6 +843,7 @@ impl Shell {
             keeping: left_off::Keeping::default(),
             watch: watch::Watch::default(),
             changed,
+            uses,
             look: Look::default(),
         };
         shell.begin(first_sight.unwrap_or(false), window, cx);
@@ -855,16 +859,22 @@ impl Shell {
     fn explorer_view(
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> (Entity<Changed>, Entity<Explorer>, Subscription) {
+    ) -> (
+        Entity<Changed>,
+        Entity<uses::Uses>,
+        Entity<Explorer>,
+        Subscription,
+    ) {
         let changed = cx.new(|_| Changed::default());
-        let shared = Entity::clone(&changed);
+        let uses = cx.new(|_| uses::Uses::default());
+        let shared = (Entity::clone(&changed), Entity::clone(&uses));
         let explorer = cx.new(|cx| Explorer::new(shared, window, cx));
         let events = cx.subscribe_in(
             &explorer,
             window,
             |shell, _, event: &ExplorerEvent, window, cx| shell.explored(event, window, cx),
         );
-        (changed, explorer, events)
+        (changed, uses, explorer, events)
     }
 
     /// What the window opens with; `new`: saved just now.
@@ -1017,6 +1027,9 @@ impl Shell {
             None => tab.editor.read(cx).focus_handle(cx).focus(window, cx),
         }
         // A tab is Work's: showing one leaves Admin.
+        if self.surface != Surface::Work {
+            self.read_uses(cx);
+        }
         self.surface = Surface::Work;
         self.active = index;
         self.shows += 1;
@@ -1319,6 +1332,7 @@ impl Shell {
                         search_path: vec!["public".into()],
                     };
                     shell.questions_source(cx);
+                    shell.read_uses(cx);
                     for tab in &shell.tabs {
                         // Each editor holds the source; the catalog is shared.
                         let source = shell.source.clone();
@@ -1360,6 +1374,7 @@ impl Shell {
             ExplorerEvent::Query(sql) => self.new_tab(sql, window, cx),
             ExplorerEvent::Refresh => self.read_structure(cx),
             ExplorerEvent::Changed => self.open_changed(window, cx),
+            ExplorerEvent::Kept(what) => self.open_kept(*what, window, cx),
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
@@ -1496,6 +1511,7 @@ impl Shell {
             confirm: self
                 .protected()
                 .then(|| SharedString::from(label.to_string())),
+            uses: Entity::clone(&self.uses),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);
@@ -1526,6 +1542,7 @@ impl Shell {
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
                 TableEvent::Keep => shell.save_table_as_question(view, window, cx),
                 TableEvent::Question(id) => shell.show_question(*id, window, cx),
+                TableEvent::Kept(what) => shell.open_kept(*what, window, cx),
                 TableEvent::Open { schema, name } => {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
@@ -2591,6 +2608,7 @@ impl Shell {
                 list.reload(cx);
             }
         });
+        self.read_uses(cx);
     }
 
     /// The History list and its card, and what their clicks do.

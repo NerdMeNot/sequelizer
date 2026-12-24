@@ -156,6 +156,7 @@ fn bench_with<'a>(
                 grid,
                 source: crate::editor::Source::default(),
                 confirm: confirm.map(Into::into),
+                uses: cx.new(|_| super::super::uses::Uses::default()),
             },
             window,
             cx,

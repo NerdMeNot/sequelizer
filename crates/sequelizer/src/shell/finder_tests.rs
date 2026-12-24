@@ -221,7 +221,11 @@ fn bench(
     });
     let (finder, cx) = cx.add_window_view(|window, cx| {
         let explorer = cx.new(|cx| {
-            let mut explorer = Explorer::new(cx.new(|_| Changed::default()), window, cx);
+            let shared = (
+                cx.new(|_| Changed::default()),
+                cx.new(|_| crate::shell::uses::Uses::default()),
+            );
+            let mut explorer = Explorer::new(shared, window, cx);
             explorer.show(listing(), Vec::new(), cx);
             explorer.set_catalog(Arc::new(catalog()), cx);
             explorer

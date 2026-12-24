@@ -388,6 +388,8 @@ pub fn menu_row(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        // A long menu scrolls: its rows aren't squeezed to fit.
+        .flex_none()
         .h(px(24.))
         .px(px(S2))
         .flex()

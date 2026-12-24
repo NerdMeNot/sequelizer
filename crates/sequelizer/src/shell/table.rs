@@ -33,19 +33,21 @@ use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::object::object_head;
 use super::profile::{self, Profiled};
+use super::uses::{Sort, Uses};
 use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::shell::run_bar::save_button;
-use crate::theme::size::{FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6};
+use crate::theme::size::{FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
 use sequelizer_engine::filter::{Filter, Test};
 use sequelizer_engine::question::{Built, Col, Holds, Only};
+use sequelizer_store::KeptAs;
 
 /// The table tab's sub-tabs, in the order they show; the last four are
 /// under More.
@@ -131,6 +133,8 @@ pub(super) enum TableEvent {
     Keep,
     /// Show the question it was kept as.
     Question(i64),
+    /// Show something that reads this table.
+    Kept(KeptAs),
     /// Open another table's tab.
     Open { schema: Box<str>, name: Box<str> },
     /// A new conversation with this table added to its question.
@@ -227,12 +231,17 @@ pub(super) struct TableView {
     /// tinted, and scrolled to once the columns are read.
     at: Option<Box<str>>,
     scroll: ScrollHandle,
+    /// What is kept for the window's database, for those reading this table.
+    uses: Entity<Uses>,
+    _uses: Subscription,
 }
 
 /// The menus: the tabs' More, and those of Data's bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Menu {
     More,
+    /// What reads this table, of one sort.
+    Uses(Sort),
     Rows,
 }
 
@@ -275,6 +284,8 @@ pub(super) struct Opened<'a> {
     pub(super) source: Source,
     /// On production, the connection's name, typed to commit edits.
     pub(super) confirm: Option<SharedString>,
+    /// What is kept for the window's database.
+    pub(super) uses: Entity<Uses>,
 }
 
 impl TableView {
@@ -354,6 +365,7 @@ impl TableView {
             grid,
             source,
             confirm,
+            uses,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
@@ -448,6 +460,8 @@ impl TableView {
             waiting: None,
             at: None,
             scroll: ScrollHandle::new(),
+            _uses: cx.observe(&uses, |_, _, cx| cx.notify()),
+            uses,
         }
     }
 
@@ -872,6 +886,106 @@ impl TableView {
                     anchored()
                         .snap_to_window()
                         .child(menu_panel(palette).occlude().min_w(px(160.)).children(rows)),
+                )
+                .with_priority(1),
+            )
+    }
+
+    /// What reads this table, at the page's foot: nothing while nothing does.
+    fn used_by(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let uses = self.uses.read(cx);
+        let sorts: Vec<_> = Sort::ALL
+            .into_iter()
+            .filter_map(|sort| {
+                let count = uses.by(sort, &self.schema, &self.name).count();
+                (count > 0).then_some((sort, count))
+            })
+            .collect();
+        if sorts.is_empty() {
+            return None;
+        }
+        let strong = palette.work_text;
+        let sorts = sorts.into_iter().map(|(sort, count)| {
+            let open = (self.menu == Some(Menu::Uses(sort)))
+                .then(|| self.uses_menu(sort, window, palette, cx));
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id(sort.key())
+                        .debug_selector(move || sort.key().to_owned())
+                        .flex()
+                        .items_center()
+                        .gap(px(S2))
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(strong)))
+                        .child(icon(sort.icon(), ICON_SMALL, palette.muted))
+                        .child(sort.counted(count))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.menu = Some(Menu::Uses(sort));
+                            cx.notify();
+                        })),
+                )
+                .children(open)
+        });
+        Some(
+            div()
+                .flex_none()
+                .h(px(TOOLBAR))
+                .px(px(PAGE))
+                .flex()
+                .items_center()
+                .gap(px(PAGE))
+                .border_t_1()
+                .border_color(rgb(palette.line))
+                .body()
+                .text_color(rgb(palette.muted))
+                .child("Used by")
+                .children(sorts),
+        )
+    }
+
+    /// Each of one sort by name, over the foot; one pressed opens.
+    fn uses_menu(&self, sort: Sort, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
+        let uses = self.uses.read(cx);
+        let rows = uses
+            .by(sort, &self.schema, &self.name)
+            .enumerate()
+            .map(|(at, kept)| {
+                let what = kept.what;
+                // A cheap reference to the name.
+                menu_row(("used-by", at), kept.name.clone(), None, true, palette)
+                    .debug_selector(move || format!("used-by-{at}"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.menu = None;
+                        cx.emit(TableEvent::Kept(what));
+                        cx.notify();
+                    }))
+            });
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.menu = None;
+            cx.notify();
+        };
+        div()
+            .absolute()
+            .left_0()
+            .top(px(-S1))
+            .child(backdrop(window, cx, close))
+            .child(
+                deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .snap_to_window()
+                        .child(
+                            menu_panel(palette)
+                                .id("used-by-menu")
+                                .occlude()
+                                .min_w(px(200.))
+                                .max_w(px(360.))
+                                .max_h(px(320.))
+                                .overflow_y_scroll()
+                                .children(rows),
+                        ),
                 )
                 .with_priority(1),
             )
@@ -1497,6 +1611,7 @@ impl Render for TableView {
             .text_color(rgb(palette.work_text))
             .child(self.header(window, palette, cx))
             .child(self.body(window, palette, cx))
+            .children(self.used_by(window, palette, cx))
             .relative()
             .children(
                 self.review

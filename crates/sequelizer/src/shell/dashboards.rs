@@ -19,6 +19,7 @@ pub(super) mod window;
 use std::rc::Rc;
 use std::time::Instant;
 
+use super::uses::opened;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
     ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, actions,
@@ -27,7 +28,7 @@ use gpui::{
 use sequelizer_engine::chart::Look;
 use sequelizer_engine::dashboard::{Board, Shown};
 use sequelizer_engine::question::{Accepts, Asks};
-use sequelizer_store::{Dashboard, Question, Scope};
+use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
 use self::edit::Edit;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
@@ -499,6 +500,7 @@ impl Dashboards {
         let Some(kept) = self.list.iter().find(|d| d.id == id) else {
             return;
         };
+        opened(KeptAs::Dashboard(id), cx);
         let seen = self.seen.iter().position(|open| open.id == Some(id));
         let next = match seen {
             Some(at) => self.seen.remove(at),

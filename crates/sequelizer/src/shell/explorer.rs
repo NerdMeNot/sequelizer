@@ -20,11 +20,12 @@ use gpui::{
 };
 use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::{Capabilities, Care, Container, Found, Listing, Object, ObjectKind};
-use sequelizer_store::{Pin, Scope};
+use sequelizer_store::{KeptAs, Pin, Scope};
 
 use super::changed::Changed;
-use super::flat::list_row;
+use super::flat::{list_heading, list_row};
 use super::kind_mark;
+use super::uses::{Sort, Uses};
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
@@ -83,6 +84,8 @@ const PEEK_COLUMNS: usize = 8;
 pub enum ExplorerEvent {
     /// What changed since the last read, pressed.
     Changed,
+    /// Something used lately, pressed.
+    Kept(KeptAs),
     /// Open this object: in the preview tab, or a tab of its own when
     /// `keep` (a double click) or `beside` (Cmd-click).
     Open {
@@ -207,6 +210,9 @@ pub struct Explorer {
     /// What changed since the last read: the window's.
     changed: Entity<Changed>,
     _changed: Subscription,
+    /// What is kept for this database, for those opened lately.
+    uses: Entity<Uses>,
+    _uses: Subscription,
 }
 
 /// A peeked object's columns, read on demand; `at` is its index in the
@@ -237,7 +243,11 @@ impl Focusable for Explorer {
 }
 
 impl Explorer {
-    pub fn new(changed: Entity<Changed>, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        (changed, uses): (Entity<Changed>, Entity<Uses>),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| {
             TextField::new("", cx)
                 .with_icon(Icon::Search)
@@ -274,6 +284,8 @@ impl Explorer {
             menu: None,
             _changed: cx.observe(&changed, |_, _, cx| cx.notify()),
             changed,
+            _uses: cx.observe(&uses, |_, _, cx| cx.notify()),
+            uses,
         }
     }
 
@@ -1033,6 +1045,38 @@ impl Explorer {
             .into_any_element()
     }
 
+    /// The questions and dashboards opened last: not while something is
+    /// looked for, nor before there are any.
+    fn lately(&self, palette: &Palette, cx: &Context<Self>) -> Option<gpui::Div> {
+        let lately = self.uses.read(cx).lately();
+        if lately.is_empty()
+            || !matches!(self.state, State::Ready)
+            || !self.filter.read(cx).text().trim().is_empty()
+        {
+            return None;
+        }
+        let rows = lately.into_iter().enumerate().map(|(at, kept)| {
+            let what = kept.what;
+            list_row(palette)
+                .id(("used-lately", at))
+                .debug_selector(move || format!("used-lately-{at}"))
+                .cursor_pointer()
+                .hover(|row| row.bg(rgb(palette.hover)))
+                .child(icon(Sort::of(what).icon(), MARK, palette.muted))
+                // A cheap reference to the name.
+                .child(div().flex_1().min_w_0().truncate().child(kept.name.clone()))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ExplorerEvent::Kept(what));
+                }))
+        });
+        Some(
+            div()
+                .flex_none()
+                .child(list_heading("Used lately", palette))
+                .children(rows),
+        )
+    }
+
     fn closest_line(
         &self,
         at: usize,
@@ -1320,6 +1364,7 @@ fn menu_item(
 ) -> Stateful<gpui::Div> {
     div()
         .id(id)
+        .flex_none()
         .h(px(26.))
         .px(px(S2))
         .flex()
@@ -1529,7 +1574,7 @@ impl Explorer {
         let known = item(
             ("database-known", 0),
             self.database.to_string(),
-            "its tables, and what they mean".to_owned(),
+            "overview".to_owned(),
             false,
         )
         .debug_selector(|| "database-page".to_owned())
@@ -1791,6 +1836,8 @@ impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let count = self.lines.len();
+        // Right under a short list, and under where a long one scrolls.
+        let mut lately = self.lately(palette, cx);
         let list: AnyElement = if count > VIRTUAL_FROM {
             uniform_list(
                 "explorer-lines",
@@ -1808,6 +1855,7 @@ impl Render for Explorer {
                 .overflow_y_scroll()
                 .px(px(S2))
                 .children(self.draw_lines(0..count, cx))
+                .children(lately.take())
                 .into_any_element()
         };
         div()
@@ -1830,6 +1878,7 @@ impl Render for Explorer {
             })
             .children(self.waiting(palette))
             .child(list)
+            .children(lately.map(|lately| lately.px(px(S2))))
             .child(
                 div()
                     .flex_none()
@@ -2091,5 +2140,41 @@ mod tests {
         );
         let none = database_lines(&self::listing(), "shop", ObjectKind::EventTrigger, "");
         assert_eq!(captions(&none), ["No event triggers in shop."]);
+    }
+
+    /// Forty rows in a menu of 200 px, first the menu's own, then shared ones.
+    struct LongMenu;
+
+    impl gpui::Render for LongMenu {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            let palette = crate::theme::palette(cx);
+            let own = (0..20).map(|i| {
+                super::menu_item(("own", i), "shop".into(), String::new(), false, palette)
+                    .debug_selector(move || format!("own-{i}"))
+            });
+            let shared = (0..20_usize).map(|i| {
+                crate::ui::menu_row(("shared", i), "shop", None, true, palette)
+                    .debug_selector(move || format!("shared-{i}"))
+            });
+            crate::ui::menu_panel(palette)
+                .max_h(gpui::px(200.))
+                .children(own)
+                .children(shared)
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_menus_rows_keep_their_height(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| LongMenu);
+        cx.run_until_parked();
+        let height =
+            |cx: &mut gpui::VisualTestContext, row| cx.debug_bounds(row).unwrap().size.height;
+        assert_eq!(height(cx, "own-0"), gpui::px(26.));
+        assert_eq!(height(cx, "shared-0"), gpui::px(24.));
     }
 }

@@ -219,3 +219,50 @@ fn an_answer_is_kept_as_a_question_and_leads_back(cx: &mut TestAppContext) {
     click("came-back", cx);
     assert!(shell.read_with(cx, |s, _| s.converse_shown()));
 }
+
+/// What is kept about a table is named at its foot and opens from there;
+/// opened, it is under Explorer's list as used lately.
+#[gpui::test]
+fn a_table_names_what_uses_it_and_the_list_what_was_opened_lately(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_uses", cx);
+    let table = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let table = sequelizer_engine::ObjectKind::Table;
+                s.open_object("sales", "refunds", table, true, true, window, cx);
+            });
+        });
+    };
+    table(cx);
+    until(cx, "Data", |cx| cx.debug_bounds("sub-Data").is_some());
+    assert!(
+        cx.debug_bounds("used-by-questions").is_none(),
+        "nothing yet"
+    );
+    assert!(cx.debug_bounds("used-lately-0").is_none());
+    click("sub-Data", cx);
+    until(cx, "Data's bar", |cx| {
+        cx.debug_bounds("keep-data").is_some()
+    });
+    click("keep-data", cx);
+    click("sheet-save", cx);
+    until(cx, "it at the foot", |cx| {
+        cx.debug_bounds("used-by-questions").is_some()
+    });
+    assert!(cx.debug_bounds("used-by-dashboards").is_none());
+    assert!(
+        cx.debug_bounds("used-lately-0").is_none(),
+        "saved, not opened"
+    );
+
+    click("used-by-questions", cx);
+    click("used-by-0", cx);
+    assert!(shell.read_with(cx, |s, _| s.questions_shown()));
+    answer(&shell, cx);
+    table(cx);
+    until(cx, "it under the list", |cx| {
+        cx.debug_bounds("used-lately-0").is_some()
+    });
+    click("used-lately-0", cx);
+    assert!(shell.read_with(cx, |s, _| s.questions_shown()));
+}

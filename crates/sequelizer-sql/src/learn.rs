@@ -12,6 +12,7 @@ use crate::Dialect;
 use crate::dialect::rules;
 use crate::lex::{TokenKind, tokens};
 use crate::scope::{Sig, Statement};
+use crate::uses::tables_read;
 
 /// A statement is read only up to this length.
 const LONGEST: usize = 16 * 1024;
@@ -115,37 +116,6 @@ type Seen = (
     Vec<(Name, Box<str>)>,
     Vec<Name>,
 );
-
-/// Every table a statement reads, at any level, each once.
-fn tables_read(statement: &Statement<'_>) -> Vec<Name> {
-    let sigs = &statement.sigs;
-    let mut read: Vec<Name> = (0..sigs.len())
-        .filter(|&i| sigs.get(i).is_some_and(|s| s.is("(")))
-        .map(|p| p + 1)
-        .chain(std::iter::once(0))
-        .flat_map(|at| {
-            statement
-                .levels(at)
-                .into_iter()
-                .last()
-                .map_or_else(Vec::new, |level| {
-                    let ctes = statement.ctes(&level, &[]);
-                    statement
-                        .refs(&level, &ctes)
-                        .iter()
-                        .filter_map(|r| {
-                            statement
-                                .table(r.schema.as_deref(), r.table.as_deref()?)
-                                .map(|t| t.name.clone())
-                        })
-                        .collect::<Vec<_>>()
-                })
-        })
-        .collect();
-    read.sort();
-    read.dedup();
-    read
-}
 
 fn one(dialect: Dialect, text: &str, catalog: &Catalog, search_path: &[&str]) -> Seen {
     let rules = rules(dialect);

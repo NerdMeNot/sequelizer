@@ -5,6 +5,8 @@
 pub const TITLE_BAR: f32 = 40.;
 pub const TABS: f32 = 36.;
 /// The tabs under a page's name.
+/// The bar over a table's rows.
+pub const DATA_BAR: f32 = 46.;
 pub const PAGE_TABS: f32 = 38.;
 pub const TOOLBAR: f32 = 40.;
 /// The results panel's header: its tabs and the run's summary.

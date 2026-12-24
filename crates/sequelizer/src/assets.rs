@@ -63,6 +63,9 @@ const ICONS: &[(&str, &str)] = &[
     icon!("file.svg"),
     icon!("chart-bar.svg"),
     icon!("at.svg"),
+    icon!("hash.svg"),
+    icon!("text-aa.svg"),
+    icon!("calendar-blank.svg"),
     icon!("dots-three.svg"),
 ];
 
@@ -119,6 +122,9 @@ pub enum Icon {
     Bars,
     /// Something added to a question.
     At,
+    Hash,
+    Letters,
+    Calendar,
     /// What else can be done with this.
     More,
     Gear,
@@ -166,6 +172,9 @@ impl Icon {
             Self::File => "icons/file.svg",
             Self::Bars => "icons/chart-bar.svg",
             Self::At => "icons/at.svg",
+            Self::Hash => "icons/hash.svg",
+            Self::Letters => "icons/text-aa.svg",
+            Self::Calendar => "icons/calendar-blank.svg",
             Self::More => "icons/dots-three.svg",
             Self::Gear => "icons/gear-six.svg",
             Self::Search => "icons/magnifying-glass.svg",
@@ -270,6 +279,9 @@ mod tests {
             Icon::File,
             Icon::Bars,
             Icon::At,
+            Icon::Hash,
+            Icon::Letters,
+            Icon::Calendar,
             Icon::More,
             Icon::Gear,
             Icon::Search,

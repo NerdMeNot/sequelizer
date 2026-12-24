@@ -1,26 +1,26 @@
-//! The filter bar over a table's Data: a chip for each filter, "+ Filter",
-//! and the editor that makes or changes one. The server reads the rows
+//! The filters over a table's Data: a chip for each, "+ Filter", and the
+//! list that makes or changes one: a column found, then its values. The server reads the rows
 //! through the filters; while one is being written, the server's plan for
-//! it (its estimate and the index it would use) is asked once typing
-//! pauses, and the column's commonest values come from its statistics.
+//! it is asked once typing pauses, so a slow or unreadable one is said
+//! before it is applied, and the column's commonest values come from its statistics.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyBinding, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions,
-    deferred, div, prelude::*, px, rgb,
+    anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::filter::{Family, Filter, Test, TestKind, Unit};
 
 use crate::assets::Icon;
-use crate::db::{Connection, RowsPlan, TableSource, where_clause};
+use crate::db::{Connection, RowsPlan, TableSource};
 use crate::field::{FieldEvent, TextField};
-use crate::theme::size::{CONTROL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TOOLBAR};
+use crate::theme::size::{CONTROL, DATA_BAR, PAGE, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, icon, popover_shadow};
+use crate::ui::{Button, Kind, backdrop, icon, popover_shadow};
 use crate::units;
 
 actions!(filter_bar, [Close]);
@@ -38,6 +38,14 @@ pub fn bind_keys(cx: &mut App) {
 const PAUSE: Duration = Duration::from_millis(300);
 /// A table at least this big gets a warning when no index helps a filter.
 const BIG: u64 = 100_000;
+/// The list's width, and how tall its columns grow before they scroll.
+const EDITOR: f32 = 264.;
+const LIST: f32 = 336.;
+/// Every row's height, and the room before its words: an icon's, or a
+/// tick's, so all the words share one edge.
+const ROW: f32 = 28.;
+const FIND: f32 = 36.;
+const MARK: f32 = 14.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterEvent {
@@ -45,41 +53,37 @@ pub enum FilterEvent {
     Changed,
 }
 
-/// The server's plan for the filters, and how long it took to answer.
+/// The server's plan for the filters.
 #[derive(Debug, Clone)]
 enum Planned {
     Asking,
     Ready {
         plan: RowsPlan,
-        took: Duration,
     },
     /// The server refused the filters as written (a value that isn't of
     /// the column's type, say): its words.
     Refused(SharedString),
 }
 
-/// Which list is open in the editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pick {
-    Column,
-    Test,
-}
-
 /// A filter being made or changed.
 struct Draft {
     /// The filter it replaces, by place; a new one otherwise.
     editing: Option<usize>,
-    column: usize,
+    /// Finds a column by its name.
+    find: Entity<TextField>,
+    /// The column picked, by place; none yet for a new one.
+    column: Option<usize>,
     kind: TestKind,
     field: Entity<TextField>,
     unit: Unit,
-    /// For "is one of": the values chosen, in the order they were.
+    /// For "is": the values chosen, in the order they were.
     chosen: Vec<Box<str>>,
     /// The column's commonest values and their shares, once read.
     common: Option<Vec<(Box<str>, f32)>>,
     plan: Option<Planned>,
-    pick: Option<Pick>,
-    _field_events: Subscription,
+    /// The tests are listed, to pick another.
+    testing: bool,
+    _field_events: [Subscription; 2],
     reading_common: Option<Task<()>>,
 }
 
@@ -207,10 +211,14 @@ impl FilterBar {
         let column = existing
             .and_then(|f| self.columns.iter().position(|(name, _)| *name == f.column))
             .or(column)
-            .unwrap_or(0)
-            .min(self.columns.len() - 1);
+            .filter(|at| *at < self.columns.len());
         let family = self.family(column);
-        let kind = existing.map_or_else(|| first_test(family), |f| f.test.kind());
+        let kind = match existing.map(|f| f.test.kind()) {
+            // "is" takes one value or several.
+            Some(TestKind::OneOf) => TestKind::Equals,
+            Some(kind) => kind,
+            None => first_test(family),
+        };
         let (text, unit, chosen) = match existing.map(|f| &f.test) {
             Some(
                 Test::Equals(v)
@@ -229,14 +237,32 @@ impl FilterBar {
             None if kind == TestKind::InLast => ("1".to_owned(), Unit::Hour, Vec::new()),
             None => (String::new(), Unit::Hour, Vec::new()),
         };
-        let field = cx.new(|cx| TextField::new(&text, cx).mono());
-        let events = cx.subscribe_in(&field, window, |bar, _, event, _, cx| match event {
-            FieldEvent::Changed => bar.draft_changed(cx),
-            FieldEvent::Submit => bar.apply(cx),
+        let field = cx.new(|cx| {
+            TextField::new(&text, cx)
+                .mono()
+                .frameless()
+                .with_placeholder("Type a value")
         });
-        field.read(cx).focus_handle(cx).focus(window, cx);
+        let find = cx.new(|cx| {
+            TextField::new("", cx)
+                .frameless()
+                .with_placeholder("Find a column")
+        });
+        let events = [
+            cx.subscribe_in(&field, window, |bar, _, event, _, cx| match event {
+                FieldEvent::Changed => bar.draft_changed(cx),
+                FieldEvent::Submit => bar.apply(cx),
+            }),
+            cx.subscribe_in(&find, window, |bar, _, event, window, cx| match event {
+                FieldEvent::Changed => cx.notify(),
+                FieldEvent::Submit => bar.pick_found(window, cx),
+            }),
+        ];
+        let first = if column.is_some() { &field } else { &find };
+        first.read(cx).focus_handle(cx).focus(window, cx);
         self.draft = Some(Draft {
             editing,
+            find,
             column,
             kind,
             field,
@@ -244,7 +270,7 @@ impl FilterBar {
             chosen,
             common: None,
             plan: None,
-            pick: None,
+            testing: false,
             _field_events: events,
             reading_common: None,
         });
@@ -252,9 +278,9 @@ impl FilterBar {
         self.draft_changed(cx);
     }
 
-    fn family(&self, column: usize) -> Family {
-        self.columns
-            .get(column)
+    fn family(&self, column: Option<usize>) -> Family {
+        column
+            .and_then(|at| self.columns.get(at))
             .map_or(Family::Other, |(_, type_name)| Family::of(type_name))
     }
 
@@ -270,13 +296,34 @@ impl FilterBar {
         cx.notify();
     }
 
+    /// The columns whose names hold what is typed, with their places.
+    fn found<'a>(&'a self, typed: &'a str) -> impl Iterator<Item = (usize, &'a str, Family)> {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| holds(name, typed))
+            .map(|(at, (name, type_name))| (at, &**name, Family::of(type_name)))
+    }
+
+    /// Return in the box: the first column found.
+    fn pick_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.draft.as_ref().and_then(|draft| {
+            let find = draft.find.read(cx);
+            self.found(find.text().trim()).next().map(|(at, ..)| at)
+        });
+        if let Some(at) = first {
+            self.pick_column(at, cx);
+            self.refocus(window, cx);
+        }
+    }
+
     fn pick_column(&mut self, column: usize, cx: &mut Context<Self>) {
-        let family = self.family(column);
+        let family = self.family(Some(column));
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
-        draft.column = column;
-        draft.pick = None;
+        draft.column = Some(column);
+        draft.testing = false;
         draft.chosen.clear();
         draft.common = None;
         // Each type starts at the test that suits it best.
@@ -297,7 +344,7 @@ impl FilterBar {
         };
         let was = draft.kind;
         draft.kind = kind;
-        draft.pick = None;
+        draft.testing = false;
         if (was == TestKind::InLast) != (kind == TestKind::InLast) {
             let text = if kind == TestKind::InLast { "1" } else { "" };
             draft.field.update(cx, |field, cx| field.set_text(text, cx));
@@ -312,29 +359,27 @@ impl FilterBar {
         self.draft_changed(cx);
     }
 
-    fn toggle_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+    fn toggle_tests(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.as_mut() {
-            draft.pick = (draft.pick != Some(pick)).then_some(pick);
+            draft.testing = !draft.testing;
         }
         cx.notify();
     }
 
-    /// A common value clicked: chosen or not for "is one of", the value
+    /// A common value pressed: chosen or let go for "is", the value
     /// otherwise.
     fn take_value(&mut self, value: &str, cx: &mut Context<Self>) {
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
-        if draft.kind == TestKind::OneOf {
-            if let Some(at) = draft.chosen.iter().position(|v| &**v == value) {
-                draft.chosen.remove(at);
-            } else {
-                draft.chosen.push(value.into());
-            }
+        let typed = draft.field.read(cx).text().trim() == value;
+        let text = if typed { "" } else { value };
+        if let Some(at) = draft.chosen.iter().position(|v| &**v == value) {
+            draft.chosen.remove(at);
+        } else if draft.kind == TestKind::Equals && !typed {
+            draft.chosen.push(value.into());
         } else {
-            draft
-                .field
-                .update(cx, |field, cx| field.set_text(value, cx));
+            draft.field.update(cx, |field, cx| field.set_text(text, cx));
         }
         self.draft_changed(cx);
     }
@@ -342,7 +387,7 @@ impl FilterBar {
     /// Reads the draft column's commonest values, for the family that has
     /// a handful of them.
     fn read_common(&mut self, cx: &Context<Self>) {
-        let family = self.family(self.draft.as_ref().map_or(0, |d| d.column));
+        let family = self.family(self.draft.as_ref().and_then(|d| d.column));
         let (Some(draft), Some(connection), Some(table)) =
             (self.draft.as_mut(), &self.connection, &self.table)
         else {
@@ -351,7 +396,7 @@ impl FilterBar {
         if matches!(family, Family::Json | Family::Time) {
             return;
         }
-        let Some((column, _)) = self.columns.get(draft.column) else {
+        let Some((column, _)) = draft.column.and_then(|at| self.columns.get(at)) else {
             return;
         };
         let reading = connection.common_values(&table.schema, &table.name, column);
@@ -371,7 +416,7 @@ impl FilterBar {
     /// The draft as a filter, when it has what its test needs.
     fn drafted(&self, cx: &App) -> Option<Filter> {
         let draft = self.draft.as_ref()?;
-        let (column, type_name) = self.columns.get(draft.column)?;
+        let (column, type_name) = self.columns.get(draft.column?)?;
         let test = test_of(
             draft.kind,
             draft.field.read(cx).text(),
@@ -445,13 +490,9 @@ impl FilterBar {
             }
             bar.update(cx, |bar, cx| bar.set_plan(Planned::Asking, for_draft, cx))
                 .ok();
-            let asked = Instant::now();
             let plan = connection.plan_rows(&planned).await;
             let planned = match plan {
-                Ok(plan) => Planned::Ready {
-                    plan,
-                    took: asked.elapsed(),
-                },
+                Ok(plan) => Planned::Ready { plan },
                 Err(error) => Planned::Refused(error.to_string().into()),
             };
             bar.update(cx, |bar, cx| bar.set_plan(planned, for_draft, cx))
@@ -540,14 +581,14 @@ impl FilterBar {
     // ---- Drawing ----
 
     fn chip(
-        &self,
         at: usize,
         filter: &Filter,
+        editor: Option<AnyElement>,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let editing = self.draft.as_ref().and_then(|d| d.editing) == Some(at);
-        div()
+        let editing = editor.is_some();
+        let chip = div()
             .id(("filter-chip", at))
             .debug_selector(move || format!("filter-chip-{at}"))
             .h(px(CONTROL - 2.))
@@ -562,8 +603,8 @@ impl FilterBar {
             } else {
                 palette.chip
             }))
-            .body()
-            .text_color(rgb(palette.work_text))
+            .small()
+            .text_color(rgb(palette.chip_text))
             .cursor_pointer()
             .child(filter.describe())
             .child(
@@ -579,388 +620,378 @@ impl FilterBar {
                         bar.remove(at, cx);
                     })),
             )
-            .on_click(cx.listener(move |bar, _, window, cx| bar.open(Some(at), None, window, cx)))
+            .on_click(cx.listener(move |bar, _, window, cx| bar.open(Some(at), None, window, cx)));
+        div()
+            .relative()
+            .flex_none()
+            .child(chip)
+            .children(editor)
             .into_any_element()
     }
 
-    /// What the bar says at its end: the estimate for the filters.
-    fn estimate_note(&self, palette: &Palette) -> Option<AnyElement> {
+    /// How many rows the filters let through: counted once every one has
+    /// been read, the planner's estimate before.
+    fn matching(&self, palette: &Palette) -> Option<AnyElement> {
         if self.filters.is_empty() {
             return None;
         }
-        let text = match (&self.applied, self.exact) {
-            (_, Some(rows)) => units::count(rows, "row", "rows"),
-            (Some(Planned::Ready { plan, took }), None) => format!(
-                "{} (est.) · {}",
-                units::count(plan.rows, "row", "rows"),
-                units::duration(*took)
-            ),
-            (Some(Planned::Asking) | None, None) => "estimating…".to_owned(),
-            (Some(Planned::Refused(_)), None) => "no estimate".to_owned(),
+        let said = match (self.exact, &self.applied) {
+            (Some(1), _) => "1 row matches".to_owned(),
+            (Some(rows), _) => format!("{} rows match", units::grouped(rows)),
+            (None, Some(Planned::Ready { plan, .. })) => {
+                format!("About {} match", units::count(plan.rows, "row", "rows"))
+            }
+            (None, _) => return None,
         };
         Some(
             div()
+                .debug_selector(|| "filter-matching".to_owned())
                 .flex_none()
-                .body()
+                .small()
                 .tabular()
                 .text_color(rgb(palette.muted))
-                .child(text)
+                .child(said)
                 .into_any_element(),
         )
     }
 
-    fn editor(&self, draft: &Draft, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let family = self.family(draft.column);
-        let (column, type_name) = self
-            .columns
-            .get(draft.column)
-            .map_or(("", ""), |(n, t)| (&**n, &**t));
-        let table = self.table.as_ref().map_or("", |t| &*t.name);
-        let value = Self::value_input(draft, palette, cx);
-        let pick_list = self.pick_list(draft, family, palette, cx);
-        let common = Self::common_values(draft, column, palette, cx);
-        let chosen = (draft.kind == TestKind::OneOf && !draft.chosen.is_empty()).then(|| {
-            div()
-                .caption()
-                .text_color(rgb(palette.muted))
-                .child(format!(
-                    "Chosen: {}. Type another and press ↵ to add it.",
-                    draft.chosen.join(", ")
-                ))
-        });
-        let sql = where_clause(&self.with_draft(cx));
-        let plan = draft
-            .plan
-            .as_ref()
-            .map(|planned| self.plan_note(planned, palette));
+    /// The list under "+ Filter" or a chip: the columns, the one picked
+    /// opened on its test and values.
+    fn editor(
+        &self,
+        draft: &Draft,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let typed = draft.find.read(cx).text().trim();
+        let columns: Vec<AnyElement> = self
+            .found(typed)
+            .map(|(at, name, family)| {
+                let picked = draft.column == Some(at);
+                div()
+                    .child(Self::column_row(at, name, family, picked, palette, cx))
+                    .children(picked.then(|| Self::test_and_values(draft, family, palette, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let none = columns.is_empty();
         let complete = self.drafted(cx).is_some();
-        let editing = draft.editing;
-        div()
+        let panel = div()
             .id("filter-editor")
             .debug_selector(|| "filter-editor".to_owned())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|bar, _: &Close, _, cx| bar.close(cx)))
             .occlude()
-            .absolute()
-            .top(px(TOOLBAR + 2.))
-            .left(px(S3))
-            .w(px(600.))
-            .p(px(S4))
+            .mt(px(S1))
+            .w(px(EDITOR))
             .flex()
             .flex_col()
-            .gap(px(S3))
             .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(palette.border))
             .bg(rgb(palette.work))
             .shadow(popover_shadow(palette))
+            .body()
             .text_color(rgb(palette.work_text))
-            .child(div().body().semibold().child(format!("Filter {table}")))
+            // Entity handles are cheap references.
+            .child(
+                row()
+                    .h(px(FIND))
+                    .px(px(S3))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .child(mark(Some(Icon::Search), palette.muted))
+                    .child(div().flex_1().min_w_0().child(draft.find.clone())),
+            )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .child(Self::picker(
-                        draft,
-                        "filter-column",
-                        column.to_owned(),
-                        Pick::Column,
-                        palette,
-                        cx,
-                    ))
-                    .child(Self::picker(
-                        draft,
-                        "filter-test",
-                        draft.kind.words(family).to_owned(),
-                        Pick::Test,
-                        palette,
-                        cx,
-                    ))
-                    .child(value),
+                    .id("filter-columns")
+                    .max_h(px(LIST))
+                    .overflow_y_scroll()
+                    .p(px(S1))
+                    .children(columns)
+                    .when(none, |d| {
+                        d.child(
+                            div()
+                                .p(px(S2))
+                                .small()
+                                .text_color(rgb(palette.muted))
+                                .child("No column by that name"),
+                        )
+                    }),
             )
-            .children(pick_list)
             .child(
-                div()
-                    .caption()
-                    .text_color(rgb(palette.muted))
-                    .child(format!("{column} is {type_name}")),
-            )
-            .children(common)
-            .children(chosen)
-            .when(!sql.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p(px(S3))
-                        .rounded(px(RADIUS))
-                        .bg(rgb(palette.stripe))
-                        .mono()
-                        .child(sql),
-                )
-            })
-            .children(plan)
-            .child(Self::buttons(complete, editing, palette, cx))
+                row()
+                    .h(px(FIND + S1))
+                    .pl(px(S3))
+                    .pr(px(S2))
+                    .border_t_1()
+                    .border_color(rgb(palette.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .children(self.warning(draft, palette)),
+                    )
+                    .when_some(draft.editing, |d, at| {
+                        d.child(
+                            Button::new("filter-delete", "Remove")
+                                .kind(Kind::Quiet)
+                                .small()
+                                .render(palette)
+                                .on_click(cx.listener(move |bar, _, _, cx| bar.remove(at, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("filter-apply", "Apply")
+                            .kind(Kind::Primary)
+                            .small()
+                            .disabled(!complete)
+                            .render(palette)
+                            .debug_selector(|| "filter-apply".to_owned())
+                            .on_click(cx.listener(|bar, _, _, cx| bar.apply(cx))),
+                    ),
+            );
+        div()
+            .absolute()
+            .top_full()
+            .left_0()
+            .child(backdrop(window, cx, |bar: &mut Self, cx| bar.close(cx)))
+            .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
             .into_any_element()
     }
 
-    /// A picker's button: the column, or the test.
-    fn picker(
-        draft: &Draft,
-        id: &'static str,
-        text: String,
-        pick: Pick,
+    fn column_row(
+        at: usize,
+        name: &str,
+        family: Family,
+        picked: bool,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .h(px(CONTROL))
-            .w(px(160.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(S2))
+        row()
+            .id(("filter-column", at))
+            .debug_selector(move || format!("filter-column-{at}"))
             .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(if draft.pick == Some(pick) {
-                palette.focus
-            } else {
-                palette.border
-            }))
-            .bg(rgb(palette.input))
             .cursor_pointer()
-            .child(div().body().truncate().child(text))
-            .child(icon(Icon::ChevronDown, 12., palette.muted))
+            .when(picked, |d| d.bg(rgb(palette.selection)))
+            .when(!picked, |d| d.hover(|s| s.bg(rgb(palette.hover))))
+            .child(mark(Some(family_icon(family)), palette.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .mono()
+                    .child(name.to_owned()),
+            )
             .on_click(cx.listener(move |bar, _, window, cx| {
-                bar.toggle_pick(pick, cx);
+                bar.pick_column(at, cx);
                 bar.refocus(window, cx);
             }))
     }
 
-    /// Apply, Remove (for a filter being changed) and Cancel.
-    fn buttons(
-        complete: bool,
-        editing: Option<usize>,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .child(
-                Button::new("filter-apply", "Apply")
-                    .kind(Kind::Primary)
-                    .keys("↵")
-                    .disabled(!complete)
-                    .render(palette)
-                    .debug_selector(|| "filter-apply".to_owned())
-                    .on_click(cx.listener(|bar, _, _, cx| bar.apply(cx))),
-            )
-            .when_some(editing, |d, at| {
-                d.child(
-                    Button::new("filter-delete", "Remove filter")
-                        .render(palette)
-                        .on_click(cx.listener(move |bar, _, _, cx| bar.remove(at, cx))),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                Button::new("filter-cancel", "Cancel")
-                    .kind(Kind::Quiet)
-                    .keys("esc")
-                    .render(palette)
-                    .on_click(cx.listener(|bar, _, _, cx| bar.close(cx))),
-            )
-    }
-
-    /// The value the test needs, if any: a field, or an amount and unit.
-    fn value_input(draft: &Draft, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        match draft.kind {
-            TestKind::IsNull | TestKind::IsNotNull => div().flex_1().into_any_element(),
-            TestKind::InLast => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .child(div().w(px(64.)).child(draft.field.clone()))
-                .children(Unit::ALL.iter().map(|&unit| {
-                    let on = draft.unit == unit;
-                    let amount = draft.field.read(cx).text().trim().parse().unwrap_or(2);
-                    div()
-                        .id(SharedString::from(format!("filter-unit-{}", unit.word(1))))
-                        .h(px(CONTROL - 4.))
-                        .px(px(S2))
-                        .flex()
-                        .items_center()
-                        .rounded(px(RADIUS))
-                        .body()
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(rgb(palette.selection)).semibold())
-                        .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover))))
-                        .child(unit.word(amount))
-                        .on_click(cx.listener(move |bar, _, window, cx| {
-                            bar.pick_unit(unit, cx);
-                            bar.refocus(window, cx);
-                        }))
-                }))
-                .into_any_element(),
-            _ => div().flex_1().child(draft.field.clone()).into_any_element(),
-        }
-    }
-
-    /// The open picker's options: the columns, or the tests.
-    fn pick_list(
-        &self,
+    /// Under the column picked: what it is tested for, the value, and the
+    /// values it holds most.
+    fn test_and_values(
         draft: &Draft,
         family: Family,
         palette: &Palette,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        draft.pick.map(|pick| match pick {
-            Pick::Column => list(
-                self.columns.iter().enumerate().map(|(i, (name, ty))| {
-                    (
-                        format!("{name}"),
-                        Some(ty.to_string()),
-                        i == draft.column,
-                        cx.listener(move |bar: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                            bar.pick_column(i, cx);
-                            bar.refocus(window, cx);
-                        }),
-                    )
-                }),
-                "filter-columns",
-                palette,
-            ),
-            Pick::Test => list(
-                family.tests().iter().map(|&kind| {
-                    (
-                        kind.words(family).to_owned(),
-                        None,
-                        kind == draft.kind,
-                        cx.listener(move |bar: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                            bar.pick_kind(kind, cx);
-                            bar.refocus(window, cx);
-                        }),
-                    )
-                }),
-                "filter-tests",
-                palette,
-            ),
-        })
-    }
-
-    /// The column's commonest values, from the server's statistics, to
-    /// pick from.
-    fn common_values(
-        draft: &Draft,
-        column: &str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        draft
-            .common
-            .as_ref()
-            .filter(|values| !values.is_empty() && draft.kind.takes_value())
-            .filter(|_| draft.kind != TestKind::InLast)
-            .map(|values| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(
-                        div()
-                            .micro()
-                            .semibold()
-                            .text_color(rgb(palette.muted))
-                            .child(format!("{} VALUES (PG_STATS)", column.to_uppercase())),
-                    )
-                    .child(div().flex().flex_wrap().gap(px(S1)).children(
-                        values.iter().enumerate().map(|(i, (value, share))| {
-                            let on = draft.chosen.iter().any(|c| c == value)
-                                || (draft.kind != TestKind::OneOf
-                                    && draft.field.read(cx).text() == &**value);
-                            // The click's own copy of the value.
-                            let taken = value.clone();
-                            div()
-                                .id(("filter-common", i))
-                                .debug_selector(move || format!("filter-common-{i}"))
-                                .h(px(CONTROL - 2.))
-                                .px(px(S2))
-                                .flex()
-                                .items_center()
-                                .gap(px(S1))
-                                .rounded(px(RADIUS))
-                                .border_1()
-                                .border_color(rgb(if on { palette.accent } else { palette.border }))
-                                .when(on, |d| d.bg(rgb(palette.selection)))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(palette.hover)))
-                                .body()
-                                .child(div().mono().child(value.to_string()))
-                                .child(
-                                    div()
-                                        .caption()
-                                        .tabular()
-                                        .text_color(rgb(palette.muted))
-                                        .child(units::percent(*share)),
-                                )
-                                .on_click(cx.listener(move |bar, _, window, cx| {
-                                    bar.take_value(&taken, cx);
-                                    bar.refocus(window, cx);
-                                }))
-                        }),
-                    ))
-                    .into_any_element()
-            })
-    }
-
-    /// What the server's plan says, in a sentence.
-    fn plan_note(&self, planned: &Planned, palette: &Palette) -> AnyElement {
-        let table_rows = self.table_rows;
-        let (text, warn) = match planned {
-            Planned::Asking => ("Asking the server for its plan…".to_owned(), false),
-            Planned::Refused(why) => (format!("The server can't read this filter: {why}"), true),
-            Planned::Ready { plan, took } => match &plan.index {
-                Some(index) => (
-                    format!(
-                        "Uses {index} (EXPLAIN, est. {}, {}).",
-                        units::count(plan.rows, "row", "rows"),
-                        units::duration(*took)
-                    ),
-                    false,
-                ),
-                None if table_rows >= BIG => (
-                    format!(
-                        "No index helps: the server reads all ~{} rows of the table for it \
-                         (EXPLAIN, est. {} pass).",
-                        units::grouped(table_rows),
-                        units::grouped(plan.rows)
-                    ),
-                    true,
-                ),
-                None => (
-                    format!(
-                        "Reads the whole table, ~{} rows: small enough to be quick \
-                         (EXPLAIN, est. {} pass).",
-                        units::grouped(table_rows),
-                        units::grouped(plan.rows)
-                    ),
-                    false,
-                ),
-            },
+    ) -> gpui::Div {
+        // While the tests are listed they stand where the values do.
+        let under = if draft.testing {
+            Some(Self::tests(draft, family, palette, cx))
+        } else if draft.kind == TestKind::InLast {
+            Some(Self::units(draft, palette, cx))
+        } else {
+            Self::common_values(draft, palette, cx)
         };
         div()
-            .id("filter-plan")
-            .debug_selector(|| "filter-plan".to_owned())
-            .caption()
-            .text_color(rgb(if warn { palette.warning } else { palette.muted }))
-            .child(text)
-            .into_any_element()
+            .pb(px(S1))
+            .child(
+                row()
+                    .child(mark(None, palette.muted))
+                    .child(Self::test_button(draft, family, palette, cx))
+                    .when(draft.kind.takes_value(), |d| {
+                        d.child(div().flex_1().min_w_0().child(draft.field.clone()))
+                    }),
+            )
+            .children(under)
     }
+
+    /// What the column can be tested for, the one in force ticked.
+    fn tests(draft: &Draft, family: Family, palette: &Palette, cx: &Context<Self>) -> gpui::Div {
+        let tests = family
+            .tests()
+            .iter()
+            .enumerate()
+            // "is" takes several values itself.
+            .filter(|(_, kind)| **kind != TestKind::OneOf);
+        div().children(tests.map(|(at, &kind)| {
+            let on = kind == draft.kind;
+            value_row(("filter-tests", at), kind.words(family), on, palette)
+                .debug_selector(move || format!("filter-tests-{at}"))
+                .on_click(cx.listener(move |bar, _, window, cx| {
+                    bar.pick_kind(kind, cx);
+                    bar.refocus(window, cx);
+                }))
+        }))
+    }
+
+    /// The test, pressed to pick another.
+    fn test_button(
+        draft: &Draft,
+        family: Family,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("filter-test")
+            .debug_selector(|| "filter-test".to_owned())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(S1))
+            .cursor_pointer()
+            .text_color(rgb(palette.muted))
+            .hover(|s| s.text_color(rgb(palette.work_text)))
+            .child(draft.kind.words(family))
+            .child(icon(Icon::ChevronDown, 12., palette.muted))
+            .on_click(cx.listener(|bar, _, window, cx| {
+                bar.toggle_tests(cx);
+                bar.refocus(window, cx);
+            }))
+    }
+
+    /// Minutes, hours, days or weeks, for "in the last".
+    fn units(draft: &Draft, palette: &Palette, cx: &Context<Self>) -> gpui::Div {
+        let amount = draft.field.read(cx).text().trim().parse().unwrap_or(2);
+        div().children(Unit::ALL.into_iter().map(|unit| {
+            let id = SharedString::from(format!("filter-unit-{}", unit.word(1)));
+            value_row(id, unit.word(amount), draft.unit == unit, palette).on_click(cx.listener(
+                move |bar, _, window, cx| {
+                    bar.pick_unit(unit, cx);
+                    bar.refocus(window, cx);
+                },
+            ))
+        }))
+    }
+
+    /// The values the column holds most, from the server's statistics, and
+    /// the share of its rows with each.
+    fn common_values(draft: &Draft, palette: &Palette, cx: &Context<Self>) -> Option<gpui::Div> {
+        if !draft.kind.takes_value() || draft.kind == TestKind::InLast {
+            return None;
+        }
+        let values = draft.common.as_ref().filter(|values| !values.is_empty())?;
+        let typed = draft.field.read(cx).text().trim();
+        let rows = values.iter().enumerate().map(|(at, (value, share))| {
+            let on = typed == &**value || draft.chosen.contains(value);
+            // The press's own copy of the value.
+            let taken = value.clone();
+            value_row(("filter-common", at), value.to_string(), on, palette)
+                .mono()
+                .debug_selector(move || format!("filter-common-{at}"))
+                .child(
+                    div()
+                        .flex_none()
+                        .ui()
+                        .caption()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .child(units::percent(*share)),
+                )
+                .on_click(cx.listener(move |bar, _, window, cx| {
+                    bar.take_value(&taken, cx);
+                    bar.refocus(window, cx);
+                }))
+        });
+        Some(div().children(rows))
+    }
+
+    /// What the person should know before applying it: that the server
+    /// can't read it, or must read the whole of a big table for it.
+    fn warning(&self, draft: &Draft, palette: &Palette) -> Option<AnyElement> {
+        let said = match draft.plan.as_ref()? {
+            Planned::Refused(why) => why.to_string(),
+            Planned::Ready { plan } if plan.index.is_none() && self.table_rows >= BIG => {
+                format!(
+                    "No index: reads all {} rows",
+                    units::compact(self.table_rows)
+                )
+            }
+            Planned::Ready { .. } | Planned::Asking => return None,
+        };
+        Some(
+            div()
+                .debug_selector(|| "filter-warning".to_owned())
+                .caption()
+                .text_color(rgb(palette.warning))
+                .child(said)
+                .into_any_element(),
+        )
+    }
+}
+
+/// Whether `name` holds `typed`, in any case.
+fn holds(name: &str, typed: &str) -> bool {
+    typed.is_empty() || name.to_lowercase().contains(&typed.to_lowercase())
+}
+
+/// The mark of a column's type, as the board draws it.
+const fn family_icon(family: Family) -> Icon {
+    match family {
+        Family::Number => Icon::Hash,
+        Family::Time => Icon::Calendar,
+        Family::Text => Icon::Letters,
+        Family::Boolean => Icon::Check,
+        Family::Json | Family::Other => Icon::Type,
+    }
+}
+
+/// A row of the list: one height, one gap, whatever it holds.
+fn row() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(ROW))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+}
+
+/// What stands before a row's words, or the room for it.
+fn mark(which: Option<Icon>, ink: u32) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(MARK))
+        .children(which.map(|which| icon(which, MARK, ink)))
+}
+
+/// A value to press, ticked while it is chosen.
+fn value_row(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    on: bool,
+    palette: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    row()
+        .id(id)
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover)))
+        .child(mark(on.then_some(Icon::Check), palette.accent))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(on, |d| d.text_color(rgb(palette.chip_text)))
+                .child(words.into()),
+        )
 }
 
 /// The test a family starts at: its likeliest.
@@ -969,12 +1000,12 @@ fn first_test(family: Family) -> TestKind {
 }
 
 /// The test the editor's choices make, when they are complete: a value
-/// where one is needed, a whole number above zero for "in the last".
+/// where one is needed (several make "is" any of them), a whole number
+/// above zero for "in the last".
 pub(super) fn test_of(kind: TestKind, text: &str, unit: Unit, chosen: &[Box<str>]) -> Option<Test> {
     let text = text.trim();
     let value = || (!text.is_empty()).then(|| Box::from(text));
     Some(match kind {
-        TestKind::Equals => Test::Equals(value()?),
         TestKind::NotEquals => Test::NotEquals(value()?),
         TestKind::Contains => Test::Contains(value()?),
         TestKind::Above => Test::Above(value()?),
@@ -986,55 +1017,20 @@ pub(super) fn test_of(kind: TestKind, text: &str, unit: Unit, chosen: &[Box<str>
             amount: text.parse().ok().filter(|n| *n > 0)?,
             unit,
         },
-        TestKind::OneOf => {
+        TestKind::Equals | TestKind::OneOf => {
             // The test's own list: what was chosen, and what is typed.
             let values: Vec<Box<str>> = chosen
                 .iter()
                 .cloned()
                 .chain(value().filter(|v| !chosen.contains(v)))
                 .collect();
-            if values.is_empty() {
-                return None;
+            match values.as_slice() {
+                [] => return None,
+                [one] => Test::Equals(one.clone()),
+                _ => Test::OneOf(values.into()),
             }
-            Test::OneOf(values.into())
         }
     })
-}
-
-/// A list of choices under the editor's pickers.
-fn list<L>(
-    items: impl Iterator<Item = (String, Option<String>, bool, L)>,
-    id: &'static str,
-    palette: &Palette,
-) -> AnyElement
-where
-    L: Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-{
-    div()
-        .id(id)
-        .max_h(px(200.))
-        .overflow_y_scroll()
-        .py(px(S1))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .children(items.enumerate().map(|(i, (label, note, on, listener))| {
-            div()
-                .id((id, i))
-                .debug_selector(move || format!("{id}-{i}"))
-                .h(px(26.))
-                .px(px(S3))
-                .flex()
-                .items_center()
-                .justify_between()
-                .cursor_pointer()
-                .when(on, |d| d.bg(rgb(palette.selection)))
-                .hover(|s| s.bg(rgb(palette.hover)))
-                .child(div().body().mono().child(label))
-                .children(note.map(|n| div().caption().text_color(rgb(palette.muted)).child(n)))
-                .on_click(listener)
-        }))
-        .into_any_element()
 }
 
 impl Render for FilterBar {
@@ -1082,39 +1078,52 @@ impl Render for FilterBar {
             });
         }
         let palette = theme::palette(cx);
+        // The list opens under what was pressed: a chip, or "+ Filter".
+        let mut editor = self
+            .draft
+            .as_ref()
+            .map(|draft| self.editor(draft, window, palette, cx));
+        let editing = self.draft.as_ref().and_then(|draft| draft.editing);
         let chips: Vec<AnyElement> = self
             .filters
             .iter()
             .enumerate()
-            .map(|(at, filter)| self.chip(at, filter, palette, cx))
+            .map(|(at, filter)| {
+                let under = (editing == Some(at)).then(|| editor.take()).flatten();
+                Self::chip(at, filter, under, palette, cx)
+            })
             .collect();
-        let editor = self
-            .draft
-            .as_ref()
-            .map(|draft| self.editor(draft, palette, cx));
         div()
-            .relative()
             .w_full()
             .flex_none()
-            .h(px(TOOLBAR))
+            .h(px(DATA_BAR))
             .flex()
             .items_center()
             .gap(px(S2))
-            .px(px(S3))
+            .pl(px(PAGE))
+            .pr(px(S2))
             .children(chips)
             .child(
-                Button::new("filter-add", "Filter")
-                    .kind(Kind::Quiet)
-                    .icon(Icon::Plus)
-                    .small()
-                    .render(palette)
-                    .debug_selector(|| "filter-add".to_owned())
-                    .on_click(cx.listener(|bar, _, window, cx| bar.open(None, None, window, cx))),
+                div()
+                    .relative()
+                    .flex_none()
+                    // Alone, its words line up with the tabs above.
+                    .when(self.filters.is_empty(), |d| d.ml(px(-S2)))
+                    .child(
+                        Button::new("filter-add", "Filter")
+                            .kind(Kind::Quiet)
+                            .icon(Icon::Plus)
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| "filter-add".to_owned())
+                            .on_click(
+                                cx.listener(|bar, _, window, cx| bar.open(None, None, window, cx)),
+                            ),
+                    )
+                    .children(editor),
             )
             .child(div().flex_1())
-            .children(self.estimate_note(palette))
-            // Painted after the grid below, which it lies over.
-            .children(editor.map(|editor| deferred(editor).with_priority(1)))
+            .children(self.matching(palette))
     }
 }
 

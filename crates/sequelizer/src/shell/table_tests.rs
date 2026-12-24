@@ -741,7 +741,7 @@ fn the_grid_menu_copies_as_and_edits(cx: &mut TestAppContext) {
 #[gpui::test]
 fn copy_as_and_new_rows_from_the_data_bar(cx: &mut TestAppContext) {
     let (view, _, cx) = editing(cx, None);
-    click("copy-as", cx);
+    click("rows-more", cx);
     click("copy-as-markdown", cx);
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
@@ -751,6 +751,7 @@ fn copy_as_and_new_rows_from_the_data_bar(cx: &mut TestAppContext) {
         )
     );
 
+    click("rows-more", cx);
     click("add-row-open", cx);
     cx.simulate_input("3");
     click("add-row-add", cx);
@@ -784,6 +785,7 @@ fn copy_as_and_new_rows_from_the_data_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn export_asks_why_for_personal_columns_then_for_a_file(cx: &mut TestAppContext) {
     let (view, events, cx) = editing_with(cx, None, Some("What the customer wrote [pii]"));
+    click("rows-more", cx);
     click("export-open", cx);
     click("export-jsonl", cx);
     click("export-go", cx);

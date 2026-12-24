@@ -600,11 +600,6 @@ pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String
     sequelizer_pg::keyset::json_path(column, path)
 }
 
-/// The filters as the `WHERE` clause the person sees, in the engine's SQL.
-pub fn where_clause(filters: &[Filter]) -> String {
-    sequelizer_pg::keyset::where_clause(filters)
-}
-
 /// A table read by its key: which table, the key, the filters its rows
 /// pass, and which of its columns are read.
 #[derive(Debug, Clone)]

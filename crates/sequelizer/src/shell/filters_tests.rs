@@ -107,9 +107,9 @@ fn chips(bar: &Entity<FilterBar>, cx: &VisualTestContext) -> Vec<String> {
 fn a_filter_is_made_from_a_column_a_test_and_a_value(cx: &mut TestAppContext) {
     let (bar, events, cx) = bench(cx);
     click(cx, "filter-add");
-    // The first column, and the test its type suits best.
-    click(cx, "filter-column");
-    click(cx, "filter-columns-1");
+    // Found by name, Return takes it; the next words typed are its value.
+    cx.simulate_input("STAT");
+    cx.simulate_keystrokes("enter");
     cx.simulate_input("paid");
     cx.simulate_keystrokes("enter");
     assert_eq!(chips(&bar, cx), ["status = paid"]);
@@ -117,8 +117,7 @@ fn a_filter_is_made_from_a_column_a_test_and_a_value(cx: &mut TestAppContext) {
 
     // A time column starts at "in the last 1 hour"; the unit changes it.
     click(cx, "filter-add");
-    click(cx, "filter-column");
-    click(cx, "filter-columns-2");
+    click(cx, "filter-column-2");
     let words = bar.read_with(cx, |bar, cx| {
         bar.draft
             .as_ref()
@@ -180,9 +179,57 @@ fn a_chip_opens_its_filter_to_change_and_its_cross_removes_it(cx: &mut TestAppCo
 fn a_filter_without_its_value_is_not_applied(cx: &mut TestAppContext) {
     let (bar, events, cx) = bench(cx);
     click(cx, "filter-add");
+    click(cx, "filter-apply");
+    click(cx, "filter-column-0");
     cx.simulate_keystrokes("enter");
     click(cx, "filter-apply");
     assert_eq!(chips(&bar, cx), Vec::<String>::new());
     assert!(editing(&bar, cx), "still open, waiting for a value");
     assert!(events.read_with(cx, |events, _| events.is_empty()));
+}
+
+/// "is" takes one value or several: pressing them chooses and lets go.
+#[gpui::test]
+fn values_pressed_are_chosen_and_let_go(cx: &mut TestAppContext) {
+    let (bar, _, cx) = bench(cx);
+    let common = |bar: &Entity<FilterBar>, cx: &mut VisualTestContext| {
+        bar.update(cx, |bar, cx| {
+            if let Some(draft) = bar.draft.as_mut() {
+                draft.common = Some(vec![
+                    ("damaged".into(), 0.5),
+                    ("late".into(), 0.3),
+                    ("other".into(), 0.2),
+                ]);
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    click(cx, "filter-add");
+    click(cx, "filter-column-1");
+    common(&bar, cx);
+    click(cx, "filter-common-0");
+    click(cx, "filter-common-1");
+    click(cx, "filter-common-2");
+    click(cx, "filter-common-1");
+    click(cx, "filter-apply");
+    let test = |bar: &Entity<FilterBar>, cx: &VisualTestContext| {
+        bar.read_with(cx, |bar, _| bar.filters().first().map(|f| f.test.clone()))
+    };
+    assert_eq!(
+        test(&bar, cx),
+        Some(Test::OneOf(["damaged".into(), "other".into()].into()))
+    );
+    // Opened again, letting one go leaves the other alone.
+    click(cx, "filter-chip-0");
+    common(&bar, cx);
+    click(cx, "filter-common-0");
+    click(cx, "filter-apply");
+    assert_eq!(test(&bar, cx), Some(Test::Equals("other".into())));
+    // Its one value is lit too, and pressing it lets it go.
+    click(cx, "filter-chip-0");
+    common(&bar, cx);
+    click(cx, "filter-common-2");
+    click(cx, "filter-apply");
+    assert!(editing(&bar, cx), "nothing to filter by");
 }

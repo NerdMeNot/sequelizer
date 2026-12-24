@@ -18,6 +18,7 @@ use sequelizer_context::{Name, Table};
 use sequelizer_store::Error;
 
 use super::data::{self, Known};
+use super::fit;
 use super::steps::EDITED;
 use super::{CLOSED, Meaning};
 use crate::assets::Icon;
@@ -180,9 +181,7 @@ impl Meaning {
         self.keep(
             move |store, place| match (&place.environment, &catalog) {
                 (Some(here), Some(catalog)) => {
-                    let names = super::renamed::names(store, place.scope(), catalog, &name)?;
-                    let line = names.kept_key(&name, &line);
-                    store.unchoose_fit(place.scope(), here.id, &name, &line)
+                    fit::unchoose(store, (place.scope(), here.id), catalog, (&name, &line))
                 }
                 _ => Ok(()),
             },

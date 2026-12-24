@@ -206,6 +206,8 @@ pub enum Standing {
     Guess,
     /// Nobody said: the database's own comment on it is shown.
     Comment,
+    /// Nobody said: its foreign key says where it points.
+    Key,
     Nothing,
 }
 
@@ -218,6 +220,7 @@ impl Standing {
             Self::Written => "AI",
             Self::Guess => "AI's guess",
             Self::Comment => "A comment",
+            Self::Key => "Its key",
             Self::Nothing => "",
         }
     }
@@ -319,7 +322,7 @@ pub fn lines(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<ColumnLine> {
 }
 
 /// Every column of `table`, in its order: what `facts` says of it, else
-/// the database's own comment, else nothing.
+/// the database's own comment, else where its key points, else nothing.
 #[must_use]
 pub fn every_column(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<ColumnLine> {
     let mut said = lines(table, facts, ledger).into_iter().peekable();
@@ -328,19 +331,105 @@ pub fn every_column(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<Column
         .iter()
         .map(|column| {
             said.next_if(|line| line.column == column.name)
-                .unwrap_or_else(|| ColumnLine {
-                    column: column.name.clone(),
-                    type_name: column.type_name.clone(),
-                    means: column.comment.clone(),
-                    chips: Vec::new(),
-                    standing: if column.comment.is_some() {
-                        Standing::Comment
-                    } else {
-                        Standing::Nothing
-                    },
+                .unwrap_or_else(|| {
+                    let keys = table.references.iter();
+                    let key = keys
+                        .filter(|key| matches!(&*key.columns, [one] if *one == column.name))
+                        .map(|key| format!("Points to {}", key.target).into())
+                        .next();
+                    let (means, standing) = match (&column.comment, key) {
+                        (Some(comment), _) => (Some(comment.clone()), Standing::Comment),
+                        (None, Some(key)) => (Some(key), Standing::Key),
+                        (None, None) => (None, Standing::Nothing),
+                    };
+                    ColumnLine {
+                        column: column.name.clone(),
+                        type_name: column.type_name.clone(),
+                        means,
+                        chips: Vec::new(),
+                        standing,
+                    }
                 })
         })
         .collect()
+}
+
+/// What is known of a table, worded as the database's own comments, for
+/// what they don't say already.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Comments {
+    pub table: Option<String>,
+    /// Each column, and its comment.
+    pub columns: Vec<(Box<str>, String)>,
+}
+
+impl Comments {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.table.is_none() && self.columns.is_empty()
+    }
+}
+
+/// The mark in a comment that keeps a column from the AI.
+const PII: &str = "[pii]";
+
+/// What `facts` says of `table` as comments. A column marked personal, in
+/// the facts or by the comment it has, says so in the new one: writing
+/// what it means must never unmark it.
+#[must_use]
+pub fn comments(table: &Table, facts: &Facts) -> Comments {
+    let row = facts.row.as_ref().map(Line::as_str);
+    let columns = table.columns.iter().filter_map(|column| {
+        let said = facts.column(&column.name).filter(|c| !c.is_empty())?;
+        let now = column.comment.as_deref().unwrap_or_default();
+        // Lower case keeps every byte in its place.
+        let mark = now.to_ascii_lowercase().find(PII);
+        let means = said.means.as_ref().map(Line::as_str);
+        if means.is_none() && said.unit.is_none() && (mark.is_some() || !said.personal) {
+            return None;
+        }
+        // The mark goes back at the end.
+        let unmarked = match mark {
+            Some(at) => {
+                let (before, after) = (now.get(..at), now.get(at + PII.len()..));
+                let (before, after) = (before.unwrap_or(now), after.unwrap_or_default());
+                format!("{} {}", before.trim(), after.trim())
+            }
+            None => now.to_owned(),
+        };
+        let mut words = means.unwrap_or(&unmarked).trim().to_owned();
+        if let Some(unit) = said.unit {
+            let counted = said.currency.map_or_else(
+                || format!(", in {}", unit.key()),
+                |currency| match unit {
+                    Unit::Money => format!(", in {currency}"),
+                    unit => format!(", in {} ({currency})", unit.key()),
+                },
+            );
+            if !words.is_empty() && !words.ends_with(&counted) {
+                words.push_str(&counted);
+            }
+        }
+        if !said.codes.is_empty() && means.is_some() {
+            let codes = said.codes.iter();
+            let codes: Vec<_> = codes.map(|c| format!("{} {}", c.value, c.means)).collect();
+            words.push_str(": ");
+            words.push_str(&codes.join(", "));
+        }
+        if (mark.is_some() || said.personal) && !words.to_ascii_lowercase().contains(PII) {
+            if !words.is_empty() {
+                words.push(' ');
+            }
+            words.push_str(PII);
+        }
+        (!words.is_empty() && words != now).then(|| (column.name.clone(), words))
+    });
+    Comments {
+        table: row
+            .filter(|row| table.comment.as_deref() != Some(*row))
+            .map(str::to_owned),
+        columns: columns.collect(),
+    }
 }
 
 /// A column in a few words, for a card.
@@ -660,6 +749,65 @@ mod tests {
     }
 
     #[test]
+    fn what_is_known_reads_as_comments_and_never_unmarks_a_column() {
+        let commented = |name: &str, comment: &str| Column::new(name, "text").with_comment(comment);
+        let table = Table::new(
+            refunds(),
+            vec![
+                Column::new("status", "int"),
+                commented("amount", "Paid back [PII]"),
+                commented("note", "What support wrote"),
+                commented("email", "Where to write [pii]"),
+                commented("reason", "Why it came back"),
+                Column::new("raw", "text"),
+            ],
+        );
+        let facts = Facts {
+            row: Line::cut("One refund"),
+            ..of(vec![
+                ColumnFacts {
+                    codes: vec![Code {
+                        value: "1".into(),
+                        means: Line::cut("asked").unwrap(),
+                    }],
+                    ..column("status", "How far it is")
+                },
+                ColumnFacts {
+                    unit: Some(Unit::Cents),
+                    currency: Currency::new("EUR"),
+                    ..ColumnFacts::named("amount")
+                },
+                ColumnFacts {
+                    personal: true,
+                    ..ColumnFacts::named("note")
+                },
+                column("email", "The customer's address"),
+                column("reason", "Why it came back"),
+            ])
+        };
+        let written = comments(&table, &facts);
+        assert_eq!(written.table.as_deref(), Some("One refund"));
+        let words: Vec<_> = written.columns.iter().map(|(c, w)| (&**c, &**w)).collect();
+        assert_eq!(
+            words,
+            [
+                ("status", "How far it is: 1 asked"),
+                ("amount", "Paid back, in cents (EUR) [pii]"),
+                ("note", "What support wrote [pii]"),
+                ("email", "The customer's address [pii]"),
+            ]
+        );
+        // Once they are the comments, there is nothing left to write.
+        let columns = table.columns.iter().map(|c| {
+            let said = written.columns.iter().find(|(name, _)| *name == c.name);
+            said.map_or_else(|| c.clone(), |(name, words)| commented(name, words))
+        });
+        let mut after = Table::new(refunds(), columns.collect());
+        after.comment = Some("One refund".into());
+        assert!(comments(&after, &facts).is_empty());
+    }
+
+    #[test]
     fn raw_files_and_copies_are_set_aside_by_name() {
         assert!(set_aside("import").is_some());
         assert!(set_aside("stg_shopify").is_some());
@@ -895,11 +1043,12 @@ mod tests {
             told,
             [
                 Standing::You,
-                Standing::Nothing,
+                Standing::Key,
                 Standing::Comment,
                 Standing::Nothing
             ]
         );
+        assert_eq!(lines[1].means.as_deref(), Some("Points to sales.orders"));
         assert_eq!(lines[2].means.as_deref(), Some("What support wrote"));
         assert_eq!(not_here(&table, &facts), [("gone", "The old one")]);
         assert_eq!(

@@ -24,6 +24,7 @@ pub mod edit;
 mod keep;
 mod noticed;
 mod own;
+mod settle;
 pub(super) use own::{Slow, changed_said};
 mod setup;
 mod steps;
@@ -43,7 +44,7 @@ use gpui::{
     WeakEntity, Window,
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Spend, Tool, Trouble};
-use sequelizer_context::fits::{self, Choice, Difference};
+use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::monitor::Held;
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
@@ -64,7 +65,7 @@ use crate::textarea::TextArea;
 use crate::windows;
 
 use self::about::{About, Onto};
-use super::meaning::fit::{self, Fitted, fitted};
+use super::meaning::fit::{self, Fitted, Unasked, fitted};
 use super::questions::reader::Reader;
 
 /// The most steps one answer may take: a look or two in the catalog, a
@@ -222,7 +223,7 @@ pub(super) struct Rules {
     /// Less the lines that don't fit this environment.
     knowledge: Arc<[Written]>,
     /// Those lines, while nobody has been asked about them.
-    differs: Arc<[(Name, Difference)]>,
+    differs: Arc<[Unasked]>,
     /// What this server is to be asked before the lines are relied on.
     wanted: Option<fit::Asked>,
 }
@@ -396,7 +397,10 @@ pub(super) struct Turn {
     steps_open: bool,
     /// A line it would have used that doesn't fit this environment, said
     /// once, under the first answer it touches.
-    differs: Option<Box<(Name, Difference)>>,
+    differs: Option<Box<Unasked>>,
+    /// What the person said of such a line, before this answer was made
+    /// again with it.
+    settled: Option<settle::Settled>,
     /// Who waits on a table it read, found once it was shown.
     noticed: Option<noticed::Noticed>,
     /// The query, question or tile it is about, when it was asked with
@@ -475,6 +479,7 @@ impl Turn {
             took: None,
             steps_open: false,
             differs: None,
+            settled: None,
             noticed: None,
             about: None,
             described: None,
@@ -1450,17 +1455,21 @@ impl Assistant {
             return;
         };
         let asked = turn.ask.as_ref().and_then(|ask| ask.sql.as_deref());
-        let found = rules.differs.iter().find(|(name, difference)| {
+        let found = rules.differs.iter().find(|one| {
             [asked, Some(&*turn.answer)]
                 .into_iter()
                 .flatten()
-                .any(|sql| fits::touches(sql, name, difference))
+                .any(|sql| fits::touches(sql, &one.table, &one.difference))
         });
         let (Some(found), Some(here)) = (found, &place.environment) else {
             return;
         };
         // The turn's own copy, and the store's job's.
-        let (found, (name, difference)) = (found.clone(), found.clone());
+        let (found, name, key) = (
+            found.clone(),
+            found.table.clone(),
+            found.difference.key.clone(),
+        );
         let (label, database) = place.knowledge.clone();
         let here = here.id;
         let catalog = Arc::clone(&self.whole);
@@ -1470,7 +1479,7 @@ impl Assistant {
                 database: &database,
             };
             // Not kept: it is only said again.
-            let line = (&name, &*difference.key);
+            let line = (&name, &*key);
             fit::choose(store, (scope, here), &catalog, line, &Choice::Asked).ok();
         });
         self.update_turn(cx, |turn| turn.differs = Some(Box::new(found)));

@@ -91,6 +91,7 @@ fn settle(asked: u64, read: Option<Result<AiSwitches, sequelizer_store::Error>>,
     });
     // What is drawn of AI is decided as it is drawn, in every window.
     cx.refresh_windows();
+    crate::windows::refresh_menus(cx);
 }
 
 /// Reads the switches again: a connection was saved, which may start with
@@ -167,6 +168,7 @@ fn turn(change: Change, cx: &mut App) {
         switches.changes
     });
     cx.refresh_windows();
+    crate::windows::refresh_menus(cx);
     let keeping = cx.global::<Local>().ask(move |store| {
         keep(store, &change)?;
         store.ai_switches()

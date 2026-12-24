@@ -654,6 +654,14 @@ pub(super) fn column(line: &ColumnLine, note: Option<&str>, palette: &Palette) -
                         .as_ref()
                         .map(|means| div().body().child(means.to_string())),
                 )
+                .when(line.standing == Standing::Nothing, |d| {
+                    d.child(
+                        div()
+                            .body()
+                            .text_color(rgb(palette.muted))
+                            .child("Write what it means"),
+                    )
+                })
                 .children(note.map(|note| {
                     div()
                         .small()
@@ -683,6 +691,7 @@ pub(super) fn standing(standing: Standing, palette: &Palette) -> Div {
     let which = match standing {
         Standing::You | Standing::Checked => Icon::Check,
         Standing::Written | Standing::Guess => Icon::Sparkle,
+        Standing::Key => Icon::Steps,
         Standing::Comment | Standing::Nothing => Icon::Database,
     };
     div()

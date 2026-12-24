@@ -898,6 +898,7 @@ impl Render for Dashboards {
         let beside = self.list_open.then(|| self.beside(palette, cx)).flatten();
         div()
             .key_context(CONTEXT)
+            .track_focus(&self.focus)
             .on_action(cx.listener(|view, _: &Close, window, cx| view.close(window, cx)))
             .relative()
             .size_full()

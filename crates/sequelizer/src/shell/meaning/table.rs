@@ -37,6 +37,8 @@ pub(in crate::shell) enum TableMeaningEvent {
     ChooseModel,
     /// Every change to what is known, on the database's page.
     History,
+    /// The SQL that puts it in the database, as comments.
+    Comments(Name, meaning::Comments),
 }
 
 /// A column's line, being changed.
@@ -487,8 +489,47 @@ impl TableMeaning {
                                 })),
                         )
                     })
+                    .children(self.comments_button(known, table, palette, cx))
                     .children(self.owner.read(cx).ai_on(cx).then_some(describe)),
             )
+    }
+
+    /// "Put it in the database", while something is known that the table's
+    /// own comments don't say; what isn't used here isn't written here.
+    fn comments_button(
+        &self,
+        known: &Known,
+        table: &Table,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let facts = known.facts.get(&self.name)?;
+        let comments = match known.compared.fits.get(&self.name) {
+            Some(fit) => {
+                let here = self.owner.read(cx).environment();
+                let used = fits::in_use(facts, &fit.differences, &fit.choices, &here);
+                meaning::comments(table, &used)
+            }
+            None => meaning::comments(table, facts),
+        };
+        if comments.is_empty() {
+            return None;
+        }
+        Some(
+            Button::new("table-comments", "Put it in the database")
+                .icon(Icon::Code)
+                .render(palette)
+                .debug_selector(|| "table-comments".to_owned())
+                .tooltip(tip(
+                    "Opens the SQL that writes it as comments, for you to run",
+                    None,
+                ))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    // The tab's own copies.
+                    let event = TableMeaningEvent::Comments(view.name.clone(), comments.clone());
+                    cx.emit(event);
+                })),
+        )
     }
 
     /// "Different here", while a line isn't settled: asks about the first.
@@ -583,11 +624,11 @@ impl TableMeaning {
                 "You said so for {here} alone. The other environments go on using the shared line."
             )]
         } else if why.is_empty() {
-            vec![if line.standing == Standing::Comment {
-                "It is the comment on the column in the database.".to_owned()
-            } else {
-                "The AI worked it out from the names.".to_owned()
-            }]
+            let said = match line.standing {
+                Standing::Comment => "It is the comment on the column in the database.",
+                _ => "The AI worked it out from the names.",
+            };
+            vec![said.to_owned()]
         } else {
             why
         };
@@ -926,6 +967,11 @@ impl Render for TableMeaning {
                     .children(asked.map(|asked| renamed::question(asked, palette, cx)))
                     .child(card(palette).children(rows))
                     .children(self.not_here(table, facts, palette, cx))
+                    .when(!owner.ai_on(cx), |d| {
+                        d.child(div().small().text_color(rgb(palette.muted)).child(
+                            "Press a line to write it. Comments your team adds to the database show here too.",
+                        ))
+                    })
                     .when(compared, |d| {
                         d.child(div().small().text_color(rgb(palette.muted)).child(format!(
                             "Each line is compared with {here_name}'s own statistics, on this Mac. No table is read, nothing goes to AI."

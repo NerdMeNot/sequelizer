@@ -260,7 +260,7 @@ pub fn refresh_menus(cx: &mut App) {
             })
         })
         .collect();
-    cx.set_menus(crate::menus(&listed));
+    cx.set_menus(crate::menus(&listed, crate::ai_switch::in_app(cx)));
 }
 
 /// The saved connections that have a window open.

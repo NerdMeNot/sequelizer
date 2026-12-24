@@ -123,6 +123,11 @@ impl Sub {
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TableEvent {
+    /// Open the SQL that writes what is known as the table's comments.
+    Comments(
+        sequelizer_context::Name,
+        sequelizer_context::meaning::Comments,
+    ),
     /// Read the table again.
     Refresh,
     /// Read the table's statistics for its Profile.
@@ -311,8 +316,18 @@ impl TableView {
         let events = cx.subscribe(&view, |_, _, event, cx| match event {
             TableMeaningEvent::ChooseModel => cx.emit(TableEvent::ChooseModel),
             TableMeaningEvent::History => cx.emit(TableEvent::History),
+            // The events' own copies.
+            TableMeaningEvent::Comments(name, comments) => {
+                cx.emit(TableEvent::Comments(name.clone(), comments.clone()));
+            }
         });
         self.meaning = Some((view, events));
+        cx.notify();
+    }
+
+    /// Shows the Meaning tab.
+    pub(super) fn show_meaning(&mut self, cx: &mut Context<Self>) {
+        self.shown = Sub::Meaning;
         cx.notify();
     }
 

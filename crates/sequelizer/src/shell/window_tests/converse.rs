@@ -193,6 +193,52 @@ fn a_kept_meaning_can_be_taken_back(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("ask-undo").is_none());
 }
 
+/// A line that doesn't fit here is settled under the answer it touched:
+/// kept for this environment alone, the answer made again with it and not
+/// asked about again; Undo asks again.
+#[gpui::test]
+fn a_line_that_differs_is_settled_under_the_answer(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_differs";
+    let (shell, sent, cx) = converse(NAME, AiAccess::Read, cx);
+    let (group, here) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.group.id, saved.environment.id)
+    });
+    let key = sequelizer_store::database_key(group);
+    super::staging_in_cents(&key, here, cx);
+    let unit = |cx: &VisualTestContext| {
+        let (used, unasked) = super::told(&shell, &key, here, cx);
+        (used.column("amount").unwrap().unit, unasked)
+    };
+    let written = |sent: &Sent| {
+        let sent = sent.lock().unwrap();
+        let queries = sent
+            .iter()
+            .filter(|s| s.contains("Write one read-only query"));
+        queries.count()
+    };
+    asks(&shell, SALES, cx);
+    until(cx, "the question", |cx| {
+        cx.debug_bounds("settle-0").is_some()
+    });
+    settled(&shell, cx);
+    assert_eq!(unit(cx).0, None, "not used until it is settled");
+    let before = written(&sent);
+
+    click("settle-0", cx);
+    until(cx, "it kept", |cx| cx.debug_bounds("settle-undo").is_some());
+    settled(&shell, cx);
+    assert_eq!(unit(cx), (Some(sequelizer_context::facts::Unit::Money), 0));
+    assert_eq!(written(&sent), before + 1, "answered again, once");
+    assert!(cx.debug_bounds("settle-0").is_none(), "not asked again");
+
+    click("settle-undo", cx);
+    until(cx, "it asked again", |cx| {
+        cx.debug_bounds("settle-0").is_some()
+    });
+    assert_eq!(unit(cx).0, None);
+}
+
 /// A new conversation begins from what is here: the busiest table, a saved
 /// question gone on from, what Monitor sees.
 #[gpui::test]

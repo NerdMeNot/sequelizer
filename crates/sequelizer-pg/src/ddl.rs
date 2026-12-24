@@ -241,6 +241,37 @@ fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// The statements that write `about` and each of `columns` (its name and
+/// comment) as the comments of `schema.table`, one a statement.
+#[must_use]
+pub fn comment_on(
+    schema: &str,
+    table: &str,
+    about: Option<&str>,
+    columns: &[(Box<str>, String)],
+) -> String {
+    let qualified = format!("{}.{}", name(schema), name(table));
+    let mut sql = String::new();
+    // Writing to a String can't fail.
+    if let Some(about) = about {
+        writeln!(
+            sql,
+            "COMMENT ON TABLE {qualified} IS\n  {};",
+            literal(about)
+        )
+        .ok();
+    }
+    for (column, comment) in columns {
+        let (column, comment) = (name(column), literal(comment));
+        writeln!(
+            sql,
+            "COMMENT ON COLUMN {qualified}.{column} IS\n  {comment};"
+        )
+        .ok();
+    }
+    sql
+}
+
 /// Collects the script a section at a time, noting where each starts and
 /// ends.
 #[derive(Default)]

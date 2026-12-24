@@ -1277,6 +1277,26 @@ fn a_section_goes_back_to_its_own_tab(cx: &mut TestAppContext) {
     // Pressed again, the section hides its list.
     click("rail-query", cx);
     assert!(!shell.read_with(cx, |s, _| s.history_shown()));
+    // The number keys go to the sections in the rail's order, from wherever
+    // the last one left the keyboard, and pressed again stay there.
+    for (key, section) in [
+        ("cmd-4", Section::Dashboards),
+        ("cmd-5", Section::Questions),
+        ("cmd-6", Section::Optimise),
+        ("cmd-7", Section::Monitor),
+        ("cmd-1", Section::Explorer),
+        ("cmd-3", Section::Converse),
+        ("cmd-3", Section::Converse),
+        ("cmd-2", Section::Query),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(front(cx).0, section, "{key}");
+    }
+    let listed = |cx: &VisualTestContext| shell.read_with(cx, |s, _| s.list_open);
+    let before = listed(cx);
+    cx.simulate_keystrokes("cmd-2");
+    assert_eq!(listed(cx), before, "a key never hides the list");
     close(shell, cx);
     wait(admin.run(&format!("DROP DATABASE IF EXISTS {ITS} WITH (FORCE)"), 1)).unwrap();
 }
@@ -2045,6 +2065,50 @@ fn told(
         })
     });
     wait(asking).unwrap()
+}
+
+/// What is known of a table is put in the database as SQL the person runs:
+/// opened unrun with the way back, and once run nothing is left to write.
+#[gpui::test]
+fn what_is_known_becomes_the_databases_comments(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    const NAME: &str = "sqz_window_comments";
+    let (shell, _sent, cx) = shop_window(NAME, AiAccess::Read, cx);
+    let refunds = Name::new("sales", "refunds");
+    let (group, here) = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.group.id, saved.environment.id)
+    });
+    staging_in_cents(&sequelizer_store::database_key(group), here, cx);
+    let show = |cx: &mut VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.reload_page(cx);
+            shell.show_meaning_of(&refunds, window, cx);
+        });
+    };
+    show(cx);
+    until(cx, "the button, this server compared", |cx| {
+        cx.debug_bounds("table-comments").is_some() && cx.debug_bounds("table-differs").is_some()
+    });
+    click("table-comments", cx);
+    until(cx, "the SQL", |cx| cx.debug_bounds("came-from").is_some());
+    let sql = shell.read_with(cx, |s, cx| {
+        let editor = s.active_tab().unwrap().editor.read(cx);
+        editor.text().to_string()
+    });
+    assert!(sql.contains("COMMENT ON COLUMN sales.refunds.amount IS\n  'Paid back';"));
+    assert!(!sql.contains("cents"), "not used here, so not written here");
+    cx.dispatch_action(crate::editor::RunAll);
+    let admin = cx.read(|cx| open(cx.global::<Io>(), NAME));
+    until(cx, "the comment", |_| {
+        let comment = "SELECT col_description('sales.refunds'::regclass, 4)";
+        format!("{:?}", wait(admin.run(comment, 1)).unwrap()).contains("Paid back")
+    });
+    click("came-back", cx);
+    until(cx, "nothing left to write", |cx| {
+        cx.debug_bounds("meaning-column-3").is_some() && cx.debug_bounds("table-comments").is_none()
+    });
 }
 
 /// A line written on staging that this environment's statistics speak

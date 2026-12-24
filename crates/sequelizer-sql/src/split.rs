@@ -131,7 +131,7 @@ pub(crate) fn chunk_at(dialect: Dialect, text: &str, offset: usize) -> Range<usi
 }
 
 /// Whether `statement` changes the database's structure: it starts with
-/// CREATE, ALTER or DROP, past any comments. A hint for when to read the
+/// CREATE, ALTER, DROP or COMMENT, past any comments. A hint for when to read the
 /// structure again.
 #[must_use]
 pub fn changes_structure(dialect: Dialect, statement: &str) -> bool {
@@ -139,7 +139,7 @@ pub fn changes_structure(dialect: Dialect, statement: &str) -> bool {
         .find(|token| token.kind == TokenKind::Keyword)
         .and_then(|token| statement.get(token.range))
         .is_some_and(|first| {
-            ["create", "alter", "drop"]
+            ["create", "alter", "drop", "comment"]
                 .iter()
                 .any(|verb| first.eq_ignore_ascii_case(verb))
         })

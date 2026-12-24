@@ -117,7 +117,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);
-    cx.set_menus(menus(&[]));
+    cx.set_menus(menus(&[], false)); // whether AI is on isn't read yet
     if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
         // SEQUELIZER_BENCH_START: the first window reports the time to its
         // first frame, then quits. For the start-up baseline only.
@@ -276,23 +276,38 @@ fn with_window(cx: &mut App, act: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The View menu: the places a window shows.
-fn view_menu() -> Menu {
+/// The View menu: the places a window shows, Converse among them only
+/// while `ai` is on.
+fn view_menu(ai: bool) -> Menu {
+    let sections = [
+        MenuItem::action("Explorer", shell::ShowExplorer),
+        MenuItem::action("Query", shell::ShowQuery),
+    ]
+    .into_iter()
+    .chain(ai.then(|| MenuItem::action("Converse", shell::ShowConverse)))
+    .chain([
+        MenuItem::action("Dashboards", shell::ShowDashboards),
+        MenuItem::action("Questions", shell::ShowQuestions),
+        MenuItem::action("Optimise", shell::ShowOptimise),
+        MenuItem::action("Monitor", shell::ShowMonitor),
+        MenuItem::separator(),
+    ]);
+    let rest = [
+        MenuItem::action("Go to Anything…", shell::GoToObject),
+        MenuItem::action("Commands…", shell::Commands),
+        MenuItem::action("Show or Hide the List", shell::ToggleList),
+        MenuItem::action("Saved SQL", shell::ShowSaved),
+        MenuItem::action("Database", shell::ShowDatabase),
+        MenuItem::action("What Changed", shell::ShowChanged),
+        MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
+        MenuItem::separator(),
+        MenuItem::action("Next Tab", shell::NextTab),
+        MenuItem::action("Previous Tab", shell::PreviousTab),
+    ];
     Menu {
         name: "View".into(),
         disabled: false,
-        items: vec![
-            MenuItem::action("Go to Anything…", shell::GoToObject),
-            MenuItem::action("Commands…", shell::Commands),
-            MenuItem::action("Show or Hide the List", shell::ToggleList),
-            MenuItem::action("Saved SQL", shell::ShowSaved),
-            MenuItem::action("Database", shell::ShowDatabase),
-            MenuItem::action("What Changed", shell::ShowChanged),
-            MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
-            MenuItem::separator(),
-            MenuItem::action("Next Tab", shell::NextTab),
-            MenuItem::action("Previous Tab", shell::PreviousTab),
-        ],
+        items: sections.chain(rest).collect(),
     }
 }
 
@@ -300,7 +315,7 @@ fn view_menu() -> Menu {
 /// results) the same keys work, and the items wait for the editor. The
 /// Window menu lists `open`, each window one connection (or Home), the
 /// one in front ticked.
-pub fn menus(open: &[Listed]) -> Vec<Menu> {
+pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
     let window_menu = [
         MenuItem::action("Minimize", Minimize),
         MenuItem::action("Zoom", Zoom),
@@ -362,7 +377,7 @@ pub fn menus(open: &[Listed]) -> Vec<Menu> {
                 MenuItem::action("Toggle Comment", editor::ToggleComment),
             ],
         },
-        view_menu(),
+        view_menu(ai),
         Menu {
             name: "Query".into(),
             disabled: false,
@@ -415,7 +430,7 @@ mod tests {
                 front: false,
             },
         ];
-        let all = menus(&open);
+        let all = menus(&open, true);
         let window = all.iter().find(|m| m.name == "Window").unwrap();
         let listed: Vec<(String, bool, Option<u64>)> = window
             .items
@@ -443,7 +458,7 @@ mod tests {
             ]
         );
         // With no window listed, no separator is left hanging at the end.
-        let none = menus(&[]);
+        let none = menus(&[], false);
         let window = none.iter().find(|m| m.name == "Window").unwrap();
         assert!(matches!(window.items.last(), Some(MenuItem::Action { .. })));
     }

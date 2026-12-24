@@ -100,6 +100,7 @@ fn a_statement_that_changes_the_structure_is_told_from_the_rest() {
         "CREATE TABLE t (id int)",
         "-- the new column\nalter table t add x int",
         "/* gone */ Drop view v",
+        "COMMENT ON TABLE t IS 'One order'",
     ] {
         assert!(changes_structure(Dialect::Postgres, changes), "{changes}");
     }

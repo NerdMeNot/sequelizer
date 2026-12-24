@@ -94,15 +94,6 @@ impl Shell {
         along.copied().unwrap_or(self.active)
     }
 
-    /// The `nth` tab shown beside the one in front; the last, past them.
-    pub(super) fn nth_tab(&self, nth: usize) -> usize {
-        self.tabs_of(self.work())
-            .map(|(index, _)| index)
-            .take(nth.saturating_add(1))
-            .last()
-            .unwrap_or(self.active)
-    }
-
     /// Explorer or Query: whichever the tab in front belongs to, covered
     /// or not.
     fn work(&self) -> Section {
@@ -128,6 +119,19 @@ impl Shell {
             Some(index) => self.show_tab(index, window, cx),
             None if section == Section::Explorer => self.show_page(window, cx),
             None => self.new_tab("", window, cx),
+        }
+    }
+
+    /// Shows Explorer or Query, from its key: nothing changes when it is
+    /// in front already.
+    pub(super) fn go_to_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.section() != section {
+            self.show_section(section, window, cx);
         }
     }
 
@@ -158,9 +162,9 @@ impl Shell {
     /// The rail: the engine's mark, the sections, and Settings at its foot.
     pub(super) fn rail(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let front = self.section();
-        let work = |section, id, which, label, said| {
+        let work = |section, id, (which, label), said, keys| {
             item(id, which, label, front == section, palette)
-                .tooltip(tip(said, None))
+                .tooltip(tip(said, Some(keys)))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_section(section, window, cx);
                 }))
@@ -168,7 +172,7 @@ impl Shell {
         // A section that covers the tabs, by the action that shows it.
         let page = |section, id, (which, label), said, keys, action: fn() -> Box<dyn Action>| {
             item(id, which, label, front == section, palette)
-                .tooltip(tip(said, keys))
+                .tooltip(tip(said, Some(keys)))
                 .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
         div()
@@ -187,16 +191,16 @@ impl Shell {
             .child(work(
                 Section::Explorer,
                 "rail-explorer",
-                Icon::Table,
-                "Explorer",
+                (Icon::Table, "Explorer"),
                 "Explorer: the database's tables and everything in it",
+                "⌘1",
             ))
             .child(work(
                 Section::Query,
                 "rail-query",
-                Icon::Code,
-                "Query",
+                (Icon::Code, "Query"),
                 "Query: write and run SQL",
+                "⌘2",
             ))
             .children(self.ai_on(cx).then(|| {
                 page(
@@ -204,7 +208,7 @@ impl Shell {
                     "rail-converse",
                     (Icon::Chat, "Converse"),
                     "Converse: ask about this database",
-                    None,
+                    "⌘3",
                     || Box::new(ShowConverse),
                 )
             }))
@@ -213,7 +217,7 @@ impl Shell {
                 "rail-dashboards",
                 (Icon::Overview, "Dashboards"),
                 "Dashboards: questions side by side",
-                None,
+                "⌘4",
                 || Box::new(ShowDashboards),
             ))
             .child(page(
@@ -221,7 +225,7 @@ impl Shell {
                 "rail-questions",
                 (Icon::Question, "Questions"),
                 "Questions: queries worth keeping",
-                None,
+                "⌘5",
                 || Box::new(ShowQuestions),
             ))
             .child(page(
@@ -229,7 +233,7 @@ impl Shell {
                 "rail-optimise",
                 (Icon::Gauge, "Optimise"),
                 "Optimise: what is slow, and what to do about it",
-                None,
+                "⌘6",
                 || Box::new(ShowOptimise),
             ))
             .children(
@@ -277,7 +281,7 @@ impl Shell {
             }))
             .tooltip(tip(
                 trouble.unwrap_or_else(|| "Monitor: what the server is doing now".to_owned()),
-                None,
+                Some("⌘7"),
             ))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMonitor), cx))
     }

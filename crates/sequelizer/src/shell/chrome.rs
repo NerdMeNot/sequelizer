@@ -88,6 +88,7 @@ impl Shell {
             .children(self.came_bar(palette, cx))
             .children(self.optimise_bar(palette, cx))
             .children(self.monitor_bar(palette, cx))
+            .children(self.comments_bar(palette, cx))
             .child(
                 div()
                     .flex_1()

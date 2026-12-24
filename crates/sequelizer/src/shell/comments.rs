@@ -1,0 +1,94 @@
+//! What is known about a table, put in the database as its comments: the
+//! SQL opens in Query and the person runs it, as nothing here writes to a
+//! database by itself. A bar over the tab leads back to the table.
+
+use gpui::{Context, Div, SharedString, Window};
+use sequelizer_context::Name;
+use sequelizer_context::meaning::Comments;
+use sequelizer_engine::ObjectKind;
+
+use super::table::TableView;
+use super::{Shell, Shown, came};
+use crate::assets::Icon;
+use crate::theme::Palette;
+
+/// The SQL that writes `comments`, with who may run it said over it.
+fn sql_of(name: &Name, comments: &Comments) -> String {
+    let sql = sequelizer_pg::ddl::comment_on(
+        &name.schema,
+        &name.table,
+        comments.table.as_deref(),
+        &comments.columns,
+    );
+    format!(
+        "-- What is known about {name}, as comments anyone can read in any tool.\n\
+         -- It needs the table\u{2019}s owner.\n{sql}"
+    )
+}
+
+impl Shell {
+    /// Opens the SQL that writes `comments` of table `name`, unrun.
+    pub(super) fn open_comments(
+        &mut self,
+        name: Name,
+        comments: &Comments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_tab(&sql_of(&name, comments), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.title = Some(format!("Comments for {}", name.table).into());
+            tab.comments = Some(name);
+        }
+        cx.notify();
+    }
+
+    /// The bar over such a tab.
+    pub(super) fn comments_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let name = self.active_tab()?.comments.as_ref()?;
+        let said = SharedString::from(format!("From {name}, Meaning."));
+        // The press's own copy.
+        let name = name.clone();
+        let back = move |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            shell.show_meaning_of(&name, window, cx);
+        };
+        Some(came::bar_back(Icon::Table, said, palette, cx, back))
+    }
+
+    /// Table `name`, on its Meaning tab.
+    pub(super) fn show_meaning_of(
+        &mut self,
+        name: &Name,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let table = ObjectKind::Table;
+        self.open_object(&name.schema, &name.table, table, true, true, window, cx);
+        let tab = self.active_tab().and_then(|tab| tab.object.as_ref());
+        if let Some(Shown::Table(view)) = tab.map(|object| &object.view) {
+            view.update(cx, TableView::show_meaning);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sql_says_what_it_is_and_quotes_what_it_must() {
+        let comments = Comments {
+            table: Some("One refund".to_owned()),
+            columns: vec![(
+                "Who".into(),
+                "The customer\u{2019}s o'clock [pii]".to_owned(),
+            )],
+        };
+        let sql = sql_of(&Name::new("sales", "refunds"), &comments);
+        assert!(sql.starts_with("-- What is known about sales.refunds"));
+        assert!(sql.contains("COMMENT ON TABLE sales.refunds IS\n  'One refund';\n"));
+        assert!(sql.ends_with(
+            "COMMENT ON COLUMN sales.refunds.\"Who\" IS\n  'The customer\u{2019}s o''clock [pii]';\n"
+        ));
+    }
+}

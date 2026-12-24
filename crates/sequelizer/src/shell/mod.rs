@@ -10,6 +10,7 @@ mod came;
 mod carried;
 mod changed;
 mod chrome;
+mod comments;
 mod compare;
 mod conversations;
 mod dashboards;
@@ -47,9 +48,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
-    Action, AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
-    MouseButton, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    Window, actions, div, prelude::*, px,
+    AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
+    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
+    actions, div, prelude::*, px,
 };
 use sequelizer_context::Catalog;
 use sequelizer_engine::plan::Explain;
@@ -89,7 +90,7 @@ use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
 use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
-use sections::QueryList;
+use sections::{QueryList, Section};
 use table::{TableEvent, TableView};
 use txn::Txn;
 
@@ -122,6 +123,8 @@ actions!(
         ToggleAssistant,
         EditWithAi,
         ShowHistory,
+        ShowExplorer,
+        ShowQuery,
         ShowConverse,
         ShowQuestions,
         ShowDashboards,
@@ -142,11 +145,6 @@ enum Dock {
     Assistant,
 }
 
-/// Cmd-1 to Cmd-9: show the tab at this index (Cmd-9 the last).
-#[derive(Debug, Clone, PartialEq, Eq, Action)]
-#[action(namespace = shell, no_json)]
-pub struct SelectTab(pub usize);
-
 /// The window's shortcuts. They work wherever focus is in the window.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -166,6 +164,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", Commands, None),
         KeyBinding::new("cmd-s", SaveSql, None),
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
+        // The sections, as the rail lists them. Each keeps its number:
+        // with AI off, ⌘3 does nothing.
+        KeyBinding::new("cmd-1", ShowExplorer, None),
+        KeyBinding::new("cmd-2", ShowQuery, None),
+        KeyBinding::new("cmd-3", ShowConverse, None),
+        KeyBinding::new("cmd-4", ShowDashboards, None),
+        KeyBinding::new("cmd-5", ShowQuestions, None),
+        KeyBinding::new("cmd-6", ShowOptimise, None),
+        KeyBinding::new("cmd-7", ShowMonitor, None),
     ]);
     saved::bind_keys(cx);
     questions::bind_keys(cx);
@@ -175,15 +182,6 @@ pub fn bind_keys(cx: &mut App) {
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
-    let chords = [
-        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
-    ];
-    cx.bind_keys(
-        chords
-            .iter()
-            .enumerate()
-            .map(|(index, chord)| KeyBinding::new(chord, SelectTab(index), None)),
-    );
 }
 
 /// The rail's sections that have a list.
@@ -356,6 +354,8 @@ pub(super) struct QueryTab {
     from: Option<Box<optimise::window::FromOptimise>>,
     /// The session on the server its SQL ends, opened from Monitor.
     ends: Option<Box<monitor::window::FromMonitor>>,
+    /// The table whose comments its SQL writes, opened from its Meaning.
+    comments: Option<sequelizer_context::Name>,
     /// Its statement looked into, once asked for.
     check: Option<(Entity<optimise::check::CheckView>, Subscription)>,
     /// When it was last shown, as [`Shell::shows`] counts: going back to
@@ -996,6 +996,7 @@ impl Shell {
             came: None,
             from: None,
             ends: None,
+            comments: None,
             check: None,
             waiting: None,
             seen: 0,
@@ -1559,6 +1560,10 @@ impl Shell {
                     if let Some(hold) = &shell.meaning {
                         hold.view.update(cx, Meaning::open_past);
                     }
+                }
+                TableEvent::Comments(name, comments) => {
+                    // The tab keeps where it came from.
+                    shell.open_comments(name.clone(), comments, window, cx);
                 }
                 TableEvent::Import(dialog) => shell.run_import(dialog, cx),
                 TableEvent::Imported { schema, name } => {
@@ -4386,6 +4391,12 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
                 shell.show_query_list(QueryList::History, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ShowExplorer, window, cx| {
+                shell.go_to_section(Section::Explorer, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowQuery, window, cx| {
+                shell.go_to_section(Section::Query, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowDashboards, window, cx| {
                 shell.open_dashboards(window, cx);
             }))
@@ -4399,12 +4410,7 @@ impl Shell {
                 shell.open_questions(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowConverse, window, cx| {
-                // Again, it goes back to Work.
-                if shell.converse_shown() {
-                    shell.show_tab(shell.active, window, cx);
-                } else {
-                    shell.open_converse(window, cx);
-                }
+                shell.open_converse(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &NextEnvironment, _, cx| {
                 shell.step_environment(true, cx);
@@ -4451,13 +4457,6 @@ impl Render for Shell {
                     shell.close_tab(shell.active, window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|shell, SelectTab(index): &SelectTab, window, cx| {
-                    // Cmd-9 is the last tab, however many there are.
-                    let index = shell.nth_tab(if *index == 8 { usize::MAX } else { *index });
-                    shell.show_tab(index, window, cx);
-                }),
-            )
             .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
                 let next = shell.tab_along(1);
                 shell.show_tab(next, window, cx);

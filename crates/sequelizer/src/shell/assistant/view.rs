@@ -6,9 +6,7 @@ use gpui::{
     ClipboardItem, Context, Div, IntoElement, ParentElement, Render, SharedString, Styled,
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_context::Name;
 use sequelizer_context::Part;
-use sequelizer_context::fits::{self, Difference};
 use sequelizer_engine::{AiAccess, Running};
 use sequelizer_store::Whose;
 
@@ -790,56 +788,11 @@ pub(super) fn turn_view(
                 .as_ref()
                 .map(|noticed| super::noticed::noticed_view(this, turn.id, noticed, palette)),
         )
-        .children(
-            turn.differs
-                .as_deref()
-                .map(|found| differs_row(this, assistant, (turn.id, found), palette)),
-        )
+        // An answer in figures says it over its card.
+        .when(turn.ask.is_none(), |d| {
+            d.children(super::settle::lines(this, assistant, index, palette))
+        })
         .children(state_and_again(assistant, this, (index, turn), queries, palette).into_iter().flatten())
-}
-
-/// "Amounts look like cents on production, so the unit of amount isn't
-/// used.", said once, with where to settle it.
-fn differs_row(
-    this: &WeakEntity<Assistant>,
-    assistant: &Assistant,
-    (turn, (name, difference)): (u64, &(Name, Difference)),
-    palette: &Palette,
-) -> Div {
-    let here = assistant
-        .place
-        .as_ref()
-        .and_then(|place| place.environment.as_ref())
-        .map_or("this connection", |e| &*e.name);
-    let what = fits::about(&difference.key);
-    let this = this.clone();
-    // The click's own copies.
-    let (table, line) = (name.clone(), difference.key.clone());
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S2))
-        .px(px(S3))
-        .py(px(S2))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .child(icon(Icon::Scales, ICON_SMALL, palette.warning))
-        .child(div().flex_1().min_w_0().small().child(format!(
-            "{} on {here}, so {what} isn't used.",
-            fits::sentence(&difference.why)
-        )))
-        .child(
-            Button::new(("turn-differs", turn), "Settle it")
-                .render(palette)
-                .debug_selector(|| "turn-differs".to_owned())
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |_, cx| {
-                        cx.emit(AssistantEvent::Differs(table.clone(), line.clone()));
-                    })
-                    .ok();
-                }),
-        )
 }
 
 /// How the turn ended, and on the newest its versions and Retry: in the

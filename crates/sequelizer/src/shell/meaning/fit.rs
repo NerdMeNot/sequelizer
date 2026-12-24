@@ -91,8 +91,14 @@ pub(in crate::shell) fn differing(
     Ok(fits)
 }
 
-/// A table, and a line of it nobody has been asked about.
-pub(in crate::shell) type Unasked = (Name, Difference);
+/// A line of a table that differs here and nobody has been asked about.
+#[derive(Debug, Clone)]
+pub(in crate::shell) struct Unasked {
+    pub table: Name,
+    pub difference: Difference,
+    /// The two answers that settle it, in a word or two.
+    pub answers: [(String, Choice); 2],
+}
 
 /// The columns to ask a server's statistics about, by table.
 pub(in crate::shell) type Asked = Vec<(Name, Vec<Box<str>>)>;
@@ -141,6 +147,18 @@ pub(in crate::shell) fn choose(
     let line = names.kept_key(table, line);
     let choice = names.kept_choice(table, choice);
     store.choose_fit(scope, environment, table, &line, &choice)
+}
+
+/// Lets go of what was said of a line on one environment.
+pub(in crate::shell) fn unchoose(
+    store: &Store,
+    (scope, environment): (Scope<'_>, i64),
+    catalog: &Catalog,
+    (table, line): (&Name, &str),
+) -> Result<(), Error> {
+    let names = renamed::names(store, scope, catalog, table)?;
+    let line = names.kept_key(table, line);
+    store.unchoose_fit(scope, environment, table, &line)
 }
 
 /// `written` as answers use it on `environment`, of the database whose
@@ -219,6 +237,7 @@ pub(in crate::shell) fn fitted(
         });
     }
     told.extend(new);
+    let empty = Facts::default();
     let unasked = fits
         .into_iter()
         .flat_map(|(name, fit)| {
@@ -228,9 +247,14 @@ pub(in crate::shell) fn fitted(
             } = fit;
             differences
                 .into_iter()
-                .filter(move |d| !choices.contains_key(&d.key))
-                // Each is told with its table.
-                .map(move |d| (name.clone(), d))
+                .filter(|d| !choices.contains_key(&d.key))
+                .map(|difference| Unasked {
+                    answers: fits::in_short(&difference, all.get(&name).unwrap_or(&empty)),
+                    // Each is told with its table.
+                    table: name.clone(),
+                    difference,
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     Ok(Fitted {

@@ -23,8 +23,8 @@ pub(in crate::shell::assistant) use card::{
 use super::{Asking, Guess, Nothing, Phase, Step, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
-use crate::shell::assistant::Assistant;
 use crate::shell::assistant::steps::{At, opened, step, strip, worked};
+use crate::shell::assistant::{Assistant, settle};
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
@@ -104,6 +104,7 @@ pub(in crate::shell::assistant) fn asking_view(
         .children(put_right(asking, palette))
         .children(remembered(this, key, (asking, newest), palette))
         .children(shown.then(|| guess(this, key, asking, palette)).flatten())
+        .children(settle::lines(this, assistant, index, palette))
         .children(assumed(this, key, (asking, shown), palette));
     body.children(asking.overview.as_ref().map(|profiled| {
         enter(

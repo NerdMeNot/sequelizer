@@ -130,6 +130,7 @@ impl Turn {
             own,
             shown: 0,
             differs: None,
+            settled: None,
             noticed: None,
             about: kept
                 .about
@@ -400,6 +401,7 @@ mod tests {
             took: None,
             steps_open: false,
             differs: None,
+            settled: None,
             noticed: None,
             about: None,
             own: None,

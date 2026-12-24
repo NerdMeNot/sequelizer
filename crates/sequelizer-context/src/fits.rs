@@ -795,6 +795,32 @@ pub fn answers(
     ]
 }
 
+/// The two answers that settle a difference, in a word or two each, as a
+/// conversation asks: what this environment's values say first.
+#[must_use]
+pub fn in_short(difference: &Difference, facts: &Facts) -> [(String, Choice); 2] {
+    let its = |unit: Unit| match unit {
+        Unit::Money => "Whole amounts".to_owned(),
+        unit => format!("It’s {}", unit.key()),
+    };
+    let (first, same) = match difference.key.split_once(':') {
+        Some(("unit", column)) => match facts.column(column).and_then(|c| c.unit) {
+            Some(Unit::Money) => (its(Unit::Cents), its(Unit::Money)),
+            Some(Unit::Cents) => (its(Unit::Money), its(Unit::Cents)),
+            Some(unit) => ("Something else".to_owned(), its(unit)),
+            None => ("Something else".to_owned(), "The same".to_owned()),
+        },
+        Some(("leave-out", _)) => ("Count them".to_owned(), "Leave them out".to_owned()),
+        _ => ("Not here".to_owned(), "The same here".to_owned()),
+    };
+    // The choice is the longer question's own: the two can't disagree.
+    let choice = answers(difference, facts, "", "")
+        .into_iter()
+        .next()
+        .map_or(Choice::Later, |(.., choice)| choice);
+    [(first, choice), (same, Choice::Same)]
+}
+
 /// `words` as a sentence starts.
 #[must_use]
 pub fn sentence(words: &str) -> String {
@@ -1081,6 +1107,22 @@ mod tests {
             let first = answers(d, &facts(), "staging", "production").remove(0);
             choices.insert(d.key.clone(), first.2);
         }
+        // Asked in short, the two are the same choices as in full.
+        let brief = found[1..3].iter().map(|d| in_short(d, &facts()));
+        let brief: Vec<_> = brief.collect();
+        for ([first, same], d) in brief.iter().zip(&found[1..3]) {
+            let full = answers(d, &facts(), "staging", "production");
+            assert_eq!((&first.1, &same.1), (&full[0].2, &full[1].2));
+        }
+        let mut words: Vec<_> = brief.iter().map(|b| (&*b[0].0, &*b[1].0)).collect();
+        words.sort_unstable();
+        assert_eq!(
+            words,
+            [
+                ("Count them", "Leave them out"),
+                ("It\u{2019}s cents", "Whole amounts")
+            ]
+        );
         let used = in_use(&facts(), &found, &choices, "production");
         assert_eq!(used.column("amount").unwrap().unit, Some(Unit::Cents));
         assert_eq!(used.leave_out, []);

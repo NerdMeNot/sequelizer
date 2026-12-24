@@ -92,6 +92,9 @@ pub struct ConverseView {
     /// The controls closed: typing goes back to the question box when
     /// next drawn.
     refocus: bool,
+    /// The page's own, while the question box isn't drawn (who answers is
+    /// chosen first): the window's keys work from there too.
+    root: FocusHandle,
     /// `SEQUELIZER_DEV_CONTROLS`, until it is opened.
     dev_controls: Option<String>,
     /// `SEQUELIZER_DEV_ADD`, the same.
@@ -179,6 +182,7 @@ impl ConverseView {
             made_at: None,
             controls,
             refocus: false,
+            root: cx.focus_handle(),
             dev_controls: std::env::var("SEQUELIZER_DEV_CONTROLS").ok(),
             dev_add: std::env::var("SEQUELIZER_DEV_ADD").ok(),
             _controls: changes,
@@ -769,6 +773,14 @@ impl Render for ConverseView {
         if std::mem::take(&mut self.refocus) {
             self.focus_handle(cx).focus(window, cx);
         }
+        // Whichever of the two is drawn has the keyboard.
+        let asking = self.focus_handle(cx);
+        let choosing = rows == 0 && self.assistant.read(cx).setup.is_some();
+        if choosing && asking.is_focused(window) {
+            self.root.focus(window, cx);
+        } else if !choosing && self.root.is_focused(window) {
+            asking.focus(window, cx);
+        }
         let open = self.controls.read(cx).is_open();
         let wide = window.viewport_size().width >= px(MADE_FROM);
         let dialog = self
@@ -778,6 +790,7 @@ impl Render for ConverseView {
             // Entity handles are cheap references.
             .then(|| self.controls.clone());
         div()
+            .track_focus(&self.root)
             .relative()
             .size_full()
             .flex()

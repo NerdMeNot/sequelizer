@@ -154,6 +154,11 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Close tab", Box::new(shell::CloseTab)),
         ("Show history", Box::new(shell::ShowHistory)),
         (
+            "Explorer: the database's tables and everything in it",
+            Box::new(shell::ShowExplorer),
+        ),
+        ("Query: write and run SQL", Box::new(shell::ShowQuery)),
+        (
             "Converse: ask about this database",
             Box::new(shell::ShowConverse),
         ),
@@ -303,7 +308,14 @@ impl Shortcuts {
             (heading, rest.collect::<Vec<_>>())
         });
         let others: Vec<_> = others.collect();
-        let groups = std::iter::once(("", learn))
+        // Seven keys in one line, from the first section's to the last's.
+        let first = chords(&shell::ShowExplorer, cx).into_iter().next();
+        let last = chords(&shell::ShowMonitor, cx).into_iter().next();
+        let rail = first.zip(last).map(|(first, last)| {
+            let keys = vec![format!("{first} to {last}")];
+            ("Explorer, Query and the other sections", keys)
+        });
+        let mut groups: Vec<Group> = std::iter::once(("", learn))
             .chain(others)
             .map(|(heading, actions)| {
                 let rows = actions
@@ -316,6 +328,9 @@ impl Shortcuts {
             })
             .filter(|(_, rows): &Group| !rows.is_empty())
             .collect();
+        if let Some((_, learn)) = groups.first_mut() {
+            learn.splice(2.min(learn.len())..2.min(learn.len()), rail);
+        }
         Self { groups }
     }
 }

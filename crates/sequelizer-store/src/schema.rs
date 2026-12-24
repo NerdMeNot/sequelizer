@@ -701,6 +701,56 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE structure_change ADD COLUMN now TEXT;
     ALTER TABLE structure_change ADD COLUMN seen INTEGER NOT NULL DEFAULT 1;
     ",
+    // Questions: queries worth keeping, one set for a database's every
+    // environment. A folder is a name on each question in it, so none is
+    // ever empty. Every change to what a question asks is a version, the
+    // highest number the one in force.
+    "
+    CREATE TABLE question (
+        id           INTEGER PRIMARY KEY,
+        connection   TEXT    NOT NULL,
+        database     TEXT    NOT NULL,
+        folder       TEXT    NOT NULL DEFAULT '',
+        name         TEXT    NOT NULL,
+        answers      TEXT    NOT NULL DEFAULT '',
+        starred      INTEGER NOT NULL DEFAULT 0,
+        came         TEXT    NOT NULL,
+        thread       INTEGER REFERENCES thread (id) ON DELETE SET NULL,
+        chart        TEXT    NOT NULL,
+        stands_above REAL,
+        line_at      REAL,
+        line_word    TEXT    NOT NULL DEFAULT '',
+        before       INTEGER NOT NULL DEFAULT 0,
+        created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+        ran_at       INTEGER
+    );
+    CREATE INDEX question_by_scope ON question (connection, database, name);
+    CREATE TABLE question_version (
+        question INTEGER NOT NULL REFERENCES question (id) ON DELETE CASCADE,
+        number   INTEGER NOT NULL,
+        at       INTEGER NOT NULL DEFAULT (unixepoch()),
+        said     TEXT    NOT NULL,
+        sql      TEXT    NOT NULL,
+        built    TEXT,
+        PRIMARY KEY (question, number)
+    ) WITHOUT ROWID;
+    CREATE TABLE question_blank (
+        question     INTEGER NOT NULL,
+        version      INTEGER NOT NULL,
+        position     INTEGER NOT NULL,
+        name         TEXT    NOT NULL,
+        called       TEXT    NOT NULL,
+        accepts      TEXT    NOT NULL,
+        source       TEXT,
+        many         INTEGER NOT NULL,
+        starts       TEXT    NOT NULL,
+        may_be_empty INTEGER NOT NULL,
+        changes      INTEGER NOT NULL,
+        PRIMARY KEY (question, version, position),
+        FOREIGN KEY (question, version)
+            REFERENCES question_version (question, number) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

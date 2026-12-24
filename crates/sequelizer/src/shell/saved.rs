@@ -9,7 +9,7 @@ use gpui::{
 };
 use sequelizer_store::{SavedSql, Scope};
 
-use super::flat::{list_empty, list_row, list_search};
+use super::flat::{list_empty, list_heading, list_row, list_search};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
@@ -30,6 +30,8 @@ pub fn bind_keys(cx: &mut App) {
 pub enum SavedEvent {
     /// Open this saved statement in a tab.
     Open(i64),
+    /// Show this question.
+    Question(i64),
     /// Saved: the tab `number` now holds the statement saved as `name`.
     Saved {
         number: u32,
@@ -51,6 +53,9 @@ pub struct SavedList {
     /// The connection's label and database the list is for.
     scope: Option<(Box<str>, Box<str>)>,
     entries: Vec<SavedSql>,
+    /// This database's questions, listed first: what they hold is
+    /// `questions.rs`'s.
+    questions: Vec<(i64, SharedString)>,
     loading: Option<Task<()>>,
     saving: Option<Task<()>>,
     /// Sequelizer's own file couldn't be opened: nothing can be saved.
@@ -80,6 +85,7 @@ impl SavedList {
         Self {
             scope: None,
             entries: Vec::new(),
+            questions: Vec::new(),
             loading: None,
             saving: None,
             unavailable: false,
@@ -97,6 +103,17 @@ impl SavedList {
                 || saved.name.to_lowercase().contains(&typed)
                 || saved.sql.to_lowercase().contains(&typed)
         })
+    }
+
+    /// The questions kept for this database, by name.
+    pub fn set_questions(&mut self, questions: Vec<(i64, SharedString)>, cx: &mut Context<Self>) {
+        self.questions = questions;
+        cx.notify();
+    }
+
+    /// The questions, by name.
+    pub fn questions(&self) -> &[(i64, SharedString)] {
+        &self.questions
     }
 
     /// Saved statements, newest first.
@@ -264,6 +281,23 @@ fn row(
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(SavedEvent::Open(id))))
 }
 
+/// A question among what is saved: pressed, it is shown on its page.
+fn question_row(
+    id: i64,
+    name: &SharedString,
+    palette: &Palette,
+    cx: &Context<SavedList>,
+) -> Stateful<Div> {
+    list_row(palette)
+        .id(("saved-question", id.unsigned_abs()))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover_side)))
+        .child(icon(Icon::Question, 15., palette.muted))
+        // The name is a cheap shared string.
+        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SavedEvent::Question(id))))
+}
+
 impl Render for SavedList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
@@ -273,7 +307,7 @@ impl Render for SavedList {
             .flex_col()
             .text_color(rgb(palette.tree_text))
             .body();
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.questions.is_empty() {
             let (title, detail) = match (&self.scope, &self.loading) {
                 _ if self.unavailable => (
                     "Saving is off",
@@ -297,7 +331,14 @@ impl Render for SavedList {
             .enumerate()
             .map(|(index, saved)| row(saved, index, palette, cx))
             .collect();
-        let nothing = rows.is_empty();
+        let typed = self.search.read(cx).text().trim();
+        let questions: Vec<_> = self
+            .questions
+            .iter()
+            .filter(|(_, name)| super::filters::holds(name, typed))
+            .map(|(id, name)| question_row(*id, name, palette, cx))
+            .collect();
+        let nothing = rows.is_empty() && questions.is_empty();
         base.child(list_search(&self.search))
             .when(nothing, |list| {
                 list.child(list_empty("Nothing matches", "", palette))
@@ -309,6 +350,14 @@ impl Render for SavedList {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(S2))
+                    // Headed only once there are both to tell apart.
+                    .when(!questions.is_empty(), |d| {
+                        d.child(list_heading("Questions", palette))
+                            .children(questions)
+                            .when(!rows.is_empty(), |d| {
+                                d.child(list_heading("Snippets", palette))
+                            })
+                    })
                     .children(rows),
             )
     }
@@ -432,6 +481,7 @@ mod tests {
     fn noted(event: &SavedEvent) -> String {
         match event {
             SavedEvent::Open(id) => format!("open {id}"),
+            SavedEvent::Question(id) => format!("question {id}"),
             SavedEvent::Forgot(id) => format!("forgot {id}"),
             SavedEvent::SaveFailed { name, reason } => format!("failed {name}: {reason}"),
             SavedEvent::Saved { number, id, name } => format!("saved {number} {id} {name}"),

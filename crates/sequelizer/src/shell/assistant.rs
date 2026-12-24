@@ -14,7 +14,7 @@
 //! spend). The conversation travels to the IO thread for each step and back.
 
 mod again;
-mod ask;
+pub(super) mod ask;
 pub(super) mod controls;
 pub mod converse;
 pub mod describe;
@@ -77,6 +77,10 @@ pub enum AssistantEvent {
     Ask(Box<str>),
     /// Open this SQL in a new tab.
     OpenSql(Box<str>),
+    /// Keep the answer of the turn with this id as a question.
+    Keep(u64),
+    /// Show the question an answer was kept as.
+    Question(i64),
     /// Add this SQL below what the query tab in front holds.
     AddSql(Box<str>),
     /// Hide the panel.

@@ -228,6 +228,7 @@ impl Shell {
             connection: Box::new(connection),
         };
         self.place_assistant(cx);
+        self.place_questions(cx);
         cx.notify();
     }
 

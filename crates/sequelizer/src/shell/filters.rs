@@ -39,12 +39,12 @@ const PAUSE: Duration = Duration::from_millis(300);
 /// A table at least this big gets a warning when no index helps a filter.
 const BIG: u64 = 100_000;
 /// The list's width, and how tall its columns grow before they scroll.
-const EDITOR: f32 = 264.;
-const LIST: f32 = 336.;
+pub(super) const EDITOR: f32 = 264.;
+pub(super) const LIST: f32 = 336.;
 /// Every row's height, and the room before its words: an icon's, or a
 /// tick's, so all the words share one edge.
 const ROW: f32 = 28.;
-const FIND: f32 = 36.;
+pub(super) const FIND: f32 = 36.;
 const MARK: f32 = 14.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -937,12 +937,12 @@ impl FilterBar {
 }
 
 /// Whether `name` holds `typed`, in any case.
-fn holds(name: &str, typed: &str) -> bool {
+pub(super) fn holds(name: &str, typed: &str) -> bool {
     typed.is_empty() || name.to_lowercase().contains(&typed.to_lowercase())
 }
 
 /// The mark of a column's type, as the board draws it.
-const fn family_icon(family: Family) -> Icon {
+pub(super) const fn family_icon(family: Family) -> Icon {
     match family {
         Family::Number => Icon::Hash,
         Family::Time => Icon::Calendar,
@@ -953,7 +953,7 @@ const fn family_icon(family: Family) -> Icon {
 }
 
 /// A row of the list: one height, one gap, whatever it holds.
-fn row() -> gpui::Div {
+pub(super) fn row() -> gpui::Div {
     div()
         .flex_none()
         .h(px(ROW))
@@ -964,7 +964,7 @@ fn row() -> gpui::Div {
 }
 
 /// What stands before a row's words, or the room for it.
-fn mark(which: Option<Icon>, ink: u32) -> gpui::Div {
+pub(super) fn mark(which: Option<Icon>, ink: u32) -> gpui::Div {
     div()
         .flex_none()
         .w(px(MARK))
@@ -972,7 +972,7 @@ fn mark(which: Option<Icon>, ink: u32) -> gpui::Div {
 }
 
 /// A value to press, ticked while it is chosen.
-fn value_row(
+pub(super) fn value_row(
     id: impl Into<ElementId>,
     words: impl Into<SharedString>,
     on: bool,
@@ -995,7 +995,7 @@ fn value_row(
 }
 
 /// The test a family starts at: its likeliest.
-fn first_test(family: Family) -> TestKind {
+pub(super) fn first_test(family: Family) -> TestKind {
     family.tests().first().copied().unwrap_or(TestKind::Equals)
 }
 

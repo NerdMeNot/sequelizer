@@ -31,6 +31,8 @@ mod peek;
 mod places;
 mod plan;
 mod profile;
+mod query_chart;
+mod questions;
 mod run_bar;
 mod sample;
 mod saved;
@@ -121,6 +123,7 @@ actions!(
         ShowAdmin,
         ShowHistory,
         ShowConverse,
+        ShowQuestions,
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
@@ -164,6 +167,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
     ]);
     saved::bind_keys(cx);
+    questions::bind_keys(cx);
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
@@ -275,6 +279,8 @@ pub struct Shell {
     _history_events: Subscription,
     /// Converse: the conversations as a page of their own.
     converse: ConverseHold,
+    /// Questions: queries worth keeping, a page of their own.
+    questions: questions::window::QuestionsHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -331,11 +337,15 @@ pub(super) struct QueryTab {
     /// A table's tab shows its view instead of the editor; its Data is
     /// this tab's results.
     object: Option<ObjectTab>,
+    /// Its rows drawn, once Chart is shown.
+    chart: Entity<query_chart::QueryChart>,
     /// The Plan tab: the statement's plan, once asked for with ⌘E.
     plan: Entity<PlanView>,
     /// The saved SQL the tab holds, once saved or opened from Saved: ⌘S
     /// saves it again under its name, the tab's title.
     saved: Option<i64>,
+    /// The question it was kept as, until its SQL changes.
+    question: Option<i64>,
     /// SQL carried here from another environment's window.
     arrived: Option<carried::Arrived>,
     /// The conversation it was opened from.
@@ -374,7 +384,7 @@ impl QueryTab {
     fn shown(&self) -> &Entity<ResultGrid> {
         match self.panel {
             Panel::Result(index) => self.grid(index).unwrap_or(&self.results),
-            Panel::Plan => &self.results,
+            Panel::Chart | Panel::Plan => &self.results,
         }
     }
 
@@ -634,6 +644,8 @@ impl ObjectTab {
 pub(super) enum Panel {
     /// The result of the run's statement at this index.
     Result(usize),
+    /// The one result, drawn.
+    Chart,
     Plan,
 }
 
@@ -779,6 +791,7 @@ impl Shell {
             history,
             _history_events: history_events,
             converse,
+            questions: questions::window::QuestionsHold::new(window, cx),
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -830,6 +843,7 @@ impl Shell {
         };
         shell.begin(first_sight.unwrap_or(false), window, cx);
         shell.place_assistant(cx);
+        shell.place_questions(cx);
         shell.load_siblings(cx);
         shell.asked = shell.ask_field(cx);
         shell
@@ -943,6 +957,9 @@ impl Shell {
                     shell.explain(number, &editor, range.clone(), *how, cx);
                 }
                 EditorEvent::Edited => {
+                    if let Some(tab) = shell.tabs.iter_mut().find(|tab| tab.number == number) {
+                        tab.question = None;
+                    }
                     shell.keep_if_preview(number, cx);
                     shell.refresh_tray(cx);
                     shell.note_tabs(cx);
@@ -954,6 +971,9 @@ impl Shell {
         let confirm = cx.subscribe_in(&plan, window, |_, plan, event, window, cx| match event {
             PlanEvent::ConfirmRun => confirm_run(plan, window, cx),
         });
+        // An entity handle is a cheap reference.
+        let drawn = results.clone();
+        let chart = cx.new(|cx| query_chart::QueryChart::new(drawn, cx));
         // The status bar shows the cursor's line and column.
         let moved = cx.observe(&editor, |_, _, cx| cx.notify());
         self.tabs.push(QueryTab {
@@ -969,8 +989,10 @@ impl Shell {
             split: SPLIT,
             panel: Panel::Result(0),
             object: None,
+            chart,
             plan,
             saved: None,
+            question: None,
             arrived: None,
             came: None,
             waiting: None,
@@ -1147,6 +1169,7 @@ impl Shell {
                 shell.watch_anew(cx);
                 shell.changes_anew(cx);
                 shell.place_assistant(cx);
+                shell.place_questions(cx);
                 shell.place_meaning(cx);
                 // Converse, if shown, lists this connection's conversations.
                 if shell.converse_shown() {
@@ -1296,6 +1319,7 @@ impl Shell {
                         catalog,
                         search_path: vec!["public".into()],
                     };
+                    shell.questions_source(cx);
                     for tab in &shell.tabs {
                         // Each editor holds the source; the catalog is shared.
                         let source = shell.source.clone();
@@ -1519,6 +1543,8 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::Keep => shell.save_table_as_question(view, window, cx),
+                TableEvent::Question(id) => shell.show_question(*id, window, cx),
                 TableEvent::Open { schema, name } => {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
@@ -1813,6 +1839,7 @@ impl Shell {
                 self.environment = Some(saved.environment.clone());
                 self.saved = Some(saved);
                 self.place_assistant(cx);
+                self.place_questions(cx);
                 self.place_meaning(cx);
                 self.load_siblings(cx);
                 cx.notify();
@@ -2001,6 +2028,10 @@ impl Shell {
             });
         }
         let Some(hold) = &self.meaning else { return };
+        let known = hold.view.downgrade();
+        self.questions
+            .view
+            .update(cx, |view, _| view.set_meaning(Some(known)));
         for tab in &self.tabs {
             // Entity handles are cheap references.
             let meaning = Entity::clone(&hold.view);
@@ -2058,7 +2089,7 @@ impl Shell {
 
     /// Whether Work (the list and the tabs) is out of view.
     pub(super) fn off_work(&self) -> bool {
-        self.admin_shown() || self.atlas_shown() || self.converse_shown()
+        self.admin_shown() || self.atlas_shown() || self.converse_shown() || self.questions_shown()
     }
 
     /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
@@ -2444,6 +2475,10 @@ impl Shell {
                 let list = self.saved_sql.clone();
                 self.open_saved(*id, &list, window, cx);
             }
+            FinderEvent::OpenQuestion(id) => {
+                self.finding = false;
+                self.show_question(*id, window, cx);
+            }
             FinderEvent::Recall(sql) => {
                 self.finding = false;
                 self.new_tab(sql, window, cx);
@@ -2457,10 +2492,7 @@ impl Shell {
             }
             FinderEvent::OpenTalk(id) => {
                 self.finding = false;
-                self.open_converse(window, cx);
-                self.assistant
-                    .update(cx, |assistant, cx| assistant.open_thread(*id, cx));
-                self.converse_afresh(window, cx);
+                self.show_conversation(*id, window, cx);
             }
             FinderEvent::NewQuery => {
                 self.finding = false;
@@ -2489,6 +2521,11 @@ impl Shell {
                     shell.opened_by_answer(None, window, cx, |shell, window, cx| {
                         shell.new_tab(sql, window, cx);
                     });
+                }
+                AssistantEvent::Keep(turn) => shell.keep_answer(*turn, window, cx),
+                AssistantEvent::Question(id) => {
+                    let id = *id;
+                    shell.question_by_answer(id, window, cx);
                 }
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand | AssistantEvent::AllConversations => {
@@ -2614,11 +2651,24 @@ impl Shell {
                         .update(cx, |assistant, cx| assistant.open_thread(id, cx));
                     shell.converse_afresh(window, cx);
                 }
-                // Go to anything finds them by name.
-                ConversationEvent::Read if shell.finding => {
-                    shell.finder.update(cx, Finder::refresh);
+                // Go to anything finds them by name, and Questions says
+                // which one a question came from.
+                ConversationEvent::Read => {
+                    if shell.finding {
+                        shell.finder.update(cx, Finder::refresh);
+                    }
+                    let threads = shell
+                        .conversations
+                        .read(cx)
+                        .threads()
+                        .iter()
+                        .map(|t| (t.id, SharedString::from(t.title.to_string())))
+                        .collect();
+                    shell
+                        .questions
+                        .view
+                        .update(cx, |view, cx| view.set_threads(threads, cx));
                 }
-                ConversationEvent::Read => {}
                 ConversationEvent::New => {
                     shell.assistant.update(cx, Assistant::forget);
                     shell.converse_afresh(window, cx);
@@ -2765,6 +2815,7 @@ impl Shell {
             window,
             |shell, list, event: &SavedEvent, window, cx| match event {
                 SavedEvent::Open(id) => shell.open_saved(*id, list, window, cx),
+                SavedEvent::Question(id) => shell.show_question(*id, window, cx),
                 SavedEvent::Listed => shell.dev_saved(list, window, cx),
                 SavedEvent::SaveFailed { name, reason } => {
                     let detail = format!("{reason}\n\nThe SQL is still in its tab.");
@@ -3461,8 +3512,11 @@ impl Shell {
             });
         }
         tab.running = Some((next.sql, next.offset));
-        // A run shows the statement running, whatever the panel showed.
-        tab.panel = Panel::Result(at);
+        // A run shows the statement running, whatever the panel showed; a
+        // query changed and run again under its chart is drawn again.
+        if tab.panel != Panel::Chart || tab.batch.is_several() {
+            tab.panel = Panel::Result(at);
+        }
         cx.notify();
     }
 
@@ -3704,6 +3758,15 @@ impl Shell {
         // `SEQUELIZER_DEV_EXPORT=1`: Export, once the rows are in.
         if std::env::var_os("SEQUELIZER_DEV_EXPORT").is_some() && self.exporting.is_none() {
             self.export_rows(window, cx);
+        }
+        // `SEQUELIZER_DEV_CHART=1`: Chart, beside its rows; `save`: Save as
+        // question.
+        if let Some(way) = std::env::var_os("SEQUELIZER_DEV_CHART") {
+            if way == "save" {
+                self.save_tab_as_question(window, cx);
+            } else {
+                self.show_panel(Panel::Chart, cx);
+            }
         }
         let first_succeeded = number == 1
             && self.tabs.len() == 1
@@ -4189,6 +4252,12 @@ impl Shell {
             self.dev_edit = Some(instruction);
             cx.notify();
         }
+        // `SEQUELIZER_DEV_QUESTION=<step>;…` walks Questions (its `dev.rs`).
+        if std::env::var_os("SEQUELIZER_DEV_QUESTION").is_some() {
+            self.surface = Surface::Questions;
+            self.load_conversations(cx);
+            cx.notify();
+        }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
@@ -4257,6 +4326,7 @@ impl Shell {
             })
             // An entity handle is a cheap reference.
             .children(self.exporting.as_ref().map(|(export, _)| export.clone()))
+            .children(self.question_sheet(palette))
             .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
                 d.child(
                     div()
@@ -4286,6 +4356,20 @@ impl Shell {
             // Entity handles are cheap references.
             let view = self.converse.view.clone();
             return row.child(div().flex_1().min_w_0().h_full().child(view));
+        }
+        if self.questions_shown() {
+            // Entity handles are cheap references.
+            let view = self.questions.view.clone();
+            return row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.question_came_bar(palette, cx))
+                    .child(div().flex_1().min_h_0().child(view)),
+            );
         }
         let atlas = self.atlas.as_ref().filter(|_| self.atlas_shown());
         let row = match self.admin.as_ref().filter(|_| self.admin_shown()) {
@@ -4446,6 +4530,9 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
                 shell.show_query_list(QueryList::History, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ShowQuestions, window, cx| {
+                shell.open_questions(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowConverse, window, cx| {
                 // Again, it goes back to Work.
                 if shell.converse_shown() {
@@ -4519,6 +4606,11 @@ impl Render for Shell {
                     let open = shell.list_open;
                     admin.view.update(cx, |view, cx| view.set_list(open, cx));
                 }
+                let open = shell.list_open;
+                shell
+                    .questions
+                    .view
+                    .update(cx, |view, cx| view.set_list(open, cx));
                 cx.notify();
             }))
             .on_action(|_: &ToggleAppearance, _, cx| theme::toggle_look(cx))

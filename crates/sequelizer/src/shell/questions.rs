@@ -1,0 +1,927 @@
+//! Questions: queries worth keeping. The list beside the rail and its
+//! pages: every question, one folder's, one question with its filters and
+//! its answer drawn, and making one by picking a table or in SQL. This
+//! view holds the section's whole state; what a question asks and holds
+//! just now is its [`Sheet`], and answers are read through the section's
+//! own read-only session ([`reader`]).
+
+mod blank;
+mod build;
+mod column;
+mod dev;
+mod list;
+mod look;
+mod page;
+mod pick;
+pub(super) mod reader;
+pub(super) mod save;
+pub(super) mod sheet;
+mod versions;
+pub(super) mod window;
+mod write;
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions,
+    div, prelude::*, px, rgb,
+};
+use sequelizer_context::ask::period::Day;
+use sequelizer_engine::chart::{Look, Rows};
+use sequelizer_engine::question::{Asks, Built, CameFrom};
+use sequelizer_pg::Cell;
+use sequelizer_store::{NewQuestion, Question, Scope, Version};
+
+use self::reader::{MOST, Reader};
+use self::sheet::{Missing, Sheet};
+use super::meaning::Meaning;
+use crate::ai_switch;
+use crate::assets::Icon;
+use crate::charts::{Drawn, Listed};
+use crate::editor::{Source, SqlEditor};
+use crate::field::{FieldEvent, TextField};
+use crate::local::Local;
+use crate::theme::size::LIST;
+use crate::theme::ty::Type as _;
+use crate::theme::{self};
+
+actions!(questions, [Close]);
+
+const CONTEXT: &str = "Questions";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some("Questions > TextField")),
+        KeyBinding::new("escape", Close, Some(CONTEXT)),
+    ]);
+}
+
+/// What the window does for Questions.
+pub(super) enum QuestionsEvent {
+    /// This SQL in a query tab, called so.
+    OpenQuery { sql: String, title: SharedString },
+    /// A new conversation, about this question's SQL where there is one.
+    Ask(Option<(SharedString, String)>),
+    /// The conversation a question came from.
+    Thread(i64),
+    /// Name this and keep it.
+    Save(Box<NewQuestion>),
+    /// Rename or move this one.
+    Tell(Box<Question>),
+    /// The list was read again.
+    Listed,
+    /// What was saved from another section is question `0` now, in this
+    /// folder: where it was saved says so.
+    Kept(i64, Box<str>, KeptFrom),
+}
+
+/// Where "Save as question" was pressed.
+#[derive(Clone)]
+pub(super) enum KeptFrom {
+    /// Here: the question is shown once it is kept.
+    Questions,
+    /// The query tab of this number.
+    Query(u32),
+    /// A table's Data.
+    Table(WeakEntity<super::table::TableView>),
+    /// The answer of the turn with this id.
+    Answer(u64),
+}
+
+/// Which questions are listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Shelf {
+    All,
+    Starred,
+    Folder(Box<str>),
+}
+
+/// Making a question starts with how, then with which table.
+enum Choosing {
+    How,
+    Table {
+        find: Entity<TextField>,
+        _events: Subscription,
+    },
+}
+
+/// An answer, as it was read.
+struct Read {
+    listed: Rc<Listed>,
+    /// There was more than is kept.
+    more: bool,
+    took: Duration,
+    at: Instant,
+    /// The period before's values, where they were asked for.
+    before: Option<Vec<Option<f64>>>,
+    drawn: Drawn,
+}
+
+/// What stands where the answer goes.
+#[derive(Default)]
+enum Answer {
+    #[default]
+    Nothing,
+    /// This filter needs a value first.
+    Needs(SharedString),
+    Failed(SharedString),
+    Read(Box<Read>),
+}
+
+/// How a question is on its page.
+enum Mode {
+    /// Asked: its filters and its answer.
+    Asked,
+    /// Changed by picking.
+    Building,
+    /// Changed in SQL.
+    Writing {
+        editor: Entity<SqlEditor>,
+        _events: Subscription,
+    },
+}
+
+/// What the side of a question's page shows.
+enum Side {
+    /// Its filters, where it came from, its versions.
+    Facts,
+    /// How it is drawn.
+    Look(look::LookForm),
+    /// One of its filters, being changed.
+    Blank(blank::BlankForm),
+}
+
+/// The question on its page.
+struct Open {
+    /// As it is kept; none for one being made.
+    kept: Option<Question>,
+    sheet: Sheet,
+    /// What it asked before it was being changed.
+    was: Option<Asks>,
+    /// A person chose how it is drawn; until then its rows do.
+    look_chosen: bool,
+    mode: Mode,
+    side: Side,
+    /// The small panel open over the page.
+    pop: Option<pick::Pop>,
+    answer: Answer,
+    /// Being read now; what was shown stays until it comes.
+    reading: Option<Task<()>>,
+    versions: Vec<Version>,
+    /// The versions are shown, this one beside today's.
+    beside: Option<u32>,
+    /// Said under the page's head: what couldn't be done.
+    trouble: Option<SharedString>,
+}
+
+pub(super) struct Questions {
+    focus: FocusHandle,
+    /// Where they are kept, and the saved connection the window is on.
+    place: Option<(Box<str>, Box<str>)>,
+    connection: Option<i64>,
+    list: Vec<Question>,
+    /// It has been read.
+    loaded: bool,
+    /// Sequelizer's own file couldn't be opened: nothing can be kept.
+    unavailable: bool,
+    /// `SEQUELIZER_DEV_QUESTION`'s steps still to take, the next last.
+    dev: Vec<String>,
+    search: Entity<TextField>,
+    shelf: Shelf,
+    /// The list beside the rail is shown.
+    list_open: bool,
+    choosing: Option<Choosing>,
+    open: Option<Box<Open>>,
+    reader: Entity<Reader>,
+    source: Source,
+    meaning: Option<WeakEntity<Meaning>>,
+    /// The conversations' names, for where a question came from.
+    threads: Vec<(i64, SharedString)>,
+    _search_events: Subscription,
+}
+
+impl EventEmitter<QuestionsEvent> for Questions {}
+
+impl Focusable for Questions {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        // A handle is a cheap reference to the focus id.
+        self.focus.clone()
+    }
+}
+
+/// Today, as this Mac's calendar has it.
+fn today() -> Day {
+    super::assistant::ask::today()
+}
+
+impl Questions {
+    pub(super) fn new(reader: Entity<Reader>, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_icon(Icon::Search)
+                .with_placeholder("Search questions")
+        });
+        let events = cx.subscribe(&search, |view, _, event: &FieldEvent, cx| {
+            // Searching looks among them all, not in the question open.
+            if view.open.as_ref().is_some_and(|open| !open.changing()) {
+                view.open = None;
+            }
+            if let FieldEvent::Submit = event
+                && let Some(id) = view.found(cx).first().map(|q| q.id)
+            {
+                view.show(id, cx);
+            }
+            cx.notify();
+        });
+        Self {
+            focus: cx.focus_handle(),
+            place: None,
+            connection: None,
+            list: Vec::new(),
+            loaded: false,
+            unavailable: false,
+            dev: dev::steps(),
+            search,
+            shelf: Shelf::All,
+            list_open: true,
+            choosing: None,
+            open: None,
+            reader,
+            source: Source::default(),
+            meaning: None,
+            threads: Vec::new(),
+            _search_events: events,
+        }
+    }
+
+    // ---- What the window tells it ----
+
+    /// The window is on this database: its questions are read, unless
+    /// they are these already.
+    pub(super) fn set_place(
+        &mut self,
+        place: (Box<str>, Box<str>),
+        connection: Option<i64>,
+        cx: &Context<Self>,
+    ) {
+        self.connection = connection;
+        if self.place.as_ref() == Some(&place) {
+            return;
+        }
+        self.place = Some(place);
+        self.open = None;
+        self.choosing = None;
+        self.shelf = Shelf::All;
+        self.load(cx);
+    }
+
+    pub(super) fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        if let Some(Mode::Writing { editor, .. }) = self.open.as_ref().map(|open| &open.mode) {
+            // The editor holds a source of its own; the catalog is shared.
+            let source = source.clone();
+            editor.update(cx, |editor, cx| editor.set_source(source, cx));
+        }
+        self.source = source;
+        cx.notify();
+    }
+
+    pub(super) fn set_meaning(&mut self, meaning: Option<WeakEntity<Meaning>>) {
+        self.meaning = meaning;
+    }
+
+    pub(super) fn set_threads(
+        &mut self,
+        threads: Vec<(i64, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.threads = threads;
+        cx.notify();
+    }
+
+    /// ⌘B hides or shows the list beside the rail.
+    pub(super) fn set_list(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.list_open = open;
+        cx.notify();
+    }
+
+    fn ai_on(&self, cx: &App) -> bool {
+        ai_switch::on(self.connection, cx)
+    }
+
+    // ---- What is kept ----
+
+    /// Every question of this database, by name.
+    pub(super) fn all(&self) -> &[Question] {
+        &self.list
+    }
+
+    /// The kept question on its page.
+    pub(super) fn shown(&self) -> Option<i64> {
+        self.open.as_ref()?.kept.as_ref().map(|kept| kept.id)
+    }
+
+    /// How the answer on its page is drawn, and its rows, once nothing more
+    /// is being read.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn reads(&self) -> Option<(sequelizer_engine::chart::Chart, Vec<Vec<String>>)> {
+        let open = self.open.as_ref().filter(|open| open.reading.is_none())?;
+        let Answer::Read(read) = &open.answer else {
+            return None;
+        };
+        let cells = |row: &sequelizer_engine::chart::Row| {
+            row.iter()
+                .map(|cell| cell.as_deref().unwrap_or("NULL").to_owned())
+                .collect()
+        };
+        let rows = read.listed.rows.iter().map(cells).collect();
+        Some((read.drawn.chart(), rows))
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn versions_kept(&self) -> usize {
+        self.open.as_ref().map_or(0, |open| open.versions.len())
+    }
+
+    /// Each folder with how many questions are in it, by name.
+    pub(super) fn folders(&self) -> Vec<(Box<str>, usize)> {
+        let mut folders: Vec<(Box<str>, usize)> = Vec::new();
+        for question in self.list.iter().filter(|q| !q.folder.is_empty()) {
+            match folders
+                .iter_mut()
+                .find(|(name, _)| *name == question.folder)
+            {
+                Some((_, count)) => *count += 1,
+                None => folders.push((question.folder.clone(), 1)), // the list's own copy
+            }
+        }
+        folders.sort_by_key(|(name, _)| name.to_lowercase());
+        folders
+    }
+
+    /// Runs `job` on the store with this database's questions in scope,
+    /// then reads the list again and hands on what the job gave.
+    fn keep<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut sequelizer_store::Store, Scope<'_>) -> sequelizer_store::Result<T>
+        + Send
+        + 'static,
+        then: impl FnOnce(&mut Self, Result<T, SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        // Copied into the job: the store's thread outlives this call.
+        let Some((connection, database)) = self.place.clone() else {
+            return;
+        };
+        let asked = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &connection,
+                database: &database,
+            };
+            let done = job(store, scope).map_err(|error| SharedString::from(error.to_string()));
+            (done, store.questions(scope).ok())
+        });
+        cx.spawn(async move |view, cx| {
+            let answer = asked.await;
+            view.update(cx, |view, cx| {
+                view.loaded = true;
+                view.unavailable = answer.is_none();
+                let (done, list) = answer.unwrap_or_else(|| {
+                    let reason = "Sequelizer couldn\u{2019}t open its own file on this Mac.";
+                    (Err(reason.into()), None)
+                });
+                if let Some(list) = list {
+                    view.listed(list);
+                }
+                then(view, done, cx);
+                cx.emit(QuestionsEvent::Listed);
+                cx.notify();
+            })
+            // The window closed meanwhile.
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The list as just read; the question open keeps up with it.
+    fn listed(&mut self, list: Vec<Question>) {
+        self.list = list;
+        if let Some(open) = &mut self.open
+            && let Some(kept) = &open.kept
+        {
+            let now = self.list.iter().find(|q| q.id == kept.id);
+            // The page's own copy, drawn while the list is read again.
+            open.kept = now.cloned();
+            if open.kept.is_none() {
+                self.open = None;
+            }
+        }
+        if let Shelf::Folder(name) = &self.shelf
+            && !self.list.iter().any(|q| q.folder == *name)
+        {
+            self.shelf = Shelf::All;
+        }
+    }
+
+    fn load(&self, cx: &Context<Self>) {
+        self.keep(|_, _| Ok(()), |_, _, _| {}, cx);
+    }
+
+    /// Something couldn't be kept: said on the page.
+    fn trouble(&mut self, reason: SharedString) {
+        if let Some(open) = &mut self.open {
+            open.trouble = Some(reason);
+        }
+    }
+
+    /// Keeps a new question, then hands on its id.
+    pub(super) fn save_new(
+        &self,
+        new: NewQuestion,
+        then: impl FnOnce(&mut Self, Result<i64, SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        self.keep(
+            move |store, scope| store.save_question(scope, &new),
+            then,
+            cx,
+        );
+    }
+
+    /// Renames question `id`, says what it answers, or moves it.
+    pub(super) fn tell(
+        &self,
+        id: i64,
+        (name, answers, folder): (Box<str>, Box<str>, Box<str>),
+        cx: &Context<Self>,
+    ) {
+        self.keep(
+            move |store, _| store.tell_question(id, &name, &answers, &folder),
+            |view, done, _| {
+                if let Err(reason) = done {
+                    view.trouble(reason);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn star(&self, id: i64, starred: bool, cx: &Context<Self>) {
+        self.keep(
+            move |store, _| store.star_question(id, starred),
+            |view, done, _| {
+                if let Err(reason) = done {
+                    view.trouble(reason);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Asks before deleting question `id`: its versions go with it.
+    fn ask_forget(&self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = self.list.iter().find(|q| q.id == id) else {
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Delete \u{201c}{}\u{201d}?", question.name),
+            Some("The question and its versions are deleted from this Mac."),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await == Ok(0) {
+                view.update(cx, |view, cx| {
+                    view.keep(move |store, _| store.forget_question(id), |_, _, _| {}, cx);
+                })
+                // The window closed meanwhile.
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    // ---- Moving between pages ----
+
+    fn show_shelf(&mut self, to: Shelf, cx: &mut Context<Self>) {
+        self.shelf = to;
+        self.open = None;
+        self.search.update(cx, |field, cx| field.set_text("", cx));
+        cx.notify();
+    }
+
+    /// Shows question `id` and answers it.
+    pub(super) fn show(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(question) = self.list.iter().find(|q| q.id == id) else {
+            return;
+        };
+        // The page's own copy: the list is read again under it.
+        let look = question.look.clone();
+        let open = Open {
+            kept: Some(question.clone()),
+            look_chosen: true,
+            ..Open::new(Sheet::new(Asks::default(), look), Mode::Asked)
+        };
+        self.open = Some(Box::new(open));
+        self.choosing = None;
+        self.read_versions(id, true, cx);
+        cx.notify();
+    }
+
+    /// Reads question `id`'s versions, the newest what it asks; `run`
+    /// answers it then.
+    fn read_versions(&self, id: i64, run: bool, cx: &Context<Self>) {
+        self.keep(
+            move |store, _| store.question_versions(id),
+            move |view, versions, cx| {
+                let Some(open) = view.open.as_mut().filter(|open| open.is(id)) else {
+                    return;
+                };
+                match versions {
+                    Ok(versions) => {
+                        if let Some(newest) = versions.first().filter(|_| !open.changing()) {
+                            // The page's own copy: versions stay as kept.
+                            open.sheet.asks = newest.asks.clone();
+                        }
+                        open.versions = versions;
+                        if run {
+                            view.run(cx);
+                        }
+                    }
+                    Err(reason) => open.trouble = Some(reason),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Closes the innermost thing open: a panel, a form, the page.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.choosing.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if open.pop.take().is_some() || open.beside.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if matches!(open.side, Side::Facts) {
+            // Leaving a question being changed takes its Cancel.
+            if !open.changing() {
+                self.open = None;
+            }
+        } else {
+            open.side = Side::Facts;
+        }
+        cx.notify();
+    }
+
+    // ---- Answering ----
+
+    /// Answers the question open as it stands, in the background; what is
+    /// shown stays until the answer comes.
+    fn run(&mut self, cx: &mut Context<Self>) {
+        let dialect = self.source.dialect;
+        // The catalog is shared: a cheap copy of the pointer.
+        let source = self.source.clone();
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.trouble = None;
+        let sql = match open.sheet.sql(dialect, today()) {
+            Ok(sql) => sql,
+            Err(missing) => {
+                open.reading = None;
+                open.answer = match missing {
+                    Missing::Nothing => Answer::Nothing,
+                    Missing::Value(called) => Answer::Needs(called),
+                    Missing::Wrong(why) => Answer::Failed(why),
+                };
+                cx.notify();
+                return;
+            }
+        };
+        let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
+        let before = open
+            .sheet
+            .look
+            .before
+            .then(|| open.sheet.before(dialect, &source.catalog, &path, today()))
+            .flatten();
+        let reader = self.reader.downgrade();
+        let kept = open.kept.as_ref().map(|q| q.id);
+        open.reading = Some(cx.spawn(async move |view, cx| {
+            let started = Instant::now();
+            let read = Reader::read(&reader, &sql, cx).await;
+            let took = started.elapsed();
+            let before = match before.filter(|_| read.is_ok()) {
+                // Without it the answer stands alone.
+                Some(sql) => Reader::read(&reader, &sql, cx).await.ok(),
+                None => None,
+            };
+            view.update(cx, |view, cx| {
+                let answer = match read {
+                    Ok(read) => Ok((listed(&read), before.as_ref().map(listed), took)),
+                    Err(reason) => Err(reason),
+                };
+                view.answered(kept, answer, cx);
+            })
+            // The window closed meanwhile.
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn answered(
+        &mut self,
+        kept: Option<i64>,
+        read: Result<(Listed, Option<Listed>, Duration), SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.reading = None;
+        open.answer = match read {
+            Err(reason) => Answer::Failed(reason),
+            Ok((mut listed, before, took)) => {
+                let most = usize::try_from(MOST).unwrap_or(usize::MAX);
+                let more = listed.rows.len() > most;
+                listed.rows.truncate(most);
+                if !open.look_chosen {
+                    open.sheet.look = Look::of(Rows::new(&listed.columns, &listed.rows).pick());
+                }
+                let before = before.map(|b| values_of(&b));
+                let drawn = Drawn::of(
+                    &listed.columns,
+                    &listed.rows,
+                    &open.sheet.look,
+                    before.clone(), // drawn again when the look changes
+                );
+                Answer::Read(Box::new(Read {
+                    listed: Rc::new(listed),
+                    more,
+                    took,
+                    at: Instant::now(),
+                    before,
+                    drawn,
+                }))
+            }
+        };
+        if let Some(id) = kept.filter(|_| matches!(open.answer, Answer::Read(_))) {
+            self.keep(
+                move |store, _| store.note_question_ran(id),
+                |_, _, _| {},
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Changes how the question open is drawn, from the rows here; kept
+    /// at once on one that is kept and only being asked.
+    fn redraw(&mut self, look: Look, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let looks_back = look.before && !open.sheet.look.before;
+        open.sheet.look = look;
+        open.look_chosen = true;
+        if let Answer::Read(read) = &mut open.answer {
+            let before = read.before.as_ref().filter(|_| open.sheet.look.before);
+            read.drawn = Drawn::of(
+                &read.listed.columns,
+                &read.listed.rows,
+                &open.sheet.look,
+                before.cloned(), // kept for when it is drawn otherwise
+            );
+        }
+        if let Some(kept) = open.kept.as_ref().filter(|_| !open.changing()) {
+            // The store's own copy.
+            let (id, look) = (kept.id, open.sheet.look.clone());
+            self.keep(
+                move |store, _| store.look_question(id, &look),
+                |view, done, _| {
+                    if let Err(reason) = done {
+                        view.trouble(reason);
+                    }
+                },
+                cx,
+            );
+        }
+        if looks_back {
+            self.run(cx);
+        }
+        cx.notify();
+    }
+
+    // ---- Keeping what was changed ----
+
+    /// Save, over a question being made or changed: a new one is named
+    /// first; a kept one gains a version.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if open.sheet.asks.sql.trim().is_empty() {
+            return;
+        }
+        let Some(kept) = &open.kept else {
+            let name = open.sheet.asks.built.as_ref();
+            let name = name.map_or_else(String::new, Built::suggests);
+            let folder = match &self.shelf {
+                Shelf::Folder(folder) => folder.clone(), // the draft's own copy
+                Shelf::All | Shelf::Starred => Box::default(),
+            };
+            let new = NewQuestion {
+                folder,
+                ..open.new_question(name, CameFrom::Questions)
+            };
+            cx.emit(QuestionsEvent::Save(Box::new(new)));
+            return;
+        };
+        // The store's own copies.
+        let (id, asks, look) = (kept.id, open.sheet.asks.clone(), open.sheet.look.clone());
+        self.keep(
+            move |store, _| {
+                store.change_question(id, &asks)?;
+                store.look_question(id, &look)
+            },
+            move |view, done, cx| match done {
+                Ok(()) => {
+                    if let Some(open) = view.open.as_mut().filter(|open| open.is(id)) {
+                        open.mode = Mode::Asked;
+                        open.side = Side::Facts;
+                        open.was = None;
+                    }
+                    view.read_versions(id, false, cx);
+                }
+                Err(reason) => view.trouble(reason),
+            },
+            cx,
+        );
+    }
+
+    /// Cancel: a new one is left, a kept one is as it was.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        match (open.kept.as_ref(), open.was.take()) {
+            (Some(kept), Some(was)) => {
+                // Drawn again as it is kept.
+                open.sheet = Sheet::new(was, kept.look.clone());
+                open.mode = Mode::Asked;
+                open.side = Side::Facts;
+                open.pop = None;
+                self.run(cx);
+            }
+            _ => self.open = None,
+        }
+        cx.notify();
+    }
+
+    /// Edit: by picking where it was built so, in SQL otherwise.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.was = Some(open.sheet.asks.clone()); // what Cancel goes back to
+        open.sheet.extras.clear();
+        open.pop = None;
+        open.side = Side::Facts;
+        if open.sheet.asks.built.is_some() {
+            open.mode = Mode::Building;
+            self.run(cx);
+        } else {
+            self.start_writing(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Open {
+    fn new(sheet: Sheet, mode: Mode) -> Self {
+        Self {
+            kept: None,
+            sheet,
+            was: None,
+            look_chosen: false,
+            mode,
+            side: Side::Facts,
+            pop: None,
+            answer: Answer::Nothing,
+            reading: None,
+            versions: Vec::new(),
+            beside: None,
+            trouble: None,
+        }
+    }
+
+    fn is(&self, id: i64) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.id == id)
+    }
+
+    /// Asked, and neither answered nor being read: its versions are
+    /// still to come.
+    const fn is_unread(&self) -> bool {
+        self.kept.is_some() && self.versions.is_empty()
+    }
+
+    /// Being made or changed: leaving it takes Save or Cancel.
+    const fn changing(&self) -> bool {
+        !matches!(self.mode, Mode::Asked)
+    }
+
+    /// What is open as a question to keep.
+    fn new_question(&self, name: String, came: CameFrom) -> NewQuestion {
+        NewQuestion {
+            name: name.into(),
+            came,
+            // The draft's own copies: the page stays as it is if it isn't
+            // kept after all.
+            look: self.sheet.look.clone(),
+            asks: self.sheet.asks.clone(),
+            ..NewQuestion::default()
+        }
+    }
+}
+
+/// A page read, as rows a chart reads.
+fn listed((columns, page): &(Box<[sequelizer_pg::ResultColumn]>, sequelizer_pg::Page)) -> Listed {
+    let rows = (0..page.rows())
+        .map(|row| {
+            (0..columns.len())
+                .map(|column| match page.cell(row, column) {
+                    Some(Cell::Text { text, .. }) => Some(Box::from(text)),
+                    Some(Cell::Null) | None => None,
+                })
+                .collect()
+        })
+        .collect();
+    // The page is dropped here; its columns' names are kept.
+    Listed::new(columns.iter().map(|c| c.name.clone()).collect(), rows)
+}
+
+/// The first measure of the period before, in its order.
+fn values_of(listed: &Listed) -> Vec<Option<f64>> {
+    use sequelizer_engine::chart::{Chart, Plot};
+    match Rows::new(&listed.columns, &listed.rows).plot(Chart::Columns) {
+        Plot::Along { series, .. } => series.into_iter().next().map(|s| s.values),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
+impl Render for Questions {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dev_step(window, cx);
+        let palette = theme::palette(cx);
+        let page = match &self.open {
+            Some(open) => match open.beside {
+                Some(number) => Self::versions_page(open, number, self.source.dialect, palette, cx),
+                None => self.question_page(open, window, palette, cx),
+            },
+            None => self.shelf_page(palette, cx),
+        };
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &Close, _, cx| view.close(cx)))
+            .relative()
+            .size_full()
+            .flex()
+            .body()
+            .when(self.list_open, |d| {
+                d.child(
+                    div()
+                        .w(px(LIST))
+                        .flex_none()
+                        .h_full()
+                        .bg(rgb(palette.tree))
+                        .border_r_1()
+                        .border_color(rgb(palette.line))
+                        .child(self.shelves(palette, cx)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(rgb(palette.work))
+                    .text_color(rgb(palette.work_text))
+                    .child(page),
+            )
+            .children(
+                self.choosing
+                    .as_ref()
+                    .map(|choosing| self.choose(choosing, palette, cx)),
+            )
+    }
+}

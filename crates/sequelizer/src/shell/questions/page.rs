@@ -1,0 +1,789 @@
+//! A question on its page: its name and what it answers, its filters as
+//! pills, the answer drawn, and beside it what it is made of. The parts
+//! making one shares are here too: the head, the chart's switch, and
+//! what stands where the answer goes.
+
+use gpui::{
+    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, Window,
+    div, prelude::*, px, rgb,
+};
+use sequelizer_engine::chart::{Chart, Look};
+use sequelizer_engine::question::{Blank, CameFrom};
+
+use super::column::Role;
+use super::pick::Pop;
+use super::sheet::value_said;
+use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
+use crate::assets::Icon;
+use crate::charts;
+use crate::theme::Palette;
+use crate::theme::size::{CONTROL, ICON, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6};
+use crate::theme::ty::Type as _;
+use crate::ui::{Button, Kind, icon, icon_button, segmented, tip};
+use crate::units;
+
+/// The panel beside the answer.
+pub(super) const SIDE: f32 = 264.;
+/// A chart's height on its page.
+const CHART: f32 = 360.;
+
+/// A page's name over what it is, with what can be done at the right.
+pub(super) fn head(title: String, said: String, palette: &Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(PAGE))
+        .pt(px(S4))
+        .pb(px(S3))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().heading().truncate().child(title))
+                // Nothing said leaves the name alone, in the middle.
+                .when(!said.is_empty(), |d| {
+                    d.child(div().truncate().text_color(rgb(palette.muted)).child(said))
+                }),
+        )
+}
+
+impl Questions {
+    pub(super) fn question_page(
+        &self,
+        open: &Open,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let page = div().size_full().flex().flex_col();
+        match &open.mode {
+            Mode::Asked => page
+                .child(self.asked_head(open, window, palette, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(
+                            div()
+                                .id("answer")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .px(px(PAGE))
+                                .pt(px(S4))
+                                .flex()
+                                .flex_col()
+                                .child(Self::answer(open, true, palette, cx)),
+                        )
+                        .child(self.side(open, palette, cx)),
+                ),
+            Mode::Building => page.child(self.build_page(open, window, palette, cx)),
+            Mode::Writing { editor, .. } => page.child(Self::write_page(open, editor, palette, cx)),
+        }
+        .into_any_element()
+    }
+
+    /// The name and what it answers; under them its filters.
+    fn asked_head(
+        &self,
+        open: &Open,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (name, answers) = open.kept.as_ref().map_or_else(Default::default, |kept| {
+            (kept.name.to_string(), kept.answers.to_string())
+        });
+        let pills = open
+            .sheet
+            .asks
+            .blanks
+            .iter()
+            .filter(|blank| blank.changes)
+            .map(|blank| self.pill(open, blank, window, palette, cx));
+        let looks = matches!(open.side, Side::Look(_));
+        div()
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(self.asked_buttons(head(name, answers, palette), looks, window, palette, cx))
+            .child(
+                div()
+                    .px(px(PAGE))
+                    .pb(px(S3))
+                    .flex()
+                    .items_start()
+                    .gap(px(S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(S2))
+                            .children(pills)
+                            .children(Self::extras(open, palette, cx))
+                            .child(self.adder(
+                                "add-extra",
+                                "Filter",
+                                Role::Extra,
+                                window,
+                                palette,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        button("question-refresh", "Refresh", Icon::Retry, palette)
+                            .on_click(cx.listener(|view, _, _, cx| view.run(cx))),
+                    ),
+            )
+            .children(Self::for_now(open, palette, cx))
+            .children(trouble(open, palette))
+            .into_any_element()
+    }
+
+    /// What can be done with the question, at its head's right.
+    fn asked_buttons(
+        &self,
+        head: Div,
+        looks: bool,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        head.when(self.ai_on(cx) && !looks, |d| {
+            d.child(
+                button("question-ask", "Ask about it", Icon::Chat, palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.ask_about(cx))),
+            )
+        })
+        .when(!looks, |d| {
+            d.child(
+                button("question-query", "Open in Query", Icon::Code, palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.open_in_query(cx))),
+            )
+            .child(
+                button("question-edit", "Edit", Icon::Edit, palette)
+                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        icon_button("question-more", Icon::More, palette.muted, palette)
+                            .tooltip(tip("More", None))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(open) = &mut view.open {
+                                    open.pop = Some(Pop::More);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.pop(|pop| matches!(pop, Pop::More), window, palette, cx)),
+            )
+        })
+        .when(looks, |d| {
+            d.child(
+                Button::new("look-done", "Done")
+                    .kind(Kind::Primary)
+                    .render(palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.facts(cx))),
+            )
+        })
+    }
+
+    /// The filters added for now, each let go of with a press.
+    fn extras(open: &Open, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let extras = open.sheet.extras.iter().enumerate();
+        extras
+            .map(|(at, extra)| {
+                let (called, value) = extra.said();
+                pill_ground(("extra", at), palette)
+                    .bg(rgb(palette.chip))
+                    .border_color(rgb(palette.chip))
+                    .text_color(rgb(palette.chip_text))
+                    .child(called)
+                    .child(div().medium().child(value))
+                    .child(icon(Icon::Close, ICON_SMALL, palette.chip_text))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(open) = &mut view.open
+                            && at < open.sheet.extras.len()
+                        {
+                            open.sheet.extras.remove(at);
+                        }
+                        view.run(cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Said while a filter was added only for now.
+    fn for_now(open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let first = open.sheet.extras.first()?;
+        let said = if open.sheet.extras.len() == 1 {
+            format!(
+                "{} is a filter for now. The question itself hasn\u{2019}t changed.",
+                first.said().0
+            )
+        } else {
+            "These filters are for now. The question itself hasn\u{2019}t changed.".to_owned()
+        };
+        Some(
+            div()
+                .px(px(PAGE))
+                .py(px(S2))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .bg(rgb(palette.dock))
+                .child(div().flex_1().min_w_0().truncate().child(said))
+                .child(
+                    Button::new("extras-clear", "Clear")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(open) = &mut view.open {
+                                open.sheet.extras.clear();
+                            }
+                            view.run(cx);
+                        })),
+                )
+                .child(
+                    Button::new("extras-new", "Save as new")
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.save_as_new(cx))),
+                )
+                .child(
+                    Button::new("extras-keep", "Keep it on this question")
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .debug_selector(|| "extras-keep".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| view.keep_extras(cx))),
+                ),
+        )
+    }
+
+    /// A filter and what it holds, pressed to change it.
+    pub(super) fn pill(
+        &self,
+        open: &Open,
+        blank: &Blank,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let name = &blank.name;
+        let selector = format!("pill-{name}");
+        // The press's own copy of the name.
+        let pressed: Box<str> = name.clone();
+        div()
+            .relative()
+            .child(
+                pill_ground(SharedString::from(format!("pill-{name}")), palette)
+                    .debug_selector(move || selector)
+                    .hover(|s| s.bg(rgb(palette.hover)))
+                    .child(
+                        div()
+                            .text_color(rgb(palette.muted))
+                            .child(blank.called.to_string()),
+                    )
+                    .child(div().medium().tabular().child(value_said(
+                        blank,
+                        &open.sheet.value(blank),
+                        today(),
+                    )))
+                    .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.pick_value(&pressed, window, cx);
+                    })),
+            )
+            .children(self.pop(
+                |pop| matches!(pop, Pop::Value(pick) if pick.blank == *name),
+                window,
+                palette,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// "+ Filter": opens the column picker for `role` under itself.
+    pub(super) fn adder(
+        &self,
+        id: &'static str,
+        words: impl Into<SharedString>,
+        role: Role,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .child(
+                Button::new(id, words)
+                    .kind(Kind::Quiet)
+                    .icon(Icon::Plus)
+                    .render(palette)
+                    .debug_selector(move || id.to_owned())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.pick_column(role, window, cx);
+                    })),
+            )
+            .children(self.pop(
+                |pop| matches!(pop, Pop::Column(pick) if pick.role() == role),
+                window,
+                palette,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    // ---- The answer ----
+
+    /// What was found, drawn, with how it is drawn at its right; `whole`
+    /// says it in a figure over the chart too.
+    pub(super) fn answer(
+        open: &Open,
+        whole: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let said = |title: String, detail: Option<SharedString>, ink: u32| {
+            div()
+                .py(px(S6))
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .child(div().title().text_color(rgb(ink)).child(title))
+                .children(detail.map(|detail| {
+                    div()
+                        .max_w(px(640.))
+                        .text_color(rgb(palette.muted))
+                        .child(detail)
+                }))
+                .into_any_element()
+        };
+        match &open.answer {
+            Answer::Nothing if open.reading.is_some() => {
+                said("Reading\u{2026}".to_owned(), None, palette.muted)
+            }
+            Answer::Nothing => div().into_any_element(),
+            Answer::Needs(called) => said(
+                format!("{called} needs a value"),
+                Some("Fill it in above to see the answer.".into()),
+                palette.work_text,
+            ),
+            Answer::Failed(why) => said(
+                "It couldn\u{2019}t be answered".to_owned(),
+                // The reason is a cheap shared string.
+                Some(why.clone()),
+                palette.danger,
+            ),
+            Answer::Read(read) => Self::read(open, read, whole, palette, cx),
+        }
+    }
+
+    fn read(
+        open: &Open,
+        read: &Read,
+        whole: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let rows = u64::try_from(read.listed.rows.len()).unwrap_or(u64::MAX);
+        let headline = read
+            .drawn
+            .headline
+            .clone() // a cheap shared string
+            .unwrap_or_else(|| units::count(rows, "row", "rows").into());
+        let drawn = if rows == 0 {
+            div()
+                .py(px(S6))
+                .text_color(rgb(palette.muted))
+                .child("No rows match.")
+                .into_any_element()
+        } else {
+            read.drawn
+                .view("answer", CHART, palette)
+                .unwrap_or_else(|| {
+                    div()
+                        .h(px(CHART + S6 * 2.))
+                        .child(charts::table("answer", &read.listed, palette))
+                        .into_any_element()
+                })
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(S3))
+            .pb(px(S6))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(div().flex_1().min_w_0().truncate().when(whole, |d| {
+                        d.child(div().headline().tabular().child(headline))
+                    }))
+                    .when(!matches!(open.side, Side::Look(_)), |d| {
+                        d.child(Self::switch(read, palette, cx))
+                    }),
+            )
+            .child(drawn)
+            .child(
+                div()
+                    .small()
+                    .tabular()
+                    .text_color(rgb(palette.muted))
+                    .child(read_said(open, read)),
+            )
+            .into_any_element()
+    }
+
+    /// The charts likeliest to be wanted of these rows, then all of them.
+    fn switch(read: &Read, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let now = read.drawn.chart();
+        let choices = charts::likely(&read.listed, now)
+            .into_iter()
+            .map(|chart| (Some(chart), chart.name(), None))
+            .chain([(None, "All charts", None)]);
+        segmented(
+            palette,
+            "chart-switch",
+            choices,
+            Some(now),
+            cx,
+            |view: &mut Self, chart: Option<Chart>, _, cx| match chart {
+                Some(chart) => {
+                    if let Some(open) = &view.open {
+                        let look = Look {
+                            chart,
+                            ..open.sheet.look.clone() // changed, then kept
+                        };
+                        view.redraw(look, cx);
+                    }
+                }
+                None => view.open_look(cx),
+            },
+        )
+    }
+
+    // ---- Beside the answer ----
+
+    fn side(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let inside = match &open.side {
+            Side::Facts => self.facts_panel(open, palette, cx),
+            Side::Look(form) => Self::look_panel(open, form, palette, cx),
+            Side::Blank(form) => Self::blank_panel(form, palette, cx),
+        };
+        side_ground(palette).child(inside).into_any_element()
+    }
+
+    fn facts_panel(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let blanks = &open.sheet.asks.blanks;
+        let quiet = palette.muted;
+        let line = |id: &'static str, which: Icon, words: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .h(px(CONTROL))
+                .px(px(S2))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .rounded(px(RADIUS))
+                .child(icon(which, ICON, quiet))
+                .child(div().flex_1().min_w_0().truncate().child(words))
+        };
+        let pressable =
+            |d: Stateful<Div>| d.cursor_pointer().hover(|s| s.bg(rgb(palette.hover_side)));
+        let came = open.kept.as_ref().map(|kept| &kept.came);
+        let thread = came.and_then(|came| match came {
+            CameFrom::Conversation(Some(id)) => self
+                .threads
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(id, title)| (*id, title.to_string())),
+            _ => None,
+        });
+        let origin = match thread {
+            Some((id, title)) => pressable(line("came-from", Icon::Chat, title))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QuestionsEvent::Thread(id)))),
+            None => line(
+                "came-from",
+                match came {
+                    Some(CameFrom::Conversation(_)) => Icon::Chat,
+                    Some(CameFrom::Query) => Icon::Code,
+                    Some(CameFrom::Explorer) => Icon::Table,
+                    Some(CameFrom::Questions) | None => Icon::Question,
+                },
+                came.map_or("Questions", CameFrom::says).to_owned(),
+            ),
+        };
+        let versions = match open.versions.as_slice() {
+            [] => "Reading\u{2026}".to_owned(),
+            [only] => format!("1, from {}", day_of(only.at)),
+            [newest, ..] => format!("{}, the newest {}", open.versions.len(), day_of(newest.at)),
+        };
+        div()
+            .child(
+                section("Its own filters", palette)
+                    .when(blanks.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .small()
+                                .text_color(rgb(quiet))
+                                .child("None. It always answers the same thing."),
+                        )
+                    })
+                    .children(
+                        blanks
+                            .iter()
+                            .map(|blank| Self::blank_card(blank, blank.says(), palette, cx)),
+                    ),
+            )
+            .child(section("Came from", palette).child(origin))
+            .child(
+                section("Versions", palette).child(
+                    pressable(line("versions", Icon::History, versions))
+                        .on_click(cx.listener(|view, _, _, cx| view.open_versions(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// A filter as its card: its name in the SQL, what it takes, and the
+    /// pencil that changes it.
+    pub(super) fn blank_card(
+        blank: &Blank,
+        says: String,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("blank-{}", blank.name));
+        let selector = id.to_string();
+        // The press's own copy of the name.
+        let name: Box<str> = blank.name.clone();
+        div()
+            .id(id)
+            .debug_selector(move || selector)
+            .px(px(S3))
+            .py(px(S2))
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.hover)))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(96.))
+                    .truncate()
+                    .mono()
+                    .text_color(rgb(palette.accent))
+                    .child(format!(":{}", blank.name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(blank.called.to_string()))
+                    .child(div().small().text_color(rgb(palette.muted)).child(says)),
+            )
+            .child(icon(Icon::Edit, 14., palette.muted))
+            .on_click(cx.listener(move |view, _, window, cx| view.open_blank(&name, window, cx)))
+            .into_any_element()
+    }
+
+    /// The side goes back to what the question is made of.
+    pub(super) fn facts(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.side = Side::Facts;
+        }
+        cx.notify();
+    }
+
+    // ---- What the page's buttons do ----
+
+    /// Its SQL as it was run: every filter filled in.
+    fn filled(&self) -> Option<(SharedString, String)> {
+        let open = self.open.as_ref()?;
+        let title = open.kept.as_ref().map_or("Question", |kept| &*kept.name);
+        // A filter that still needs a value leaves its name in the SQL.
+        let sql = open
+            .sheet
+            .sql(self.source.dialect, today())
+            .unwrap_or_else(|_| open.sheet.asks.sql.to_string());
+        Some((SharedString::from(title.to_owned()), sql))
+    }
+
+    fn open_in_query(&self, cx: &mut Context<Self>) {
+        if let Some((title, sql)) = self.filled() {
+            cx.emit(QuestionsEvent::OpenQuery { sql, title });
+        }
+    }
+
+    fn ask_about(&self, cx: &mut Context<Self>) {
+        cx.emit(QuestionsEvent::Ask(self.filled()));
+    }
+
+    pub(super) fn keep_extras(&mut self, cx: &mut Context<Self>) {
+        let dialect = self.source.dialect;
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let mut sheet = open.sheet.clone(); // as it was, should one not be kept
+        match sheet.keep_extras(dialect) {
+            Ok(()) => {
+                open.sheet = sheet;
+                self.save(cx);
+            }
+            Err(missing) => {
+                open.trouble = Some(missing_said(&missing));
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_as_new(&mut self, cx: &mut Context<Self>) {
+        let dialect = self.source.dialect;
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let mut sheet = open.sheet.clone(); // the question open stays as it is
+        if let Err(missing) = sheet.keep_extras(dialect) {
+            open.trouble = Some(missing_said(&missing));
+            cx.notify();
+            return;
+        }
+        // A new one starts where these filters stand now.
+        let starts: Vec<Blank> = sheet
+            .asks
+            .blanks
+            .iter()
+            .map(|blank| {
+                let starts = match sheet.value(blank).all() {
+                    [one] => one.clone(),
+                    _ => blank.starts.clone(),
+                };
+                Blank {
+                    starts,
+                    ..blank.clone()
+                }
+            })
+            .collect();
+        sheet.asks.blanks = starts;
+        let kept = open.kept.as_ref();
+        let name = kept.map_or_else(String::new, |kept| format!("{} 2", kept.name));
+        let new = sequelizer_store::NewQuestion {
+            name: name.into(),
+            folder: kept.map_or_default(|kept| kept.folder.clone()),
+            look: sheet.look,
+            asks: sheet.asks,
+            ..Default::default()
+        };
+        cx.emit(QuestionsEvent::Save(Box::new(new)));
+    }
+}
+
+pub(super) fn missing_said(missing: &super::Missing) -> SharedString {
+    match missing {
+        super::Missing::Nothing => "There is nothing to keep yet.".into(),
+        super::Missing::Value(called) => format!("{called} needs a value.").into(),
+        // A cheap shared string.
+        super::Missing::Wrong(why) => why.clone(),
+    }
+}
+
+/// What couldn't be done, under the page's head.
+pub(super) fn trouble(open: &Open, palette: &Palette) -> Option<Div> {
+    open.trouble.as_ref().map(|why| {
+        div()
+            .px(px(PAGE))
+            .pb(px(S2))
+            .text_color(rgb(palette.danger))
+            .child(why.clone()) // a cheap shared string
+    })
+}
+
+/// "Read just now, 84 ms".
+fn read_said(open: &Open, read: &Read) -> String {
+    if open.reading.is_some() {
+        return "Reading\u{2026}".to_owned();
+    }
+    let ago = units::ago(read.at.elapsed().as_secs(), 0);
+    let took = units::duration(read.took);
+    if read.more {
+        format!("Read {ago}, {took}. The first 2,000 rows; there are more.")
+    } else {
+        format!("Read {ago}, {took}")
+    }
+}
+
+/// "today", "yesterday", "3 days ago".
+fn day_of(at: std::time::SystemTime) -> String {
+    // A clock set back reads as today.
+    let since = at.elapsed().unwrap_or_default().as_secs();
+    if since < 86_400 {
+        "today".to_owned()
+    } else {
+        units::ago(since, 0)
+    }
+}
+
+/// The panel at the page's right.
+pub(super) fn side_ground(palette: &Palette) -> Stateful<Div> {
+    div()
+        .id("question-side")
+        .flex_none()
+        .w(px(SIDE))
+        .h_full()
+        .overflow_y_scroll()
+        .bg(rgb(palette.tree))
+        .border_l_1()
+        .border_color(rgb(palette.line))
+}
+
+pub(super) fn section(title: &'static str, palette: &Palette) -> Div {
+    div()
+        .p(px(S4))
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .border_b_1()
+        .border_color(rgb(palette.line))
+        .child(div().pb(px(S1)).semibold().child(title))
+}
+
+fn pill_ground(id: impl Into<gpui::ElementId>, palette: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(CONTROL))
+        .max_w(px(320.))
+        .px(px(S2 + 2.))
+        .flex()
+        .items_center()
+        .gap(px(S2 - 2.))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.raised))
+        .cursor_pointer()
+}
+
+fn button(id: &'static str, words: &'static str, which: Icon, palette: &Palette) -> Stateful<Div> {
+    Button::new(id, words)
+        .icon(which)
+        .render(palette)
+        .debug_selector(move || id.to_owned())
+}

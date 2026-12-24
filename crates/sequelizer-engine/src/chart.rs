@@ -1,0 +1,805 @@
+//! The twelve ways an answer's rows are drawn, each for one job: which of
+//! them fit the rows, which one to start with, and the figures each draws.
+//! Worked out from the values alone; nothing here draws.
+
+pub mod axis;
+
+/// The most points along a chart.
+pub const POINTS: usize = 400;
+/// The most rows drawn as bars.
+pub const BARS: usize = 30;
+/// The most parts a share or a stack is told apart by; the rest are
+/// "Other", as a fifth colour could not be told from the four.
+pub const PARTS: usize = 4;
+/// The most steps of a funnel.
+const STEPS: usize = 12;
+/// The most places along either side of a heatmap.
+const CELLS: usize = 60;
+
+/// A way to draw an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Chart {
+    Columns,
+    Line,
+    Area,
+    Figure,
+    Goal,
+    #[default]
+    Table,
+    Stacked,
+    Bars,
+    Share,
+    Heatmap,
+    Scatter,
+    Funnel,
+}
+
+impl Chart {
+    /// Every one, in the order they are offered.
+    pub const ALL: [Self; 12] = [
+        Self::Columns,
+        Self::Line,
+        Self::Area,
+        Self::Figure,
+        Self::Goal,
+        Self::Table,
+        Self::Stacked,
+        Self::Bars,
+        Self::Share,
+        Self::Heatmap,
+        Self::Scatter,
+        Self::Funnel,
+    ];
+
+    /// How it is kept in Sequelizer's file. Never shown, never changed.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Line => "line",
+            Self::Area => "area",
+            Self::Figure => "figure",
+            Self::Goal => "goal",
+            Self::Table => "table",
+            Self::Stacked => "stacked",
+            Self::Bars => "bars",
+            Self::Share => "share",
+            Self::Heatmap => "heatmap",
+            Self::Scatter => "scatter",
+            Self::Funnel => "funnel",
+        }
+    }
+
+    #[must_use]
+    pub fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|chart| chart.key() == key)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Columns => "Columns",
+            Self::Line => "Line",
+            Self::Area => "Area",
+            Self::Figure => "Figure",
+            Self::Goal => "Goal",
+            Self::Table => "Table",
+            Self::Stacked => "Stacked columns",
+            Self::Bars => "Bars",
+            Self::Share => "Share",
+            Self::Heatmap => "Heatmap",
+            Self::Scatter => "Scatter",
+            Self::Funnel => "Funnel",
+        }
+    }
+
+    /// What the rows need for it, said where they don't have it.
+    #[must_use]
+    pub const fn needs(self) -> &'static str {
+        match self {
+            Self::Columns | Self::Line => "Needs a date and a number",
+            Self::Area => "Needs a date and one number",
+            Self::Figure | Self::Goal => "Needs a number",
+            Self::Table => "",
+            Self::Stacked => "Needs a date, a number, and what it is made of",
+            Self::Bars => "Needs a name and a number",
+            Self::Share => "Needs a few names and a number, none below zero",
+            Self::Heatmap => "Needs two things to cross, and a number",
+            Self::Scatter => "Needs two numbers",
+            Self::Funnel => "Needs a few steps and a number",
+        }
+    }
+}
+
+/// What a column's values are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    Time,
+    Number,
+    Words,
+}
+
+/// A row as the server wrote it, a NULL as `None`.
+pub type Row = Box<[Option<Box<str>>]>;
+
+/// Rows to be drawn, with what each column holds.
+#[derive(Debug, Clone, Copy)]
+pub struct Rows<'a, R> {
+    columns: &'a [Box<str>],
+    rows: &'a [R],
+}
+
+/// Values along a chart, one for each mark; `None` where there is none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+    pub name: Box<str>,
+    pub values: Vec<Option<f64>>,
+}
+
+/// What a chart draws.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plot {
+    /// Marks along the bottom (or down the side), and one or more series
+    /// over them: columns, lines, areas, stacks, bars, shares and funnels.
+    Along {
+        marks: Vec<Box<str>>,
+        series: Vec<Series>,
+    },
+    /// The newest value, the one before it, and its way there.
+    Figure {
+        name: Box<str>,
+        now: f64,
+        before: Option<(Box<str>, f64)>,
+        way: Vec<f64>,
+    },
+    /// Two things crossed: `values` a row of `across` for each of `down`.
+    Crossed {
+        across: Vec<Box<str>>,
+        down: Vec<Box<str>>,
+        values: Vec<Vec<Option<f64>>>,
+    },
+    /// Two numbers a row, and the row's name if it has one.
+    Pairs {
+        across: Box<str>,
+        up: Box<str>,
+        points: Vec<(f64, f64, Option<Box<str>>)>,
+    },
+    /// The rows themselves.
+    Table,
+}
+
+impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
+    #[must_use]
+    pub const fn new(columns: &'a [Box<str>], rows: &'a [R]) -> Self {
+        Self { columns, rows }
+    }
+
+    fn cell(&self, row: usize, column: usize) -> Option<&'a str> {
+        self.rows
+            .get(row)
+            .and_then(|r| r.as_ref().get(column))
+            .and_then(Option::as_deref)
+    }
+
+    fn values(&self, column: usize) -> impl Iterator<Item = &'a str> + '_ {
+        (0..self.rows.len()).filter_map(move |row| self.cell(row, column))
+    }
+
+    /// What column `at` holds; words where every value is NULL.
+    #[must_use]
+    pub fn holds(&self, at: usize) -> Holds {
+        if at == 0 && self.is_by_code() {
+            return Holds::Words;
+        }
+        self.kind(at)
+    }
+
+    /// A few whole numbers, each once, with one figure beside them: a
+    /// status and how many. The code is a name, nothing to add up.
+    fn is_by_code(&self) -> bool {
+        self.columns.len() == 2
+            && (2..=STEPS).contains(&self.rows.len())
+            && self.kind(0) == Holds::Number
+            && self.kind(1) == Holds::Number
+            && self.values(0).count() == self.rows.len()
+            && self.values(0).all(|v| v.parse::<i64>().is_ok())
+            && self
+                .values(0)
+                .enumerate()
+                .all(|(row, code)| self.values(0).take(row).all(|before| before != code))
+    }
+
+    fn kind(&self, at: usize) -> Holds {
+        let any = self.values(at).next().is_some();
+        if any && self.values(at).all(|v| number(v).is_some()) {
+            Holds::Number
+        } else if any && self.values(at).all(timely) {
+            Holds::Time
+        } else {
+            Holds::Words
+        }
+    }
+
+    fn of(&self, wanted: Holds) -> Vec<usize> {
+        (0..self.columns.len())
+            .filter(|&at| self.holds(at) == wanted)
+            .collect()
+    }
+
+    /// The one figure the rows hold, told apart by the rest; `None` where
+    /// they hold several, or none.
+    #[must_use]
+    pub fn measure(&self) -> Option<Box<str>> {
+        match self.of(Holds::Number).as_slice() {
+            [one] => Some(self.name(*one)),
+            _ => None,
+        }
+    }
+
+    /// What the rows are, where they are one figure by one thing:
+    /// "Orders by country".
+    #[must_use]
+    pub fn names_itself(&self) -> Option<String> {
+        let measure = self.measure().filter(|_| self.columns.len() == 2)?;
+        let by = self.columns.iter().find(|name| **name != measure)?;
+        // What the server calls a column nobody named says nothing.
+        if [&*measure, by]
+            .iter()
+            .any(|n| matches!(*n, "count" | "?column?" | "date_trunc"))
+        {
+            return None;
+        }
+        let words = format!("{measure} by {by}").replace('_', " ");
+        let mut letters = words.chars();
+        let first = letters.next()?;
+        Some(first.to_uppercase().chain(letters).collect())
+    }
+
+    fn name(&self, at: usize) -> Box<str> {
+        self.columns.get(at).cloned().unwrap_or_default()
+    }
+
+    /// The rows in a few words: "a date and a number".
+    #[must_use]
+    pub fn said(&self) -> String {
+        let count = |holds, one: &str, many: &str| match self.of(holds).len() {
+            0 => None,
+            1 => Some(one.to_owned()),
+            n => Some(format!("{n} {many}")),
+        };
+        let parts: Vec<String> = [
+            count(Holds::Time, "a date", "dates"),
+            count(Holds::Words, "a name", "names"),
+            count(Holds::Number, "a number", "numbers"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        match parts.as_slice() {
+            [] => "nothing yet".to_owned(),
+            [one] => one.clone(),
+            [first, second] => format!("{first} and {second}"),
+            [first, middle @ .., last] => {
+                format!("{first}, {} and {last}", middle.join(", "))
+            }
+        }
+    }
+
+    /// Whether `chart` can draw these rows.
+    #[must_use]
+    pub fn fits(&self, chart: Chart) -> bool {
+        let count = self.rows.len();
+        if chart == Chart::Table {
+            return true;
+        }
+        let (times, words) = (self.of(Holds::Time), self.of(Holds::Words));
+        let numbers = self.of(Holds::Number);
+        let positive = || {
+            numbers
+                .last()
+                .is_some_and(|&at| self.values(at).filter_map(number).all(|v| v >= 0.))
+        };
+        match chart {
+            Chart::Table => true,
+            Chart::Figure | Chart::Goal => {
+                !numbers.is_empty() && count > 0 && (count == 1 || !times.is_empty())
+            }
+            Chart::Columns | Chart::Line => {
+                (2..=POINTS * PARTS).contains(&count)
+                    && !times.is_empty()
+                    && !numbers.is_empty()
+                    && words.len() <= 1
+            }
+            Chart::Area => {
+                (2..=POINTS).contains(&count)
+                    && !times.is_empty()
+                    && numbers.len() == 1
+                    && words.is_empty()
+                    && positive()
+            }
+            Chart::Stacked => {
+                (2..=POINTS * PARTS).contains(&count)
+                    && !times.is_empty()
+                    && positive()
+                    && (words.len() == 1 && numbers.len() == 1
+                        || words.is_empty() && numbers.len() >= 2)
+            }
+            Chart::Bars => {
+                (2..=BARS).contains(&count)
+                    && times.is_empty()
+                    && !words.is_empty()
+                    && !numbers.is_empty()
+            }
+            Chart::Share => {
+                (2..=STEPS).contains(&count)
+                    && times.is_empty()
+                    && !words.is_empty()
+                    && !numbers.is_empty()
+                    && positive()
+            }
+            Chart::Funnel => {
+                (2..=STEPS).contains(&count)
+                    && times.is_empty()
+                    && words.len() == 1
+                    && !numbers.is_empty()
+                    && self.falls()
+            }
+            Chart::Heatmap => self.crossing().is_some(),
+            Chart::Scatter => count >= 3 && numbers.len() >= 2 && times.is_empty(),
+        }
+    }
+
+    /// The chart these rows start with.
+    #[must_use]
+    pub fn pick(&self) -> Chart {
+        let numbers = self.of(Holds::Number).len();
+        if self.rows.len() == 1 {
+            return if numbers == 1 && self.columns.len() == 1 {
+                Chart::Figure
+            } else {
+                Chart::Table
+            };
+        }
+        // A list of records isn't a chart, though it could be drawn as one.
+        if self.columns.len() > PARTS + 1 {
+            return Chart::Table;
+        }
+        let over_time = if self.rows.len() > 60 {
+            Chart::Line
+        } else {
+            Chart::Columns
+        };
+        [
+            Chart::Stacked,
+            over_time,
+            Chart::Heatmap,
+            Chart::Bars,
+            Chart::Table,
+        ]
+        .into_iter()
+        .find(|chart| match chart {
+            // Several measures side by side aren't parts of one total.
+            Chart::Stacked => numbers == 1 && self.fits(Chart::Stacked),
+            chart => self.fits(*chart),
+        })
+        .unwrap_or_default()
+    }
+
+    /// The figures `chart` draws, or the table where it doesn't fit.
+    #[must_use]
+    pub fn plot(&self, chart: Chart) -> Plot {
+        if !self.fits(chart) {
+            return Plot::Table;
+        }
+        match chart {
+            Chart::Table => Plot::Table,
+            Chart::Figure | Chart::Goal => self.figure().unwrap_or(Plot::Table),
+            Chart::Heatmap => self.crossed().unwrap_or(Plot::Table),
+            Chart::Scatter => self.pairs().unwrap_or(Plot::Table),
+            Chart::Columns | Chart::Line | Chart::Area | Chart::Stacked => self.over_time(),
+            Chart::Bars | Chart::Share | Chart::Funnel => self.by_name(chart),
+        }
+    }
+
+    /// Whether the first number falls, or holds, from row to row.
+    fn falls(&self) -> bool {
+        let Some(&at) = self.of(Holds::Number).first() else {
+            return false;
+        };
+        let values: Vec<f64> = self.values(at).filter_map(number).collect();
+        values.len() == self.rows.len()
+            && values.iter().all(|v| *v >= 0.)
+            && values.is_sorted_by(|a, b| a >= b)
+    }
+
+    /// The two columns crossed and the number at each crossing: the last
+    /// number, over two others that name each row once, both of them seen
+    /// more than once.
+    fn crossing(&self) -> Option<(usize, usize, usize)> {
+        if self.columns.len() != 3 || self.rows.len() < 4 {
+            return None;
+        }
+        let value = (self.holds(2) == Holds::Number).then_some(2)?;
+        let (across, down) = (self.distinct(0), self.distinct(1));
+        let count = self.rows.len();
+        let fits = across.len() < count
+            && down.len() < count
+            && across.len() <= CELLS
+            && down.len() <= CELLS
+            && count <= across.len() * down.len();
+        // The longer side runs across.
+        fits.then_some(if across.len() >= down.len() {
+            (0, 1, value)
+        } else {
+            (1, 0, value)
+        })
+    }
+
+    /// A column's different values, in the order they come; numbers and
+    /// times from the least.
+    fn distinct(&self, at: usize) -> Vec<Box<str>> {
+        let found = self.values(at).fold(Vec::new(), |mut seen, value| {
+            if !seen.contains(&value) {
+                seen.push(value);
+            }
+            seen
+        });
+        let sorted = match self.holds(at) {
+            Holds::Words => found,
+            Holds::Time => {
+                let mut times = found;
+                times.sort_unstable();
+                times
+            }
+            Holds::Number => {
+                let mut numbers = found;
+                numbers.sort_by(|a, b| {
+                    number(a)
+                        .unwrap_or_default()
+                        .total_cmp(&number(b).unwrap_or_default())
+                });
+                numbers
+            }
+        };
+        sorted.into_iter().map(Box::from).collect()
+    }
+
+    fn crossed(&self) -> Option<Plot> {
+        let (across_at, down_at, value_at) = self.crossing()?;
+        let (across, down) = (self.distinct(across_at), self.distinct(down_at));
+        let empty = vec![vec![None; across.len()]; down.len()];
+        let values = (0..self.rows.len()).fold(empty, |mut values, row| {
+            let place = |names: &[Box<str>], at| {
+                let said = self.cell(row, at)?;
+                names.iter().position(|n| &**n == said)
+            };
+            if let (Some(x), Some(y)) = (place(&across, across_at), place(&down, down_at))
+                && let Some(slot) = values.get_mut(y).and_then(|line| line.get_mut(x))
+            {
+                *slot = self.cell(row, value_at).and_then(number);
+            }
+            values
+        });
+        Some(Plot::Crossed {
+            across,
+            down,
+            values,
+        })
+    }
+
+    fn pairs(&self) -> Option<Plot> {
+        let numbers = self.of(Holds::Number);
+        let (&x, &y) = (numbers.first()?, numbers.get(1)?);
+        let named = self.of(Holds::Words).first().copied();
+        let points = (0..self.rows.len())
+            .take(POINTS * PARTS)
+            .filter_map(|row| {
+                let at = |column| self.cell(row, column).and_then(number);
+                let name = named.and_then(|n| self.cell(row, n)).map(Box::from);
+                Some((at(x)?, at(y)?, name))
+            })
+            .collect();
+        Some(Plot::Pairs {
+            across: self.name(x),
+            up: self.name(y),
+            points,
+        })
+    }
+
+    /// The newest row's first number, with the one before it.
+    fn figure(&self) -> Option<Plot> {
+        let at = self.of(Holds::Number).first().copied()?;
+        let time = self.of(Holds::Time).first().copied();
+        let order = self.in_time(time);
+        let way: Vec<f64> = order
+            .iter()
+            .filter_map(|&row| self.cell(row, at).and_then(number))
+            .collect();
+        let before = order
+            .len()
+            .checked_sub(2)
+            .and_then(|i| order.get(i))
+            .and_then(|&row| {
+                let when = self.cell(row, time?)?;
+                Some((Box::from(when), self.cell(row, at).and_then(number)?))
+            });
+        Some(Plot::Figure {
+            name: self.name(at),
+            now: way.last().copied()?,
+            before,
+            way,
+        })
+    }
+
+    /// The rows' places, oldest first where there is a time.
+    fn in_time(&self, time: Option<usize>) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if let Some(at) = time {
+            // Written year first, so the text's order is the time's.
+            order.sort_by_key(|&row| self.cell(row, at));
+        }
+        order
+    }
+
+    /// Numbers over time: a series for each number, or for each name where
+    /// the rows say what each is of.
+    fn over_time(&self) -> Plot {
+        let Some(&time) = self.of(Holds::Time).first() else {
+            return Plot::Table;
+        };
+        let numbers = self.of(Holds::Number);
+        let marks = self.distinct(time);
+        let mark_of = |row| {
+            let when = self.cell(row, time)?;
+            marks.binary_search_by(|m| (**m).cmp(when)).ok()
+        };
+        let filled = |rows: &dyn Fn(usize) -> bool, column: usize| {
+            (0..self.rows.len()).filter(|&row| rows(row)).fold(
+                vec![None; marks.len()],
+                |mut values, row| {
+                    if let Some(value) = self.cell(row, column).and_then(number)
+                        && let Some(slot) = mark_of(row).and_then(|at| values.get_mut(at))
+                    {
+                        *slot = Some(slot.unwrap_or(0.) + value);
+                    }
+                    values
+                },
+            )
+        };
+        let series: Vec<Series> = match (self.of(Holds::Words).first(), numbers.first()) {
+            (Some(&names), Some(&value)) => self
+                .distinct(names)
+                .into_iter()
+                .map(|name| Series {
+                    values: filled(&|row| self.cell(row, names) == Some(&*name), value),
+                    name,
+                })
+                .collect(),
+            _ => numbers
+                .iter()
+                .map(|&at| Series {
+                    name: self.name(at),
+                    values: filled(&|_| true, at),
+                })
+                .collect(),
+        };
+        Plot::Along {
+            series: folded(series, self.of(Holds::Words).is_empty()),
+            marks,
+        }
+    }
+
+    /// The first number of each named row: the largest first, but for a
+    /// funnel, whose steps keep their order.
+    fn by_name(&self, chart: Chart) -> Plot {
+        let (Some(&name), Some(&value)) = (
+            self.of(Holds::Words).first(),
+            self.of(Holds::Number).first(),
+        ) else {
+            return Plot::Table;
+        };
+        let read: Vec<(Box<str>, f64)> = (0..self.rows.len())
+            .map(|row| {
+                (
+                    self.cell(row, name).unwrap_or("(empty)").into(),
+                    self.cell(row, value).and_then(number).unwrap_or(0.),
+                )
+            })
+            .collect();
+        let ordered = if chart == Chart::Funnel {
+            read
+        } else {
+            let mut sorted = read;
+            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+            sorted
+        };
+        let shown = if chart == Chart::Share && ordered.len() > PARTS + 1 {
+            let rest = ordered.iter().skip(PARTS).map(|(_, v)| v).sum();
+            ordered
+                .into_iter()
+                .take(PARTS)
+                .chain([(OTHER.into(), rest)])
+                .collect()
+        } else {
+            ordered
+        };
+        let (marks, values) = shown.into_iter().map(|(n, v)| (n, Some(v))).unzip();
+        Plot::Along {
+            marks,
+            series: vec![Series {
+                name: self.name(value),
+                values,
+            }],
+        }
+    }
+}
+
+/// What the parts past the first few are called together.
+pub const OTHER: &str = "Other";
+
+/// The series told apart by colour: all of them where there are few, else
+/// the largest and the rest as one. Several measures are never added up:
+/// the first few are kept as they are.
+fn folded(series: Vec<Series>, measures: bool) -> Vec<Series> {
+    if measures {
+        return series.into_iter().take(PARTS).collect();
+    }
+    let total = |s: &Series| s.values.iter().flatten().sum::<f64>();
+    let mut ranked = series;
+    ranked.sort_by(|a, b| total(b).total_cmp(&total(a)));
+    if ranked.len() <= PARTS {
+        return ranked;
+    }
+    let rest = ranked.split_off(PARTS);
+    let marks = rest.first().map_or(0, |s| s.values.len());
+    let values = (0..marks)
+        .map(|at| {
+            rest.iter()
+                .filter_map(|s| s.values.get(at).copied().flatten())
+                .reduce(|a, b| a + b)
+        })
+        .collect();
+    ranked.push(Series {
+        name: OTHER.into(),
+        values,
+    });
+    ranked
+}
+
+/// How a chart is drawn beyond its kind, as the person set it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Look {
+    pub chart: Chart,
+    /// Values over this stand out; where none is set, those far from the
+    /// rest do.
+    pub stands_above: Option<f64>,
+    /// A line drawn at a value with a word for it; for a goal, the goal.
+    pub line: Option<(f64, Box<str>)>,
+    /// The period before is drawn behind.
+    pub before: bool,
+}
+
+impl Look {
+    #[must_use]
+    pub fn of(chart: Chart) -> Self {
+        Self {
+            chart,
+            ..Self::default()
+        }
+    }
+
+    /// The places of `values` that stand out.
+    #[must_use]
+    pub fn standing_out(&self, values: &[Option<f64>]) -> Vec<usize> {
+        match self.stands_above {
+            Some(above) => values
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.is_some_and(|v| v > above))
+                .map(|(at, _)| at)
+                .collect(),
+            None => unusual(values),
+        }
+    }
+}
+
+/// The line typed as `60, usual` (or `60`): a value and its word.
+#[must_use]
+pub fn line_typed(text: &str) -> Option<(f64, Box<str>)> {
+    let (value, word) = text
+        .split_once(|c: char| c == ',' || c.is_whitespace())
+        .unwrap_or((text, ""));
+    let word = word.trim_matches(|c: char| c.is_whitespace() || "\"“”'‘’,".contains(c));
+    Some((number(value)?, word.into()))
+}
+
+/// Whether adding up a measure called `name` says something: not for an
+/// average, a rate or a share.
+#[must_use]
+pub fn adds_up(name: &str) -> bool {
+    const NOT_ADDED: &[&str] = &[
+        "avg",
+        "average",
+        "mean",
+        "median",
+        "rate",
+        "ratio",
+        "pct",
+        "percent",
+        "share",
+        "min",
+        "max",
+        "unique",
+        "distinct",
+        "different",
+        "smallest",
+        "largest",
+    ];
+    let lower = name.to_ascii_lowercase();
+    !lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| NOT_ADDED.contains(&word))
+}
+
+/// The fewest points before any is called unusual.
+const UNUSUAL_FROM: usize = 6;
+/// How far from the median, in scaled deviations, a point is unusual.
+const UNUSUAL_AT: f64 = 3.5;
+
+/// Points far from the median (by the median absolute deviation, so one
+/// spike doesn't hide another). The last is never called unusually low:
+/// its period may not be over.
+fn unusual(values: &[Option<f64>]) -> Vec<usize> {
+    let known: Vec<f64> = values.iter().flatten().copied().collect();
+    if known.len() < UNUSUAL_FROM {
+        return Vec::new();
+    }
+    let middle = median(&known);
+    let apart: Vec<f64> = known.iter().map(|v| (v - middle).abs()).collect();
+    let scale = median(&apart) * 1.4826;
+    if scale <= f64::EPSILON {
+        return Vec::new();
+    }
+    let last = values.len() - 1;
+    values
+        .iter()
+        .enumerate()
+        .filter_map(|(at, v)| Some((at, (*v)?)))
+        .filter(|&(at, v)| (v - middle).abs() / scale > UNUSUAL_AT && !(at == last && v < middle))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let half = sorted.len() / 2;
+    let high = sorted.get(half).copied().unwrap_or(0.);
+    if sorted.len().is_multiple_of(2) {
+        let low = half.checked_sub(1).and_then(|at| sorted.get(at));
+        low.map_or(high, |low| f64::midpoint(*low, high))
+    } else {
+        high
+    }
+}
+
+/// A number as the server writes one.
+#[must_use]
+pub fn number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Whether `text` starts like a date: `2026-11`, `2026-11-03`, or a
+/// timestamp.
+fn timely(text: &str) -> bool {
+    let digits = |range| {
+        text.as_bytes()
+            .get(range)
+            .is_some_and(|part: &[u8]| part.iter().all(u8::is_ascii_digit))
+    };
+    digits(0..4) && text.as_bytes().get(4) == Some(&b'-') && digits(5..7)
+}
+
+#[cfg(test)]
+#[path = "chart/tests.rs"]
+mod tests;

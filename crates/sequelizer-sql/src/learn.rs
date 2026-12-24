@@ -53,7 +53,7 @@ pub struct Learned {
 
 /// The table a column reference names: by its qualifier, or the one
 /// table in scope with such a column.
-fn owner<'c>(
+pub(crate) fn owner<'c>(
     statement: &Statement<'c>,
     at: usize,
     qualifier: Option<&str>,
@@ -83,7 +83,10 @@ fn owner<'c>(
 
 /// A column reference starting at `i`: `[qualifier .] column`, and the
 /// index after it.
-fn column_at<'s>(sigs: &'s [Sig<'_>], i: usize) -> Option<(Option<&'s str>, &'s str, usize)> {
+pub(crate) fn column_at<'s>(
+    sigs: &'s [Sig<'_>],
+    i: usize,
+) -> Option<(Option<&'s str>, &'s str, usize)> {
     let first = sigs.get(i).filter(|s| s.is_name())?;
     if sigs.get(i + 1).is_some_and(|s| s.is(".")) {
         let second = sigs.get(i + 2).filter(|s| s.is_name())?;

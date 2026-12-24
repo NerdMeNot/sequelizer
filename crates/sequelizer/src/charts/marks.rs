@@ -1,0 +1,542 @@
+//! Charts on a ruled scale: columns, stacked columns, lines, areas and
+//! pairs of numbers.
+
+use gpui::{
+    Bounds, Div, ParentElement, PathBuilder, Pixels, Point, SharedString, Styled, Window, canvas,
+    div, point, prelude::*, px, relative, rgb, rgba,
+};
+use sequelizer_engine::chart::axis::Axis;
+use sequelizer_engine::chart::{Chart, Series};
+
+use super::{Drawn, ink, legend, said, value_at};
+use crate::theme::Palette;
+use crate::theme::size::{RADIUS_SMALL, S1, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::tip;
+use crate::units::{figure, fraction_of, px_of};
+
+/// The room under the marks for their names.
+const LABELS: f32 = 26.;
+/// The widest a column is.
+const COLUMN: f32 = 28.;
+/// The most names under a chart.
+const NAMED: usize = 10;
+/// The most marks whose own figures are written over them.
+const WRITTEN: usize = 40;
+const LINE: f32 = 2.;
+const POINT: f32 = 8.;
+
+/// A place on a scale, between 0 and 1, as a length.
+fn share(place: f64) -> f32 {
+    fraction_of(place, 1.)
+}
+
+/// The room the scale's figures take, left of the marks.
+fn scale_width(axis: &Axis) -> f32 {
+    let longest = axis
+        .ticks()
+        .map(|(value, _)| figure(value).chars().count())
+        .max()
+        .unwrap_or(1);
+    px_of(longest).mul_add(7., S3)
+}
+
+/// The scale's lines, each with its figure at the left.
+fn ruled(axis: Axis, palette: &Palette) -> impl Iterator<Item = Div> + use<> {
+    let (base, line, ink) = (palette.strong, palette.line, palette.muted);
+    let ticks: Vec<(f64, f64)> = axis.ticks().collect();
+    ticks.into_iter().map(move |(value, place)| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(relative(share(place)))
+            .h(px(1.))
+            .bg(rgb(if value == 0. { base } else { line }))
+            .child(
+                div()
+                    .absolute()
+                    .right(relative(1.))
+                    .mr(px(S2))
+                    .top(px(-8.))
+                    .whitespace_nowrap()
+                    .caption()
+                    .tabular()
+                    .text_color(rgb(ink))
+                    .child(figure(value)),
+            )
+    })
+}
+
+/// A point as shares of the plot, from its bottom left.
+type Place = (f32, f32);
+
+/// The runs of points with nothing missing between them.
+fn runs(values: &[Option<f64>], axis: &Axis) -> Vec<Vec<Place>> {
+    let across = px_of(values.len().max(1));
+    values
+        .iter()
+        .enumerate()
+        .fold(vec![Vec::new()], |mut runs, (at, value)| {
+            match (value, runs.last_mut()) {
+                (Some(value), Some(run)) => {
+                    run.push(((px_of(at) + 0.5) / across, share(axis.place(*value))));
+                }
+                _ => runs.push(Vec::new()),
+            }
+            runs
+        })
+}
+
+fn on(bounds: Bounds<Pixels>, (x, y): Place) -> Point<Pixels> {
+    point(
+        bounds.origin.x + bounds.size.width * x,
+        bounds.origin.y + bounds.size.height * (1. - y),
+    )
+}
+
+/// How a run of points is painted.
+struct Stroke {
+    runs: Vec<Vec<Place>>,
+    color: u32,
+    /// The ground under it, filled in this.
+    under: Option<(u32, f32)>,
+    dashed: bool,
+}
+
+fn paint(strokes: &[Stroke], bounds: Bounds<Pixels>, window: &mut Window) {
+    for stroke in strokes {
+        for run in stroke.runs.iter().filter(|run| run.len() > 1) {
+            let points: Vec<Point<Pixels>> = run.iter().map(|p| on(bounds, *p)).collect();
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            if let Some((color, base)) = stroke.under {
+                let mut ground = PathBuilder::fill();
+                ground.move_to(on(bounds, (first.0, base)));
+                for at in &points {
+                    ground.line_to(*at);
+                }
+                ground.line_to(on(bounds, (last.0, base)));
+                ground.close();
+                // A path too small to fill is only not painted.
+                if let Ok(path) = ground.build() {
+                    window.paint_path(path, rgba(color));
+                }
+            }
+            let line = PathBuilder::stroke(px(LINE));
+            let mut line = if stroke.dashed {
+                line.dash_array(&[px(4.), px(4.)])
+            } else {
+                line
+            };
+            for (at, place) in points.iter().enumerate() {
+                if at == 0 {
+                    line.move_to(*place);
+                } else {
+                    line.line_to(*place);
+                }
+            }
+            if let Ok(path) = line.build() {
+                window.paint_path(path, rgb(stroke.color));
+            }
+        }
+    }
+}
+
+/// The paths, over the whole plot.
+fn painted(strokes: Vec<Stroke>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| paint(&strokes, bounds, window),
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A colour at a share of itself, over whatever is behind.
+pub(super) const fn faint(color: u32, alpha: u32) -> u32 {
+    (color << 8) | alpha
+}
+
+impl Drawn {
+    /// Series over marks along the bottom.
+    pub(super) fn along(&self, id: &str, series: &[Series], height: f32, palette: &Palette) -> Div {
+        let left = scale_width(&self.up);
+        let drawn_as_line = matches!(self.chart, Chart::Line | Chart::Area);
+        let behind = self.before.as_ref().map(|values| Stroke {
+            runs: runs(values, &self.up),
+            color: palette.rail_ink,
+            under: None,
+            dashed: false,
+        });
+        let zero = share(self.up.place(0.));
+        let lines = series
+            .iter()
+            .enumerate()
+            .filter(|_| drawn_as_line)
+            .map(|(at, one)| {
+                let color = ink(at, &one.name, palette);
+                Stroke {
+                    runs: runs(&one.values, &self.up),
+                    color,
+                    under: (self.chart == Chart::Area).then(|| (faint(color, 0x2e), zero)),
+                    dashed: false,
+                }
+            });
+        let strokes: Vec<Stroke> = behind.into_iter().chain(lines).collect();
+        let slots = (0..self.labels.len()).map(|at| {
+            let slot = self.slot(id, at, series, palette);
+            match self.chart {
+                Chart::Stacked => slot.children(self.stack(at, series, palette)),
+                Chart::Line | Chart::Area => slot.children(self.dots(at, series, palette)),
+                _ => slot.child(self.columns(at, series, palette)),
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .children(legend(series, palette))
+            .child(
+                div()
+                    .pl(px(left))
+                    // The top line's figure stands half over it.
+                    .pt(px(S2))
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(height))
+                            .children(ruled(self.up, palette))
+                            .when(!strokes.is_empty(), |d| d.child(painted(strokes)))
+                            .child(div().relative().size_full().flex().children(slots))
+                            .children(self.set_line(palette)),
+                    )
+                    .child(self.names(palette)),
+            )
+    }
+
+    /// The whole height over one mark answers the pointer.
+    fn slot(
+        &self,
+        id: &str,
+        at: usize,
+        series: &[Series],
+        palette: &Palette,
+    ) -> gpui::Stateful<Div> {
+        let label = self.labels.get(at).cloned().unwrap_or_default();
+        let figures: Vec<String> = series
+            .iter()
+            .filter_map(|one| {
+                let value = figure(value_at(one, at)?);
+                Some(if series.len() == 1 {
+                    value
+                } else {
+                    format!("{} {value}", said(&one.name))
+                })
+            })
+            .collect();
+        let before = self
+            .before
+            .as_ref()
+            .and_then(|b| b.get(at).copied().flatten())
+            .map(|value| format!("before: {}", figure(value)));
+        let said: Vec<String> = figures.into_iter().chain(before).collect();
+        let hover = faint(palette.muted, 0x14);
+        div()
+            .id(SharedString::from(format!("{id}-{at}")))
+            .group("mark")
+            .flex_1()
+            .h_full()
+            .relative()
+            .flex()
+            .justify_center()
+            .hover(move |s| s.bg(rgba(hover)))
+            .when(!said.is_empty(), |d| {
+                d.tooltip(tip(
+                    SharedString::from(format!("{label}: {}", said.join(", "))),
+                    None,
+                ))
+            })
+    }
+
+    /// One mark's columns, side by side where there are several measures.
+    fn columns(&self, at: usize, series: &[Series], palette: &Palette) -> Div {
+        let zero = share(self.up.place(0.));
+        let many = series.len() > 1;
+        let crowded = self.labels.len() > WRITTEN;
+        let columns = series.iter().enumerate().map(|(nth, one)| {
+            let value = value_at(one, at);
+            let marked = self.marked.contains(&at);
+            let color = if many {
+                ink(nth, &one.name, palette)
+            } else if marked || self.marked.is_empty() {
+                palette.accent
+            } else {
+                palette.bar
+            };
+            let end = share(self.up.place(value.unwrap_or(0.)));
+            let (low, high) = (zero.min(end), zero.max(end));
+            let up = value.is_none_or(|v| v >= 0.);
+            div()
+                .flex_1()
+                .max_w(px(COLUMN))
+                .h_full()
+                .relative()
+                .when(value.is_some(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom(relative(low))
+                            .h(relative((high - low).max(0.003)))
+                            .when(up, |d| d.rounded_t(px(RADIUS_SMALL)))
+                            .when(!up, |d| d.rounded_b(px(RADIUS_SMALL)))
+                            .bg(rgb(color)),
+                    )
+                })
+                .when(marked && !crowded && !many, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(-S3))
+                            .right(px(-S3))
+                            .bottom(relative(high))
+                            .mb(px(2.))
+                            .flex()
+                            .justify_center()
+                            .whitespace_nowrap()
+                            .caption()
+                            .semibold()
+                            .tabular()
+                            .child(value.map_or_else(String::new, figure)),
+                    )
+                })
+        });
+        div()
+            .h_full()
+            .w(relative(if crowded { 0.86 } else { 0.62 }))
+            .flex()
+            .justify_center()
+            .gap(px(if many { 2. } else { 0. }))
+            .children(columns)
+    }
+
+    /// One mark's parts, the first at the bottom, a gap between them.
+    fn stack(&self, at: usize, series: &[Series], palette: &Palette) -> Option<Div> {
+        let total: f64 = series.iter().filter_map(|s| value_at(s, at)).sum();
+        let parts: Vec<(f64, u32)> = series
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, one)| {
+                let value = value_at(one, at).filter(|v| *v > 0.)?;
+                Some((value, ink(nth, &one.name, palette)))
+            })
+            .collect();
+        let top = parts.len().checked_sub(1)?;
+        Some(
+            div()
+                .absolute()
+                .bottom_0()
+                .h(relative(share(self.up.place(total))))
+                .w(relative(0.62))
+                .max_w(px(COLUMN))
+                .flex()
+                .flex_col_reverse()
+                .gap(px(2.))
+                .children(parts.into_iter().enumerate().map(|(nth, (value, color))| {
+                    div()
+                        .w_full()
+                        .h(relative(fraction_of(value, total)))
+                        .flex_shrink(1.)
+                        .min_h(px(1.))
+                        .bg(rgb(color))
+                        .when(nth == top, |d| d.rounded_t(px(RADIUS_SMALL)))
+                })),
+        )
+    }
+
+    /// Where the lines pass this mark, shown while it is pointed at; the
+    /// marks that stand out always.
+    fn dots(&self, at: usize, series: &[Series], palette: &Palette) -> Vec<Div> {
+        let marked = self.marked.contains(&at) && self.labels.len() <= WRITTEN;
+        series
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, one)| {
+                let value = value_at(one, at)?;
+                Some(
+                    div()
+                        .absolute()
+                        .bottom(relative(share(self.up.place(value))))
+                        .mb(px(-POINT / 2.))
+                        .size(px(POINT))
+                        .rounded_full()
+                        .bg(rgb(ink(nth, &one.name, palette)))
+                        .border_2()
+                        .border_color(rgb(palette.work))
+                        .when(!marked, |d| {
+                            d.invisible().group_hover("mark", Styled::visible)
+                        })
+                        .when(marked, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(POINT))
+                                    .left(px(-S2))
+                                    .whitespace_nowrap()
+                                    .caption()
+                                    .semibold()
+                                    .tabular()
+                                    .child(figure(value)),
+                            )
+                        }),
+                )
+            })
+            .collect()
+    }
+
+    /// The line the person set, with its word at the right.
+    fn set_line(&self, palette: &Palette) -> Option<Div> {
+        let (value, word) = self.line.as_ref()?;
+        let place = share(self.up.place(*value));
+        let stroke = Stroke {
+            runs: vec![vec![(0., 0.5), (1., 0.5)]],
+            color: palette.muted,
+            under: None,
+            dashed: true,
+        };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(relative(place))
+                .h(px(LINE))
+                .child(painted(vec![stroke]))
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom(px(S1))
+                        .whitespace_nowrap()
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child(if word.is_empty() {
+                            figure(*value)
+                        } else {
+                            format!("{word} {}", figure(*value))
+                        }),
+                ),
+        )
+    }
+
+    /// The marks' names: one of every few, so they never touch.
+    fn names(&self, palette: &Palette) -> Div {
+        let every = self.labels.len().div_ceil(NAMED).max(1);
+        div()
+            .h(px(LABELS))
+            .flex()
+            .caption()
+            .tabular()
+            .text_color(rgb(palette.muted))
+            .children(self.labels.iter().enumerate().map(|(at, label)| {
+                div()
+                    .flex_1()
+                    .h_full()
+                    .relative()
+                    .flex()
+                    .justify_center()
+                    .when(at.is_multiple_of(every), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(S2))
+                                .whitespace_nowrap()
+                                .child(label.clone()),
+                        )
+                    })
+            }))
+    }
+
+    /// Two numbers a row, one across and one up.
+    pub(super) fn scatter(
+        &self,
+        id: &str,
+        (across, up): (&str, &str),
+        points: &[(f64, f64, Option<Box<str>>)],
+        height: f32,
+        palette: &Palette,
+    ) -> Div {
+        let Some(axis) = self.across else {
+            return div();
+        };
+        let color = palette.accent;
+        let dots = points.iter().enumerate().map(|(at, (x, y, name))| {
+            let told = format!(
+                "{}{} {}, {} {}",
+                name.as_ref().map_or_else(String::new, |n| format!("{n}: ")),
+                said(across),
+                figure(*x),
+                said(up),
+                figure(*y)
+            );
+            div()
+                .id(SharedString::from(format!("{id}-{at}")))
+                .absolute()
+                .left(relative(share(axis.place(*x))))
+                .bottom(relative(share(self.up.place(*y))))
+                .ml(px(-POINT / 2.))
+                .mb(px(-POINT / 2.))
+                .size(px(POINT))
+                .rounded_full()
+                .bg(rgba(faint(color, 0x99)))
+                .hover(move |s| s.bg(rgb(color)))
+                .tooltip(tip(SharedString::from(told), None))
+        });
+        let ticks = axis.ticks().map(|(value, place)| {
+            div()
+                .absolute()
+                .top(px(S2))
+                .left(relative(share(place)))
+                .child(
+                    // Centred under its place, whatever its width.
+                    div()
+                        .w(px(80.))
+                        .ml(px(-40.))
+                        .flex()
+                        .justify_center()
+                        .child(figure(value)),
+                )
+        });
+        let named = |text: &str| {
+            div()
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(said(text))
+        };
+        div().flex().flex_col().child(named(up).pb(px(S1))).child(
+            div()
+                .pl(px(scale_width(&self.up)))
+                .pr(px(S3))
+                .pt(px(S2))
+                .child(
+                    div()
+                        .relative()
+                        .h(px(height))
+                        .children(ruled(self.up, palette))
+                        .children(dots),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .h(px(LABELS))
+                        .caption()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .children(ticks),
+                )
+                .child(div().flex().justify_end().child(named(across))),
+        )
+    }
+}

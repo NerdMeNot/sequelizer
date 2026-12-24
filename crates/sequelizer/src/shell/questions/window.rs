@@ -1,0 +1,399 @@
+//! Questions in its window: the section's hold, what its events do, and
+//! the box that saves one over whichever page asked.
+
+use gpui::{
+    Context, Entity, Focusable as _, ParentElement as _, SharedString, Styled as _, Subscription,
+    Window, div, prelude::*, px,
+};
+use sequelizer_engine::Surface;
+use sequelizer_engine::chart::{Chart, Look};
+use sequelizer_engine::question::{Asks, CameFrom};
+use sequelizer_sql::build;
+use sequelizer_store::{NewQuestion, Question};
+
+use super::reader::{self, Reader};
+use super::save::{Found, QuestionSheet, QuestionSheetEvent};
+use super::{KeptFrom, Questions, QuestionsEvent};
+use crate::shell::table::TableView;
+use crate::shell::{Link, ObjectTab, Shell, came, sql_chip};
+use crate::theme::Palette;
+
+/// The section, and what it holds while other sections are shown.
+pub(in crate::shell) struct QuestionsHold {
+    pub view: Entity<Questions>,
+    reader: Entity<Reader>,
+    /// "Save as a question", while open.
+    sheet: Option<(Entity<QuestionSheet>, Subscription)>,
+    /// The question an answer in Converse opened, and the way back to it.
+    came: Option<(i64, came::CameFrom)>,
+    _events: Subscription,
+}
+
+impl QuestionsHold {
+    pub(in crate::shell) fn new(window: &Window, cx: &mut Context<Shell>) -> Self {
+        let reader = reader::reader(cx);
+        // An entity handle is a cheap reference.
+        let shared = reader.clone();
+        let view = cx.new(|cx| Questions::new(shared, cx));
+        let events = cx.subscribe_in(&view, window, Shell::on_questions);
+        Self {
+            view,
+            reader,
+            sheet: None,
+            came: None,
+            _events: events,
+        }
+    }
+}
+
+impl Shell {
+    /// Whether Questions is shown: the rail's section is lit.
+    pub(in crate::shell) fn questions_shown(&self) -> bool {
+        self.surface == Surface::Questions
+    }
+
+    /// Shows Questions, as it was left.
+    pub(in crate::shell) fn open_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.surface = Surface::Questions;
+        self.load_conversations(cx);
+        self.refresh_tray(cx);
+        self.questions
+            .view
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    /// Tells Questions which database the window is on.
+    pub(in crate::shell) fn place_questions(&self, cx: &mut Context<Self>) {
+        let Link::Open { label, connection } = &self.link else {
+            return;
+        };
+        let key = self.knowledge_scope(label, connection.database()).key;
+        let id = self.saved.as_ref().map(|saved| saved.id);
+        // A handle on the connection's queue, and the reader's own copy of
+        // where it goes.
+        let (like, saved) = (crate::db::Connection::clone(connection), self.saved.clone());
+        self.questions
+            .reader
+            .update(cx, |reader, _| reader.set_like(like, saved));
+        self.questions
+            .view
+            .update(cx, |view, cx| view.set_place(key, id, cx));
+    }
+
+    /// The catalog was read: Questions finds columns and filters in it.
+    pub(in crate::shell) fn questions_source(&self, cx: &mut Context<Self>) {
+        // The section holds a source of its own; the catalog is shared.
+        let source = self.source.clone();
+        self.questions
+            .view
+            .update(cx, |view, cx| view.set_source(source, cx));
+    }
+
+    fn on_questions(
+        &mut self,
+        view: &Entity<Questions>,
+        event: &QuestionsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            QuestionsEvent::OpenQuery { sql, title } => {
+                self.new_tab(sql, window, cx);
+                if let Some(tab) = self.tabs.last_mut() {
+                    // A title is a cheap shared string.
+                    tab.title = Some(title.clone());
+                }
+                cx.notify();
+            }
+            QuestionsEvent::Ask(about) => {
+                self.ask_about(None, window, cx);
+                if let Some((title, sql)) = about
+                    && self.converse_shown()
+                    && let Some(sql) = sql_chip(sql)
+                {
+                    let title = title.clone(); // a cheap shared string
+                    self.converse
+                        .view
+                        .update(cx, |view, cx| view.attach_query(title, sql, window, cx));
+                }
+            }
+            QuestionsEvent::Thread(id) => {
+                self.show_conversation(*id, window, cx);
+            }
+            QuestionsEvent::Save(new) => {
+                let (folders, source) = (view.read(cx).folders(), self.source.clone());
+                // The sheet's own copy: Cancel leaves the page as it was.
+                let new = Box::<NewQuestion>::clone(new);
+                let sheet = cx.new(|cx| QuestionSheet::new(new, folders, source, window, cx));
+                self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
+            }
+            QuestionsEvent::Tell(question) => {
+                let folders = view.read(cx).folders();
+                let question: &Question = question;
+                let sheet = cx.new(|cx| QuestionSheet::tell(question, folders, window, cx));
+                self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
+            }
+            QuestionsEvent::Listed => self.questions_listed(cx),
+            QuestionsEvent::Kept(id, folder, from) => self.question_kept(*id, folder, from, cx),
+        }
+    }
+
+    /// What was saved from elsewhere is question `id`: it says so there.
+    fn question_kept(&mut self, id: i64, folder: &str, from: &KeptFrom, cx: &mut Context<Self>) {
+        match from {
+            KeptFrom::Questions => {}
+            KeptFrom::Query(number) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.number == *number) {
+                    tab.question = Some(id);
+                }
+            }
+            KeptFrom::Table(view) => {
+                view.update(cx, |view, cx| view.set_question(Some(id), cx))
+                    // Its tab closed meanwhile.
+                    .ok();
+            }
+            KeptFrom::Answer(turn) => self.assistant.update(cx, |assistant, cx| {
+                assistant.kept_as(*turn, (id, folder.into()), cx);
+            }),
+        }
+        cx.notify();
+    }
+
+    /// The questions were read again: Query's list names them too, and
+    /// nothing says it is saved as one that is gone.
+    fn questions_listed(&mut self, cx: &mut Context<Self>) {
+        let all = self.questions.view.read(cx).all();
+        let named: Vec<(i64, SharedString)> = all
+            .iter()
+            .map(|q| (q.id, SharedString::from(q.name.to_string())))
+            .collect();
+        // The answers' own copies of the folders' names.
+        let folders: Vec<(i64, Box<str>)> = all.iter().map(|q| (q.id, q.folder.clone())).collect();
+        let gone = |id: i64| folders.iter().all(|(one, _)| *one != id);
+        for tab in &mut self.tabs {
+            tab.question = tab.question.filter(|id| !gone(*id));
+            if let Some(view) = tab.object.as_ref().and_then(ObjectTab::table)
+                && view.read(cx).question().is_some_and(gone)
+            {
+                view.update(cx, |view, cx| view.set_question(None, cx));
+            }
+        }
+        self.assistant
+            .update(cx, |assistant, _| assistant.questions_are(&folders));
+        self.saved_sql
+            .update(cx, |list, cx| list.set_questions(named, cx));
+        if self.finding {
+            self.finder
+                .update(cx, crate::shell::finder::Finder::refresh);
+        }
+        cx.notify();
+    }
+
+    /// Shows question `id` on its page.
+    pub(in crate::shell) fn show_question(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_questions(window, cx);
+        self.questions.view.update(cx, |view, cx| view.show(id, cx));
+    }
+
+    /// The question an answer was kept as, with the way back to it.
+    pub(in crate::shell) fn question_by_answer(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = self.questions.view.read(cx).all();
+        let folder = all.iter().find(|q| q.id == id).map(|q| &*q.folder);
+        let here = folder
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| format!("Saved in {folder}."));
+        self.questions.came = self.came_from(here.as_deref(), cx).map(|came| (id, came));
+        self.show_question(id, window, cx);
+    }
+
+    /// The bar over a question an answer led to.
+    pub(in crate::shell) fn question_came_bar(
+        &self,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        let (id, came) = self.questions.came.as_ref()?;
+        if self.questions.view.read(cx).shown() != Some(*id) {
+            return None;
+        }
+        self.way_back(came, palette, cx, |shell, window, cx| {
+            if let Some((_, came)) = shell.questions.came.take() {
+                shell.back_to(&came, window, cx);
+            }
+        })
+    }
+
+    /// "Save as question", for SQL from elsewhere.
+    fn save_as_question(
+        &mut self,
+        found: Found<'_>,
+        from: KeptFrom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (folders, source) = (self.questions.view.read(cx).folders(), self.source.clone());
+        let sheet = cx.new(|cx| QuestionSheet::of_sql(found, folders, source, window, cx));
+        self.show_question_sheet(sheet, from, window, cx);
+    }
+
+    /// The query tab in front, as a question: its whole text is one query.
+    pub(in crate::shell) fn save_tab_as_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
+            return;
+        };
+        let sql = tab.editor.read(cx).slice(0..usize::MAX).to_string();
+        let (suggested, look) = tab.chart.read(cx).to_keep(cx);
+        let name = tab.title.as_ref().map_or(suggested, ToString::to_string);
+        let found = Found {
+            sql: &sql,
+            name: &name,
+            came: CameFrom::Query,
+            look,
+        };
+        let from = KeptFrom::Query(tab.number);
+        self.save_as_question(found, from, window, cx);
+    }
+
+    /// An answer in a conversation, as a question.
+    pub(in crate::shell) fn keep_answer(
+        &mut self,
+        turn: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let assistant = self.assistant.read(cx);
+        let thread = assistant.thread();
+        let Some((sql, name, chart)) = assistant.to_keep(turn) else {
+            return;
+        };
+        let sql = sql.to_owned(); // the sheet is made while the answer may change
+        let found = Found {
+            sql: &sql,
+            name: &name,
+            came: CameFrom::Conversation(thread),
+            look: Look::of(chart),
+        };
+        self.save_as_question(found, KeptFrom::Answer(turn), window, cx);
+    }
+
+    /// A table's Data, as it is filtered, as a question that can still be
+    /// changed by picking.
+    pub(in crate::shell) fn save_table_as_question(
+        &mut self,
+        view: &Entity<TableView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let built = view.read(cx).to_keep(cx);
+        let (folders, source) = (self.questions.view.read(cx).folders(), self.source.clone());
+        let Some(sql) = build::write(source.dialect, &built) else {
+            return;
+        };
+        let new = NewQuestion {
+            name: built.suggests().into(),
+            came: CameFrom::Explorer,
+            asks: Asks {
+                sql: sql.into(),
+                built: Some(built),
+                ..Asks::default()
+            },
+            look: Look::of(Chart::Table),
+            ..NewQuestion::default()
+        };
+        let sheet = cx.new(|cx| QuestionSheet::new(Box::new(new), folders, source, window, cx));
+        self.show_question_sheet(sheet, KeptFrom::Table(view.downgrade()), window, cx);
+    }
+
+    fn show_question_sheet(
+        &mut self,
+        sheet: Entity<QuestionSheet>,
+        from: KeptFrom,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe_in(&sheet, window, move |shell, _, event, window, cx| {
+            shell.questions.sheet = None;
+            let view = &shell.questions.view;
+            match event {
+                QuestionSheetEvent::Closed => {}
+                QuestionSheetEvent::Tell {
+                    id,
+                    name,
+                    answers,
+                    folder,
+                } => {
+                    // The store's own copies.
+                    let told = (name.clone(), answers.clone(), folder.clone());
+                    view.update(cx, |view, cx| view.tell(*id, told, cx));
+                }
+                QuestionSheetEvent::Save(new) => {
+                    // The store's own copy.
+                    let (new, from) = (NewQuestion::clone(new), from.clone());
+                    let folder = new.folder.clone(); // said where it was saved
+                    view.update(cx, |view, cx| {
+                        view.save_new(
+                            new,
+                            move |view, saved, cx| match (saved, from) {
+                                (Ok(id), KeptFrom::Questions) => view.show(id, cx),
+                                (Ok(id), from) => {
+                                    cx.emit(QuestionsEvent::Kept(id, folder, from));
+                                }
+                                (Err(reason), _) => view.trouble(reason),
+                            },
+                            cx,
+                        );
+                    });
+                }
+            }
+            if shell.questions_shown() {
+                shell
+                    .questions
+                    .view
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            } else if shell.converse_shown() {
+                shell.open_converse(window, cx);
+            } else {
+                shell.show_tab(shell.active, window, cx);
+            }
+            cx.notify();
+        });
+        self.questions.sheet = Some((sheet, events));
+        cx.notify();
+    }
+
+    /// The box over the page.
+    pub(in crate::shell) fn question_sheet(&self, palette: &Palette) -> Option<gpui::Div> {
+        self.questions.sheet.as_ref().map(|(sheet, _)| {
+            div()
+                .absolute()
+                .inset_0()
+                .pt(px(96.))
+                .flex()
+                .justify_center()
+                .items_start()
+                .bg(gpui::rgba(palette.shadow))
+                .occlude()
+                // An entity handle is a cheap reference.
+                .child(sheet.clone())
+        })
+    }
+}

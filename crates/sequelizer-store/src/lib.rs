@@ -21,6 +21,7 @@ mod group;
 mod health;
 mod knowledge;
 mod open_tabs;
+mod questions;
 mod schema;
 mod shift;
 mod threads;
@@ -34,6 +35,7 @@ pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
+pub use questions::{NewQuestion, Question, Version};
 pub use shift::Unseen;
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 pub use values::{KeptColumn, ValueWord};
@@ -1223,6 +1225,7 @@ const fn surface_str(surface: Surface) -> &'static str {
         Surface::Admin => "admin",
         Surface::Atlas => "atlas",
         Surface::Converse => "converse",
+        Surface::Questions => "questions",
     }
 }
 
@@ -1232,6 +1235,7 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "admin" => Ok(Surface::Admin),
         "atlas" => Ok(Surface::Atlas),
         "converse" => Ok(Surface::Converse),
+        "questions" => Ok(Surface::Questions),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
     }
 }

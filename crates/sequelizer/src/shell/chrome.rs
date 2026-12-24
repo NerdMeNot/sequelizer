@@ -117,6 +117,7 @@ impl Shell {
                                 _ if !Self::has_results(tab, cx) => d.child(rows_here(palette)),
                                 // Entity handles are cheap references.
                                 Panel::Result(_) => d.child(tab.shown().clone()),
+                                Panel::Chart => d.child(tab.chart.clone()),
                                 Panel::Plan => d.child(tab.plan.clone()),
                             }))
                             .children(self.carried_card(tab, palette, cx)),

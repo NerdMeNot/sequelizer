@@ -743,6 +743,14 @@ fn answer_made(at: usize, turn: &Turn, question: &str) -> Option<Made> {
     }
     if let Some(asking) = &turn.ask {
         let said = match (&asking.ran, &asking.sql) {
+            (Some(_), _) if asking.kept.is_some() => {
+                let folder = asking.kept.as_ref().map_or("", |(_, folder)| folder);
+                if folder.is_empty() {
+                    "Saved as a question".to_owned()
+                } else {
+                    format!("Saved in {folder}")
+                }
+            }
             (Some(ran), _) => format!(
                 "{} · {} ms",
                 units::count(

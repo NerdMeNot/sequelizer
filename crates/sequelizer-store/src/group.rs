@@ -263,7 +263,7 @@ pub(crate) fn place(tx: &Transaction<'_>, joining: Joining<'_>) -> Result<i64> {
 
 /// When database `from` is gone (its last connection joined `to`), what
 /// was known about it goes with it: every version, and its proposals
-/// where `to` has none waiting.
+/// where `to` has none waiting. Its questions go too.
 pub(crate) fn carry_knowledge(tx: &Transaction<'_>, from: i64, to: i64) -> Result<()> {
     let gone: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM database_group WHERE id = ?1)",
@@ -274,6 +274,10 @@ pub(crate) fn carry_knowledge(tx: &Transaction<'_>, from: i64, to: i64) -> Resul
         return Ok(());
     }
     let (from, to) = (database_key(from), database_key(to));
+    tx.execute(
+        "UPDATE question SET connection = ?2 WHERE connection = ?1 AND database = ''",
+        params![from, to],
+    )?;
     tx.execute(
         "UPDATE knowledge SET connection = ?2 WHERE connection = ?1 AND database = ''",
         params![from, to],

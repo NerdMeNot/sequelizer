@@ -1,0 +1,548 @@
+//! A question as it stands on its page: what it asks, the values its
+//! filters hold just now, the filters added only for now, and the SQL
+//! that comes of them. No drawing and nothing read.
+
+use gpui::SharedString;
+use sequelizer_context::ask::period::Day;
+use sequelizer_context::{Catalog, Name};
+use sequelizer_engine::chart::Look;
+use sequelizer_engine::filter::{Family, Test};
+use sequelizer_engine::question::{
+    Accepts, Against, Asks, Blank, Built, Col, Holds, Joined, Only, called,
+};
+use sequelizer_sql::blanks::{self, Given, Unfilled};
+use sequelizer_sql::{Dialect, build, quote_name_in};
+
+/// What a filter holds just now.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(in crate::shell) enum Value {
+    #[default]
+    Any,
+    /// As typed; a day may be said from today: `30 days ago`.
+    One(Box<str>),
+    Many(Vec<Box<str>>),
+}
+
+impl Value {
+    /// What `blank` starts at.
+    fn start(blank: &Blank) -> Self {
+        let starts = blank.starts.trim();
+        if starts.is_empty() {
+            Self::Any
+        } else if blank.accepts == Accepts::List {
+            Self::Many(vec![starts.into()])
+        } else {
+            Self::One(starts.into())
+        }
+    }
+
+    /// The values themselves, however many.
+    pub(in crate::shell) fn all(&self) -> &[Box<str>] {
+        match self {
+            Self::Any => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many,
+        }
+    }
+}
+
+/// A filter added for now: the question itself doesn't have it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::shell) struct Extra {
+    /// What the query calls the table it is on, or reaches it from.
+    pub handle: Box<str>,
+    /// The step to the column's own table, when it is one away.
+    pub through: Option<Joined>,
+    pub only: Only,
+}
+
+impl Extra {
+    /// "Product", and what it holds.
+    pub(in crate::shell) fn said(&self) -> (String, String) {
+        let value = match &self.only.holds {
+            Holds::Fixed(test) => test_said(test, Family::of(&self.only.col.type_name)),
+            Holds::Asked(_, name) => name.to_string(),
+        };
+        (called(&self.only.col.name), value)
+    }
+
+    fn condition(&self, dialect: Dialect) -> Option<String> {
+        if let Some(join) = &self.through {
+            return build::through(dialect, &self.handle, join, &self.only);
+        }
+        let column = format!(
+            "{}.{}",
+            quote_name_in(dialect, &self.handle),
+            quote_name_in(dialect, &self.only.col.name)
+        );
+        build::condition(dialect, &column, &self.only)
+    }
+}
+
+/// A test's values as people read them: "damaged, late", "over 40".
+pub(in crate::shell) fn test_said(test: &Test, family: Family) -> String {
+    let timely = family == Family::Time;
+    match test {
+        Test::Equals(v) => v.to_string(),
+        Test::NotEquals(v) => format!("not {v}"),
+        Test::OneOf(values) => values.join(", "),
+        Test::Contains(v) => format!("holds {v}"),
+        Test::Above(v) => format!("{} {v}", if timely { "after" } else { "over" }),
+        Test::Below(v) => format!("{} {v}", if timely { "before" } else { "under" }),
+        Test::IsNull => "is empty".to_owned(),
+        Test::IsNotNull => "is not empty".to_owned(),
+        Test::InLast { amount: 1, unit } => format!("in the last {}", unit.word(1)),
+        Test::InLast { amount, unit } => format!("in the last {amount} {}", unit.word(*amount)),
+        Test::PathEquals { value, .. } => value.to_string(),
+    }
+}
+
+/// Why a question can't be answered yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::shell) enum Missing {
+    /// Nothing is asked yet.
+    Nothing,
+    /// This filter needs a value.
+    Value(SharedString),
+    /// It can't be asked as it is, in a sentence.
+    Wrong(SharedString),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(in crate::shell) struct Sheet {
+    pub asks: Asks,
+    pub look: Look,
+    values: Vec<(Box<str>, Value)>,
+    pub extras: Vec<Extra>,
+}
+
+/// A value ready to be written.
+enum Ready<'a> {
+    Nothing,
+    Number(&'a str),
+    Text(&'a str),
+    Day(String),
+    Each(&'a [Box<str>]),
+}
+
+impl Sheet {
+    pub(in crate::shell) fn new(asks: Asks, look: Look) -> Self {
+        Self {
+            asks,
+            look,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::shell) fn blank(&self, name: &str) -> Option<&Blank> {
+        self.asks.blanks.iter().find(|b| &*b.name == name)
+    }
+
+    /// What `blank` holds: what the person set, or where it starts.
+    pub(in crate::shell) fn value(&self, blank: &Blank) -> Value {
+        let set = self.values.iter().find(|(name, _)| *name == blank.name);
+        // Fixed, it is always its start.
+        match set.filter(|_| blank.changes) {
+            Some((_, value)) => value.clone(), // kept here, drawn there
+            None => Value::start(blank),
+        }
+    }
+
+    pub(in crate::shell) fn set_value(&mut self, name: &str, value: Value) {
+        self.values.retain(|(known, _)| **known != *name);
+        self.values.push((name.into(), value));
+    }
+
+    /// Goes back to where the filters start.
+    pub(in crate::shell) fn restart(&mut self, name: &str) {
+        self.values.retain(|(known, _)| **known != *name);
+    }
+
+    /// The question's SQL with the filters added for now, its blanks still
+    /// blank.
+    fn narrowed(&self, dialect: Dialect) -> Result<String, Missing> {
+        if self.asks.sql.trim().is_empty() {
+            return Err(Missing::Nothing);
+        }
+        self.extras
+            .iter()
+            .try_fold(self.asks.sql.to_string(), |sql, extra| {
+                extra
+                    .condition(dialect)
+                    .and_then(|condition| blanks::narrowed(dialect, &sql, &condition))
+                    .ok_or_else(|| {
+                        Missing::Wrong(
+                            format!("{} can\u{2019}t be added to this query.", extra.said().0)
+                                .into(),
+                        )
+                    })
+            })
+    }
+
+    /// The SQL that answers it, every value in its place.
+    pub(in crate::shell) fn sql(&self, dialect: Dialect, today: Day) -> Result<String, Missing> {
+        self.fill(dialect, &self.narrowed(dialect)?, today, None)
+    }
+
+    /// `sql` with the filters' values; `shifted` moves one day by so many.
+    fn fill(
+        &self,
+        dialect: Dialect,
+        sql: &str,
+        today: Day,
+        shifted: Option<(&str, i64)>,
+    ) -> Result<String, Missing> {
+        let values: Vec<(&Blank, Value)> = self
+            .asks
+            .blanks
+            .iter()
+            .map(|blank| (blank, self.value(blank)))
+            .collect();
+        let ready: Vec<(&str, Ready<'_>)> = values
+            .iter()
+            .map(|(blank, value)| {
+                let ready = ready(blank, value, today)?;
+                let moved = match (ready, shifted) {
+                    (Ready::Day(iso), Some((name, days))) if *blank.name == *name => {
+                        let day = Day::said(&iso, today).map(|d| d.plus_days(days));
+                        Ready::Day(day.map_or(iso, Day::iso))
+                    }
+                    (ready, _) => ready,
+                };
+                Ok((&*blank.name, moved))
+            })
+            .collect::<Result<_, Missing>>()?;
+        let given = |name: &str| {
+            let (_, ready) = ready.iter().find(|(known, _)| *known == name)?;
+            Some(match ready {
+                Ready::Nothing => Given::Nothing,
+                Ready::Number(text) => Given::Number(text),
+                Ready::Text(text) => Given::Text(text),
+                Ready::Day(iso) => Given::Day(iso),
+                Ready::Each(values) => Given::Each(values),
+            })
+        };
+        blanks::fill(dialect, sql, given).map_err(|wrong| {
+            let named = |name: &str| {
+                let blank = self.blank(name);
+                SharedString::from(
+                    blank.map_or_else(|| format!(":{name}"), |b| b.called.to_string()),
+                )
+            };
+            match &wrong {
+                Unfilled::Needed(name) | Unfilled::Unknown(name) => Missing::Value(named(name)),
+                Unfilled::OnlyOne(name) => {
+                    Missing::Wrong(format!("{} takes one value here.", named(name)).into())
+                }
+                Unfilled::NotANumber(name) => {
+                    Missing::Wrong(format!("{} takes a number.", named(name)).into())
+                }
+            }
+        })
+    }
+
+    /// The SQL for the period before the one shown: as many days, just
+    /// before the date it starts from. `None` where the question has no
+    /// such date, or can't be held to end there.
+    pub(in crate::shell) fn before(
+        &self,
+        dialect: Dialect,
+        catalog: &Catalog,
+        search_path: &[&str],
+        today: Day,
+    ) -> Option<String> {
+        let sql = self.narrowed(dialect).ok()?;
+        let found = blanks::blanks(dialect, &sql, catalog, search_path);
+        let (blank, table, column) = found.iter().filter(|f| !f.picks).find_map(|f| {
+            let blank = self.blank(&f.name)?;
+            let (table, column) = f.column?;
+            (blank.accepts == Accepts::Date).then_some((blank, table, column))
+        })?;
+        let since = match self.value(blank) {
+            Value::One(text) => Day::said(&text, today)?,
+            Value::Any | Value::Many(_) => return None,
+        };
+        // Whole weeks, so a week's days stand against the same days.
+        let days = (today.days_since(since) + 1).max(1);
+        let days = days + (7 - days % 7) % 7;
+        let handle = blanks::reads(dialect, &sql, catalog, search_path)
+            .into_iter()
+            .find(|read| read.table.name == table.name)?
+            .handle;
+        let ends = Extra {
+            handle,
+            through: None,
+            only: Only {
+                col: Col {
+                    table: 0,
+                    // The condition's own copies.
+                    name: column.name.clone(),
+                    type_name: column.type_name.clone(),
+                },
+                holds: Holds::Fixed(Test::Below(since.iso().into())),
+            },
+        };
+        let ended = blanks::narrowed(dialect, &sql, &ends.condition(dialect)?)?;
+        self.fill(dialect, &ended, today, Some((&blank.name, -days)))
+            .ok()
+    }
+
+    /// Reads the blanks of `sql` into the question: those it had keep what
+    /// was said of them, new ones are read from the column each is held
+    /// against, and those gone go.
+    pub(in crate::shell) fn read_blanks(
+        &mut self,
+        dialect: Dialect,
+        catalog: &Catalog,
+        search_path: &[&str],
+    ) {
+        let found = blanks::blanks(dialect, &self.asks.sql, catalog, search_path);
+        let blanks = found
+            .iter()
+            .map(|found| match self.blank(&found.name) {
+                Some(known) => known.clone(), // moves to its new place in the list
+                None => blank_of(found),
+            })
+            .collect();
+        self.asks.blanks = blanks;
+    }
+
+    /// Keeps the filters added for now as the question's own: each asks
+    /// for the value it holds.
+    pub(in crate::shell) fn keep_extras(&mut self, dialect: Dialect) -> Result<(), Missing> {
+        for extra in std::mem::take(&mut self.extras) {
+            self.keep_extra(dialect, &extra)?;
+        }
+        Ok(())
+    }
+
+    fn keep_extra(&mut self, dialect: Dialect, extra: &Extra) -> Result<(), Missing> {
+        let cannot = || {
+            Missing::Wrong(
+                format!("{} can\u{2019}t be kept on this question.", extra.said().0).into(),
+            )
+        };
+        let asked = asked_of(&extra.only);
+        let Some((value, against)) = asked else {
+            // Nothing in it to ask for: it stays as it is.
+            let condition = extra.condition(dialect).ok_or_else(cannot)?;
+            self.asks.sql = blanks::narrowed(dialect, &self.asks.sql, &condition)
+                .ok_or_else(cannot)?
+                .into();
+            self.asks.built = None;
+            return Ok(());
+        };
+        let name = self.free_name(&extra.only.col.name);
+        let only = Only {
+            col: extra.only.col.clone(), // the filter's words still read it
+            holds: Holds::Asked(against, name.as_str().into()),
+        };
+        let built = self
+            .asks
+            .built
+            .as_ref()
+            .and_then(|built| with_only(built, extra, &only));
+        let sql = match &built {
+            Some(built) => build::write(dialect, built),
+            None => Extra {
+                only,
+                handle: extra.handle.clone(),
+                through: extra.through.clone(),
+            }
+            .condition(dialect)
+            .and_then(|condition| blanks::narrowed(dialect, &self.asks.sql, &condition)),
+        };
+        self.asks.sql = sql.ok_or_else(cannot)?.into();
+        self.asks.built = built;
+        let many = matches!(value, Value::Many(_));
+        self.asks.blanks.push(Blank {
+            accepts: Accepts::of_column(&extra.only.col.type_name, many),
+            many,
+            may_be_empty: true,
+            ..Blank::named(&name)
+        });
+        self.set_value(&name, value);
+        Ok(())
+    }
+
+    /// `name` as a blank no other has, in letters SQL reads back.
+    pub(in crate::shell) fn free_name(&self, name: &str) -> String {
+        let plain: String = name
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .collect();
+        let base = if plain.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            plain.to_lowercase()
+        } else {
+            format!("n{plain}")
+        };
+        blanks::numbered(&base, |tried| self.blank(tried).is_some())
+    }
+}
+
+/// The value a fixed condition would ask for, and how it is held.
+fn asked_of(only: &Only) -> Option<(Value, Against)> {
+    // The value moves from the filter to the blank: its own copy.
+    match &only.holds {
+        Holds::Fixed(Test::Equals(v)) => Some((Value::One(v.clone()), Against::Is)),
+        Holds::Fixed(Test::OneOf(values)) => Some((Value::Many(values.to_vec()), Against::Is)),
+        Holds::Fixed(Test::InLast { amount, unit })
+            if *unit != sequelizer_engine::filter::Unit::Minute
+                && *unit != sequelizer_engine::filter::Unit::Hour =>
+        {
+            let ago = format!("{amount} {} ago", unit.word(*amount));
+            Some((Value::One(ago.into()), Against::From))
+        }
+        Holds::Fixed(_) | Holds::Asked(..) => None,
+    }
+}
+
+/// `built` with `only` on the column `extra` reaches, joined to its table
+/// where it isn't yet; `None` where the filter starts from a joined table.
+fn with_only(built: &Built, extra: &Extra, only: &Only) -> Option<Built> {
+    if extra.handle != built.table {
+        return None;
+    }
+    let mut built = built.clone(); // the question's own stays as it was
+    let table = match &extra.through {
+        None => 0,
+        Some(join) => join_place(&mut built, join),
+    };
+    let col = Col {
+        table,
+        name: only.col.name.clone(),
+        type_name: only.col.type_name.clone(),
+    };
+    built.only.push(Only {
+        col,
+        holds: only.holds.clone(),
+    });
+    Some(built)
+}
+
+/// Where `join` stands among `built`'s tables, added if it isn't there.
+pub(in crate::shell) fn join_place(built: &mut Built, join: &Joined) -> usize {
+    if let Some(at) = built.joins.iter().position(|known| known == join) {
+        return at + 1;
+    }
+    built.joins.push(join.clone()); // the picker keeps offering it
+    built.joins.len()
+}
+
+/// A blank as its first sight in the SQL suggests.
+fn blank_of(found: &blanks::Found<'_>) -> Blank {
+    let blank = Blank::named(&found.name);
+    if found.counts {
+        return Blank {
+            accepts: Accepts::Number,
+            starts: "10".into(),
+            ..blank
+        };
+    }
+    let Some((table, column)) = found.column else {
+        return Blank {
+            may_be_empty: found.empties,
+            ..blank
+        };
+    };
+    // Compared whole, text is one of the values its column holds.
+    let listed = found.picks
+        && matches!(
+            Family::of(&column.type_name),
+            Family::Text | Family::Boolean | Family::Other
+        );
+    let accepts = Accepts::of_column(&column.type_name, listed);
+    let from = (accepts == Accepts::List).then(|| source_of(&table.name, &column.name).into());
+    Blank {
+        accepts,
+        from,
+        many: accepts == Accepts::List && !found.empties,
+        starts: if accepts == Accepts::Date {
+            "30 days ago".into()
+        } else {
+            Box::default()
+        },
+        may_be_empty: accepts != Accepts::Date || found.empties,
+        ..blank
+    }
+}
+
+/// `schema.table.column`, as a list's source is kept.
+pub(in crate::shell) fn source_of(table: &Name, column: &str) -> String {
+    format!("{}.{}.{column}", table.schema, table.table)
+}
+
+/// The schema, table and column of a list's source, against the catalog:
+/// a name may hold a dot.
+pub(in crate::shell) fn source_in(catalog: &Catalog, source: &str) -> Option<(Name, Box<str>)> {
+    catalog.tables().iter().find_map(|table| {
+        let column = source
+            .strip_prefix(&*table.name.schema)?
+            .strip_prefix('.')?
+            .strip_prefix(&*table.name.table)?
+            .strip_prefix('.')?;
+        let known = table.columns.iter().find(|c| *c.name == *column)?;
+        // The caller's own: the catalog may be read again meanwhile.
+        Some((table.name.clone(), known.name.clone()))
+    })
+}
+
+/// A list's source as typed, whole: the schema may be left out where only
+/// one table has the name.
+pub(in crate::shell) fn source_typed(catalog: &Catalog, typed: &str) -> Option<String> {
+    if let Some((table, column)) = source_in(catalog, typed) {
+        return Some(source_of(&table, &column));
+    }
+    let mut found = catalog.tables().iter().filter_map(|table| {
+        let column = typed.strip_prefix(&*table.name.table)?.strip_prefix('.')?;
+        let known = table.columns.iter().any(|c| *c.name == *column);
+        known.then(|| source_of(&table.name, column))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, Missing> {
+    // Drawn words own their text.
+    let called = || SharedString::from(blank.called.to_string());
+    let all = value.all();
+    let empty = all.iter().all(|v| v.trim().is_empty());
+    if empty {
+        return if blank.may_be_empty {
+            Ok(Ready::Nothing)
+        } else {
+            Err(Missing::Value(called()))
+        };
+    }
+    let first = all.first().map_or("", |v| &**v);
+    Ok(match blank.accepts {
+        Accepts::Number => Ready::Number(first),
+        Accepts::Text => Ready::Text(first),
+        Accepts::Date => Ready::Day(
+            Day::said(first, today)
+                .ok_or_else(|| {
+                    Missing::Wrong(format!("{} takes a date, such as 2026-10-05.", called()).into())
+                })?
+                .iso(),
+        ),
+        Accepts::List => Ready::Each(all),
+    })
+}
+
+/// What a filter's pill says it holds.
+pub(in crate::shell) fn value_said(blank: &Blank, value: &Value, today: Day) -> String {
+    match (value.all(), blank.accepts) {
+        ([], _) if blank.may_be_empty => "Any".to_owned(),
+        ([], _) => "Needed".to_owned(),
+        ([day], Accepts::Date) => Day::said(day, today).map_or_else(
+            || day.to_string(),
+            |day| format!("{} {}", day.short(), day.year),
+        ),
+        ([one], _) => one.to_string(),
+        ([first, rest @ ..], _) => format!("{first} and {} more", rest.len()),
+    }
+}
+
+#[cfg(test)]
+#[path = "sheet_tests.rs"]
+mod tests;

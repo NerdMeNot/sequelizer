@@ -6,6 +6,8 @@
 //! Each dialect (PostgreSQL, SQLite) is data: one set of rules read by the
 //! one lexer, splitter and completer.
 
+pub mod blanks;
+pub mod build;
 mod complete;
 mod dialect;
 pub mod keywords;

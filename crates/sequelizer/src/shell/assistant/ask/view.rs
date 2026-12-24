@@ -19,7 +19,8 @@ use super::{Asking, Face, Guess, Phase, Ran, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::describe::view::strip;
-use crate::shell::assistant::{Assistant, Turn};
+use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
+use crate::shell::run_bar::save_button;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
@@ -900,7 +901,13 @@ fn answer_card(
                 .child(face_switch(this, index, (faces, shown), palette)),
         )
         .child(body)
-        .child(rows_foot(this, index, ran, palette))
+        .child(rows_foot(
+            this,
+            index,
+            ran,
+            asking.kept.as_ref().map(|(id, _)| *id),
+            palette,
+        ))
 }
 
 /// Chart, Rows, SQL: the one shown raised on the track.
@@ -1010,7 +1017,13 @@ fn rows_grid(ran: &Ran, palette: &Palette) -> Vec<Div> {
 }
 
 /// How many rows and how long, and the ways on.
-fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Palette) -> Div {
+fn rows_foot(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    ran: &Ran,
+    kept: Option<i64>,
+    palette: &Palette,
+) -> Div {
     let said = match (ran.rows.len(), ran.more) {
         (0, _) => "No rows".to_owned(),
         (1, false) => "1 row".to_owned(),
@@ -1027,7 +1040,11 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
     } else {
         format!(" · withheld {}", ran.withheld.join(", "))
     };
-    let (open, copy) = (WeakEntity::clone(this), WeakEntity::clone(this));
+    let (open, copy, keep) = (
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+    );
     div()
         .px(px(S2))
         .h(px(40.))
@@ -1044,6 +1061,24 @@ fn rows_foot(this: &WeakEntity<Assistant>, index: usize, ran: &Ran, palette: &Pa
                 .on_click(move |_, _, cx| {
                     open.update(cx, |assistant, cx| assistant.open_asked(index, cx))
                         .ok();
+                }),
+        )
+        .child(
+            save_button(("ask-keep", index), kept)
+                .small()
+                .render(palette)
+                .debug_selector(move || format!("ask-keep-{index}"))
+                .on_click(move |_, _, cx| {
+                    keep.update(cx, |assistant, cx| {
+                        let turn = assistant.turns.get(index).map(|turn| turn.id);
+                        if let Some(event) = kept
+                            .map(AssistantEvent::Question)
+                            .or_else(|| turn.map(AssistantEvent::Keep))
+                        {
+                            cx.emit(event);
+                        }
+                    })
+                    .ok();
                 }),
         )
         .child(

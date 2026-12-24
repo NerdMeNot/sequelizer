@@ -4,6 +4,7 @@ mod ai;
 mod ai_reader;
 mod ai_switch;
 mod assets;
+mod charts;
 mod connect;
 mod db;
 mod delimited;

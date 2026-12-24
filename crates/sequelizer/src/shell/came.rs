@@ -24,14 +24,15 @@ pub(super) struct CameFrom {
     words: SharedString,
 }
 
-/// `From “Why did refunds jump?”. The carrier column is here.`
-fn words(asked: &str, column: Option<&str>) -> String {
+/// `From “Why did refunds jump?”. The carrier column is here.`: `here`
+/// says what is, in a sentence.
+fn words(asked: &str, here: Option<&str>) -> String {
     let first = asked.lines().next().unwrap_or_default().trim();
     let short = match first.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}…", first.get(..end).unwrap_or(first).trim_end()),
         None => first.to_owned(),
     };
-    let here = column.map(|column| format!(" The {column} column is here."));
+    let here = here.map(|here| format!(" {here}"));
     format!("From “{short}”.{}", here.unwrap_or_default())
 }
 
@@ -46,17 +47,12 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
-        let came = self.converse_shown().then(|| {
-            let assistant = self.assistant.read(cx);
-            assistant.began_with().map(|asked| CameFrom {
-                thread: assistant.thread(),
-                words: words(asked, column).into(),
-            })
-        });
+        let here = column.map(|column| format!("The {column} column is here."));
+        let came = self.came_from(here.as_deref(), cx);
         open(self, window, cx);
         // Admin and the lists aren't tabs, and have their own way back.
         if self.surface == sequelizer_engine::Surface::Work
-            && let Some(came) = came.flatten()
+            && let Some(came) = came
             && let Some(tab) = self.tabs.get_mut(self.active)
         {
             tab.came = Some(came);
@@ -64,14 +60,31 @@ impl Shell {
         }
     }
 
-    /// Back to the conversation the tab in front came from: the one it
-    /// was, whatever has been opened in Converse since.
+    /// The conversation shown in Converse, for what is opened from it now;
+    /// `here` says what it finds there. `None` from anywhere else.
+    pub(super) fn came_from(&self, here: Option<&str>, cx: &gpui::App) -> Option<CameFrom> {
+        let assistant = self.assistant.read(cx);
+        let asked = assistant.began_with().filter(|_| self.converse_shown())?;
+        Some(CameFrom {
+            thread: assistant.thread(),
+            words: words(asked, here).into(),
+        })
+    }
+
+    /// Back to the conversation the tab in front came from.
     fn back_to_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let came = self
             .tabs
             .get_mut(self.active)
             .and_then(|tab| tab.came.take());
-        let Some(came) = came else { return };
+        if let Some(came) = came {
+            self.back_to(&came, window, cx);
+        }
+    }
+
+    /// Back to a conversation: the one it was, whatever has been opened in
+    /// Converse since.
+    pub(super) fn back_to(&mut self, came: &CameFrom, window: &mut Window, cx: &mut Context<Self>) {
         self.open_converse(window, cx);
         if let Some(thread) = came.thread
             && self.assistant.read(cx).thread() != Some(thread)
@@ -82,10 +95,34 @@ impl Shell {
         }
     }
 
-    /// The bar over a tab opened from a conversation, while AI is on:
-    /// without it there is nowhere to go back to.
+    /// The bar over a tab opened from a conversation.
     pub(super) fn came_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let came = self.active_tab()?.came.as_ref()?;
+        self.way_back(came, palette, cx, Self::back_to_conversation)
+    }
+
+    /// Shows conversation `id` in Converse.
+    pub(super) fn show_conversation(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_converse(window, cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.open_thread(id, cx));
+        self.converse_afresh(window, cx);
+    }
+
+    /// A bar that says which conversation led here, and `back` to it, while
+    /// AI is on: without it there is nowhere to go back to.
+    pub(super) fn way_back(
+        &self,
+        came: &CameFrom,
+        palette: &Palette,
+        cx: &Context<Self>,
+        back: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Option<Div> {
         self.ai_on(cx).then(|| {
             div()
                 .debug_selector(|| "came-from".to_owned())
@@ -114,8 +151,8 @@ impl Shell {
                         .icon(Icon::Back)
                         .render(palette)
                         .debug_selector(|| "came-back".to_owned())
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.back_to_conversation(window, cx);
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            back(shell, window, cx);
                         })),
                 )
         })
@@ -129,7 +166,7 @@ mod tests {
     #[test]
     fn the_bar_names_the_question_and_what_is_here() {
         assert_eq!(
-            words("Why did refunds jump?", Some("carrier")),
+            words("Why did refunds jump?", Some("The carrier column is here.")),
             "From “Why did refunds jump?”. The carrier column is here."
         );
         assert_eq!(words("  Sales\nper week ", None), "From “Sales”.");

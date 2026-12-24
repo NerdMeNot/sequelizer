@@ -39,12 +39,14 @@ use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::shell::filters::{FilterBar, FilterEvent};
+use crate::shell::run_bar::save_button;
 use crate::theme::size::{FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
 use sequelizer_engine::filter::{Filter, Test};
+use sequelizer_engine::question::{Built, Col, Holds, Only};
 
 /// The table tab's sub-tabs, in the order they show; the last four are
 /// under More.
@@ -126,6 +128,10 @@ pub(super) enum TableEvent {
     ReadProfile,
     /// Open this text in a new query tab.
     OpenSql(String),
+    /// Keep Data, as filtered, as a question.
+    Keep,
+    /// Show the question it was kept as.
+    Question(i64),
     /// Open another table's tab.
     Open { schema: Box<str>, name: Box<str> },
     /// A new conversation with this table added to its question.
@@ -188,6 +194,8 @@ pub(super) struct TableView {
     over: Option<relations::Over>,
     /// Data's filters, over the grid.
     filters: Entity<FilterBar>,
+    /// The question Data was kept as, until its filters change.
+    question: Option<i64>,
     _filter_events: Subscription,
     /// The login, for saying what it may read.
     login: SharedString,
@@ -354,9 +362,14 @@ impl TableView {
             editor
         });
         let filters = cx.new(|cx| FilterBar::new(cx));
-        let filter_events = cx.subscribe(&filters, |_, _, event: &FilterEvent, cx| match event {
-            FilterEvent::Changed => cx.emit(TableEvent::Filtered),
-        });
+        let filter_events =
+            cx.subscribe(&filters, |view, _, event: &FilterEvent, cx| match event {
+                FilterEvent::Changed => {
+                    // Other rows than the question it was kept as.
+                    view.question = None;
+                    cx.emit(TableEvent::Filtered);
+                }
+            });
         let grid_events = cx.subscribe_in(
             &grid,
             window,
@@ -416,6 +429,7 @@ impl TableView {
             over: None,
             read_at: SharedString::default(),
             filters,
+            question: None,
             _filter_events: filter_events,
             login: SharedString::default(),
             // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
@@ -601,6 +615,35 @@ impl TableView {
             .into();
         self.grid
             .update(cx, |grid, cx| grid.browse(connection, source, estimate, cx));
+    }
+
+    /// Data as it is filtered now, for a question of the same rows.
+    pub(super) fn to_keep(&self, cx: &gpui::App) -> Built {
+        let filters = self.filters.read(cx).filters();
+        // The question's own copies of the filters.
+        let only = filters.iter().map(|filter| Only {
+            col: Col {
+                table: 0,
+                name: filter.column.clone(),
+                type_name: filter.type_name.clone(),
+            },
+            holds: Holds::Fixed(filter.test.clone()),
+        });
+        Built {
+            show: Vec::new(),
+            only: only.collect(),
+            ..Built::from(&self.schema, &self.name)
+        }
+    }
+
+    /// The question Data is kept as; none once that is gone.
+    pub(super) fn set_question(&mut self, question: Option<i64>, cx: &mut Context<Self>) {
+        self.question = question;
+        cx.notify();
+    }
+
+    pub(super) const fn question(&self) -> Option<i64> {
+        self.question
     }
 
     /// The table's foreign keys, once its details are read.
@@ -1215,6 +1258,16 @@ impl TableView {
                     .render(palette)
                     .debug_selector(|| "refresh-data".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+            )
+            .child(
+                save_button("keep-data", self.question)
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .debug_selector(|| "keep-data".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        cx.emit(view.question.map_or(TableEvent::Keep, TableEvent::Question));
+                    })),
             )
             .child(
                 div()

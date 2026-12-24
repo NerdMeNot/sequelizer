@@ -1,0 +1,227 @@
+//! Which charts fit which rows, and the figures each draws.
+
+use super::{Chart, Holds, Look, OTHER, Plot, Row, Rows, line_typed};
+
+fn columns(names: &[&str]) -> Vec<Box<str>> {
+    names.iter().map(|n| Box::from(*n)).collect()
+}
+
+fn rows(cells: &[&[&str]]) -> Vec<Row> {
+    cells
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|c| (*c != "∅").then(|| Box::from(*c)))
+                .collect()
+        })
+        .collect()
+}
+
+fn fitting(columns: &[Box<str>], rows: &[Row]) -> Vec<Chart> {
+    let read = Rows::new(columns, rows);
+    Chart::ALL.into_iter().filter(|c| read.fits(*c)).collect()
+}
+
+#[test]
+fn a_date_and_a_number_are_columns_and_what_fits_is_what_the_board_offers() {
+    let names = columns(&["week", "refunds"]);
+    let read = rows(&[
+        &["2026-10-05 00:00:00+00", "41"],
+        &["2026-10-12 00:00:00+00", "38"],
+        &["2026-10-19 00:00:00+00", "44"],
+    ]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Columns);
+    assert_eq!(shown.said(), "a date and a number");
+    assert_eq!(
+        fitting(&names, &read),
+        [
+            Chart::Columns,
+            Chart::Line,
+            Chart::Area,
+            Chart::Figure,
+            Chart::Goal,
+            Chart::Table
+        ]
+    );
+}
+
+#[test]
+fn names_and_a_number_are_bars_largest_first_and_a_share_folds_the_rest() {
+    let names = columns(&["reason", "refunds"]);
+    let read = rows(&[
+        &["late", "20"],
+        &["damaged", "60"],
+        &["∅", "9"],
+        &["a", "5"],
+        &["b", "4"],
+        &["c", "2"],
+    ]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Bars);
+    let Plot::Along { marks, series } = shown.plot(Chart::Bars) else {
+        panic!("not along");
+    };
+    assert_eq!(marks.first().map(|m| &**m), Some("damaged"));
+    assert_eq!(marks.get(2).map(|m| &**m), Some("(empty)"));
+    assert_eq!(series.len(), 1);
+    let Plot::Along { marks, series } = shown.plot(Chart::Share) else {
+        panic!("not along");
+    };
+    assert_eq!(marks.len(), 5);
+    assert_eq!(marks.last().map(|m| &**m), Some(OTHER));
+    assert_eq!(series[0].values.last(), Some(&Some(6.)));
+}
+
+#[test]
+fn a_few_codes_and_a_number_are_bars_by_code() {
+    let names = columns(&["status", "refunds"]);
+    let by_status = rows(&[&["1", "4"], &["2", "5"], &["9", "2"]]);
+    let read = Rows::new(&names, &by_status);
+    assert_eq!(read.pick(), Chart::Bars);
+    assert_eq!(read.measure().as_deref(), Some("refunds"));
+    assert_eq!(read.names_itself().as_deref(), Some("Refunds by status"));
+    let unnamed = columns(&["status", "count"]);
+    assert_eq!(Rows::new(&unnamed, &by_status).names_itself(), None);
+    let Plot::Along { marks, .. } = read.plot(Chart::Bars) else {
+        panic!("not along a side");
+    };
+    assert_eq!(marks, ["2".into(), "1".into(), "9".into()] as [Box<str>; 3]);
+    // The same number twice names nothing, and nor does a fraction.
+    for first in ["1", "2.5"] {
+        let pairs = rows(&[&["1", "4"], &[first, "5"], &["9", "2"]]);
+        assert_eq!(Rows::new(&names, &pairs).pick(), Chart::Table);
+    }
+}
+
+#[test]
+fn a_date_a_name_and_a_number_stack_each_name_a_series_in_time_order() {
+    let names = columns(&["week", "channel", "orders"]);
+    let read = rows(&[
+        &["2026-11-09", "app", "3"],
+        &["2026-11-02", "web", "10"],
+        &["2026-11-09", "web", "12"],
+    ]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Stacked);
+    let Plot::Along { marks, series } = shown.plot(Chart::Stacked) else {
+        panic!("not along");
+    };
+    assert_eq!(&*marks[0], "2026-11-02");
+    assert_eq!(&*series[0].name, "web");
+    assert_eq!(series[0].values, [Some(10.), Some(12.)]);
+    assert_eq!(series[1].values, [None, Some(3.)]);
+}
+
+#[test]
+fn several_measures_are_never_added_into_other() {
+    let names = columns(&["day", "a", "b", "c", "d", "e"]);
+    let read = rows(&[
+        &["2026-11-02", "1", "2", "3", "4", "5"],
+        &["2026-11-03", "1", "2", "3", "4", "5"],
+    ]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Table);
+    let Plot::Along { series, .. } = shown.plot(Chart::Line) else {
+        panic!("not along");
+    };
+    assert_eq!(series.len(), 4);
+    assert!(series.iter().all(|s| &*s.name != OTHER));
+}
+
+#[test]
+fn two_things_crossed_are_a_heatmap_the_longer_side_across() {
+    let names = columns(&["weekday", "hour", "orders"]);
+    let read = rows(&[
+        &["Mon", "9", "1"],
+        &["Mon", "10", "2"],
+        &["Mon", "11", "3"],
+        &["Tue", "10", "5"],
+        &["Tue", "9", "4"],
+    ]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Heatmap);
+    let Plot::Crossed {
+        across,
+        down,
+        values,
+    } = shown.plot(Chart::Heatmap)
+    else {
+        panic!("not crossed");
+    };
+    assert_eq!(across, columns(&["9", "10", "11"]));
+    assert_eq!(down, columns(&["Mon", "Tue"]));
+    assert_eq!(values[1], [Some(4.), Some(5.), None]);
+}
+
+#[test]
+fn one_number_is_a_figure_and_over_time_it_is_the_newest_with_the_one_before() {
+    let names = columns(&["orders"]);
+    let one = rows(&[&["1204"]]);
+    assert_eq!(Rows::new(&names, &one).pick(), Chart::Figure);
+    let names = columns(&["day", "orders"]);
+    // Read newest first: drawn oldest first all the same.
+    let read = rows(&[&["2026-11-03", "12"], &["2026-11-02", "10"]]);
+    let Plot::Figure {
+        now, before, way, ..
+    } = Rows::new(&names, &read).plot(Chart::Figure)
+    else {
+        panic!("not a figure");
+    };
+    assert!((now - 12.).abs() < f64::EPSILON);
+    assert_eq!(before, Some(("2026-11-02".into(), 10.)));
+    assert_eq!(way, [10., 12.]);
+}
+
+#[test]
+fn steps_that_fall_are_a_funnel_in_their_own_order_and_rising_ones_are_not() {
+    let names = columns(&["step", "people"]);
+    let falls = rows(&[&["Basket", "10"], &["Paid", "4"]]);
+    let rises = rows(&[&["Paid", "4"], &["Basket", "10"]]);
+    assert!(Rows::new(&names, &falls).fits(Chart::Funnel));
+    assert!(!Rows::new(&names, &rises).fits(Chart::Funnel));
+}
+
+#[test]
+fn rows_that_fit_nothing_stay_a_table_whatever_is_asked() {
+    let names = columns(&["id", "email"]);
+    let read = rows(&[&["1", "a@b.c"]]);
+    let shown = Rows::new(&names, &read);
+    assert_eq!(shown.pick(), Chart::Table);
+    assert_eq!(shown.plot(Chart::Bars), Plot::Table);
+    let none: [Row; 0] = [];
+    let empty = Rows::new(&names, &none);
+    assert_eq!(empty.holds(0), Holds::Words);
+    assert_eq!(empty.pick(), Chart::Table);
+    // A row shorter than its columns is read as empty, not refused.
+    let short = rows(&[&["2026-11-02"], &["2026-11-03"]]);
+    let days = columns(&["day", "orders"]);
+    assert_eq!(Rows::new(&days, &short).pick(), Chart::Table);
+}
+
+#[test]
+fn what_stands_out_is_what_was_set_or_what_is_far_from_the_rest() {
+    let values: Vec<Option<f64>> = [41., 38., 44., 40., 43., 47., 96., 112., 58.]
+        .map(Some)
+        .to_vec();
+    assert_eq!(Look::default().standing_out(&values), [6, 7]);
+    let set = Look {
+        stands_above: Some(50.),
+        ..Look::default()
+    };
+    assert_eq!(set.standing_out(&values), [6, 7, 8]);
+}
+
+#[test]
+fn a_line_is_typed_as_a_value_and_its_word() {
+    assert_eq!(line_typed("60, “usual”"), Some((60., "usual".into())));
+    assert_eq!(line_typed("60"), Some((60., "".into())));
+    assert_eq!(line_typed("usual"), None);
+}
+
+#[test]
+fn every_charts_key_finds_it_again() {
+    for chart in Chart::ALL {
+        assert_eq!(Chart::of_key(chart.key()), Some(chart));
+    }
+}

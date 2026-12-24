@@ -1,0 +1,138 @@
+//! The session questions and dashboards are read through: one of their
+//! own, as the window's login, read-only, opened when the first answer is
+//! asked for. Never the window's, which holds the person's transaction
+//! and their results' cursor.
+
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
+use sequelizer_pg::{Page, ResultColumn};
+use sequelizer_store::SavedConnection;
+use tokio::sync::oneshot;
+
+use crate::db::{Connection, Credentials};
+use crate::io::Io;
+use crate::windows;
+
+/// The most rows an answer keeps: more than any chart draws.
+pub(in crate::shell) const MOST: u32 = 2_000;
+
+type Opened = Result<Connection, SharedString>;
+
+/// Where the session stands.
+#[derive(Default)]
+enum State {
+    #[default]
+    Closed,
+    /// Being opened, and who waits for it.
+    Opening(Vec<oneshot::Sender<Opened>>),
+    Open(Box<Connection>),
+}
+
+#[derive(Default)]
+pub(in crate::shell) struct Reader {
+    /// The window's connection, whose login and secrets this one takes.
+    like: Option<(Connection, Option<SavedConnection>)>,
+    state: State,
+}
+
+impl Reader {
+    /// The window is on another connection: the session is opened afresh
+    /// when next asked for.
+    pub(in crate::shell) fn set_like(
+        &mut self,
+        connection: Connection,
+        saved: Option<SavedConnection>,
+    ) {
+        self.like = Some((connection, saved));
+        self.state = State::Closed;
+    }
+
+    /// The window's own connection, for what its statistics say.
+    pub(in crate::shell) fn window(&self) -> Option<&Connection> {
+        self.like.as_ref().map(|(connection, _)| connection)
+    }
+
+    /// The session, opened if it isn't: everyone who asks meanwhile waits
+    /// for the same one.
+    fn session(&mut self, cx: &mut Context<Self>) -> Result<Connection, Waiting> {
+        let (send, receive) = oneshot::channel();
+        match &mut self.state {
+            // A handle on the session's queue.
+            State::Open(connection) => return Ok(Connection::clone(connection)),
+            State::Opening(waiting) => {
+                waiting.push(send);
+                return Err(Waiting(receive));
+            }
+            State::Closed => {}
+        }
+        let target = self
+            .like
+            .as_ref()
+            .and_then(|(connection, saved)| {
+                let target = match saved {
+                    Some(saved) => windows::target_of(saved),
+                    None => crate::shell::dev_target()?.0,
+                };
+                Some((target, Credentials::like(&connection.spare())))
+            })
+            .map(|(target, credentials)| (windows::prepared(target, cx), credentials));
+        let Some((target, credentials)) = target else {
+            // Nobody waits longer than the sender lives.
+            return Err(Waiting(receive));
+        };
+        self.state = State::Opening(vec![send]);
+        cx.spawn(async move |reader, cx| {
+            let target = target.await;
+            let opened = cx
+                .update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
+                .await
+                .map_err(|error| SharedString::from(error.to_string()));
+            reader
+                .update(cx, |reader, _| {
+                    let state = opened.as_ref().map_or(State::Closed, |c| {
+                        State::Open(Box::new(Connection::clone(c)))
+                    });
+                    if let State::Opening(waiting) = std::mem::replace(&mut reader.state, state) {
+                        for one in waiting {
+                            // Whoever asked may have looked away.
+                            one.send(opened.clone()).ok();
+                        }
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
+        Err(Waiting(receive))
+    }
+
+    /// `sql`'s first rows, one past [`MOST`] so a cut answer is known for
+    /// one. A session found closed is opened again, once.
+    pub(in crate::shell) async fn read(
+        reader: &WeakEntity<Self>,
+        sql: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<(Box<[ResultColumn]>, Page), SharedString> {
+        let gone = || SharedString::from("The connection is closed.");
+        let session = reader.update(cx, Self::session).map_err(|_| gone())?;
+        let session = match session {
+            Ok(session) => session,
+            Err(waiting) => waiting.0.await.map_err(|_| gone())??,
+        };
+        let read = session.read_only_rows(sql, MOST + 1).await;
+        if read.is_err() && session.has_ended() {
+            reader
+                .update(cx, |reader, _| reader.state = State::Closed)
+                // The window closed meanwhile.
+                .ok();
+        }
+        read.map_err(|error| error.to_string().into())
+    }
+}
+
+/// The session's opening, waited for.
+struct Waiting(oneshot::Receiver<Opened>);
+
+/// The reader, for a window.
+pub(in crate::shell) fn reader(cx: &mut gpui::App) -> gpui::Entity<Reader> {
+    cx.new(|_| Reader::default())
+}

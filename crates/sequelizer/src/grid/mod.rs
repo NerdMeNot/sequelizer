@@ -1416,6 +1416,20 @@ impl ResultGrid {
             .collect()
     }
 
+    /// The rows held from the first on, at most `most`: what a chart draws
+    /// without asking the server again.
+    pub fn leading(&self, most: u64) -> Vec<Box<[Option<Box<str>>]>> {
+        let columns = self.columns().map_or(0, <[ResultColumn]>::len);
+        (0..most)
+            .map_while(|row| {
+                (0..columns)
+                    // The chart's own copy: pages come and go as one scrolls.
+                    .map(|column| Some(self.cell(row, column)?.0.map(Box::from)))
+                    .collect()
+            })
+            .collect()
+    }
+
     /// The statement whose result this is.
     pub fn asked(&self) -> Option<&str> {
         self.asked.as_deref()

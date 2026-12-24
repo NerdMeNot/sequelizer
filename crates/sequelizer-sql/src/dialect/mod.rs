@@ -7,6 +7,8 @@ mod sqlite;
 
 use std::borrow::Cow;
 
+use sequelizer_engine::question::Step;
+
 use crate::Dialect;
 use crate::keywords::{self, Category};
 use crate::lex::StringKind;
@@ -42,6 +44,22 @@ pub(crate) struct Rules {
     pub quote_categories: &'static [Category],
     pub body: Body,
     pub phrases: Phrases,
+    pub writes: Writes,
+}
+
+/// How SQL the app writes itself says what dialects say differently.
+#[derive(Debug)]
+pub(crate) struct Writes {
+    /// A text as a literal, whatever is in it.
+    pub text: fn(&str) -> String,
+    /// A day, from its quoted literal: `DATE '2026-10-05'`.
+    pub day: fn(&str) -> String,
+    /// The start of the hour, day, week… a time is in.
+    pub start_of: fn(Step, &str) -> String,
+    /// The moment that long ago: `3 days`.
+    pub ago: fn(&str) -> String,
+    /// Whether a column's text holds a quoted literal, ignoring case.
+    pub contains: fn(&str, &str) -> String,
 }
 
 /// Comment forms.

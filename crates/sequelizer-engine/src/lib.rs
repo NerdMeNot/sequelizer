@@ -19,6 +19,7 @@ use std::fmt;
 
 pub mod admin;
 pub mod arrival;
+pub mod chart;
 mod check;
 pub mod compare;
 pub mod trouble;
@@ -45,6 +46,7 @@ mod object;
 pub mod overview;
 pub mod plan;
 pub mod profile;
+pub mod question;
 pub mod roles;
 pub mod rows_file;
 pub mod search;
@@ -433,6 +435,9 @@ pub enum Surface {
     /// Conversations about the database, a page of their own: questions,
     /// their answers as live previews, and the ways on from each.
     Converse,
+    /// Queries worth keeping, with filters to fill in and a chart. Reads
+    /// only, in a session of its own.
+    Questions,
 }
 
 /// How a connection is secured on the wire.

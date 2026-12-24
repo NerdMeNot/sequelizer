@@ -1604,6 +1604,11 @@ fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
     store
         .write_knowledge(scope, Some(&name), written("amounts are in cents"))
         .unwrap();
+    let question = sequelizer_store::NewQuestion {
+        name: "Orders a day".into(),
+        ..Default::default()
+    };
+    store.save_question(scope, &question).unwrap();
 
     store
         .move_to_group(uat, Joining::Group(orders), false)
@@ -1618,6 +1623,7 @@ fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
         "amounts are in cents".into()
     );
     assert_eq!(store.knowledge(scope, Some(&name)).unwrap(), None);
+    assert_eq!(store.questions(now).unwrap().len(), 1);
 }
 
 #[test]

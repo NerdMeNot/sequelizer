@@ -1,0 +1,221 @@
+//! Questions in a whole work window: kept from Query, a table and a
+//! conversation without leaving them, built by picking, and changed.
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use sequelizer_engine::chart::Chart;
+use sequelizer_engine::question::CameFrom;
+
+use super::{asks, click, shop_converse, until};
+use crate::shell::Shell;
+use crate::shell::questions::Questions;
+
+fn questions(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Questions> {
+    shell.read_with(cx, |s, _| Entity::clone(&s.questions.view))
+}
+
+/// The rows of the question on its page, once they are read.
+fn answer(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
+    let view = questions(shell, cx);
+    until(cx, "the answer", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.reads().unwrap().1)
+}
+
+/// A query is kept where it was written, its value a filter from then on;
+/// changing its SQL makes it another query again.
+#[gpui::test]
+fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_query", cx);
+    let sql = "SELECT status, count(*) AS refunds FROM sales.refunds\n\
+               WHERE amount >= 10.5 GROUP BY 1 ORDER BY 1";
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab(sql, window, cx)));
+    cx.run_until_parked();
+    click("run", cx);
+    until(cx, "its rows", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab().unwrap();
+            tab.running.is_none() && tab.shown().read(cx).columns().is_some()
+        })
+    });
+    let kept = |cx: &VisualTestContext| shell.read_with(cx, |s, _| s.active_tab()?.question);
+    click("save-question", cx);
+    // Its rows named it: "Refunds by status".
+    click("sheet-save", cx);
+    until(cx, "it to be kept", |cx| kept(cx).is_some());
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.questions_shown(), "still where it was written");
+        assert_eq!(s.saved_sql.read(cx).questions().len(), 1);
+    });
+
+    // Its button leads to it now; the value it had is what it starts at.
+    click("save-question", cx);
+    assert!(shell.read_with(cx, |s, _| s.questions_shown()));
+    let rows = answer(&shell, cx);
+    // 10.5 to 20.5, but the two tests: nine rows, by status.
+    assert_eq!(rows.len(), 3);
+    let view = questions(&shell, cx);
+    view.read_with(cx, |view, _| {
+        let question = &view.all()[0];
+        assert_eq!(&*question.name, "Refunds by status");
+        assert_eq!(question.came, CameFrom::Query);
+        assert_eq!(question.look.chart, Chart::Bars);
+    });
+    assert!(cx.debug_bounds("pill-at_least").is_some());
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("set", "at_least=20", window, cx);
+    });
+    until(cx, "fewer rows", |cx| {
+        view.read_with(cx, |view, _| {
+            view.reads().is_some_and(|(_, rows)| rows.len() == 1)
+        })
+    });
+
+    // Typed over, the tab is a query like any other.
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.show_tab(s.active, window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input(" ");
+    assert_eq!(kept(cx), None);
+}
+
+/// A table's rows, filtered, are kept as a question that can still be
+/// changed by picking; other filters are other rows.
+#[gpui::test]
+fn a_tables_rows_are_kept_as_they_are_filtered(cx: &mut TestAppContext) {
+    use sequelizer_engine::filter::{Filter, Test};
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_table", cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let table = sequelizer_engine::ObjectKind::Table;
+            s.open_object("sales", "refunds", table, true, true, window, cx);
+        });
+    });
+    until(cx, "its columns", |cx| {
+        cx.debug_bounds("sub-Data").is_some()
+    });
+    click("sub-Data", cx);
+    let filter = |value: &str| Filter {
+        column: "status".into(),
+        type_name: "integer".into(),
+        test: Test::Equals(value.into()),
+    };
+    let table = shell.read_with(cx, |s, _| {
+        let object = s.active_tab().unwrap().object.as_ref().unwrap();
+        Entity::clone(object.table().unwrap())
+    });
+    table.update(cx, |view, cx| view.add_filters(vec![filter("9")], cx));
+    until(cx, "Data's bar", |cx| {
+        cx.debug_bounds("keep-data").is_some()
+    });
+    click("keep-data", cx);
+    click("sheet-save", cx);
+    until(cx, "it to be kept", |cx| {
+        table.read_with(cx, |view, _| view.question().is_some())
+    });
+    click("keep-data", cx);
+    let rows = answer(&shell, cx);
+    assert_eq!(rows.len(), 2, "the two tests, whole: {rows:?}");
+    assert_eq!(rows[0].len(), 4);
+    let view = questions(&shell, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(&*view.all()[0].name, "Refunds");
+        assert_eq!(view.all()[0].came, CameFrom::Explorer);
+        assert_eq!(view.reads().unwrap().0, Chart::Table);
+    });
+
+    table.update(cx, |view, cx| view.add_filters(vec![filter("1")], cx));
+    cx.run_until_parked();
+    assert!(table.read_with(cx, |view, _| view.question().is_none()));
+}
+
+/// One is built by picking: grouped, summed, filtered for now, the filter
+/// kept, and what it asked before brought back.
+#[gpui::test]
+fn a_question_is_built_by_picking_and_goes_back_a_version(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_build", cx);
+    click("rail-questions", cx);
+    let view = questions(&shell, cx);
+    let takes = |steps: &[(&str, &str)], cx: &mut VisualTestContext| {
+        for (what, of) in steps {
+            view.update_in(cx, |view, window, cx| view.dev_take(what, of, window, cx));
+            cx.run_until_parked();
+        }
+    };
+    takes(&[("table", "sales.refunds")], cx);
+    assert_eq!(answer(&shell, cx), [["20"]]);
+    takes(
+        &[
+            ("each", ""),
+            ("pick", "status"),
+            ("show", ""),
+            ("sum", "rows"),
+        ],
+        cx,
+    );
+    until(cx, "them by status", |cx| {
+        view.read_with(cx, |view, _| {
+            view.reads().is_some_and(|(_, rows)| rows.len() == 3)
+        })
+    });
+    click("question-save", cx);
+    // A name was suggested: "Refunds by status".
+    click("sheet-save", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.shown().is_some())
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(&*view.all()[0].name, "Refunds by status");
+    });
+
+    // A filter for now changes nothing kept, until it is.
+    answer(&shell, cx);
+    takes(&[("extra", ""), ("pick", "status"), ("common", "9")], cx);
+    takes(&[("apply", "")], cx);
+    until(cx, "only the tests", |cx| {
+        view.read_with(cx, |view, _| {
+            view.reads().is_some_and(|(_, rows)| rows.len() == 1)
+        })
+    });
+    click("extras-keep", cx);
+    until(cx, "another version", |cx| {
+        view.read_with(cx, |view, _| view.versions_kept() == 2)
+    });
+    assert!(cx.debug_bounds("pill-status").is_some());
+    takes(&[("versions", "")], cx);
+    click("use-version-1", cx);
+    until(cx, "what it asked first", |cx| {
+        view.read_with(cx, |view, _| {
+            view.versions_kept() == 3 && view.reads().is_some_and(|(_, rows)| rows.len() == 3)
+        })
+    });
+}
+
+/// An answer in a conversation is kept there, and its question leads back.
+#[gpui::test]
+fn an_answer_is_kept_as_a_question_and_leads_back(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_answer", cx);
+    asks(&shell, "How much sales?", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the query", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    assistant.update(cx, crate::shell::assistant::Assistant::run_asked);
+    until(cx, "its card", |cx| cx.debug_bounds("ask-keep-0").is_some());
+    until(cx, "the end", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    click("ask-keep-0", cx);
+    click("sheet-save", cx);
+    let view = questions(&shell, cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1)
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+    click("ask-keep-0", cx);
+    answer(&shell, cx);
+    assert!(cx.debug_bounds("came-from").is_some());
+    click("came-back", cx);
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+}

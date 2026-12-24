@@ -57,6 +57,17 @@ impl<'a> Sig<'a> {
         self.kind == TokenKind::Keyword && self.text.eq_ignore_ascii_case(word)
     }
 
+    /// This token as a blank that starts at `start`, at its colon.
+    pub fn into_blank(self, text: &'a str, start: usize) -> Self {
+        let range = start..self.range.end;
+        Self {
+            kind: TokenKind::Parameter,
+            text: text.get(range.clone()).unwrap_or_default(),
+            range,
+            ..self
+        }
+    }
+
     /// Can name a table or column: an identifier, a quoted name, or a
     /// keyword the dialect allows as a name (but not one that usually
     /// starts the next clause).

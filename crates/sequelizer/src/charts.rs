@@ -1,0 +1,307 @@
+//! An answer drawn: the twelve charts, each worked out once as its rows
+//! arrive ([`Drawn`]) and then only painted. Bars and columns are plain
+//! boxes, lines and areas one path each; every mark answers the pointer
+//! with its figures, and nothing moves by itself.
+
+mod marks;
+mod parts;
+mod table;
+
+pub use table::{Listed, table};
+
+use gpui::{AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
+use sequelizer_engine::chart::axis::{Axis, moments};
+use sequelizer_engine::chart::{Chart, Look, OTHER, Plot, Row, Rows, Series, adds_up};
+
+use crate::theme::Palette;
+use crate::theme::size::{S1, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::dot;
+use crate::units::figure;
+
+/// A chart ready to paint.
+#[derive(Debug, Clone)]
+pub struct Drawn {
+    chart: Chart,
+    plot: Plot,
+    /// The scale of what is measured, and for pairs the one across.
+    up: Axis,
+    across: Option<Axis>,
+    /// Under each mark.
+    labels: Vec<SharedString>,
+    /// The marks that stand out.
+    marked: Vec<usize>,
+    line: Option<(f64, Box<str>)>,
+    /// The period before, drawn behind.
+    before: Option<Vec<Option<f64>>>,
+    /// The answer in a figure: "519 refunds".
+    pub headline: Option<SharedString>,
+}
+
+impl Drawn {
+    /// `rows` as `look` has them drawn, with the period `before` behind.
+    pub fn of(
+        columns: &[Box<str>],
+        rows: &[Row],
+        look: &Look,
+        before: Option<Vec<Option<f64>>>,
+    ) -> Self {
+        let read = Rows::new(columns, rows);
+        let plot = read.plot(look.chart);
+        // Rows the chart picked no longer suits are listed, not refused.
+        let chart = if plot == Plot::Table {
+            Chart::Table
+        } else {
+            look.chart
+        };
+        let one = match &plot {
+            Plot::Along { series, .. } => match series.as_slice() {
+                [one] => Some(one),
+                _ => None,
+            },
+            _ => None,
+        };
+        let marked = one.map_or_else(Vec::new, |one| match chart {
+            // What leads a ranking is what is looked for.
+            Chart::Bars if look.stands_above.is_none() => vec![0],
+            _ => look.standing_out(&one.values),
+        });
+        let labels = match &plot {
+            Plot::Along { marks, .. } => moments(marks.iter().map(|m| &**m)),
+            _ => Vec::new(),
+        };
+        // The line and the period before are drawn on the same scale.
+        let line = look.line.clone(); // drawn after the look may have changed
+        let held = line.iter().map(|(at, _)| *at);
+        let behind = before.iter().flatten().flatten().copied();
+        let up = Axis::of(heights(&plot, chart).into_iter().chain(held).chain(behind));
+        let across = match &plot {
+            Plot::Pairs { points, .. } => Some(Axis::of(points.iter().map(|(x, ..)| *x))),
+            _ => None,
+        };
+        Self {
+            headline: headline(&plot, read.measure().as_deref()),
+            labels: labels.into_iter().map(SharedString::from).collect(),
+            chart,
+            plot,
+            up,
+            across,
+            marked,
+            line,
+            before,
+        }
+    }
+
+    pub const fn chart(&self) -> Chart {
+        self.chart
+    }
+
+    /// The chart, `height` tall where it has a height of its own; `None`
+    /// for a table, whose rows are listed by whoever holds them.
+    pub fn view(&self, id: &str, height: f32, palette: &Palette) -> Option<AnyElement> {
+        let drawn = match (&self.plot, self.chart) {
+            (Plot::Table, _) => return None,
+            (Plot::Along { marks, series }, Chart::Bars) => {
+                parts::bars((marks, series), &self.marked, palette)
+            }
+            (Plot::Along { marks, series }, Chart::Share) => parts::share((marks, series), palette),
+            (Plot::Along { marks, series }, Chart::Funnel) => {
+                parts::funnel((marks, series), palette)
+            }
+            (Plot::Along { series, .. }, _) => self.along(id, series, height, palette),
+            (Plot::Figure { name, now, .. }, Chart::Goal) => {
+                parts::goal(name, *now, self.line.as_ref(), palette)
+            }
+            (
+                Plot::Figure {
+                    name,
+                    now,
+                    before,
+                    way,
+                },
+                _,
+            ) => parts::figure_view((name, *now), before.as_ref(), way, palette),
+            (
+                Plot::Crossed {
+                    across,
+                    down,
+                    values,
+                },
+                _,
+            ) => parts::heatmap(id, (across, down), values, palette),
+            (Plot::Pairs { across, up, points }, _) => {
+                self.scatter(id, (across, up), points, height, palette)
+            }
+        };
+        Some(drawn.into_any_element())
+    }
+}
+
+/// Every value the scale must hold: a stack's are its totals.
+fn heights(plot: &Plot, chart: Chart) -> Vec<f64> {
+    match plot {
+        Plot::Along { marks, series } if chart == Chart::Stacked => (0..marks.len())
+            .map(|at| series.iter().filter_map(|s| value_at(s, at)).sum())
+            .collect(),
+        Plot::Along { series, .. } => series
+            .iter()
+            .flat_map(|s| s.values.iter().flatten().copied())
+            .collect(),
+        Plot::Pairs { points, .. } => points.iter().map(|(_, y, _)| *y).collect(),
+        Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Table => Vec::new(),
+    }
+}
+
+fn value_at(series: &Series, at: usize) -> Option<f64> {
+    series.values.get(at).copied().flatten()
+}
+
+/// The charts likeliest to be wanted of these rows, `now` among them: what
+/// a switch over the chart offers.
+pub fn likely(listed: &Listed, now: Chart) -> Vec<Chart> {
+    let rows = Rows::new(&listed.columns, &listed.rows);
+    let first = [
+        rows.pick(),
+        Chart::Columns,
+        Chart::Line,
+        Chart::Table,
+        Chart::Figure,
+    ];
+    let mut shown = Vec::with_capacity(6);
+    for chart in first {
+        if !shown.contains(&chart) && (chart == Chart::Table || rows.fits(chart)) {
+            shown.push(chart);
+        }
+    }
+    if !shown.contains(&now) {
+        shown.push(now);
+    }
+    shown
+}
+
+/// The whole of a chart in one figure, where adding it up says something:
+/// one measure, over time or by name; `measure` names it where it is told
+/// apart into several series, whose parts make the whole.
+fn headline(plot: &Plot, measure: Option<&str>) -> Option<SharedString> {
+    let Plot::Along { series, .. } = plot else {
+        return None;
+    };
+    let name = match series.as_slice() {
+        [one] => &*one.name,
+        _ => measure?,
+    };
+    if !adds_up(name) {
+        return None;
+    }
+    let total: f64 = series.iter().flat_map(|s| s.values.iter().flatten()).sum();
+    let name = match name {
+        // What the server calls a figure nobody named.
+        "count" | "sum" | "?column?" => "in all".to_owned(),
+        name => said(name),
+    };
+    Some(format!("{} {name}", figure(total)).into())
+}
+
+/// A column's name as words.
+pub fn said(column: &str) -> String {
+    column.replace('_', " ")
+}
+
+/// The colour of the `at`th series; the rest, together, are grey.
+fn ink(at: usize, name: &str, palette: &Palette) -> u32 {
+    if name == OTHER {
+        return palette.rail_ink;
+    }
+    palette.chart.get(at).copied().unwrap_or(palette.accent)
+}
+
+/// Which colour is which, over a chart of two series or more.
+fn legend(series: &[Series], palette: &Palette) -> Option<Div> {
+    (series.len() > 1).then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(S3 + S1))
+            .gap_y(px(S1))
+            .pb(px(S3))
+            .small()
+            .text_color(rgb(palette.muted))
+            .children(series.iter().enumerate().map(|(at, one)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2 - 2.))
+                    .child(dot(ink(at, &one.name, palette), 8.))
+                    .child(said(&one.name))
+            }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(names: &[&str], cells: &[&[&str]], look: &Look) -> Drawn {
+        let columns: Vec<Box<str>> = names.iter().map(|n| Box::from(*n)).collect();
+        let rows: Vec<Row> = cells
+            .iter()
+            .map(|row| row.iter().map(|c| Some(Box::from(*c))).collect())
+            .collect();
+        Drawn::of(&columns, &rows, look, None)
+    }
+
+    #[test]
+    fn the_headline_adds_up_only_what_can_be() {
+        let weeks: &[&[&str]] = &[&["2026-10-05", "41"], &["2026-10-12", "478"]];
+        let columns = Look::of(Chart::Columns);
+        assert_eq!(
+            drawn(&["week", "refunds"], weeks, &columns).headline,
+            Some("519 refunds".into())
+        );
+        assert_eq!(
+            drawn(&["week", "average_basket"], weeks, &columns).headline,
+            None
+        );
+        // Told apart by reason, the parts make the same whole.
+        let parts: &[&[&str]] = &[
+            &["2026-10-05", "late", "40"],
+            &["2026-10-05", "damaged", "2"],
+            &["2026-10-12", "late", "470"],
+            &["2026-10-12", "damaged", "8"],
+        ];
+        assert_eq!(
+            drawn(
+                &["week", "reason", "refunds"],
+                parts,
+                &Look::of(Chart::Stacked)
+            )
+            .headline,
+            Some("520 refunds".into())
+        );
+    }
+
+    #[test]
+    fn rows_a_chart_no_longer_suits_are_a_table() {
+        let shown = drawn(&["name"], &[&["a"], &["b"]], &Look::of(Chart::Line));
+        assert_eq!(shown.chart(), Chart::Table);
+        assert!(
+            shown
+                .view("x", 100., crate::theme::Appearance::Light.palette())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_scale_holds_a_line_set_above_every_value() {
+        let look = Look {
+            line: Some((900., "usual".into())),
+            ..Look::of(Chart::Columns)
+        };
+        let shown = drawn(
+            &["week", "refunds"],
+            &[&["2026-10-05", "41"], &["2026-10-12", "47"]],
+            &look,
+        );
+        assert!(shown.up.to >= 900.);
+    }
+}

@@ -78,6 +78,61 @@ impl Day {
         }
     }
 
+    /// The day `text` says, from `today`: `2026-10-05`, `today`,
+    /// `30 days ago`, `the start of this month`. What a question's date
+    /// may start at, so it moves with the calendar.
+    #[must_use]
+    pub fn said(text: &str, today: Self) -> Option<Self> {
+        let text = text.trim().to_ascii_lowercase();
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| *w != "the" && *w != "of")
+            .collect();
+        match words.as_slice() {
+            ["today"] => Some(today),
+            ["yesterday"] => Some(today.plus_days(-1)),
+            ["start", "this", span] => match *span {
+                "week" => Some(today.plus_days(-today.weekday())),
+                "month" => Some(today.month_start()),
+                "year" => Self::new(today.year, 1, 1),
+                _ => None,
+            },
+            [count, unit, "ago"] => {
+                // Four digits is further back than any question looks.
+                let count = count.parse::<u16>().ok().filter(|n| *n < 10_000)?;
+                match unit.trim_end_matches('s') {
+                    "day" => Some(today.plus_days(-i64::from(count))),
+                    "week" => Some(today.plus_days(-7 * i64::from(count))),
+                    "month" => {
+                        let month = today.plus_months(-i32::from(count));
+                        // 31 March less a month is the end of February.
+                        let day = today.day.min(days_in(month.year, month.month));
+                        Self::new(month.year, month.month, day)
+                    }
+                    "year" => {
+                        let year = today.year - i32::from(count);
+                        let day = today.day.min(days_in(year, today.month));
+                        Self::new(year, today.month, day)
+                    }
+                    _ => None,
+                }
+            }
+            [iso] => {
+                let mut parts = iso.splitn(3, '-');
+                let year = parts.next().filter(|y| y.len() == 4)?.parse().ok()?;
+                let month = parts.next()?.parse().ok()?;
+                Self::new(year, month, parts.next()?.parse().ok()?)
+            }
+            _ => None,
+        }
+    }
+
+    /// How many days `self` is after `other`.
+    #[must_use]
+    pub fn days_since(self, other: Self) -> i64 {
+        self.days() - other.days()
+    }
+
     const fn month_start(self) -> Self {
         Self { day: 1, ..self }
     }
@@ -378,6 +433,35 @@ fn month_named(name: &str, year: Option<i32>, today: Day) -> Option<Day> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_day_is_said_from_today_or_written() {
+        let today = Day::new(2026, 3, 31).unwrap();
+        let iso = |text: &str| Day::said(text, today).map(Day::iso);
+        for (text, wanted) in [
+            ("2026-10-05", "2026-10-05"),
+            ("today", "2026-03-31"),
+            ("30 days ago", "2026-03-01"),
+            ("1 week ago", "2026-03-24"),
+            ("1 month ago", "2026-02-28"),
+            ("2 years ago", "2024-03-31"),
+            ("The start of this week", "2026-03-30"),
+            ("start of this month", "2026-03-01"),
+            ("the start of this year", "2026-01-01"),
+        ] {
+            assert_eq!(iso(text).as_deref(), Some(wanted), "{text}");
+        }
+        for text in [
+            "",
+            "2026-02-30",
+            "soon",
+            "-3 days ago",
+            "99999 days ago",
+            "26-1-1",
+        ] {
+            assert_eq!(iso(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn the_period_before_is_like_for_like() {
         let day = |y, m, d| Day::new(y, m, d).unwrap();

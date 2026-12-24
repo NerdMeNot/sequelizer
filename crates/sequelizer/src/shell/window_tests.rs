@@ -7,6 +7,8 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_store::Scope;
 
+mod questions;
+
 use super::sections::Section;
 use super::{ObjectTab, Shell, ShowOverview};
 use crate::db::server_tests::{target, wait};

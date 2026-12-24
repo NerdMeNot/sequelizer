@@ -1,0 +1,235 @@
+//! Blanks found, filled in and added, and what is refused.
+
+use sequelizer_context::{Name, Reference};
+
+use super::*;
+
+const PG: Dialect = Dialect::Postgres;
+
+fn catalog() -> Catalog {
+    Catalog::new(vec![
+        Table::new(
+            Name::new("sales", "refunds"),
+            vec![
+                Column::new("id", "bigint"),
+                Column::new("order_id", "bigint"),
+                Column::new("reason", "text"),
+                Column::new("amount", "numeric(10,2)"),
+                Column::new("refunded_at", "timestamp with time zone"),
+            ],
+        )
+        .with_references(vec![Reference::new(
+            &["order_id"],
+            Name::new("sales", "orders"),
+            &["id"],
+        )]),
+        Table::new(
+            Name::new("sales", "orders"),
+            vec![Column::new("id", "bigint"), Column::new("country", "text")],
+        ),
+    ])
+}
+
+fn found(sql: &str) -> Vec<(String, Option<String>)> {
+    let catalog = catalog();
+    blanks(PG, sql, &catalog, &["sales"])
+        .into_iter()
+        .map(|f| {
+            let column = f
+                .column
+                .map(|(t, c)| format!("{}.{}", t.name.table, c.name));
+            (f.name.into(), column)
+        })
+        .collect()
+}
+
+fn pair(name: &str, column: &str) -> (String, Option<String>) {
+    (
+        name.to_owned(),
+        (!column.is_empty()).then(|| column.to_owned()),
+    )
+}
+
+#[test]
+fn each_blank_is_found_once_with_the_column_it_is_held_against() {
+    let sql = "SELECT count(*) FROM refunds r JOIN orders o ON o.id = r.order_id
+        WHERE r.refunded_at >= :since AND reason IN (:reason) AND :country = o.country
+          AND r.amount BETWEEN :low AND :high AND r.refunded_at < :since + 7 LIMIT :n";
+    assert_eq!(
+        found(sql),
+        [
+            pair("since", "refunds.refunded_at"),
+            pair("reason", "refunds.reason"),
+            pair("country", "orders.country"),
+            pair("low", "refunds.amount"),
+            pair("high", "refunds.amount"),
+            pair("n", ""),
+        ]
+    );
+    let catalog = catalog();
+    let all = blanks(PG, sql, &catalog, &["sales"]);
+    assert!(all.last().is_some_and(|n| n.counts));
+    assert!(all.get(1).is_some_and(|r| r.picks));
+    assert!(all.first().is_some_and(|s| !s.picks));
+}
+
+#[test]
+fn casts_strings_comments_and_slices_hold_no_blanks() {
+    assert_eq!(
+        found("SELECT ':a', x::date, y[1:n], $$ :b $$ -- :c\n /* :d */ FROM refunds"),
+        []
+    );
+}
+
+fn filled(sql: &str, given: &[(&str, Given<'_>)]) -> Result<String, Unfilled> {
+    fill(PG, sql, |name| {
+        given.iter().find(|(n, _)| *n == name).map(|(_, g)| *g)
+    })
+}
+
+#[test]
+fn values_go_in_as_literals() {
+    let sql = "SELECT 1 FROM refunds WHERE refunded_at >= :since AND reason = :r AND amount > :a";
+    assert_eq!(
+        filled(
+            sql,
+            &[
+                ("since", Given::Day("2026-10-05")),
+                ("r", Given::Text("it's")),
+                ("a", Given::Number("-5")),
+            ]
+        )
+        .as_deref(),
+        Ok(
+            "SELECT 1 FROM refunds WHERE refunded_at >= DATE '2026-10-05' \
+             AND reason = 'it''s' AND amount > (-5)"
+        )
+    );
+    assert_eq!(
+        filled("SELECT :n", &[("n", Given::Number("1); DROP"))]),
+        Err(Unfilled::NotANumber("n".into()))
+    );
+    assert_eq!(filled("SELECT :n", &[]), Err(Unfilled::Unknown("n".into())));
+}
+
+#[test]
+fn an_empty_blank_lets_everything_through() {
+    let nothing = [("r", Given::Nothing)];
+    for (sql, wanted) in [
+        (
+            "SELECT 1 FROM t WHERE t.reason = :r AND a = 1",
+            "SELECT 1 FROM t WHERE TRUE AND a = 1",
+        ),
+        (
+            "SELECT 1 FROM t WHERE reason IN (:r) GROUP BY 1",
+            "SELECT 1 FROM t WHERE TRUE GROUP BY 1",
+        ),
+        (
+            "SELECT 1 FROM t WHERE (:r IS NULL OR reason = :r)",
+            "SELECT 1 FROM t WHERE (NULL IS NULL OR TRUE)",
+        ),
+    ] {
+        assert_eq!(filled(sql, &nothing).as_deref(), Ok(wanted));
+    }
+}
+
+#[test]
+fn an_empty_blank_is_refused_where_it_would_change_the_meaning() {
+    for sql in [
+        "SELECT 1 FROM t WHERE NOT reason = :r",
+        "SELECT 1 FROM t WHERE NOT (reason = :r AND a = 1)",
+        "SELECT 1 FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE reason = :r)",
+        "SELECT 1 FROM t WHERE a + reason = :r",
+        "SELECT 1 FROM t WHERE reason = :r || 'x'",
+        "SELECT 1 FROM t LIMIT :r",
+    ] {
+        assert_eq!(
+            filled(sql, &[("r", Given::Nothing)]),
+            Err(Unfilled::Needed("r".into())),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn several_values_become_a_list_or_are_refused() {
+    let two: [Box<str>; 2] = ["damaged".into(), "late".into()];
+    let given = [("r", Given::Each(&two))];
+    for (sql, wanted) in [
+        (
+            "x WHERE reason = :r",
+            "x WHERE reason IN ('damaged', 'late')",
+        ),
+        (
+            "x WHERE reason <> :r",
+            "x WHERE reason NOT IN ('damaged', 'late')",
+        ),
+        (
+            "x WHERE reason NOT IN (:r)",
+            "x WHERE reason NOT IN ('damaged', 'late')",
+        ),
+    ] {
+        assert_eq!(filled(sql, &given).as_deref(), Ok(wanted));
+    }
+    assert_eq!(
+        filled("x WHERE amount > :r", &given),
+        Err(Unfilled::OnlyOne("r".into()))
+    );
+}
+
+#[test]
+fn written_values_can_be_asked_for_instead() {
+    let sql = "SELECT 1 FROM refunds WHERE refunded_at >= DATE '2026-12-01' \
+               AND refunded_at >= '2025-01-01' AND reason = 'late' AND amount > 5 LIMIT 10";
+    let catalog = catalog();
+    let changes = could_change(PG, sql, &catalog, &["sales"]);
+    assert_eq!(
+        with_names(sql, &changes),
+        "SELECT 1 FROM refunds WHERE refunded_at >= :since \
+         AND refunded_at >= :since_2 AND reason = :reason AND amount > :at_least LIMIT 10"
+    );
+}
+
+#[test]
+fn a_condition_is_added_where_it_belongs() {
+    for (sql, wanted) in [
+        ("SELECT 1 FROM t", Some("SELECT 1 FROM t\nWHERE c")),
+        ("SELECT 1 FROM t;", Some("SELECT 1 FROM t\nWHERE c;")),
+        (
+            "SELECT 1 FROM t WHERE a OR b GROUP BY 1",
+            Some("SELECT 1 FROM t WHERE (a OR b)\n  AND c GROUP BY 1"),
+        ),
+        (
+            "WITH x AS (SELECT 1 FROM u WHERE z) SELECT 1 FROM x ORDER BY 1",
+            Some("WITH x AS (SELECT 1 FROM u WHERE z) SELECT 1 FROM x\nWHERE c ORDER BY 1"),
+        ),
+        ("SELECT 1 FROM t UNION SELECT 2 FROM u", None),
+        ("SELECT 1", None),
+        ("DELETE FROM t", None),
+    ] {
+        assert_eq!(narrowed(PG, sql, "c").as_deref(), wanted, "{sql}");
+    }
+}
+
+#[test]
+fn only_the_querys_own_tables_can_be_narrowed() {
+    let catalog = catalog();
+    let of = |sql: &str| -> Vec<String> {
+        reads(PG, sql, &catalog, &["sales"])
+            .into_iter()
+            .map(|r| format!("{}:{}", r.handle, r.table.name.table))
+            .collect()
+    };
+    assert_eq!(
+        of("SELECT 1 FROM refunds r JOIN orders ON true WHERE 1 IN (SELECT 1 FROM refunds z)"),
+        ["r:refunds", "orders:orders"]
+    );
+    assert_eq!(
+        of("WITH refunds AS (SELECT 1) SELECT * FROM refunds"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        of("SELECT 1 FROM refunds UNION SELECT 1 FROM orders"),
+        Vec::<String>::new()
+    );
+}

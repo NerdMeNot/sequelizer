@@ -5,8 +5,8 @@
 //! card's other faces.
 
 use gpui::{Div, ParentElement, SharedString, Styled, div, prelude::*, px, relative, rgb};
-use sequelizer_context::ask::axis::{Axis, moments};
 use sequelizer_context::ask::shape::Shape;
+use sequelizer_engine::chart::axis::{Axis, moments};
 
 use crate::shell::assistant::ask::Ran;
 use crate::theme::Palette;

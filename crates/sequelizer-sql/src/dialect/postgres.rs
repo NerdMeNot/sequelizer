@@ -1,7 +1,7 @@
 //! PostgreSQL's rules: the lexer's data, words, functions and phrases.
 
 use super::{
-    Body, Comments, Fold, Numbers, Operators, Params, Phrases, Quote, Rules, Strings, Words,
+    Body, Comments, Fold, Numbers, Operators, Params, Phrases, Quote, Rules, Strings, Words, Writes,
 };
 use crate::keywords::Category;
 use crate::lex::StringKind;
@@ -65,6 +65,22 @@ pub(super) static RULES: Rules = Rules {
         group: GROUP_KEYWORDS,
         order: ORDER_KEYWORDS,
         limit: &["offset", "all", "rows", "only"],
+    },
+    writes: Writes {
+        // A backslash is only itself in `E'…'` doubled, whatever the
+        // server's `standard_conforming_strings` says.
+        text: |text| {
+            let quoted = text.replace('\'', "''");
+            if quoted.contains('\\') {
+                format!("E'{}'", quoted.replace('\\', "\\\\"))
+            } else {
+                format!("'{quoted}'")
+            }
+        },
+        day: |literal| format!("DATE {literal}"),
+        start_of: |step, column| format!("date_trunc('{}', {column})", step.word()),
+        ago: |long| format!("now() - interval '{long}'"),
+        contains: |column, literal| format!("strpos(lower({column}::text), lower({literal})) > 0"),
     },
 };
 

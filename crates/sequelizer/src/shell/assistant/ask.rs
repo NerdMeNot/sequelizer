@@ -20,6 +20,7 @@ use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Valu
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::Running;
+use sequelizer_engine::chart::{Chart, Rows};
 use sequelizer_store::{KeptColumn, Scope, ValueWord, Write};
 
 use super::{Assistant, Place, Rules};
@@ -155,6 +156,8 @@ pub(super) struct Asking {
     pub(super) doubted: Vec<usize>,
     /// What the line about a guessed word says.
     pub(super) guess: Guess,
+    /// The question it was kept as, and that one's folder.
+    pub(super) kept: Option<(i64, Box<str>)>,
 }
 
 /// A table's overview as read, and the questions it suggests next.
@@ -200,6 +203,7 @@ impl Asking {
             overview: None,
             doubted: Vec::new(),
             guess: Guess::default(),
+            kept: None,
         }
     }
 
@@ -255,7 +259,7 @@ impl Grounds {
 }
 
 /// Today, as the calendar on this Mac has it, in its own time zone.
-pub(super) fn today() -> Day {
+pub(in crate::shell) fn today() -> Day {
     let now = jiff::Zoned::now();
     Day::new(
         i32::from(now.year()),
@@ -682,7 +686,7 @@ impl Assistant {
     }
 
     /// The person pressed Run.
-    pub(super) fn run_asked(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn run_asked(&mut self, cx: &mut Context<Self>) {
         self.start_run("run by the person", cx);
     }
 
@@ -781,6 +785,42 @@ impl Assistant {
         match sequelizer_context::parts(&turn.answer).get(part)? {
             sequelizer_context::Part::Sql(sql) => Some(sql),
             _ => None,
+        }
+    }
+
+    /// The answer of the turn with this id, to keep as a question: its
+    /// query, its name, and how its rows are best drawn.
+    pub(in crate::shell) fn to_keep(&self, id: u64) -> Option<(&str, String, Chart)> {
+        let (at, turn) = self.turns.iter().enumerate().find(|(_, t)| t.id == id)?;
+        let asking = turn.ask.as_ref()?;
+        let ran = asking.ran.as_ref()?;
+        let name = view::title_of(Some(ran), view::asked(&self.turns, at));
+        let chart = Rows::new(&ran.columns, &ran.rows).pick();
+        Some((asking.sql.as_deref()?, name, chart))
+    }
+
+    /// The answer of the turn with this id is a question now.
+    pub(in crate::shell) fn kept_as(
+        &mut self,
+        id: u64,
+        question: (i64, Box<str>),
+        cx: &mut Context<Self>,
+    ) {
+        let turn = self.turns.iter_mut().find(|turn| turn.id == id);
+        if let Some(asking) = turn.and_then(|turn| turn.ask.as_mut()) {
+            asking.kept = Some(question);
+            cx.notify();
+        }
+    }
+
+    /// The questions as they are now, each with its folder: an answer kept
+    /// as one that was moved or deleted since says so.
+    pub(in crate::shell) fn questions_are(&mut self, now: &[(i64, Box<str>)]) {
+        for asking in self.turns.iter_mut().filter_map(|t| t.ask.as_mut()) {
+            if let Some((id, _)) = &asking.kept {
+                // The answer's own copy of the folder's name.
+                asking.kept = now.iter().find(|(one, _)| one == id).cloned();
+            }
         }
     }
 

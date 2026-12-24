@@ -88,6 +88,7 @@ fn read(listing: &Listing, catalog: &Catalog, lines: &[Line]) -> Vec<String> {
             Line::NewQuery => "new query".to_owned(),
             Line::Talk(at) => format!("talk {at}"),
             Line::Saved(at) => format!("saved {at}"),
+            Line::Question(at) => format!("question {at}"),
             Line::Place(at) => format!("place {at}"),
             Line::Elsewhere(at) => format!("elsewhere {at}"),
             Line::Tab(at) => format!("tab {at}"),

@@ -127,6 +127,8 @@ pub(super) enum FinderEvent {
     Typed,
     /// Do ⌘K's command at this index of [`Finder::command`].
     Command(usize),
+    /// Show this question.
+    OpenQuestion(i64),
     /// Open this saved SQL.
     OpenSaved(i64),
     /// Open this statement from history in a new tab.
@@ -213,6 +215,8 @@ pub(super) enum Line {
     NewQuery,
     /// Saved SQL, by its index in the Saved list.
     Saved(usize),
+    /// A question, by its index in the Saved list's.
+    Question(usize),
     /// A saved connection, by its index in the places.
     Place(usize),
     /// A table on another environment, by its index in what was found.
@@ -536,6 +540,15 @@ impl Finder {
                         saved.read(cx).entries().iter().map(|s| &*s.name).collect();
                     named_lines(&names, &query, SAVED, Line::Saved)
                 });
+                let questions = self.saved.as_ref().map_or_else(Vec::new, |saved| {
+                    let names: Vec<&str> = saved
+                        .read(cx)
+                        .questions()
+                        .iter()
+                        .map(|(_, n)| &**n)
+                        .collect();
+                    named_lines(&names, &query, SAVED, Line::Question)
+                });
                 let elsewhere = if self.elsewhere.query == query {
                     self.elsewhere.found.len()
                 } else {
@@ -547,8 +560,9 @@ impl Finder {
                         talks.read(cx).threads().iter().map(|t| &*t.title).collect();
                     named_lines(&titles, &query, TALKS, Line::Talk)
                 });
-                let more: Vec<Line> = saved
+                let more: Vec<Line> = questions
                     .into_iter()
+                    .chain(saved)
                     .chain(talks)
                     .chain(place_lines(&self.places, &query))
                     .chain((0..elsewhere).map(Line::Elsewhere))
@@ -749,6 +763,16 @@ impl Finder {
                 }
                 return;
             }
+            Line::Question(index) => {
+                let id = self
+                    .saved
+                    .as_ref()
+                    .and_then(|list| Some(list.read(cx).questions().get(*index)?.0));
+                if let Some(id) = id {
+                    cx.emit(FinderEvent::OpenQuestion(id));
+                }
+                return;
+            }
             Line::Place(index) => {
                 if let Some(place) = self.places.get(*index) {
                     cx.emit(FinderEvent::GoTo(place.saved.id));
@@ -854,6 +878,11 @@ impl Finder {
                 let saved = self.saved.as_ref()?.read(cx);
                 let name = saved.entries().get(*at)?.name.to_string();
                 (Icon::Bookmark, name, "Saved SQL".into())
+            }
+            Line::Question(at) => {
+                let saved = self.saved.as_ref()?.read(cx);
+                let name = saved.questions().get(*at)?.1.to_string();
+                (Icon::Question, name, "Question".into())
             }
             Line::Talk(at) => {
                 let talks = self.talks.as_ref()?.read(cx);
@@ -1063,6 +1092,7 @@ fn target<'a>(
         | Line::NewQuery
         | Line::Talk(_)
         | Line::Saved(_)
+        | Line::Question(_)
         | Line::Place(_)
         | Line::Elsewhere(_)
         | Line::Tab(_) => None,

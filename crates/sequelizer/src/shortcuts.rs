@@ -165,6 +165,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::ShowConverse),
         ),
         (
+            "Questions: queries worth keeping",
+            Box::new(shell::ShowQuestions),
+        ),
+        (
             "Same SQL in the next environment's window",
             Box::new(shell::NextEnvironment),
         ),

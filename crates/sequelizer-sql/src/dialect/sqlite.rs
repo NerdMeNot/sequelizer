@@ -1,8 +1,10 @@
 //! SQLite's rules (3.45+): the lexer's data, words, functions and phrases.
 //! Sources: the SQLite documentation's keyword, expression and comment pages.
 
+use sequelizer_engine::question::Step;
+
 use super::{
-    Body, Comments, Fold, Numbers, Operators, Params, Phrases, Quote, Rules, Strings, Words,
+    Body, Comments, Fold, Numbers, Operators, Params, Phrases, Quote, Rules, Strings, Words, Writes,
 };
 use crate::keywords::Category;
 use crate::lex::StringKind;
@@ -182,6 +184,33 @@ pub(super) static RULES: Rules = Rules {
             "offset",
         ],
         limit: &["offset"],
+    },
+    writes: Writes {
+        text: |text| format!("'{}'", text.replace('\'', "''")),
+        // Days are kept as text, year first, so they compare as they are.
+        day: str::to_owned,
+        start_of: |step, column| match step {
+            Step::Hour => format!("strftime('%Y-%m-%d %H:00:00', {column})"),
+            Step::Day => format!("date({column})"),
+            // The Monday on or before it.
+            Step::Week => format!("date({column}, '-6 days', 'weekday 1')"),
+            Step::Month => format!("date({column}, 'start of month')"),
+            Step::Quarter => format!(
+                "date({column}, 'start of month', \
+                 '-' || ((strftime('%m', {column}) - 1) % 3) || ' months')"
+            ),
+            Step::Year => format!("date({column}, 'start of year')"),
+        },
+        ago: |long| {
+            // SQLite has no weeks.
+            let days = long
+                .split_once(' ')
+                .filter(|(_, unit)| unit.starts_with("week"))
+                .and_then(|(n, _)| n.parse::<u32>().ok())
+                .map(|weeks| format!("{} days", u64::from(weeks) * 7));
+            format!("datetime('now', '-{}')", days.as_deref().unwrap_or(long))
+        },
+        contains: |column, literal| format!("instr(lower({column}), lower({literal})) > 0"),
     },
 };
 

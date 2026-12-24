@@ -9,7 +9,7 @@ use gpui::{
 };
 use sequelizer_engine::plan::Explain;
 
-use super::{Link, Panel, QueryTab, SaveSql, Shell};
+use super::{Link, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::theme::Palette;
@@ -19,6 +19,8 @@ use crate::ui::{Button, Kind, icon, keys_chip, segmented};
 
 /// The divider's grip: wider than the line drawn, so it is easy to catch.
 const GRIP: f32 = 7.;
+/// Room for "Save as question", as wide as it gets.
+const SAVE: f32 = 152.;
 /// Where the blank query's words sit: on the first line, past the cursor.
 const BLANK_TOP: f32 = 10.;
 const BLANK_LEFT: f32 = 48.;
@@ -81,14 +83,19 @@ impl Shell {
             })
             .when(connected, |bar| {
                 bar.child(
-                    Button::new("save-sql", "Save")
-                        .kind(Kind::Secondary)
-                        .icon(Icon::Bookmark)
-                        .disabled(blank)
-                        .render(palette)
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(SaveSql), cx);
-                        })),
+                    // As wide either way: nothing moves once it is saved.
+                    div().flex_none().w(px(SAVE)).flex().justify_end().child(
+                        save_button("save-question", tab.question)
+                            .disabled(blank)
+                            .render(palette)
+                            .debug_selector(|| "save-question".to_owned())
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                match shell.active_tab().and_then(|tab| tab.question) {
+                                    Some(id) => shell.show_question(id, window, cx),
+                                    None => shell.save_tab_as_question(window, cx),
+                                }
+                            })),
+                    ),
                 )
             })
             .child(self.divider(palette, cx))
@@ -259,7 +266,7 @@ impl Shell {
         }
         let running = tab.running.is_some();
         let shown = tab.shown().read(cx).summary();
-        let on_rows = matches!(tab.panel, Panel::Result(_));
+        let on_rows = !matches!(tab.panel, Panel::Plan);
         let (countable, counting) = shown
             .as_ref()
             .filter(|_| on_rows)
@@ -349,6 +356,8 @@ impl Shell {
         let several = tab.batch.is_several();
         // A statement only planned has no rows to go to.
         let ran = running || !tab.results.read(cx).is_empty();
+        let drawable = ran && !several && tab.results.read(cx).columns().is_some();
+        let chart = drawable.then(|| (Panel::Chart, "Chart".into(), None));
         let results = (0..tab.batch.len().max(1))
             .filter(|_| ran)
             .filter(|&index| !several || tab.batch.reached(index))
@@ -365,7 +374,8 @@ impl Shell {
             .read(cx)
             .has_anything()
             .then(|| (Panel::Plan, "Plan".into(), None));
-        let choices: Vec<(Panel, SharedString, Option<u32>)> = results.chain(plan).collect();
+        let choices: Vec<(Panel, SharedString, Option<u32>)> =
+            results.chain(chart).chain(plan).collect();
         if choices.len() < 2 {
             return None;
         }
@@ -384,6 +394,14 @@ impl Shell {
                     |shell, panel, _, cx| shell.show_panel(panel, cx),
                 )),
         )
+    }
+}
+
+/// "Save as question", or the way to it once it is one.
+pub(super) fn save_button(id: impl Into<gpui::ElementId>, question: Option<i64>) -> Button {
+    match question {
+        Some(_) => Button::new(id, "Saved. Open it").icon(Icon::Check),
+        None => Button::new(id, "Save as question").icon(Icon::Bookmark),
     }
 }
 

@@ -22,6 +22,7 @@ use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::{Capabilities, Care, Container, Found, Listing, Object, ObjectKind};
 use sequelizer_store::{Pin, Scope};
 
+use super::changed::Changed;
 use super::kind_mark;
 use crate::assets::Icon;
 use crate::db::Connection;
@@ -80,6 +81,8 @@ const PEEK_COLUMNS: usize = 8;
 
 /// What the explorer asks of the window.
 pub enum ExplorerEvent {
+    /// What changed since the last read, pressed.
+    Changed,
     /// Open this object: in the preview tab, or a tab of its own when
     /// `keep` (a double click) or `beside` (Cmd-click).
     Open {
@@ -205,6 +208,9 @@ pub struct Explorer {
     /// The connection the listing came from, for reading those columns.
     source: Option<Connection>,
     menu: Option<Menu>,
+    /// What changed since the last read: the window's.
+    changed: Entity<Changed>,
+    _changed: Subscription,
 }
 
 /// A peeked object's columns, read on demand; `at` is its index in the
@@ -235,7 +241,7 @@ impl Focusable for Explorer {
 }
 
 impl Explorer {
-    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(changed: Entity<Changed>, window: &Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             TextField::new("", cx)
                 .with_icon(Icon::Search)
@@ -270,6 +276,8 @@ impl Explorer {
             peeked: Peeked::Nothing,
             source: None,
             menu: None,
+            _changed: cx.observe(&changed, |_, _, cx| cx.notify()),
+            changed,
         }
     }
 
@@ -361,9 +369,7 @@ impl Explorer {
     }
 
     /// Shows `schema`'s objects, as picking it in the menu does.
-    #[cfg(test)]
-    #[cfg(feature = "server-tests")]
-    pub(super) fn look_at(&mut self, schema: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
         if let Some(schema) = self.listing.schema(schema) {
             self.pick_schema(schema, cx);
         }
@@ -485,6 +491,10 @@ impl Explorer {
             self.step(true, cx);
         }
         self.read_peek(cx);
+        // SEQUELIZER_DEV_CHANGED=1: what changed.
+        if std::env::var_os("SEQUELIZER_DEV_CHANGED").is_some() {
+            cx.emit(ExplorerEvent::Changed);
+        }
         // SEQUELIZER_DEV_OVERVIEW=1: the database's Overview.
         if std::env::var_os("SEQUELIZER_DEV_OVERVIEW").is_some() {
             cx.emit(ExplorerEvent::Overview);
@@ -1089,7 +1099,7 @@ impl Explorer {
                     .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
                     .tooltip(tip(care_words(care), None))
             }))
-            .children(self.said_beside(object, place).map(|text| {
+            .children(self.said_beside(object, place, cx).map(|text| {
                 aside(text, palette).when(object.care.is_some(), |d| {
                     d.text_color(rgb(palette.warning))
                 })
@@ -1124,7 +1134,12 @@ impl Explorer {
 
     /// The right of a row: about how many rows, a function's result type,
     /// or, for a match of another kind, what it is.
-    fn said_beside(&self, object: &Object, place: Place) -> Option<String> {
+    fn said_beside(&self, object: &Object, place: Place, cx: &App) -> Option<String> {
+        let schema = self.listing.schema_at(object.schema);
+        let is_table = object.kind == ObjectKind::Table;
+        if is_table && schema.is_some_and(|s| self.changed.read(cx).is_new(&s.name, &object.name)) {
+            return Some("new".to_owned());
+        }
         if place == Place::Elsewhere && object.kind != self.kind {
             return Some(object.kind.singular().to_owned());
         }
@@ -1858,7 +1873,21 @@ impl Render for Explorer {
                         SharedString::new_static("Reading…")
                     } else {
                         self.read_at.clone()
-                    }),
+                    })
+                    .child(div().flex_1())
+                    .children(self.changed.read(cx).unseen_words().map(|words| {
+                        div()
+                            .id("whats-changed")
+                            .debug_selector(|| "whats-changed".to_owned())
+                            .cursor_pointer()
+                            .medium()
+                            .text_color(rgb(palette.accent))
+                            .hover(|s| s.text_color(rgb(palette.chip_text)))
+                            .child(words)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ExplorerEvent::Changed);
+                            }))
+                    })),
             )
             .children(self.peek.then(|| self.peek_card(palette)).flatten())
             .when_some(self.menu, |d, menu| match menu {

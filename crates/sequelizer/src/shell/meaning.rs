@@ -33,7 +33,8 @@ use std::sync::Arc;
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity, prelude::*,
 };
-use sequelizer_context::fits::{Choice, Stats};
+use sequelizer_context::facts::Facts;
+use sequelizer_context::fits::{Choice, Stats, UnknownCode, unknown_codes};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_store::{Error, Store};
 
@@ -187,6 +188,37 @@ impl Meaning {
         } else {
             Stage::Nothing
         }
+    }
+
+    /// What is known of a table, once anything is.
+    pub(super) fn facts_of(&self, name: &Name) -> Option<&Facts> {
+        self.known.as_ref()?.facts.get(name)
+    }
+
+    /// Values coded columns hold on this environment that nobody has said
+    /// the meaning of, from the statistics read last.
+    pub(super) fn unknown_codes(&self) -> Vec<(Name, UnknownCode)> {
+        let Some(known) = &self.known else {
+            return Vec::new();
+        };
+        let here = known.compared.here;
+        let (Some(catalog), Some(stats)) = (
+            known.catalog.as_ref(),
+            here.and_then(|here| known.compared.stats.get(&here)),
+        ) else {
+            return Vec::new();
+        };
+        known
+            .facts
+            .iter()
+            .filter_map(|(name, facts)| Some((catalog.get(name)?, facts, stats.get(name)?)))
+            .flat_map(|(table, facts, stats)| {
+                unknown_codes(table, facts, stats)
+                    .into_iter()
+                    // Each line keeps its own copy of the table's name.
+                    .map(|code| (table.name.clone(), code))
+            })
+            .collect()
     }
 
     /// The question being asked, drawn over the page.

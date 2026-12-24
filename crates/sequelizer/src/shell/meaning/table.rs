@@ -271,6 +271,24 @@ impl TableMeaning {
         cx.notify();
     }
 
+    /// Asks what `value` of `column` means: in the box, or on the
+    /// column's own line while no model answers.
+    pub(in crate::shell) fn ask_value(
+        &mut self,
+        (column, value): (&str, &str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owner.read(cx).can_describe(cx) {
+            self.telling.update(cx, |telling, cx| {
+                telling.start(&format!("{column} {value} is "), window, cx);
+            });
+        } else {
+            self.edit(column, cx);
+        }
+        cx.notify();
+    }
+
     fn edit(&mut self, column: &str, cx: &mut Context<Self>) {
         let empty = Facts::default();
         let owner = self.owner.read(cx);

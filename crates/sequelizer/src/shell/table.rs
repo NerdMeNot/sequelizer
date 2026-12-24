@@ -290,6 +290,20 @@ impl TableView {
         cx.notify();
     }
 
+    /// Shows the Meaning tab, asking what a column's value means.
+    pub(super) fn ask_value(
+        &mut self,
+        said: (&str, &str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shown = Sub::Meaning;
+        if let Some((meaning, _)) = &self.meaning {
+            meaning.update(cx, |meaning, cx| meaning.ask_value(said, window, cx));
+        }
+        cx.notify();
+    }
+
     /// Shows the Meaning tab, asking about `line`, which differs here.
     pub(super) fn ask_differs(&mut self, line: &str, cx: &mut Context<Self>) {
         self.shown = Sub::Meaning;

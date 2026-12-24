@@ -53,6 +53,7 @@ pub fn save(
     scope: Scope<'_>,
     fingerprint: &str,
     catalog: &Catalog,
+    read_at: i64,
 ) -> Result<()> {
     let (c, d) = (scope.connection, scope.database);
     // Cascades to every table, column and reference of this scope.
@@ -61,8 +62,8 @@ pub fn save(
         params![c, d],
     )?;
     tx.execute(
-        "INSERT INTO ctx_meta (connection, database, fingerprint) VALUES (?1, ?2, ?3)",
-        params![c, d, fingerprint],
+        "INSERT INTO ctx_meta (connection, database, fingerprint, read_at) VALUES (?1, ?2, ?3, ?4)",
+        params![c, d, fingerprint, read_at],
     )?;
     let mut table = tx.prepare(
         "INSERT INTO ctx_table (connection, database, qualifier, schema, tbl, comment, row_estimate, uses)

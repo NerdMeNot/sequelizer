@@ -13,6 +13,7 @@ use super::{
     Finder, FinderEvent, Line, Mode, OpenTab, Place, command_lines, distinct, elsewhere_lines,
     one_line, place_lines, results, saved_lines, tab_lines,
 };
+use crate::shell::changed::Changed;
 use crate::shell::explorer::Explorer;
 
 fn listing() -> Listing {
@@ -239,7 +240,7 @@ fn bench(
     });
     let (finder, cx) = cx.add_window_view(|window, cx| {
         let explorer = cx.new(|cx| {
-            let mut explorer = Explorer::new(window, cx);
+            let mut explorer = Explorer::new(cx.new(|_| Changed::default()), window, cx);
             explorer.show(listing(), Vec::new(), cx);
             explorer.set_catalog(Arc::new(catalog()), cx);
             explorer

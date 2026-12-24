@@ -60,6 +60,9 @@ impl Shell {
         cx.observe_window_activation(window, move |shell, window, cx| {
             shell.watch.in_front = always || window.is_window_active();
             shell.watch_again(cx);
+            if window.is_window_active() {
+                shell.look_again(cx);
+            }
         })
         .detach();
         let Some(id) = self.saved.as_ref().map(|saved| saved.id) else {
@@ -135,7 +138,7 @@ impl Shell {
     }
 
     /// The connection, when nothing of the person's is in the read's way.
-    fn quiet(&self) -> Option<Connection> {
+    pub(super) fn quiet(&self) -> Option<Connection> {
         let busy = self.txn.state().is_open() || self.tabs.iter().any(|t| t.running.is_some());
         // Another handle on the same connection, for as long as the read.
         self.connection().filter(|_| !busy).cloned()

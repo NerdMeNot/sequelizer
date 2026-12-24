@@ -27,7 +27,7 @@ pub use brief::{
     facts_about, find, parts, result_text, tools,
 };
 mod changes;
-pub use changes::{Change, changes};
+pub use changes::{Change, Shift, Told, What, changes, net, shifts, told};
 pub mod drift;
 pub mod facts;
 pub mod fits;

@@ -130,6 +130,21 @@ pub(crate) fn chunk_at(dialect: Dialect, text: &str, offset: usize) -> Range<usi
         .unwrap_or(0..text.len())
 }
 
+/// Whether `statement` changes the database's structure: it starts with
+/// CREATE, ALTER or DROP, past any comments. A hint for when to read the
+/// structure again.
+#[must_use]
+pub fn changes_structure(dialect: Dialect, statement: &str) -> bool {
+    tokens(dialect, statement)
+        .find(|token| token.kind == TokenKind::Keyword)
+        .and_then(|token| statement.get(token.range))
+        .is_some_and(|first| {
+            ["create", "alter", "drop"]
+                .iter()
+                .any(|verb| first.eq_ignore_ascii_case(verb))
+        })
+}
+
 /// Whether `statement` looks like it changes rows: it starts with INSERT,
 /// UPDATE, DELETE or MERGE, or is a WITH holding one. Comments and strings
 /// are skipped. A hint for what to offer, never a safety check: the server

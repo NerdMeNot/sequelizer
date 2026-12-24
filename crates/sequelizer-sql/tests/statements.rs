@@ -92,3 +92,23 @@ fn a_last_statement_without_a_semicolon_is_found_before_its_comments() {
     assert_eq!(sequelizer_sql::unterminated(pg, "-- only a note\n"), None);
     assert_eq!(sequelizer_sql::unterminated(pg, ""), None);
 }
+
+#[test]
+fn a_statement_that_changes_the_structure_is_told_from_the_rest() {
+    use sequelizer_sql::{Dialect, changes_structure};
+    for changes in [
+        "CREATE TABLE t (id int)",
+        "-- the new column\nalter table t add x int",
+        "/* gone */ Drop view v",
+    ] {
+        assert!(changes_structure(Dialect::Postgres, changes), "{changes}");
+    }
+    for leaves in [
+        "SELECT 'create table'",
+        "insert into t values (1)",
+        "-- create table t",
+        "",
+    ] {
+        assert!(!changes_structure(Dialect::Postgres, leaves), "{leaves}");
+    }
+}

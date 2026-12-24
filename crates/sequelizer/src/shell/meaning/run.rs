@@ -41,6 +41,8 @@ pub(super) struct Run {
     /// Tells a stopped run's writers from this one's.
     id: u64,
     pub step: Step,
+    /// Whether the database as a whole is described after its tables.
+    whole: bool,
     pub catalog: Arc<Catalog>,
     /// Most used first; those before `next` were taken.
     pub tables: Vec<Name>,
@@ -136,8 +138,28 @@ impl Meaning {
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
-        let mut tables = self.chosen();
-        let values = self.sends_values();
+        let (tables, values) = (self.chosen(), self.sends_values());
+        self.begin(tables, values, true, cx);
+    }
+
+    /// Describes only `tables`, those that are new or changed; a few
+    /// values go where they may.
+    pub(in crate::shell) fn describe_new(&mut self, tables: Vec<Name>, cx: &mut Context<Self>) {
+        if self.can_describe(cx) {
+            let values = self.known.as_ref().is_some_and(|k| k.values.is_ok());
+            self.begin(tables, values, false, cx);
+        }
+    }
+
+    /// Whether a description could start now: AI is on, a model answers,
+    /// and none is being written.
+    pub(in crate::shell) fn can_describe(&self, cx: &gpui::App) -> bool {
+        let answers = self.known.as_ref().is_some_and(|k| k.model.is_some());
+        answers && self.run.is_none() && self.catalog.is_some() && self.ai_on(cx)
+    }
+
+    /// Starts writing `tables`, then the database as a `whole` or not.
+    fn begin(&mut self, mut tables: Vec<Name>, values: bool, whole: bool, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
             return;
         };
@@ -156,6 +178,7 @@ impl Meaning {
         self.run = Some(Run {
             id: self.runs,
             step: Step::Queries,
+            whole,
             catalog: Arc::clone(&catalog),
             tables,
             next: 0,
@@ -339,7 +362,8 @@ impl Meaning {
         // No model, no key, or the month's limit: no use going on.
         let hopeless = run.done == 0 && run.missed.len() >= GIVES_UP;
         let written = run.next >= run.tables.len() && run.writing.is_empty();
-        if hopeless || (written && run.done == 0) {
+        let nothing_after = run.done == 0 || !run.whole;
+        if hopeless || (written && nothing_after) {
             self.end(cx);
         } else if written {
             self.whole(cx);

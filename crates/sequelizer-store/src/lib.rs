@@ -22,6 +22,7 @@ mod health;
 mod knowledge;
 mod open_tabs;
 mod schema;
+mod shift;
 mod threads;
 mod values;
 mod verified;
@@ -33,6 +34,7 @@ pub use environment::{Environment, EnvironmentProblem};
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
+pub use shift::Unseen;
 pub use threads::{StepKind, ThreadStep, ThreadSummary, ThreadTurn};
 pub use values::{KeptColumn, ValueWord};
 pub use verified::Verified;
@@ -41,7 +43,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sequelizer_context::Catalog;
+use sequelizer_context::{Catalog, Shift};
 use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::{AiAccess, Engine, ObjectKind, Route, SshKey, Surface, TlsMode};
 
@@ -1013,7 +1015,7 @@ impl Store {
         catalog: &Catalog,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
-        catalog::save(&tx, scope, fingerprint, catalog)?;
+        catalog::save(&tx, scope, fingerprint, catalog, seconds(SystemTime::now()))?;
         tx.commit()?;
         Ok(())
     }
@@ -1118,46 +1120,57 @@ impl Store {
     }
 
     /// Compares `catalog` with the one cached for `scope`, keeps what
-    /// changed (one line each) as of `at`, and caches `catalog` with its
-    /// `fingerprint` when it differs. The first catalog seen is only
-    /// cached: there is nothing to compare it with. Returns the lines kept.
+    /// changed (one thing each) as of `at`, unseen, and caches `catalog`
+    /// with its `fingerprint` when it differs. The first catalog read is
+    /// only cached: there is nothing to compare it with. Returns what was
+    /// kept.
     pub fn note_catalog(
         &mut self,
         scope: Scope<'_>,
         fingerprint: &str,
         catalog: &Catalog,
         at: SystemTime,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Shift>> {
         let cached = self.load_catalog(scope)?;
         if cached.as_ref().is_some_and(|(f, _)| **f == *fingerprint) {
+            self.db.execute(
+                "UPDATE ctx_meta SET read_at = ?3 WHERE connection = ?1 AND database = ?2",
+                params![scope.connection, scope.database, seconds(at)],
+            )?;
             return Ok(Vec::new());
         }
-        let lines: Vec<String> = cached.map_or_default(|(_, before)| {
-            sequelizer_context::changes(&before, catalog)
-                .iter()
-                .map(ToString::to_string)
-                .collect()
+        let shifts = cached.map_or_default(|(_, before)| {
+            sequelizer_context::shifts(sequelizer_context::changes(&before, catalog))
         });
         let tx = self.db.transaction()?;
-        catalog::save(&tx, scope, fingerprint, catalog)?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO structure_change (connection, database, at, what)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for line in &lines {
-                insert.execute(params![scope.connection, scope.database, seconds(at), line])?;
-            }
-        }
-        // A database that changes all day keeps its newest 200.
-        tx.execute(
-            "DELETE FROM structure_change WHERE connection = ?1 AND database = ?2 AND id NOT IN (
-                SELECT id FROM structure_change WHERE connection = ?1 AND database = ?2
-                ORDER BY at DESC, id DESC LIMIT 200)",
+        let since: Option<i64> = tx
+            .query_row(
+                "SELECT read_at FROM ctx_meta WHERE connection = ?1 AND database = ?2",
+                params![scope.connection, scope.database],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        catalog::save(&tx, scope, fingerprint, catalog, seconds(at))?;
+        shift::keep(&tx, scope, (since, seconds(at)), &shifts)?;
+        tx.commit()?;
+        Ok(shifts)
+    }
+
+    /// What changed in `scope` that nobody has seen; `None` when nothing
+    /// did.
+    pub fn unseen_changes(&self, scope: Scope<'_>) -> Result<Option<Unseen>> {
+        shift::unseen(&self.db, scope)
+    }
+
+    /// A person has seen everything kept until now.
+    pub fn changes_seen(&self, scope: Scope<'_>) -> Result<()> {
+        self.db.execute(
+            "UPDATE structure_change SET seen = 1
+             WHERE connection = ?1 AND database = ?2 AND seen = 0",
             params![scope.connection, scope.database],
         )?;
-        tx.commit()?;
-        Ok(lines)
+        Ok(())
     }
 
     /// Structure changes seen in `scope`, newest first.

@@ -9,6 +9,7 @@ mod assistant;
 mod atlas;
 mod batch;
 mod carried;
+mod changed;
 mod chrome;
 mod compare;
 mod conversations;
@@ -68,6 +69,7 @@ use assistant::edit::{EditEvent, InlineEdit};
 use assistant::{Assistant, AssistantEvent, Chip, Place};
 use atlas::{AtlasEvent, AtlasView};
 use batch::{Batch, Queued};
+use changed::{Changed, ChangedView, Look, Said};
 use conversations::{ConversationEvent, ConversationList};
 use database::{DatabaseEvent, DatabaseView};
 use explorer::{Explorer, ExplorerEvent};
@@ -108,6 +110,7 @@ actions!(
         SaveSqlAs,
         ShowSaved,
         ShowOverview,
+        ShowChanged,
         ShowAtlas,
         ToggleAssistant,
         EditWithAi,
@@ -255,6 +258,11 @@ pub struct Shell {
     keeping: left_off::Keeping,
     /// Whether something on the server needs a person.
     watch: watch::Watch,
+    /// What changed in the structure since it was read last: the list and
+    /// its page both read it.
+    changed: Entity<Changed>,
+    /// When the structure is looked at again.
+    look: Look,
     /// The rail's History list: the connection's, not a tab's.
     history: Entity<HistoryList>,
     _history_events: Subscription,
@@ -483,6 +491,8 @@ enum Shown {
     /// The database's own page, what a saved connection opens on.
     Arrived(Entity<ArrivedView>),
     Database(Entity<DatabaseView>),
+    /// What changed since the structure was read last.
+    Changed(Entity<ChangedView>),
     /// The same table on two environments.
     Compare(Entity<compare::CompareView>),
 }
@@ -495,6 +505,7 @@ impl ObjectTab {
             Shown::Overview(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Changed(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Shown::Compare(view) => view.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
@@ -512,6 +523,8 @@ impl ObjectTab {
             Shown::Arrived(view) => view.update(cx, |view, cx| view.load(connection, cx)),
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
+            // The window reads it with its catalog.
+            Shown::Changed(_) => {}
         }
     }
 
@@ -523,6 +536,7 @@ impl ObjectTab {
             | Shown::Overview(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
+            | Shown::Changed(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -536,6 +550,7 @@ impl ObjectTab {
             Shown::Overview(view) => view.clone().into(),
             Shown::Arrived(view) => view.clone().into(),
             Shown::Database(view) => view.clone().into(),
+            Shown::Changed(view) => view.clone().into(),
             Shown::Compare(view) => view.clone().into(),
         }
     }
@@ -553,7 +568,9 @@ impl ObjectTab {
             Shown::Table(_) | Shown::Compare(_) => (Icon::Table, kinds.table),
             Shown::Other(view) => kind_mark(view.read(cx).kind(), palette),
             Shown::Overview(_) => (Icon::Overview, kinds.database),
-            Shown::Arrived(_) | Shown::Database(_) => (Icon::Database, kinds.database),
+            Shown::Arrived(_) | Shown::Database(_) | Shown::Changed(_) => {
+                (Icon::Database, kinds.database)
+            }
         }
     }
 
@@ -570,6 +587,11 @@ impl ObjectTab {
         matches!(self.view, Shown::Arrived(_))
     }
 
+    /// Whether the tab is what changed.
+    const fn is_changed(&self) -> bool {
+        matches!(self.view, Shown::Changed(_))
+    }
+
     /// Whether the tab is the database's Overview.
     const fn is_overview(&self) -> bool {
         matches!(self.view, Shown::Overview(_))
@@ -583,6 +605,7 @@ impl ObjectTab {
             | Shown::Other(_)
             | Shown::Arrived(_)
             | Shown::Database(_)
+            | Shown::Changed(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -694,7 +717,10 @@ impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
     pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let changed = cx.new(|_| Changed::default());
+        // The list reads what the window's page of changes does.
+        let shared = Entity::clone(&changed);
+        let explorer = cx.new(|cx| Explorer::new(shared, window, cx));
         let explorer_events = cx.subscribe_in(
             &explorer,
             window,
@@ -787,6 +813,8 @@ impl Shell {
             txn: Txn::default(),
             keeping: left_off::Keeping::default(),
             watch: watch::Watch::default(),
+            changed,
+            look: Look::default(),
         };
         shell.begin(first_sight.unwrap_or(false), window, cx);
         shell.place_assistant(cx);
@@ -1083,6 +1111,7 @@ impl Shell {
                         }
                     };
                 shell.watch_anew(cx);
+                shell.changes_anew(cx);
                 shell.place_assistant(cx);
                 shell.place_meaning(cx);
                 // Converse, if shown, lists this connection's conversations.
@@ -1189,16 +1218,21 @@ impl Shell {
             };
             let catalog = Arc::new(catalog);
             let kept = Arc::clone(&catalog);
+            shell
+                .update(cx, |shell, _| shell.look.read(&fingerprint))
+                .ok();
             let noting = cx.update(|cx| {
                 cx.global::<Local>().ask(move |store| {
                     let scope = Scope {
                         connection: &label,
                         database: &database,
                     };
-                    // A failure only costs the Overview's "What changed".
-                    store
+                    // A failure only costs what is said to have changed.
+                    let found = store
                         .note_catalog(scope, &fingerprint, &kept, SystemTime::now())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    let unseen = store.unseen_changes(scope).unwrap_or_default();
+                    (found, unseen.map(|unseen| Said::of(unseen, &kept)))
                 })
             });
             shell
@@ -1236,9 +1270,15 @@ impl Shell {
                     }
                 })
                 .ok();
+            let Some((found, unseen)) = noting.await else {
+                return;
+            };
+            shell
+                .update(cx, |shell, cx| shell.changes_noted(&found, unseen, cx))
+                .ok();
             // An Overview already open read its changes before these were
             // kept: it reads them again.
-            if noting.await.is_some_and(|lines| !lines.is_empty()) {
+            if !found.is_empty() {
                 shell
                     .update(cx, |shell, cx| {
                         for view in shell
@@ -1267,14 +1307,8 @@ impl Shell {
                 beside,
             } => self.open_object(schema, name, *kind, *keep, *beside, window, cx),
             ExplorerEvent::Query(sql) => self.new_tab(sql, window, cx),
-            ExplorerEvent::Refresh => {
-                if let Some(connection) = self.link.connection() {
-                    let label = self.label();
-                    self.explorer
-                        .update(cx, |explorer, cx| explorer.load(connection, &label, cx));
-                    Self::load_catalog(connection, &label, cx);
-                }
-            }
+            ExplorerEvent::Refresh => self.read_structure(cx),
+            ExplorerEvent::Changed => self.open_changed(window, cx),
             ExplorerEvent::Database(database) => self.switch_database(database, cx),
             ExplorerEvent::Overview => self.open_overview(window, cx),
             ExplorerEvent::Environments(true) => self.open_atlas(window, cx),
@@ -1925,6 +1959,9 @@ impl Shell {
                 }
                 Some(Shown::Table(table)) => {
                     table.update(cx, |table, cx| table.set_meaning(meaning, cx));
+                }
+                Some(Shown::Changed(page)) => {
+                    page.update(cx, |page, cx| page.set_meaning(meaning, cx));
                 }
                 _ => {}
             }
@@ -3314,6 +3351,9 @@ impl Shell {
         let Some((sql, offset)) = tab.running.take() else {
             return;
         };
+        if !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
+            self.look.owe();
+        }
         tab.batch.ended(last);
         // A whole run of several went through: show it from the first.
         if !last.failed
@@ -3392,6 +3432,7 @@ impl Shell {
                 }
             }));
         }
+        self.look_after_change(cx);
         cx.notify();
     }
 
@@ -3671,6 +3712,7 @@ impl Shell {
                     "The database's own page: its tables, most used first",
                     false,
                 ),
+                Shown::Changed(_) => chip("Screen", "What changed in the structure", false),
                 Shown::Database(_) => chip("Screen", "The database's environments", false),
                 Shown::Compare(view) => chip(
                     "Screen",
@@ -3945,6 +3987,9 @@ impl Shell {
         }))
         .on_action(cx.listener(|shell, _: &ShowOverview, window, cx| {
             shell.open_overview(window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &ShowChanged, window, cx| {
+            shell.open_changed(window, cx);
         }))
         .on_action(cx.listener(|shell, _: &ShowAtlas, window, cx| {
             // ⇧⌘U switches between Work and the Atlas.

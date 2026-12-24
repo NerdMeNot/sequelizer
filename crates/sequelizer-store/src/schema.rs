@@ -687,6 +687,20 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE connection_ai ADD COLUMN off INTEGER NOT NULL DEFAULT 0;
     ",
+    // What changed, as data beside the sentence, one thing a row: when the
+    // catalog had been read before it, and whether a person has seen it
+    // (those kept until now count as seen).
+    "
+    ALTER TABLE ctx_meta ADD COLUMN read_at INTEGER;
+    ALTER TABLE structure_change ADD COLUMN since INTEGER;
+    ALTER TABLE structure_change ADD COLUMN kind TEXT;
+    ALTER TABLE structure_change ADD COLUMN schema TEXT;
+    ALTER TABLE structure_change ADD COLUMN tbl TEXT;
+    ALTER TABLE structure_change ADD COLUMN col TEXT;
+    ALTER TABLE structure_change ADD COLUMN was TEXT;
+    ALTER TABLE structure_change ADD COLUMN now TEXT;
+    ALTER TABLE structure_change ADD COLUMN seen INTEGER NOT NULL DEFAULT 1;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

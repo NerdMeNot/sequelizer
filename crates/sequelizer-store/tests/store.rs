@@ -1,7 +1,7 @@
 //! The local store, through its public API only.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::{
@@ -721,10 +721,7 @@ fn structure_changes_are_kept_between_catalog_reads() {
     // Nothing cached: no count, rather than none.
     assert_eq!(store.cached_tables(PROD).unwrap(), None);
     // The first catalog seen is only cached.
-    assert_eq!(
-        store.note_catalog(PROD, "f1", &first, now).unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(store.note_catalog(PROD, "f1", &first, now).unwrap(), []);
     assert_eq!(store.cached_tables(PROD).unwrap(), Some(1));
     assert_eq!(store.cached_tables(DEV).unwrap(), None);
     // Its schemas, for picking what the AI may read.
@@ -732,22 +729,34 @@ fn structure_changes_are_kept_between_catalog_reads() {
     assert_eq!(store.cached_schemas(DEV).unwrap(), Vec::<Box<str>>::new());
     assert!(store.load_catalog(PROD).unwrap().is_some());
     // The same fingerprint again: nothing to compare.
-    assert_eq!(
-        store.note_catalog(PROD, "f1", &first, now).unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(store.note_catalog(PROD, "f1", &first, now).unwrap(), []);
+    assert_eq!(store.unseen_changes(PROD).unwrap(), None);
     let second = catalog(&[("id", "int"), ("reason_code", "text")]);
-    assert_eq!(
-        store.note_catalog(PROD, "f2", &second, now).unwrap(),
-        ["billing.refunds: reason_code added, reason dropped"]
-    );
+    let later = now + Duration::from_secs(3_600);
+    let said = |shifts: &[sequelizer_context::Shift]| -> Vec<String> {
+        shifts.iter().map(ToString::to_string).collect()
+    };
+    let lines = [
+        "billing.refunds: reason_code added",
+        "billing.refunds: reason dropped",
+    ];
+    let found = store.note_catalog(PROD, "f2", &second, later).unwrap();
+    assert_eq!(said(&found), lines);
     let kept = store.structure_changes(PROD, 10).unwrap();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(
-        &*kept[0].1,
-        "billing.refunds: reason_code added, reason dropped"
-    );
+    assert_eq!(kept.len(), 2);
     assert_eq!(store.structure_changes(DEV, 10).unwrap(), []);
+    // Unseen since the read before it, and only where it happened.
+    let unseen = store.unseen_changes(PROD).unwrap().unwrap();
+    assert_eq!(said(&unseen.shifts), lines);
+    let whole = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(unseen.since.map(whole), Some(whole(now)));
+    assert_eq!(store.unseen_changes(DEV).unwrap(), None);
+    // Seen: kept for the record, not told again.
+    store.changes_seen(DEV).unwrap();
+    assert!(store.unseen_changes(PROD).unwrap().is_some());
+    store.changes_seen(PROD).unwrap();
+    assert_eq!(store.unseen_changes(PROD).unwrap(), None);
+    assert_eq!(store.structure_changes(PROD, 10).unwrap().len(), 2);
     // The cache is the new catalog now.
     let (fingerprint, cached) = store.load_catalog(PROD).unwrap().unwrap();
     assert_eq!(&*fingerprint, "f2");
@@ -756,10 +765,10 @@ fn structure_changes_are_kept_between_catalog_reads() {
 
 fn passed(model: &str) -> sequelizer_store::Check {
     sequelizer_store::Check {
-        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_765_000_000),
+        at: UNIX_EPOCH + Duration::from_secs(1_765_000_000),
         model: model.into(),
         reply: "OK".into(),
-        elapsed: std::time::Duration::from_millis(412),
+        elapsed: Duration::from_millis(412),
         cost_usd: Some(0.000_002),
     }
 }
@@ -1811,7 +1820,7 @@ fn the_atlas_keeps_marks_and_checks_per_database() {
         database: "orders",
     };
     let invoices = Name::new("billing", "invoices");
-    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let at = UNIX_EPOCH + Duration::from_secs(1_000);
     let drafted = Mark::new(Source::Drafted, at)
         .by("Claude Sonnet 5.5")
         .with_evidence(vec!["Values seen: 4 distinct".into(), "SELECT 1".into()]);
@@ -1883,7 +1892,7 @@ fn the_atlas_counts_guesses_and_keeps_a_reading_a_day() {
         connection: "group-1",
         database: "orders",
     };
-    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let at = UNIX_EPOCH + Duration::from_secs(1_000);
     for _ in 0..3 {
         store
             .note_guess(
@@ -2032,7 +2041,7 @@ fn statistics_and_choices_are_kept_for_each_environment() {
         ("note".into(), ColumnStat::default()),
     ]
     .into();
-    let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(9);
     for environment in [3, 4] {
         store
             .keep_column_stats(

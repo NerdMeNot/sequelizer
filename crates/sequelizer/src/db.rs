@@ -347,6 +347,9 @@ enum Request {
     Overview {
         reply: oneshot::Sender<Result<Overview, Error>>,
     },
+    Fingerprint {
+        reply: oneshot::Sender<Result<Box<str>, Error>>,
+    },
     Trouble {
         reply: oneshot::Sender<Result<Trouble, Error>>,
     },
@@ -1248,6 +1251,12 @@ impl Connection {
         self.request(|reply| Request::Catalog { reply })
     }
 
+    /// A short text that changes when the catalog would: one row, to know
+    /// whether reading it again is worth it.
+    pub fn fingerprint(&self) -> impl Future<Output = Result<Box<str>, Error>> + 'static {
+        self.request(|reply| Request::Fingerprint { reply })
+    }
+
     /// The database's overview, from its statistics: two round trips,
     /// no table rows read.
     pub fn overview(&self) -> impl Future<Output = Result<Overview, Error>> + 'static {
@@ -1962,6 +1971,9 @@ async fn answer(server: &mut Server, request: Request) {
         }
         Request::Overview { reply } => {
             reply.send(server.overview().await).ok();
+        }
+        Request::Fingerprint { reply } => {
+            reply.send(server.fingerprint().await).ok();
         }
         Request::Trouble { reply } => {
             reply.send(server.trouble(WAITED).await).ok();

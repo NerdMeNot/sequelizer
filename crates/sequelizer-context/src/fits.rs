@@ -9,6 +9,7 @@
 //! a model.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::atlas::{Ledger, merged, without};
 use crate::facts::{ColumnFacts, Facts, Field, Kind, Line, Unit, Watch};
@@ -67,6 +68,49 @@ pub struct Difference {
     /// The environment it was written on, if that is known.
     pub written_on: Option<i64>,
     pub seen: Vec<Seen>,
+}
+
+/// A value a coded column holds that nobody has said the meaning of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownCode {
+    pub column: Box<str>,
+    pub value: Box<str>,
+    /// About how many rows hold it, when the table's size is known.
+    pub rows: Option<u64>,
+}
+
+/// The values `table`'s coded columns hold here that their codes don't
+/// know. A column none of whose codes are used here is left out: that is a
+/// line that doesn't fit, not a new value; so is a personal one.
+#[must_use]
+pub fn unknown_codes(table: &Table, facts: &Facts, stats: &Stats) -> Vec<UnknownCode> {
+    facts
+        .columns
+        .iter()
+        .filter(|said| !said.personal && !said.codes.is_empty())
+        .filter_map(|said| Some((said, stats.get(&said.name)?)))
+        .flat_map(|(said, stat)| {
+            let known = |value: &str| said.codes.iter().any(|code| *code.value == *value);
+            let fits = stat.common.iter().any(|(value, _)| known(value));
+            stat.common
+                .iter()
+                .filter(move |(value, _)| fits && !known(value))
+                .map(|(value, share)| UnknownCode {
+                    column: said.name.clone(),
+                    value: value.clone(),
+                    rows: table.row_estimate.and_then(|rows| rows_of(rows, *share)),
+                })
+        })
+        .collect()
+}
+
+/// `share` of `rows`, to the nearest row and at least one.
+fn rows_of(rows: u64, share: f64) -> Option<u64> {
+    // As billionths: whole numbers from here on.
+    const WHOLE: u128 = 1_000_000_000;
+    let share = Duration::try_from_secs_f64(share).ok()?.as_nanos();
+    let held = (share * u128::from(rows) + WHOLE / 2) / WHOLE;
+    u64::try_from(held).ok().map(|held| held.max(1))
 }
 
 /// What a person said about a line on one environment.
@@ -1124,5 +1168,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(comparable(&facts), ["fee".into()]);
+    }
+
+    #[test]
+    fn a_value_no_code_knows_is_told_with_its_rows() {
+        let columns = ["status", "kind", "secret", "plain"].map(|c| Column::new(c, "text"));
+        let table = Table::new(Name::new("sales", "refunds"), columns.to_vec()).with_rows(3_700);
+        let facts = read_table(
+            "columns:\n  status:\n    codes:\n      \"1\": \"asked\"\n      \"2\": \"paid\"\n  \
+             kind:\n    codes:\n      \"x\": \"old\"\n  secret:\n    personal: yes\n    \
+             codes:\n      \"1\": \"one\"\n  plain:\n    means: \"words\"\n",
+        )
+        .unwrap();
+        let stat = |common: &[(&str, f64)]| ColumnStat {
+            common: common
+                .iter()
+                .map(|(v, share)| ((*v).into(), *share))
+                .collect(),
+            ..ColumnStat::default()
+        };
+        let held = stat(&[("1", 0.6), ("2", 0.39), ("8", 0.01)]);
+        let stats = Stats::from([
+            ("status".into(), held.clone()),
+            // None of its codes are here: it doesn't fit, nothing is new.
+            ("kind".into(), stat(&[("y", 1.0)])),
+            ("secret".into(), held.clone()),
+            ("plain".into(), held),
+        ]);
+        assert_eq!(
+            unknown_codes(&table, &facts, &stats),
+            [UnknownCode {
+                column: "status".into(),
+                value: "8".into(),
+                rows: Some(37),
+            }]
+        );
     }
 }

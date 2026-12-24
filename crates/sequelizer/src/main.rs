@@ -275,6 +275,26 @@ fn with_window(cx: &mut App, act: impl FnOnce(&mut Window)) {
     }
 }
 
+/// The View menu: the places a window shows.
+fn view_menu() -> Menu {
+    Menu {
+        name: "View".into(),
+        disabled: false,
+        items: vec![
+            MenuItem::action("Go to Anything…", shell::GoToObject),
+            MenuItem::action("Commands…", shell::Commands),
+            MenuItem::action("Show or Hide the List", shell::ToggleList),
+            MenuItem::action("Saved SQL", shell::ShowSaved),
+            MenuItem::action("Database Overview", shell::ShowOverview),
+            MenuItem::action("What Changed", shell::ShowChanged),
+            MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", shell::NextTab),
+            MenuItem::action("Previous Tab", shell::PreviousTab),
+        ],
+    }
+}
+
 /// The menu bar. Edit's items are the editor's: elsewhere (a field, the
 /// results) the same keys work, and the items wait for the editor. The
 /// Window menu lists `open`, each window one connection (or Home), the
@@ -341,21 +361,7 @@ pub fn menus(open: &[Listed]) -> Vec<Menu> {
                 MenuItem::action("Toggle Comment", editor::ToggleComment),
             ],
         },
-        Menu {
-            name: "View".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Go to Anything…", shell::GoToObject),
-                MenuItem::action("Commands…", shell::Commands),
-                MenuItem::action("Show or Hide the List", shell::ToggleList),
-                MenuItem::action("Saved SQL", shell::ShowSaved),
-                MenuItem::action("Database Overview", shell::ShowOverview),
-                MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
-                MenuItem::separator(),
-                MenuItem::action("Next Tab", shell::NextTab),
-                MenuItem::action("Previous Tab", shell::PreviousTab),
-            ],
-        },
+        view_menu(),
         Menu {
             name: "Query".into(),
             disabled: false,

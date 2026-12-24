@@ -1175,7 +1175,7 @@ fn the_explorer_is_read_again_in_place(cx: &mut TestAppContext) {
     until(cx, "the listing", |cx| {
         explorer.read_with(cx, |e, _| e.is_listed())
     });
-    explorer.update(cx, |e, cx| e.look_at("sales", cx));
+    explorer.update(cx, |e, cx| e.show_schema("sales", cx));
     wait(setup.run("CREATE TABLE sales.refunds (id int)", 1)).unwrap();
     cx.run_until_parked();
     click("refresh-explorer", cx);
@@ -2697,4 +2697,98 @@ fn ai_is_turned_off_from_converses_settings(cx: &mut TestAppContext) {
     }))
     .unwrap();
     assert!(log[0].sql.starts_with("-- AI on") && log[0].sql.ends_with("off"));
+}
+
+/// What changed is found on coming back to the window and once a
+/// transaction that changed the structure is over, marked in the list, told
+/// on its page, and only what is new is described.
+#[gpui::test]
+fn what_changed_is_told_and_only_what_is_new_is_described(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_changed";
+    let access = sequelizer_engine::AiAccess::SuggestOnly;
+    let (shell, sent, cx) = shop_window(NAME, access, cx);
+    let words =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.changed.read(cx).unseen_words());
+    assert_eq!(words(cx), None, "nothing to compare the first read with");
+
+    // Someone else adds a column; the person comes back to the window.
+    let other = cx.read(|cx| open(cx.global::<Io>(), NAME));
+    wait(other.run("ALTER TABLE sales.orders ADD COLUMN gift boolean", 1)).unwrap();
+    shell.update(cx, |shell, cx| {
+        shell.look.age();
+        shell.look_again(cx);
+    });
+    until(cx, "the change", |cx| words(cx).is_some());
+    assert_eq!(words(cx).as_deref(), Some("1 change"));
+
+    // A table made here in a transaction: read once that is over.
+    let run = |sql: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.new_tab("", window, cx);
+                shell.run_own(sql, cx);
+            });
+        });
+        until(cx, sql, |cx| {
+            shell.read_with(cx, |s, _| s.tabs.iter().all(|t| t.running.is_none()))
+        });
+    };
+    run("BEGIN", cx);
+    until(cx, "the transaction", |cx| {
+        shell.read_with(cx, |s, _| s.txn.state().is_open())
+    });
+    run("CREATE TABLE sales.gift_cards (id int, code text)", cx);
+    assert_eq!(words(cx).as_deref(), Some("1 change"), "not in yet");
+    run("COMMIT", cx);
+    until(cx, "both changes", |cx| {
+        words(cx).as_deref() == Some("2 changes")
+    });
+    shell.read_with(cx, |s, cx| {
+        assert!(s.changed.read(cx).is_new("sales", "gift_cards"));
+        assert!(!s.changed.read(cx).is_new("sales", "orders"));
+    });
+
+    click("rail-explorer", cx);
+    until(cx, "the list's foot", |cx| {
+        cx.debug_bounds("whats-changed").is_some()
+    });
+    click("whats-changed", cx);
+    until(cx, "the page", |cx| {
+        cx.debug_bounds("changed-act-1").is_some()
+    });
+    assert_eq!(words(cx), None, "seen");
+    let unseen = wait(cx.read(|cx| {
+        cx.global::<Local>().ask(|store| {
+            let scope = Scope {
+                connection: NAME,
+                database: NAME,
+            };
+            store.unseen_changes(scope).unwrap()
+        })
+    }));
+    assert_eq!(unseen, Some(None), "in the next window too");
+
+    // Only the two tables with something new, not the whole database.
+    until(cx, "Describe what's new", |cx| {
+        cx.debug_bounds("changed-describe").is_some()
+    });
+    let before = sent.lock().unwrap().len();
+    click("changed-describe", cx);
+    until(cx, "it described", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let meaning = s.meaning.as_ref().unwrap().view.read(cx);
+            meaning.progress().is_none()
+                && meaning
+                    .facts_of(&Name::new("sales", "gift_cards"))
+                    .is_some()
+        })
+    });
+    let asked = sent.lock().unwrap().split_off(before);
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().any(|a| a.contains("about sales.gift_cards")));
+    assert!(asked.iter().any(|a| a.contains("about sales.orders")));
+    assert!(cx.debug_bounds("changed-describe").is_none());
+
+    cx.update(|window, _| window.remove_window());
+    drop(other);
 }

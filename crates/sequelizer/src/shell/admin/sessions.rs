@@ -1114,6 +1114,8 @@ mod tests {
             may_signal: true,
             superuser: false,
             idle_timeout: None,
+            since: None,
+            ours: false,
         }
     }
 

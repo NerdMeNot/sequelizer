@@ -77,7 +77,9 @@ impl Shell {
         if tab.waiting.is_some() || tab.object.is_some() {
             return self.object_area(tab, palette, cx);
         }
-        let under = self.optimise_under(tab, palette, cx);
+        let under = self
+            .optimise_under(tab, palette, cx)
+            .or_else(|| self.monitor_under(tab, palette, cx));
         div()
             .flex_1()
             .min_w_0()
@@ -87,6 +89,7 @@ impl Shell {
             .child(self.tab_strip(palette, cx))
             .children(self.came_bar(palette, cx))
             .children(self.optimise_bar(palette, cx))
+            .children(self.monitor_bar(palette, cx))
             .child(
                 div()
                     .flex_1()

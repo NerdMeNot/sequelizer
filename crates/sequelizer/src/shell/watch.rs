@@ -144,6 +144,14 @@ impl Shell {
         self.connection().filter(|_| !busy).cloned()
     }
 
+    /// Monitor read the server just now: what it found stands.
+    pub(super) fn watched(&mut self, found: Trouble, cx: &mut Context<Self>) {
+        if !self.watch.off && self.watch.found != Some(found) {
+            self.watch.found = Some(found);
+            cx.notify();
+        }
+    }
+
     /// What needs a person, in a line.
     pub(super) fn trouble(&self) -> Option<String> {
         self.watch.found.as_ref().and_then(Trouble::said)

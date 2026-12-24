@@ -12,7 +12,7 @@ use sequelizer_engine::Engine;
 
 use super::{
     HistoryPreview, QueryTab, Shell, ShowAdmin, ShowAtlas, ShowConverse, ShowDashboards,
-    ShowOptimise, ShowQuestions,
+    ShowMonitor, ShowOptimise, ShowQuestions,
 };
 use crate::assets::Icon;
 use crate::connect::engine_mark;
@@ -32,6 +32,7 @@ pub(super) enum Section {
     Dashboards,
     Questions,
     Optimise,
+    Monitor,
     Atlas,
     Admin,
 }
@@ -68,6 +69,8 @@ impl Shell {
             Section::Questions
         } else if self.optimise_shown() {
             Section::Optimise
+        } else if self.monitor_shown() {
+            Section::Monitor
         } else if self.atlas_shown() {
             Section::Atlas
         } else if self.admin_shown() {
@@ -235,6 +238,10 @@ impl Shell {
                 None,
                 || Box::new(ShowOptimise),
             ))
+            .children(
+                self.has_admin()
+                    .then(|| self.rail_monitor(front == Section::Monitor, palette)),
+            )
             .child(page(
                 Section::Atlas,
                 "rail-atlas",
@@ -243,18 +250,18 @@ impl Shell {
                 Some("⇧⌘U"),
                 || Box::new(ShowAtlas),
             ))
-            .children(
-                self.has_admin()
-                    .then(|| self.rail_admin(front == Section::Admin, palette)),
-            )
+            .children(self.has_admin().then(|| {
+                page(
+                    Section::Admin,
+                    "rail-admin",
+                    (Icon::Wrench, "Admin"),
+                    "Admin: roles, upkeep and settings",
+                    Some("⇧⌘A"),
+                    || Box::new(ShowAdmin),
+                )
+            }))
             .child(div().flex_1())
-            .child(
-                item("rail-settings", Icon::Gear, "Settings", false, palette)
-                    .tooltip(tip("Settings", Some("⌘,")))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::ShowSettings), cx);
-                    }),
-            )
+            .child(rail_settings(palette))
     }
 
     /// Which engine this is, at a glance; pressed, the database's own page.
@@ -278,10 +285,10 @@ impl Shell {
             .on_click(cx.listener(|shell, _, window, cx| shell.show_page(window, cx)))
     }
 
-    /// Admin, with a dot while something on the server needs a person.
-    fn rail_admin(&self, front: bool, palette: &Palette) -> Stateful<Div> {
+    /// Monitor, with a dot while something on the server needs a person.
+    fn rail_monitor(&self, front: bool, palette: &Palette) -> Stateful<Div> {
         let trouble = self.trouble();
-        item("rail-admin", Icon::Wrench, "Admin", front, palette)
+        item("rail-monitor", Icon::Pulse, "Monitor", front, palette)
             .relative()
             // Over the icon's corner: nothing moves as it comes.
             .children(trouble.is_some().then(|| {
@@ -293,11 +300,10 @@ impl Shell {
                     .child(dot(palette.amber, 8.))
             }))
             .tooltip(tip(
-                trouble
-                    .unwrap_or_else(|| "Admin: sessions, locks and the server itself".to_owned()),
-                Some("⇧⌘A"),
+                trouble.unwrap_or_else(|| "Monitor: what the server is doing now".to_owned()),
+                None,
             ))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowAdmin), cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMonitor), cx))
     }
 
     /// The list beside the section in front.
@@ -351,6 +357,14 @@ impl Shell {
                 Self::show_query_list,
             ))
     }
+}
+
+fn rail_settings(palette: &Palette) -> Stateful<Div> {
+    item("rail-settings", Icon::Gear, "Settings", false, palette)
+        .tooltip(tip("Settings", Some("⌘,")))
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::ShowSettings), cx);
+        })
 }
 
 /// A section on the rail: its icon over its name, on a raised card while

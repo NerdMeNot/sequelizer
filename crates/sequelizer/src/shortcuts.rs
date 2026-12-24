@@ -177,6 +177,10 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::ShowOptimise),
         ),
         (
+            "Monitor: what the server is doing now",
+            Box::new(shell::ShowMonitor),
+        ),
+        (
             "Same SQL in the next environment's window",
             Box::new(shell::NextEnvironment),
         ),

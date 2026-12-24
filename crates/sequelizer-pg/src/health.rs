@@ -97,7 +97,7 @@ const VACUUM: &str = "SELECT pg_catalog.current_setting('autovacuum_freeze_max_a
 
 /// This server as a replica: how far behind it replays, and whether
 /// changes are arriving.
-const UPSTREAM: &str = "SELECT pg_catalog.pg_is_in_recovery(),
+pub(crate) const UPSTREAM: &str = "SELECT pg_catalog.pg_is_in_recovery(),
         pg_catalog.date_part('epoch', pg_catalog.now()
             - pg_catalog.pg_last_xact_replay_timestamp())::float8,
         EXISTS (SELECT 1 FROM pg_catalog.pg_stat_wal_receiver)";
@@ -299,7 +299,7 @@ fn vacuum_facts(row: &Row) -> Result<VacuumFacts> {
     })
 }
 
-fn read_upstream(row: &Row) -> Result<Option<Upstream>> {
+pub(crate) fn read_upstream(row: &Row) -> Result<Option<Upstream>> {
     let replaying: bool = row.try_get(0)?;
     Ok(replaying.then(|| Upstream {
         lag: seconds(row.try_get(1).ok().flatten()),

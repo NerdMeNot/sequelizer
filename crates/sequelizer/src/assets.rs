@@ -65,6 +65,9 @@ const ICONS: &[(&str, &str)] = &[
     icon!("chart-scatter.svg"),
     icon!("funnel.svg"),
     icon!("eye.svg"),
+    icon!("pulse.svg"),
+    icon!("cpu.svg"),
+    icon!("lock-simple.svg"),
     icon!("stack.svg"),
     icon!("function.svg"),
     icon!("list-numbers.svg"),
@@ -155,6 +158,11 @@ pub enum Icon {
     /// Optimise, and trying one of its changes.
     Gauge,
     Flask,
+    /// Monitor, and a session on the server.
+    Pulse,
+    Chip,
+    /// Kept from this login.
+    Lock,
     Edit,
     Retry,
     /// Back to where the person came from.
@@ -228,6 +236,9 @@ impl Icon {
             Self::Text => "icons/text-t.svg",
             Self::Gauge => "icons/gauge.svg",
             Self::Flask => "icons/flask.svg",
+            Self::Pulse => "icons/pulse.svg",
+            Self::Chip => "icons/cpu.svg",
+            Self::Lock => "icons/lock-simple.svg",
             Self::Edit => "icons/pencil-simple.svg",
             Self::Back => "icons/arrow-u-up-left.svg",
             Self::Retry => "icons/arrow-clockwise.svg",
@@ -351,6 +362,9 @@ mod tests {
             Icon::Text,
             Icon::Gauge,
             Icon::Flask,
+            Icon::Pulse,
+            Icon::Chip,
+            Icon::Lock,
             Icon::Edit,
             Icon::Retry,
             Icon::Back,

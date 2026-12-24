@@ -46,6 +46,13 @@ impl Reader {
         self.state = State::Closed;
     }
 
+    /// Lets the session go: nobody is reading for now.
+    pub(in crate::shell) fn close(&mut self) {
+        if matches!(self.state, State::Open(_)) {
+            self.state = State::Closed;
+        }
+    }
+
     /// The window's own connection, for what its statistics say.
     pub(in crate::shell) fn window(&self) -> Option<&Connection> {
         self.like.as_ref().map(|(connection, _)| connection)

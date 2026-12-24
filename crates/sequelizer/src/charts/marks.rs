@@ -27,12 +27,12 @@ const LINE: f32 = 2.;
 const POINT: f32 = 8.;
 
 /// A place on a scale, between 0 and 1, as a length.
-fn share(place: f64) -> f32 {
+pub(super) fn share(place: f64) -> f32 {
     fraction_of(place, 1.)
 }
 
 /// The room the scale's figures take, left of the marks.
-fn scale_width(axis: &Axis) -> f32 {
+pub(super) fn scale_width(axis: &Axis) -> f32 {
     let longest = axis
         .ticks()
         .map(|(value, _)| figure(value).chars().count())
@@ -42,7 +42,7 @@ fn scale_width(axis: &Axis) -> f32 {
 }
 
 /// The scale's lines, each with its figure at the left.
-fn ruled(axis: Axis, palette: &Palette) -> impl Iterator<Item = Div> + use<> {
+pub(super) fn ruled(axis: Axis, palette: &Palette) -> impl Iterator<Item = Div> + use<> {
     let (base, line, ink) = (palette.strong, palette.line, palette.muted);
     let ticks: Vec<(f64, f64)> = axis.ticks().collect();
     ticks.into_iter().map(move |(value, place)| {
@@ -96,12 +96,12 @@ fn on(bounds: Bounds<Pixels>, (x, y): Place) -> Point<Pixels> {
 }
 
 /// How a run of points is painted.
-struct Stroke {
-    runs: Vec<Vec<Place>>,
-    color: u32,
+pub(super) struct Stroke {
+    pub runs: Vec<Vec<Place>>,
+    pub color: u32,
     /// The ground under it, filled in this.
-    under: Option<(u32, f32)>,
-    dashed: bool,
+    pub under: Option<(u32, f32)>,
+    pub dashed: bool,
 }
 
 fn paint(strokes: &[Stroke], bounds: Bounds<Pixels>, window: &mut Window) {
@@ -145,7 +145,7 @@ fn paint(strokes: &[Stroke], bounds: Bounds<Pixels>, window: &mut Window) {
 }
 
 /// The paths, over the whole plot.
-fn painted(strokes: Vec<Stroke>) -> impl IntoElement {
+pub(super) fn painted(strokes: Vec<Stroke>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| paint(&strokes, bounds, window),

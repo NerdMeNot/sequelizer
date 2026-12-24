@@ -1232,6 +1232,7 @@ const fn surface_str(surface: Surface) -> &'static str {
         Surface::Questions => "questions",
         Surface::Dashboards => "dashboards",
         Surface::Optimise => "optimise",
+        Surface::Monitor => "monitor",
     }
 }
 
@@ -1244,6 +1245,7 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "questions" => Ok(Surface::Questions),
         "dashboards" => Ok(Surface::Dashboards),
         "optimise" => Ok(Surface::Optimise),
+        "monitor" => Ok(Surface::Monitor),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
     }
 }

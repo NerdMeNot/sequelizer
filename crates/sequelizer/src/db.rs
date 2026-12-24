@@ -21,6 +21,7 @@ use sequelizer_engine::edit::Edits;
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::health::Health;
+use sequelizer_engine::monitor::Now;
 use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
 use sequelizer_engine::overview::Overview;
 use sequelizer_engine::plan::{Explain, Plan};
@@ -393,6 +394,9 @@ enum Request {
     },
     Activity {
         reply: oneshot::Sender<Result<Activity, Error>>,
+    },
+    Now {
+        reply: oneshot::Sender<Result<Now, Error>>,
     },
     Access {
         reply: oneshot::Sender<Result<Access, Error>>,
@@ -1348,6 +1352,11 @@ impl Connection {
         self.request(|reply| Request::Activity { reply })
     }
 
+    /// The server as Monitor shows it: one round trip, statistics only.
+    pub fn now(&self) -> impl Future<Output = Result<Now, Error>> + 'static {
+        self.request(|reply| Request::Now { reply })
+    }
+
     /// What this login may see and do on the Admin surface: one round
     /// trip.
     pub fn access(&self) -> impl Future<Output = Result<Access, Error>> + 'static {
@@ -1944,6 +1953,9 @@ async fn answer_admin(server: &mut Server, request: Request) {
         Request::Activity { reply } => {
             reply.send(server.activity().await).ok();
         }
+        Request::Now { reply } => {
+            reply.send(server.now().await).ok();
+        }
         Request::Access { reply } => {
             reply.send(server.access().await).ok();
         }
@@ -2192,6 +2204,7 @@ impl Request {
         matches!(
             self,
             Self::Activity { .. }
+                | Self::Now { .. }
                 | Self::Access { .. }
                 | Self::Upkeep { .. }
                 | Self::BackendPid { .. }

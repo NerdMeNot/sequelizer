@@ -20,6 +20,7 @@ use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
+use crate::units::clock;
 
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct OptimiseHold {
@@ -431,12 +432,6 @@ impl Shell {
     }
 }
 
-/// `14:20`, of seconds on this Mac's clock.
-fn clock(at: i64) -> String {
-    let of_day = at.rem_euclid(86_400);
-    format!("{:02}:{:02}", of_day / 3_600, of_day / 60 % 60)
-}
-
 /// A change was made here: what happens now, and the way to see it.
 fn made_here(took: Duration, palette: &Palette, cx: &Context<Shell>) -> AnyElement {
     let took = time_said(took.as_secs_f64() * 1_000.);
@@ -512,10 +507,5 @@ mod tests {
             index.ran("CREATE INDEX another\nON t (x)"),
             "renamed is as good"
         );
-    }
-
-    #[test]
-    fn a_clock_reads_as_one() {
-        assert_eq!(clock(86_400 * 3 + 14 * 3_600 + 20 * 60 + 5), "14:20");
     }
 }

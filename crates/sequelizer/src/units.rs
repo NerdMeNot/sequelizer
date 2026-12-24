@@ -178,8 +178,6 @@ pub fn figure(value: f64) -> String {
     )
 }
 
-/// A duration the way people say it: milliseconds under ten seconds, then
-/// seconds with one decimal.
 /// A share of rows, 0 to 1, as the filter's values show it: a tenth of a
 /// percent below ten ("6.4 %"), whole above ("78 %").
 pub fn percent(share: f32) -> String {
@@ -191,6 +189,28 @@ pub fn percent(share: f32) -> String {
     }
 }
 
+/// `14:20`, of seconds on this Mac's clock.
+pub fn clock(at: i64) -> String {
+    let of_day = at.rem_euclid(86_400);
+    format!("{:02}:{:02}", of_day / 3_600, of_day / 60 % 60)
+}
+
+/// How long something has gone on: "31 ms", "2.1 s", "12 s", "6 m 12 s",
+/// "2 h 05 m", "3 days".
+pub fn going_on(long: std::time::Duration) -> String {
+    let s = long.as_secs();
+    match s {
+        0 => format!("{} ms", long.as_millis()),
+        1..10 => format!("{s}.{} s", long.subsec_millis() / 100),
+        10..60 => format!("{s} s"),
+        60..3_600 => format!("{} m {:02} s", s / 60, s % 60),
+        3_600..172_800 => format!("{} h {:02} m", s / 3_600, s % 3_600 / 60),
+        _ => format!("{} days", s / 86_400),
+    }
+}
+
+/// A duration the way people say it: milliseconds under ten seconds, then
+/// seconds with one decimal.
 pub fn duration(took: std::time::Duration) -> String {
     let ms = took.as_millis();
     if ms < 10_000 {
@@ -274,6 +294,22 @@ pub fn month_name(month: i64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{approx_rows, bytes, compact, fraction};
+
+    #[test]
+    fn a_clock_reads_as_one() {
+        assert_eq!(clock(86_400 * 3 + 14 * 3_600 + 20 * 60 + 5), "14:20");
+    }
+
+    #[test]
+    fn how_long_is_as_exact_as_it_matters() {
+        let said = |ms| going_on(std::time::Duration::from_millis(ms));
+        assert_eq!(said(31), "31 ms");
+        assert_eq!(said(2_140), "2.1 s");
+        assert_eq!(said(12_900), "12 s");
+        assert_eq!(said(242_000), "4 m 02 s");
+        assert_eq!(said(7_500_000), "2 h 05 m");
+        assert_eq!(said(259_200_000), "3 days");
+    }
 
     #[test]
     fn a_figure_groups_thousands_and_keeps_cents() {

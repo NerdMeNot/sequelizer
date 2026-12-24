@@ -165,6 +165,10 @@ pub struct Session {
     /// login or database default ("5min"), if one is set: the session may
     /// predate it.
     pub idle_timeout: Option<Box<str>>,
+    /// When it connected, in seconds since 1970; `None` when hidden.
+    pub since: Option<i64>,
+    /// Sequelizer's own, as the login that asks.
+    pub ours: bool,
 }
 
 /// What a session is doing.
@@ -526,6 +530,8 @@ mod tests {
             may_signal: true,
             superuser: false,
             idle_timeout: None,
+            since: None,
+            ours: false,
         }
     }
 

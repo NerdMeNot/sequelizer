@@ -6775,3 +6775,96 @@ mod optimise {
         );
     }
 }
+
+mod monitor {
+    use sequelizer_engine::admin::State;
+    use sequelizer_engine::monitor::{Now, Which};
+
+    use super::setup::{admin, port, server};
+
+    #[cfg(test)]
+    async fn until(server: &sequelizer_pg::Server, ready: impl Fn(&Now) -> bool) -> Now {
+        for _ in 0..50 {
+            let now = server.now().await.unwrap();
+            if ready(&now) {
+                return now;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the server never came to what the test waits for");
+    }
+
+    #[cfg(test)]
+    async fn pid(client: &tokio_postgres::Client) -> i32 {
+        let asked = client.query_one("SELECT pg_backend_pid()", &[]).await;
+        asked.unwrap().get(0)
+    }
+
+    /// Who waits, on whom, and who only sits there; to a login that may
+    /// not look, the same without what others run.
+    #[tokio::test]
+    async fn the_server_as_it_is_now() {
+        let setup = admin().await;
+        setup
+            .batch_execute(
+                "DROP TABLE IF EXISTS sqz_monitor_rows;
+                 CREATE TABLE sqz_monitor_rows (id int);
+                 DROP ROLE IF EXISTS sqz_monitor_nobody;
+                 CREATE ROLE sqz_monitor_nobody LOGIN PASSWORD 'sqz';",
+            )
+            .await
+            .unwrap();
+        let (holder, waiter, idle) = (admin().await, admin().await, admin().await);
+        let pids = (pid(&holder).await, pid(&waiter).await, pid(&idle).await);
+        holder
+            .batch_execute("BEGIN; LOCK TABLE sqz_monitor_rows")
+            .await
+            .unwrap();
+        let waits =
+            tokio::spawn(async move { waiter.batch_execute("TABLE sqz_monitor_rows").await });
+
+        let server = server().await;
+        let now = until(&server, |now| {
+            now.stuck().iter().any(|chain| chain.head == pids.0)
+        })
+        .await;
+        let one = |pid: i32| now.activity.session(pid).unwrap();
+        assert_eq!(one(pids.0).doing(), "Idle in a transaction");
+        assert_eq!(one(pids.1).doing(), format!("Waiting on {}", pids.0));
+        assert_eq!(one(pids.2).state, State::Idle);
+        assert!(one(pids.2).since.is_some_and(|since| since <= now.at));
+        assert!(now.listed(Which::Idle).iter().any(|s| s.pid == pids.2));
+        assert!(now.activity.sees_all && now.activity.total <= now.activity.max);
+        assert!(now.from_memory.is_some_and(|share| share <= 100.));
+        assert!(now.upstream.is_none() && &*now.login == "postgres");
+
+        let nobody =
+            sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_monitor_nobody", "postgres")
+                .with_port(port())
+                .with_password("sqz")
+                .with_tls(sequelizer_pg::Tls::Off);
+        let nobody = sequelizer_pg::Server::connect(&nobody).await.unwrap();
+        let limited = nobody.now().await.unwrap();
+        assert!(!limited.activity.sees_all);
+        assert_eq!(&*limited.login, "sqz_monitor_nobody");
+        assert_eq!(limited.activity.session(pids.0).unwrap().query, None);
+        // Not what they run, but who waits on whom.
+        assert!(limited.stuck().iter().any(|chain| chain.head == pids.0));
+        assert_eq!(
+            &*limited.activity.session(pids.1).unwrap().blocked_by,
+            [pids.0]
+        );
+        drop(nobody);
+
+        holder.batch_execute("COMMIT").await.unwrap();
+        waits.await.unwrap().unwrap();
+        until(&server, |now| {
+            now.stuck().iter().all(|chain| chain.head != pids.0)
+        })
+        .await;
+        setup
+            .batch_execute("DROP TABLE sqz_monitor_rows; DROP ROLE sqz_monitor_nobody")
+            .await
+            .unwrap();
+    }
+}

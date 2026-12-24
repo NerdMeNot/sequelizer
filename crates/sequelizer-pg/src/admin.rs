@@ -21,9 +21,11 @@ use crate::{Error, Result, Server};
 const LISTED: i64 = 200;
 
 /// Every client session on this database worth showing: those not idle,
-/// and any session (here or on another database) others wait on. Waits
-/// are followed only for sessions waiting on a lock: `pg_blocking_pids`
-/// reads the lock table each time it is called.
+/// and any session (here or on another database) others wait on; with
+/// `$2`, the idle ones too. Waits are followed only for sessions waiting
+/// on a lock: `pg_blocking_pids` reads the lock table each time it is
+/// called. What a hidden session waits for isn't told, but any login may
+/// see in the lock table that it does.
 ///
 /// Without `pg_read_all_stats` the server hides another login's state and
 /// kind of session, but not its database: a hidden session with a login
@@ -35,11 +37,14 @@ const SESSIONS: &str = "WITH s AS (
                extract(epoch FROM pg_catalog.now() - a.state_change)::float8 AS state_for,
                a.wait_event_type, a.wait_event,
                CASE WHEN a.wait_event_type = 'Lock'
+                      OR (a.backend_type IS NULL
+                          AND a.pid IN (SELECT l.pid FROM pg_catalog.pg_locks l
+                                         WHERE NOT l.granted))
                  THEN pg_catalog.pg_blocking_pids(a.pid) ELSE '{}'::int4[] END AS blocked_by,
                CASE WHEN a.query <> '<insufficient privilege>'
                  THEN pg_catalog.left(a.query, 1000) END AS query,
                COALESCE(r.rolsuper, false) AS superuser,
-               a.usesysid
+               a.usesysid, a.backend_start
         FROM pg_catalog.pg_stat_activity a
         LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
         WHERE (a.backend_type = 'client backend'
@@ -64,9 +69,11 @@ const SESSIONS: &str = "WITH s AS (
                                            WHERE b.datname = pg_catalog.current_database()))
                 AND pg_catalog.split_part(x, '=', 1) = 'idle_in_transaction_session_timeout'
               ORDER BY d.setrole = 0, d.setdatabase = 0
-              LIMIT 1)
+              LIMIT 1),
+            pg_catalog.date_part('epoch', s.backend_start)::int8,
+            s.application_name = 'Sequelizer' AND s.usename = current_user
      FROM s
-     WHERE (s.datname = pg_catalog.current_database() AND s.state IS DISTINCT FROM 'idle')
+     WHERE (s.datname = pg_catalog.current_database() AND ($2 OR s.state IS DISTINCT FROM 'idle'))
         OR s.pid IN (SELECT held.pid FROM held)
      ORDER BY s.xact_for DESC NULLS LAST, s.pid
      LIMIT $1";
@@ -231,16 +238,18 @@ impl Server {
     /// The sessions on this database, and the server's counts. One round
     /// trip.
     pub async fn activity(&self) -> Result<Activity> {
+        self.guarded(self.sessions(false)).await
+    }
+
+    /// The same, with the `idle` ones on this database if they are wanted.
+    pub(crate) async fn sessions(&self, idle: bool) -> Result<Activity> {
         let limit = LISTED + 1;
-        let by: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 1] = [(&limit, Type::INT8)];
-        let (sessions, counts) = self
-            .guarded(async {
-                Ok(tokio::try_join!(
-                    self.client.query_typed(SESSIONS, &by),
-                    self.client.query_typed(COUNTS, &[]),
-                )?)
-            })
-            .await?;
+        let by: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+            [(&limit, Type::INT8), (&idle, Type::BOOL)];
+        let (sessions, counts) = tokio::try_join!(
+            self.client.query_typed(SESSIONS, &by),
+            self.client.query_typed(COUNTS, &[]),
+        )?;
         let counts = counts
             .first()
             .ok_or_else(|| Error::Unexpected("no session counts".into()))?;
@@ -325,6 +334,8 @@ fn read_session(row: &Row) -> Result<Session> {
             .try_get::<_, Option<String>>(13)?
             .filter(|t| t != "0")
             .map(Into::into),
+        since: row.try_get(14)?,
+        ours: row.try_get::<_, Option<bool>>(15)?.unwrap_or(false),
     })
 }
 

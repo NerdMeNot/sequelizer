@@ -25,6 +25,7 @@ mod grouping;
 mod history;
 mod left_off;
 mod meaning;
+mod monitor;
 mod moving;
 mod object;
 mod optimise;
@@ -129,6 +130,7 @@ actions!(
         ShowQuestions,
         ShowDashboards,
         ShowOptimise,
+        ShowMonitor,
         NextEnvironment,
         PreviousEnvironment,
         Reconnect,
@@ -175,6 +177,7 @@ pub fn bind_keys(cx: &mut App) {
     questions::bind_keys(cx);
     dashboards::bind_keys(cx);
     optimise::bind_keys(cx);
+    monitor::bind_keys(cx);
     export_rows::bind_keys(cx);
     assistant::edit::bind_keys(cx);
     history::bind_keys(cx);
@@ -290,6 +293,7 @@ pub struct Shell {
     questions: questions::window::QuestionsHold,
     dashboards: dashboards::window::DashboardsHold,
     optimise: optimise::window::OptimiseHold,
+    monitor: monitor::window::MonitorHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -361,6 +365,8 @@ pub(super) struct QueryTab {
     came: Option<came::CameFrom>,
     /// The finding in Optimise it was opened from.
     from: Option<Box<optimise::window::FromOptimise>>,
+    /// The session on the server its SQL ends, opened from Monitor.
+    ends: Option<Box<monitor::window::FromMonitor>>,
     /// Its statement looked into, once asked for.
     check: Option<(Entity<optimise::check::CheckView>, Subscription)>,
     /// When it was last shown, as [`Shell::shows`] counts: going back to
@@ -778,6 +784,7 @@ impl Shell {
         let questions = questions::window::QuestionsHold::new(window, cx);
         let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
         let optimise = optimise::window::OptimiseHold::new(&questions, window, cx);
+        let monitor = monitor::window::MonitorHold::new(&optimise, window, cx);
         let mut shell = Self {
             _switched: switched,
             pending_table: None,
@@ -805,6 +812,7 @@ impl Shell {
             questions,
             dashboards,
             optimise,
+            monitor,
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -1009,6 +1017,7 @@ impl Shell {
             arrived: None,
             came: None,
             from: None,
+            ends: None,
             check: None,
             waiting: None,
             seen: 0,
@@ -2110,6 +2119,7 @@ impl Shell {
             || self.questions_shown()
             || self.dashboards_shown()
             || self.optimise_shown()
+            || self.monitor_shown()
     }
 
     /// Drafts `knowledge`'s table with the assistant: the Atlas's Fill in
@@ -3573,7 +3583,8 @@ impl Shell {
         if !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
             self.look.owe();
         }
-        let ran = (!last.failed && tab.from.is_some()).then(|| Box::clone(&sql));
+        let ran =
+            (!last.failed && (tab.from.is_some() || tab.ends.is_some())).then(|| Box::clone(&sql));
         tab.batch.ended(last);
         // A whole run of several went through: show it from the first.
         if !last.failed
@@ -3619,6 +3630,7 @@ impl Shell {
         }
         if let Some(sql) = ran {
             self.ran_for_optimise(number, &sql, took, cx);
+            self.ran_for_monitor(number, &sql, cx);
         }
         // Asked before the next statement is sent: the connection answers
         // in order, so this is the session as this statement left it.
@@ -4300,6 +4312,11 @@ impl Shell {
                 .update(cx, optimise::Optimise::read_if_old);
             cx.notify();
         }
+        // `SEQUELIZER_DEV_MONITOR=<step>;…` walks Monitor.
+        if std::env::var_os("SEQUELIZER_DEV_MONITOR").is_some() {
+            self.surface = Surface::Monitor;
+            cx.notify();
+        }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
@@ -4419,6 +4436,11 @@ impl Shell {
             let view = self.optimise.view.clone();
             return row.child(div().flex_1().min_w_0().h_full().child(view));
         }
+        if self.monitor_shown() {
+            // An entity handle is a cheap reference.
+            let view = self.monitor.view.clone();
+            return row.child(div().flex_1().min_w_0().h_full().child(view));
+        }
         if self.questions_shown() {
             // Entity handles are cheap references.
             let view = self.questions.view.clone();
@@ -4497,6 +4519,8 @@ impl Shell {
         dashboards.update(cx, |view, cx| view.set_list(open, cx));
         let optimise = &self.optimise.view;
         optimise.update(cx, |view, cx| view.set_list(open, cx));
+        let monitor = &self.monitor.view;
+        monitor.update(cx, |view, cx| view.set_list(open, cx));
         cx.notify();
     }
 
@@ -4613,6 +4637,9 @@ impl Shell {
             }))
             .on_action(cx.listener(|shell, _: &ShowOptimise, window, cx| {
                 shell.open_optimise(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowMonitor, window, cx| {
+                shell.open_monitor(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowQuestions, window, cx| {
                 shell.open_questions(window, cx);

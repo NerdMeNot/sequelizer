@@ -28,6 +28,7 @@ mod fits;
 pub mod health;
 pub mod import;
 pub mod keyset;
+pub mod monitor;
 pub mod object;
 mod objects;
 pub mod optimise;

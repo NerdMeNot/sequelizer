@@ -92,6 +92,7 @@ impl Shell {
             .view
             .update(cx, |view, cx| view.set_place(key, id, cx));
         self.place_optimise(cx);
+        self.place_monitor(cx);
     }
 
     /// The catalog was read: Questions finds columns and filters in it.

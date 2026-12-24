@@ -13,7 +13,7 @@ mod finding;
 mod given;
 mod ground;
 mod list;
-mod page;
+pub(super) mod page;
 mod rewrite;
 mod side;
 mod trial;
@@ -389,6 +389,24 @@ impl Optimise {
         aside.is_some_and(|aside| finding.saves_ms <= (aside.saves_ms * 2.).max(60_000.))
     }
 
+    /// How many changes would make the server faster, and the share of its
+    /// work they save; `None` before it was read.
+    pub(super) fn offers(&self) -> Option<(usize, f64)> {
+        let busy = self.found()?.facts.busy_a_day();
+        let saving = self.to_do().map(|finding| finding.saves_ms);
+        let (count, saves) = saving
+            .filter(|saves| *saves > 0.)
+            .fold((0, 0.), |(count, sum), saves| (count + 1, sum + saves));
+        Some((
+            count,
+            if busy > 0. {
+                (saves / busy).min(1.)
+            } else {
+                0.
+            },
+        ))
+    }
+
     /// What is left to do, most worth it first.
     fn to_do(&self) -> impl Iterator<Item = &Finding> {
         let found = self.found().map_or_default(|found| &found.findings[..]);
@@ -584,7 +602,7 @@ fn laid_out(sql: &str) -> Box<str> {
 }
 
 /// Now, in seconds since 1970.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
 }

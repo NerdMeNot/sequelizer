@@ -1,0 +1,138 @@
+//! Monitor in a whole work window: whoever others wait on is found, the
+//! SQL that ends it opened and run by the person, and what came of it
+//! told; and a login that sees only its own.
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use sequelizer_engine::Surface;
+
+use super::{click, open, shop_converse, until};
+use crate::db::Connection;
+use crate::db::server_tests::wait;
+use crate::io::Io;
+use crate::shell::Shell;
+
+/// A session that changed a row and left its transaction open, and one
+/// that waits on it.
+fn stuck(name: &'static str, cx: &mut VisualTestContext) -> (Connection, i32) {
+    cx.update(|_, cx| {
+        let holder = open(cx.global::<Io>(), name);
+        for sql in [
+            "SET application_name = 'returns-worker'",
+            "BEGIN",
+            "UPDATE sales.refunds SET id = id",
+        ] {
+            wait(holder.run(sql, 1)).unwrap();
+        }
+        let pid = wait(holder.backend_pid()).unwrap();
+        (holder, pid)
+    })
+}
+
+/// Waits on the holder in a thread of its own, until it goes on.
+fn waits(name: &'static str, cx: &mut VisualTestContext) -> std::thread::JoinHandle<bool> {
+    let waiter = cx.update(|_, cx| open(cx.global::<Io>(), name));
+    std::thread::spawn(move || wait(waiter.run("UPDATE sales.refunds SET id = id", 1)).is_ok())
+}
+
+fn shown(shell: &Entity<Shell>, cx: &VisualTestContext) -> Surface {
+    shell.read_with(cx, |shell, _| shell.surface)
+}
+
+#[gpui::test]
+fn whoever_holds_others_up_is_found_and_ended_by_the_person(cx: &mut TestAppContext) {
+    let name = "sqz_window_monitor";
+    let (shell, sent, cx) = shop_converse(name, cx);
+    let (_holder, pid) = stuck(name, cx);
+    let waiter = waits(name, cx);
+
+    click("rail-monitor", cx);
+    let view = shell.read_with(cx, |s, _| Entity::clone(&s.monitor.view));
+    until(cx, "the wait", |cx| {
+        cx.debug_bounds("monitor-wait").is_some()
+    });
+    click("monitor-sessions", cx);
+    view.update(cx, |view, cx| view.dev_take("pick", "", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("monitor-side").is_some());
+    click("monitor-now", cx);
+
+    // The question is typed for the person, not sent.
+    click("monitor-why", cx);
+    assert_eq!(shown(&shell, cx), Surface::Converse);
+    let typed = shell.read_with(cx, |s, cx| s.assistant.read(cx).composed(cx));
+    assert!(
+        typed.starts_with(&format!("Session {pid} (returns-worker) is idle")),
+        "{typed}"
+    );
+    assert!(!typed.contains("UPDATE"), "never what it runs: {typed}");
+    assert!(sent.lock().unwrap().is_empty());
+
+    click("rail-monitor", cx);
+    until(cx, "the way to end it", |cx| {
+        cx.debug_bounds("monitor-end").is_some()
+    });
+    click("monitor-end", cx);
+    assert_eq!(shown(&shell, cx), Surface::Work);
+    let sql = shell.read_with(cx, |s, cx| {
+        s.active_tab().unwrap().editor.read(cx).text().to_owned()
+    });
+    assert!(
+        sql.ends_with(&format!("SELECT pg_terminate_backend({pid});")),
+        "{sql}"
+    );
+    assert!(cx.debug_bounds("came-from").is_some());
+    assert!(!waiter.is_finished(), "nothing ran by itself");
+
+    click("run", cx);
+    until(cx, "what came of it", |cx| {
+        view.read_with(cx, |view, _| !view.looks_after())
+            && cx.debug_bounds("monitor-ended").is_some()
+    });
+    assert!(waiter.join().unwrap(), "whoever waited went on");
+    let gone = view.read_with(cx, |view, _| {
+        view.now().unwrap().activity.session(pid).is_none()
+    });
+    assert!(gone);
+
+    click("look-at-monitor", cx);
+    until(cx, "that it is over", |cx| {
+        cx.debug_bounds("monitor-over").is_some()
+    });
+    assert!(cx.debug_bounds("monitor-wait").is_none());
+    assert!(cx.debug_bounds("rail-trouble").is_none());
+}
+
+#[gpui::test]
+fn it_reads_only_while_somebody_looks(cx: &mut TestAppContext) {
+    let (shell, _, cx) = shop_converse("sqz_window_monitor_rest", cx);
+    let view = shell.read_with(cx, |s, _| Entity::clone(&s.monitor.view));
+    assert!(
+        view.read_with(cx, |view, _| view.now().is_none()),
+        "not opened, not read"
+    );
+    click("rail-monitor", cx);
+    until(cx, "a read", |cx| {
+        view.read_with(cx, |view, _| view.now().is_some())
+    });
+    assert!(view.read_with(cx, |view, _| view.is_live()));
+    click("rail-query", cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(90));
+    cx.run_until_parked();
+    until(cx, "the session let go", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        view.read_with(cx, |view, _| !view.is_live())
+    });
+    // Paused, it stays as it was; opened again it goes on.
+    click("rail-monitor", cx);
+    assert!(view.read_with(cx, |view, _| view.is_live()));
+    click("monitor-pause", cx);
+    until(cx, "it to rest", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        view.read_with(cx, |view, _| !view.is_live())
+    });
+    click("monitor-pause", cx);
+    assert!(view.read_with(cx, |view, _| view.is_live()));
+}

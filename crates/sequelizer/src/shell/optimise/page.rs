@@ -32,7 +32,7 @@ const BAR: f32 = 32.;
 
 /// A page: its name and a line under it, buttons at the right, and what
 /// it holds, scrolled.
-pub(super) fn page(
+pub(in crate::shell) fn page(
     id: &'static str,
     title: impl Into<SharedString>,
     said: impl Into<SharedString>,

@@ -8,6 +8,7 @@ use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_store::Scope;
 
 mod dashboards;
+mod monitor;
 mod optimise;
 mod questions;
 

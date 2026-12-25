@@ -244,3 +244,47 @@ fn a_proposed_change_is_kept_undone_or_refined_and_locks_the_text(cx: &mut TestA
     assert!(!shown);
     assert_eq!(text(&editor, cx), before);
 }
+
+/// Scrolling sideways stops at the text: a query that fits stays where it
+/// is, and a long one goes no further than its end.
+#[gpui::test]
+fn scrolling_sideways_stops_at_the_longest_line(cx: &mut TestAppContext) {
+    let nudge = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(200.), px(60.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(-100_000.), px(0.))),
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    };
+    let across = |editor: &Entity<SqlEditor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.scroll.x)
+    };
+    let (editor, _, cx) = bench_of("select * from flights where month = :month;", true, cx);
+    cx.run_until_parked();
+    nudge(cx);
+    assert_eq!(across(&editor, cx), px(0.));
+
+    // A line longer than the editor scrolls, and its end stays in view.
+    let long = format!("select '{}'", "a".repeat(2_000));
+    editor.update(cx, |editor, cx| editor.replace_all(&long, cx));
+    cx.run_until_parked();
+    nudge(cx);
+    let (end, char_width) = editor.read_with(cx, |editor, _| {
+        let layout = editor.layout.as_ref().unwrap();
+        (layout.lines[0].width, layout.char_width)
+    });
+    let furthest = across(&editor, cx);
+    assert!(
+        furthest > px(0.) && furthest < end,
+        "{furthest:?} of {end:?}"
+    );
+    assert!(end - furthest > char_width * 10.);
+
+    // Made short again, it comes back.
+    editor.update(cx, |editor, cx| editor.replace_all("select 1", cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(px(2.), px(40.)), None, Modifiers::none());
+    nudge(cx);
+    assert_eq!(across(&editor, cx), px(0.));
+}

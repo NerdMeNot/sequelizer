@@ -36,21 +36,24 @@ fn values((marks, series): Along<'_>) -> impl Iterator<Item = (&str, f64)> {
     })
 }
 
-/// The width that holds each of `texts`, near enough to choose by with
-/// nothing shaped: a capital, an M or a W above all, is wider than a letter.
+/// How wide `text` is drawn, near enough to choose by with nothing shaped,
+/// where most letters take `letter`: a capital, an M or a W above all, is
+/// wider than the rest.
+pub(super) fn wide(text: &str, letter: f32) -> f32 {
+    text.chars()
+        .map(|c| match c {
+            'M' | 'W' | 'm' | 'w' | '%' | '@' => letter * 1.7,
+            c if c.is_uppercase() => letter * 1.3,
+            // Written in squares, as Chinese and Japanese are.
+            c if c >= '\u{2e80}' => letter * 1.8,
+            _ => letter,
+        })
+        .sum()
+}
+
+/// The width that holds each of `texts`.
 fn holding<'a>(texts: impl Iterator<Item = &'a str>) -> f32 {
-    let wide = |text: &str| -> f32 {
-        text.chars()
-            .map(|c| match c {
-                'M' | 'W' | 'm' | 'w' | '%' | '@' => LETTER * 1.7,
-                c if c.is_uppercase() => LETTER * 1.3,
-                // Written in squares, as Chinese and Japanese are.
-                c if c >= '\u{2e80}' => LETTER * 1.8,
-                _ => LETTER,
-            })
-            .sum()
-    };
-    texts.map(wide).fold(LETTER, f32::max) + S1
+    texts.map(|text| wide(text, LETTER)).fold(LETTER, f32::max) + S1
 }
 
 /// A ranking: each against the largest.

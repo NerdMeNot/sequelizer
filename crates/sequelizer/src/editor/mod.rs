@@ -705,6 +705,38 @@ impl SqlEditor {
         };
     }
 
+    /// Text that fits is never scrolled sideways, and longer text no further
+    /// than its longest line: a nudge on a trackpad would push it out of
+    /// sight. Kept as each frame is drawn, so a line made shorter or a
+    /// window made wider brings the text back too.
+    fn keep_text_in_view(&mut self, width: Pixels, char_width: Pixels) {
+        // Nearly always; the lines are only gone through once scrolled.
+        if self.scroll.x <= px(0.) {
+            return;
+        }
+        let buffer = self.editor.buffer();
+        let longest = (0..buffer.line_count()).fold(0, |longest: usize, line| {
+            // Its bytes are known without reading it; its letters aren't.
+            if buffer.line_range(line).len() > longest {
+                longest.max(buffer.line(line).chars().count())
+            } else {
+                longest
+            }
+        });
+        // Letters wider than the rest are known once they are drawn.
+        let drawn = self.layout.iter().flat_map(|layout| &layout.lines);
+        let widest = drawn
+            .map(|line| line.width)
+            .fold(char_width * crate::units::px_of(longest), Pixels::max);
+        // The same room past a line's end as following the cursor leaves.
+        let furthest = if widest + char_width * 4. <= width {
+            px(0.)
+        } else {
+            widest + char_width * 8. - width
+        };
+        self.scroll.x = self.scroll.x.min(furthest);
+    }
+
     // ----- actions -----
 
     /// Deleting and moving.

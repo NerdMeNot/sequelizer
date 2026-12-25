@@ -387,6 +387,7 @@ impl Element for EditorElement {
             metrics(text_system, bounds, line_count, font_size);
         self.view.update(cx, |v, _| {
             v.scroll_to_cursor(text_bounds, line_height, char_width);
+            v.keep_text_in_view(text_bounds.size.width, char_width);
         });
 
         let view = self.view.read(cx);

@@ -10,6 +10,7 @@ use gpui::{
 };
 use sequelizer_engine::chart::{Holds, Row, Rows, adds_up};
 
+use super::parts::wide;
 use crate::theme::size::{FLAT_ROW, RADIUS_SMALL, S2};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
@@ -63,7 +64,11 @@ impl Listed {
             .zip(&holds)
             .enumerate()
             .map(|(at, (name, holds))| {
-                let letters = |text: &str| px_of(text.chars().count()) * LETTER;
+                // Figures are set in letters all one width; words aren't.
+                let letters = |text: &str| match holds {
+                    Holds::Number => px_of(text.chars().count()) * LETTER,
+                    _ => wide(text, LETTER),
+                };
                 let widest = rows
                     .iter()
                     .take(LOOKED_AT)
@@ -77,7 +82,7 @@ impl Listed {
                         figures: widest,
                     });
                 let along = if bars.is_some() { S2 + ALONG } else { 0. };
-                let holds_it = widest.max(letters(name)).max(widest + along);
+                let holds_it = widest.max(wide(name, LETTER)).max(widest + along);
                 Column {
                     figure: *holds == Holds::Number,
                     least: 2_f32.mul_add(CELL, holds_it).clamp(NARROW, WIDE),
@@ -279,5 +284,17 @@ mod tests {
         let listed = listed(&["product", "avg"], rows);
         let widths: Vec<f32> = listed.drawn.iter().map(|column| column.least).collect();
         assert_eq!(widths, [WIDE, NARROW]);
+    }
+
+    /// A plane's N3JXAA was cut to "N3JX…" in room measured for small letters.
+    #[test]
+    fn words_in_capitals_take_more_room_than_small_ones() {
+        let least = |plane: &str| {
+            let rows: &[&[&str]] = &[&[plane, "1"]];
+            listed(&["no", "seats"], rows).drawn[0].least
+        };
+        assert!(least("N3JXAA") > least("n3jxaa"));
+        // 52.5 was too little for it, with the space inside the cell.
+        assert!(least("N3JXAA") >= 2_f32.mul_add(CELL, 55.));
     }
 }

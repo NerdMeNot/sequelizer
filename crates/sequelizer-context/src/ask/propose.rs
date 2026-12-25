@@ -4,13 +4,10 @@
 //! from data: the first is assumed and shown as an assumption the person
 //! can change; the rest are offered beside it.
 
-use std::fmt::Write as _;
-
 use super::reading::{Ground, Meaning, Part, Role, Source};
 use super::text::words;
-use super::values::How;
 use crate::facts::{Line, Term, holds_number};
-use crate::{Budget, Column, Name, Table, select};
+use crate::{Column, Table};
 
 /// Words people use for money taken.
 const MONEY: &[&str] = &[
@@ -176,140 +173,9 @@ pub fn as_term(part: &Part, meaning: &Meaning) -> Option<Term> {
     })
 }
 
-/// What the model is told when words match nothing here and the
-/// catalog's own words didn't help.
-pub const PROPOSE_RULES: &str = "\
-Some words in the person's question match no name in their database. \
-For each numbered part, say what it most likely means here, from the tables given: \
-a column, or for a condition on rows, a column and the value it would hold. \
-Answer with lines only, best first, at most three for a part:
-<part>: schema.table.column
-<part>: schema.table.column = value
-Write a value as the database would store it (a code like DE, a status like paid), \
-without quotes. Leave out a part nothing here fits. Never invent a table or a column.";
-
-/// What is sent: the question, the parts that matched nothing, numbered
-/// as in the reading, and the tables the question most likely needs.
-#[must_use]
-pub fn propose_request(question: &str, missing: &[(usize, &Part)], ground: &Ground<'_>) -> String {
-    let mut out = String::new();
-    // Writing to a String can't fail.
-    writeln!(
-        out,
-        "The question: {question}\n\nThe parts that match nothing:"
-    )
-    .ok();
-    for (at, part) in missing {
-        writeln!(out, "{}: {} ({})", at + 1, part.words, part.role.key()).ok();
-    }
-    let picked = select(ground.catalog, question, Budget::default());
-    write!(out, "\nThe tables:\n{}", picked.text).ok();
-    out
-}
-
-/// A proposal the model made, checked against the catalog: its part
-/// (from 0), the column, and the value for a condition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proposal {
-    pub part: usize,
-    pub table: Name,
-    pub column: Box<str>,
-    pub value: Option<Box<str>>,
-}
-
-/// The model's lines, kept only where the part matched nothing, the
-/// table and column are in the catalog and may be read (neither personal
-/// nor to be avoided), and a condition's value is short and plain. At
-/// most three a part, in the order given.
-#[must_use]
-pub fn read_proposals(
-    answer: &str,
-    missing: &[(usize, &Part)],
-    ground: &Ground<'_>,
-) -> Vec<Proposal> {
-    let mut kept: Vec<Proposal> = Vec::new();
-    for line in answer.lines() {
-        let Some((number, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let Some(part) = number
-            .trim()
-            .trim_start_matches(['-', '*', ' '])
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .filter(|at| missing.iter().any(|(m, _)| m == at))
-        else {
-            continue;
-        };
-        if kept.iter().filter(|p| p.part == part).count() >= 3 {
-            continue;
-        }
-        let (target, value) = match rest.split_once('=') {
-            Some((target, value)) => (target.trim(), Some(plain(value))),
-            None => (rest.trim(), None),
-        };
-        let Some((table, column)) = found(target, ground) else {
-            continue;
-        };
-        let value = match value {
-            Some(Some(value)) => Some(value),
-            Some(None) => continue,
-            None => None,
-        };
-        kept.push(Proposal {
-            part,
-            table: table.name.clone(),
-            column: column.name.clone(),
-            value,
-        });
-    }
-    kept
-}
-
-impl Proposal {
-    /// As a part's meaning: a column, or a value in it.
-    #[must_use]
-    pub fn meaning(&self, words_said: &str, checked: bool) -> Meaning {
-        let checked = if checked {
-            ""
-        } else {
-            " (not checked against the data)"
-        };
-        match &self.value {
-            Some(value) => Meaning {
-                chip: format!("{words_said} → {} = {value}", self.column).into(),
-                tip: format!(
-                    "Nothing here is called “{words_said}”: taken as {}.{} = {value}{checked}. Press to change it.",
-                    self.table, self.column
-                )
-                .into(),
-                source: Source::Value {
-                    table: self.table.clone(),
-                    column: self.column.clone(),
-                    value: value.clone(),
-                    how: How::Proposed,
-                },
-            },
-            None => Meaning {
-                chip: format!("{words_said} → {}.{}", self.table.table, self.column).into(),
-                tip: format!(
-                    "Nothing here is called “{words_said}”: taken as {}.{}. Press to change it.",
-                    self.table, self.column
-                )
-                .into(),
-                source: Source::Column {
-                    table: self.table.clone(),
-                    column: self.column.clone(),
-                },
-            },
-        }
-    }
-}
-
 /// A value as the model wrote it, without quotes; `None` when it isn't a
 /// plain short value.
-fn plain(value: &str) -> Option<Box<str>> {
+pub(super) fn plain(value: &str) -> Option<Box<str>> {
     let value = value.trim().trim_matches(['\'', '"', '`']).trim();
     let fine = !value.is_empty()
         && value.chars().count() <= 80
@@ -320,7 +186,7 @@ fn plain(value: &str) -> Option<Box<str>> {
 
 /// `schema.table.column` (or `table.column`) in the catalog, when it may
 /// be read.
-fn found<'g>(target: &str, ground: &Ground<'g>) -> Option<(&'g Table, &'g Column)> {
+pub(super) fn found<'g>(target: &str, ground: &Ground<'g>) -> Option<(&'g Table, &'g Column)> {
     let pieces: Vec<&str> = target
         .trim_matches(['`', '"'])
         .split('.')
@@ -331,15 +197,31 @@ fn found<'g>(target: &str, ground: &Ground<'g>) -> Option<(&'g Table, &'g Column
         [table, column] => (None, *table, *column),
         _ => return None,
     };
-    let table = ground.catalog.tables().iter().find(|t| {
-        t.name.table.eq_ignore_ascii_case(table)
-            && schema.is_none_or(|s| t.name.schema.eq_ignore_ascii_case(s))
-    })?;
+    let table = called(schema, table, ground)?;
     let column = table
         .columns
         .iter()
         .find(|c| c.name.eq_ignore_ascii_case(column))?;
     (!avoided(ground, table, column)).then_some((table, column))
+}
+
+/// The table or view `target` names, with or without its schema.
+#[must_use]
+pub fn table_called<'g>(target: &str, ground: &Ground<'g>) -> Option<&'g Table> {
+    let target = target
+        .trim_start_matches("rows of ")
+        .trim_matches(['`', '"', ' ']);
+    match target.rsplit_once('.') {
+        Some((schema, table)) => called(Some(schema.trim_matches('"')), table, ground),
+        None => called(None, target, ground),
+    }
+}
+
+fn called<'g>(schema: Option<&str>, table: &str, ground: &Ground<'g>) -> Option<&'g Table> {
+    ground.catalog.readable().find(|t| {
+        t.name.table.eq_ignore_ascii_case(table.trim_matches('"'))
+            && schema.is_none_or(|s| t.name.schema.eq_ignore_ascii_case(s))
+    })
 }
 
 fn avoided(ground: &Ground<'_>, table: &Table, column: &Column) -> bool {
@@ -356,8 +238,9 @@ mod tests {
     use super::*;
     use crate::ask::Day;
     use crate::ask::reading::Outcome;
-    use crate::ask::values::Values;
-    use crate::{Catalog, Column};
+    use crate::ask::values::{How, Values};
+    use crate::facts::{ColumnFacts, Facts};
+    use crate::{Catalog, Column, Name};
 
     fn catalog() -> Catalog {
         Catalog::new(vec![
@@ -400,71 +283,50 @@ mod tests {
             (term.name.as_str(), &*term.sql),
             ("Sales", "SUM(public.orders.total)")
         );
-        let value = Proposal {
-            part: 0,
-            table: Name::new("public", "customers"),
-            column: "country".into(),
-            value: Some("DE".into()),
-        }
-        .meaning("German", true);
+        let value = Meaning {
+            chip: "German → country = DE".into(),
+            tip: "".into(),
+            source: Source::Value {
+                table: Name::new("public", "customers"),
+                column: "country".into(),
+                value: "DE".into(),
+                how: How::Proposed,
+            },
+        };
         assert_eq!(as_term(&sales, &value), None);
     }
 
+    /// What the model names is taken only where it is here, and may be read.
     #[test]
-    fn only_proposals_the_catalog_has_are_kept() {
+    fn only_what_the_catalog_has_is_found() {
         let (catalog, values) = (catalog(), Values::default());
+        let facts = [(
+            Name::new("public", "customers"),
+            Facts {
+                columns: vec![ColumnFacts {
+                    personal: true,
+                    name: "email".into(),
+                    ..ColumnFacts::default()
+                }],
+                ..Facts::default()
+            },
+        )];
         let ground = Ground {
             catalog: &catalog,
-            facts: &[],
+            facts: &facts,
             about: None,
             values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
-        let german = Part {
-            role: Role::Filter,
-            words: "German customers".into(),
-            outcome: Outcome::Missing,
-        };
-        let missing = [(1, &german)];
-        let request = propose_request("Sales from German customers?", &missing, &ground);
-        assert!(request.contains("2: German customers (filter)"));
-        assert!(request.contains("public.customers"));
-        let answer = "\
-2: public.customers.country = 'DE'
-2: public.customers.nation = DE
-2: customers.country = Germany; DROP TABLE x
-1: public.orders.total
-- 2: public.customers.country = Deutschland
-2: public.customers.country = DEU";
-        let kept = read_proposals(answer, &missing, &ground);
-        let said: Vec<(usize, &str, Option<&str>)> = kept
-            .iter()
-            .map(|p| (p.part, &*p.column, p.value.as_deref()))
-            .collect();
-        // No such column; a value that isn't plain; a part that wasn't
-        // asked about; at most three a part.
-        assert_eq!(
-            said,
-            vec![
-                (1, "country", Some("DE")),
-                (1, "country", Some("Deutschland")),
-                (1, "country", Some("DEU"))
-            ]
-        );
-        let meaning = kept[0].meaning("German customers", true);
-        assert_eq!(&*meaning.chip, "German customers → country = DE");
-        assert!(matches!(
-            meaning.source,
-            Source::Value {
-                how: How::Proposed,
-                ..
-            }
-        ));
-        assert!(
-            kept[1]
-                .meaning("German customers", false)
-                .tip
-                .contains("not checked")
-        );
+        let at = |target| found(target, &ground).map(|(_, column)| &*column.name);
+        assert_eq!(at("public.customers.country"), Some("country"));
+        assert_eq!(at("customers.country"), Some("country"));
+        assert_eq!(at("public.customers.nation"), None);
+        assert_eq!(at("public.customers.email"), None, "personal");
+        assert!(table_called("public.orders", &ground).is_some());
+        assert!(table_called("rows of orders", &ground).is_some());
+        assert!(table_called("sales.orders", &ground).is_none());
+        assert_eq!(plain(" 'DE' ").as_deref(), Some("DE"));
+        assert_eq!(plain("Germany; DROP TABLE x"), None);
     }
 }

@@ -6,24 +6,23 @@
 
 use super::period::Day;
 use super::shape::Shape;
+use super::understand::AGAIN;
 
 /// What the model is told of the tools it has while it writes the query.
 pub const LOOK_RULES: &str = "\
 \n\nYou may look before you answer, with the tools given. Most questions need no looking: \
-when the tables given are enough, answer at once. \
-Look when a table, a column or a join you need isn't given or isn't clear. \
-How the question was read is where to start: a line under Guessed may be wrong. \
-When what you find shows that it is, use the right column, and before the query write one line for it: \
-its number, a colon and schema.table.column. Never change what isn't listed under Guessed.";
+when what is given is enough, answer at once. \
+Look when a table, a column or a join you need isn't given or isn't clear.";
 
 /// Said after [`LOOK_RULES`] where it may run queries of its own.
 pub const TRY_RULES: &str = "\
 \n\nrun_query runs a query of yours, read-only. Use it to see how a column's values are written, \
 or to try a query you aren't sure of; the names :v1 and so on work there too. \
+Its rows may be cut short: never add up from them. \
 Your answer is run for the person afterwards: don't run it only to see the figures.";
 
 /// Said with the last look there is.
-pub const LAST_LOOK: &str = "That was the last look: answer with the query now.";
+pub const LAST_LOOK: &str = "That was the last look: answer now, with what you have.";
 
 /// The most missing stretches for their place to be a gap, as a share of
 /// the rows there are: one in so many. More, and things just happen seldom.
@@ -139,7 +138,7 @@ fn divisor(a: i64, b: i64) -> i64 {
 pub fn doubt_request(doubts: &[String]) -> String {
     format!(
         "The database accepts it, but:\n- {}\nIf the query is right all the same, answer with it \
-         again as it is; if not, with the right one. Answer with the query alone, in one ```sql block.",
+         again as it is; if not, with the right one. {AGAIN}",
         doubts.join("\n- ")
     )
 }
@@ -151,8 +150,18 @@ pub fn again_request(request: &str, written: &str, doubts: &[String]) -> String 
     format!(
         "{request}\n\nThis query was written for it and run:\n```sql\n{written}\n```\nIts rows:\n- {}\n\
          Find out why. If the query is right all the same, answer with it again as it is; if not, \
-         with the right one.",
+         with the right one. {AGAIN}",
         doubts.join("\n- ")
+    )
+}
+
+/// What the model is sent when the query written for `request` was found
+/// not to answer it, once its rows were read.
+#[must_use]
+pub fn wrong_request(request: &str, written: &str, wrong: &str) -> String {
+    format!(
+        "{request}\n\nThis query was written for it and run:\n```sql\n{written}\n```\n\
+         Read again, it doesn't answer the question: {wrong}\nWrite the one that does. {AGAIN}"
     )
 }
 

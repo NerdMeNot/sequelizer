@@ -2,8 +2,8 @@
 # loosely, one after another (a||b: only the last is scored), with a term
 # that shares a word with the question, and a time the data doesn't reach.
 # kind, question, golden SQL (or, for `says`, what the answer must match).
-rows	How many flights a day this month?	SELECT day, count(*) FROM flights WHERE month = 12 GROUP BY 1
-top	How many flights a day this month?||zero rows, when did we have the most flights in a month	SELECT month, count(*) FROM flights GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+rows	How many flights a day this month?	SELECT count(*) FROM flights WHERE month = 12 GROUP BY day
+top	How many flights a day this month?||zero rows, when did we have the most flights in a month	SELECT count(*) FROM flights GROUP BY month ORDER BY 1 DESC LIMIT 1
 rows	when did we have the most flights in a month||Can you show me the month names instead of the number. Can you show me cacelled flights by month and year. Like Basically group callened flights by all the year and months	SELECT count(*) FROM flights WHERE dep_time IS NULL GROUP BY month
 says	Cancelled flights by month and year||We only have data of 2013?	(?is)^(?!.*other years exist).*(yes|only|all).*2013
 rows	How many flights were there in 2013?	SELECT count(*) FROM flights
@@ -14,7 +14,7 @@ rows	How many flights went to Los Angeles?	SELECT count(*) FROM flights WHERE de
 rows	Top 10 destinations	SELECT count(*) FROM flights GROUP BY dest ORDER BY 1 DESC LIMIT 10
 top	Which plane model flew the most?	SELECT p.model, count(*) FROM flights f JOIN planes p USING (tailnum) GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 rows	On average how many flights a day do we have	SELECT 336776 / 365.0
-top	Which month had the worst delays?	SELECT month FROM flights GROUP BY 1 ORDER BY avg(dep_delay) DESC LIMIT 1
+says	Which month had the worst delays?	(?i)july
 rows	How many planes do we have?	SELECT count(*) FROM planes
 top	What's the busiest hour of the day out of JFK?	SELECT hour, count(*) FROM flights WHERE origin = 'JFK' GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 rows	How many flights did JetBlue have?||and Delta?	SELECT count(*) FROM flights WHERE carrier = 'DL'
@@ -22,3 +22,19 @@ top	Which airline flew the most flights?||only from LaGuardia	SELECT count(*) FR
 rows	flights per month for united	SELECT count(*) FROM flights WHERE carrier = 'UA' GROUP BY month
 rows	How many flights have no weather recorded for their hour?	SELECT count(*) FROM flights f WHERE NOT EXISTS (SELECT 1 FROM weather w WHERE w.origin = f.origin AND w.time_hour = f.time_hour)
 says	What does dep_time being empty mean?	(?is)cancel
+# Written once the reading was rebuilt, and first asked after: what the
+# rules weren't written with in view.
+rows	average arrival delay for american airlines	SELECT avg(arr_delay) FROM flights WHERE carrier = 'AA'
+top	which airport do most flights leave from	SELECT count(*) FROM flights GROUP BY origin ORDER BY 1 DESC LIMIT 1
+rows	how many flights to miami in june	SELECT count(*) FROM flights WHERE dest = 'MIA' AND month = 6
+rows	what % of flights were cancelled	SELECT 100.0 * count(*) FILTER (WHERE dep_time IS NULL) / count(*) FROM flights
+top	busiest day ever	SELECT count(*) FROM flights GROUP BY month, day ORDER BY 1 DESC LIMIT 1
+rows	how many flights were longer than 3000 miles	SELECT count(*) FROM flights WHERE distance > 3000
+rows	how many flights did american have||and in july?	SELECT count(*) FROM flights WHERE carrier = 'AA' AND month = 7
+rows	how many flights did american have||no i meant for each month	SELECT count(*) FROM flights WHERE carrier = 'AA' GROUP BY month
+rows	Top 10 destinations||what about the bottom 5	SELECT count(*) FROM flights GROUP BY dest ORDER BY 1 LIMIT 5
+says	do we have anything for 2014?	(?is)(\bno\b|\bnone\b|not|only).*
+says	how many flights yesterday	(?s)2013
+rows	flights by weekday	SELECT count(*) FROM flights GROUP BY extract(dow FROM make_date(year, month, day))
+top	which manufacturers planes fly the furthest on average	SELECT avg(distance) FROM flights f JOIN planes p USING (tailnum) GROUP BY manufacturer ORDER BY 1 DESC LIMIT 1
+top	How many planes do we have?||which one flew the most	SELECT tailnum FROM flights JOIN planes USING (tailnum) GROUP BY 1 ORDER BY count(*) DESC LIMIT 1

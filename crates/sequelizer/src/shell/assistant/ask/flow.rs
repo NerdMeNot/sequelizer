@@ -1,26 +1,26 @@
-//! The phases, as tasks: reading (split by the model, matched here),
-//! writing and checking, and running. Each updates the newest turn as it
-//! goes, so the panel shows where it has got to.
+//! The phases, as tasks: understanding and writing (the model's, checked
+//! here), and running. Each updates the newest turn as it goes, so the
+//! panel shows where it has got to.
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Tool, Trouble};
-use sequelizer_context::ask::{self, Outcome};
+use sequelizer_context::ask;
 use sequelizer_engine::AiAccess;
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, environment_of, taken_as};
+use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
 use crate::shell::assistant::thinking::{Words, listen};
 use crate::shell::assistant::{
-    Asked, Assistant, State, Tables, Trace, fail, open_reader, record_spend, settings_for, withheld,
+    Asked, Assistant, State, Tables, Trace, open_reader, record_spend, withheld,
 };
 use crate::shell::questions::answer_of;
 use crate::shell::questions::reader::MOST;
@@ -31,15 +31,15 @@ mod nothing;
 mod profile;
 mod write;
 
-pub(super) use write::write;
+pub(super) use write::go_on;
 
 /// The most rows read for the person to see: the panel shows the first
 /// few, and Open in a query tab has them all.
 const SHOWN_ROWS: u32 = 200;
 
-/// Reads the newest turn's question in phases. `None` when it isn't a
-/// question for figures, or there is nothing to read it against: the
-/// usual loop answers it.
+/// Answers the newest turn's question from the data. `None` when it isn't
+/// a question about what the data holds, or there is nothing to read it
+/// against: the usual loop answers it.
 pub(in crate::shell::assistant) async fn begin(
     this: &WeakEntity<Assistant>,
     asked: &Asked,
@@ -71,80 +71,7 @@ pub(in crate::shell::assistant) async fn begin(
         let name = table.name.clone();
         return Some(profile::overview(this, &session, &name, cx).await);
     }
-    let started = Instant::now();
-    let earlier = Some(&*session.earlier).filter(|e| !e.is_empty());
-    // With the tables added to it: they are part of what is asked.
-    let request = ask::split_request(&session.question, earlier);
-    let (_, stepped) = one_shot(
-        this,
-        &session,
-        ask::SPLIT_RULES,
-        asking(&request),
-        Words::Unsaid,
-        cx,
-    )
-    .await;
-    let stepped = match stepped {
-        Ok(stepped) => stepped,
-        Err(trouble) => {
-            drop_asking(this, cx);
-            let settings = settings_for(&trouble, &session.model);
-            return Some(fail(trouble, settings));
-        }
-    };
-    record(
-        this,
-        &session,
-        "Read your question",
-        started,
-        stepped.spend,
-        cx,
-    )
-    .await;
-    let Some(split) = ask::read_split(&stepped.text).filter(|split| split.data) else {
-        drop_asking(this, cx);
-        return None;
-    };
-    let reading = ask::read(&split, &session.grounds.ground(&session.catalog));
-    let (reading, nothing) = propose(this, &session, reading, cx).await;
-    if let Some(nothing) = nothing {
-        this.update(cx, |assistant, _| {
-            if let Some(asking) = assistant.asking_mut() {
-                asking.reading = reading;
-            }
-        })
-        .ok()?;
-        nothing::say(this, nothing, cx);
-        return Some(State::Done);
-    }
-    let phase = this
-        .update(cx, |assistant, cx| {
-            let missing = reading
-                .parts
-                .iter()
-                .position(|p| p.outcome == Outcome::Missing);
-            let asking = assistant.asking_mut()?;
-            asking.phase = if missing.is_some() {
-                Phase::Missing
-            } else if reading.settled() {
-                Phase::Writing
-            } else {
-                Phase::Choosing
-            };
-            asking.reading = reading;
-            let phase = asking.phase;
-            if let Some(part) = missing {
-                assistant.ask_meaning(part, cx);
-            }
-            cx.notify();
-            Some(phase)
-        })
-        .ok()
-        .flatten()?;
-    if phase == Phase::Writing {
-        return Some(write(this, &session, cx).await);
-    }
-    Some(State::Done)
+    write::write(this, &session, true, cx).await
 }
 
 /// What the phases share, or `None` before the catalog is read.
@@ -169,6 +96,7 @@ fn session_of(
             earlier: assistant
                 .carried_before(asked.rules.privacy.query_text)
                 .into(),
+            known: assistant.known_before().into(),
             turn: assistant.turns.last()?.id,
             question: assistant.about(question).into(),
             gateway: Arc::clone(gateway),
@@ -188,117 +116,6 @@ fn session_of(
     })
     .ok()
     .flatten()
-}
-
-/// Words that matched nothing are given meanings to propose: the model
-/// names a column (and a value, for a condition) from the catalog; each is
-/// checked against the catalog, and a value against the data where reads
-/// are allowed. The first that holds is assumed, shown as an assumption;
-/// a part nothing holds for stays unmatched, and the person is asked,
-/// unless every value it could mean is one no row has: that answers it.
-async fn propose(
-    this: &WeakEntity<Assistant>,
-    session: &Session,
-    mut reading: ask::Reading,
-    cx: &mut AsyncApp,
-) -> (ask::Reading, Option<Nothing>) {
-    let ground = session.grounds.ground(&session.catalog);
-    let missing: Vec<(usize, &ask::Part)> = reading
-        .parts
-        .iter()
-        .enumerate()
-        .filter(|(_, part)| part.outcome == Outcome::Missing)
-        .collect();
-    if missing.is_empty() {
-        return (reading, None);
-    }
-    this.update(cx, |assistant, cx| {
-        assistant.update_turn(cx, |turn| {
-            turn.state = State::Working("Looking for what your words mean here…");
-        });
-    })
-    .ok();
-    let started = Instant::now();
-    let request = ask::propose_request(&session.question, &missing, &ground);
-    let (_, stepped) = one_shot(
-        this,
-        session,
-        ask::PROPOSE_RULES,
-        asking(&request),
-        Words::Unsaid,
-        cx,
-    )
-    .await;
-    let Ok(stepped) = stepped else {
-        return (reading, None);
-    };
-    let proposals = ask::read_proposals(&stepped.text, &missing, &ground);
-    record(
-        this,
-        session,
-        "Proposed what the words mean",
-        started,
-        stepped.spend,
-        cx,
-    )
-    .await;
-    let mut kept: Vec<(usize, ask::Meaning)> = Vec::new();
-    let mut refuted: Vec<&ask::Proposal> = Vec::new();
-    for proposal in &proposals {
-        let words = reading
-            .parts
-            .get(proposal.part)
-            .map_or("", |part| &*part.words);
-        let meaning = match &proposal.value {
-            Some(value) if session.runs() => {
-                let place = (&proposal.table, &*proposal.column);
-                match nothing::look(this, session, place, (value, words), cx).await {
-                    nothing::Look::There(spelled) => ask::Proposal {
-                        table: proposal.table.clone(),
-                        column: proposal.column.clone(),
-                        value: Some(spelled),
-                        ..*proposal
-                    }
-                    .meaning(words, true),
-                    nothing::Look::Nowhere => {
-                        refuted.push(proposal);
-                        continue;
-                    }
-                    // It couldn't be read: neither proposed nor said.
-                    nothing::Look::Unread => continue,
-                }
-            }
-            value => proposal.meaning(words, value.is_none()),
-        };
-        kept.push((proposal.part, meaning));
-    }
-    let nothing = nothing::no_value(this, session, (&reading, &proposals), &refuted, cx).await;
-    for (at, part) in reading.parts.iter_mut().enumerate() {
-        let mut mine = kept
-            .iter()
-            .filter(|(p, _)| *p == at)
-            .map(|(_, m)| m.clone());
-        if let Some(meaning) = mine.next() {
-            part.outcome = Outcome::Assumed {
-                meaning,
-                others: mine.collect(),
-            };
-        }
-    }
-    (reading, nothing)
-}
-
-/// What the model is sent to write the query.
-fn to_write(session: &Session, reading: &ask::Reading) -> String {
-    let ground = session.grounds.ground(&session.catalog);
-    // A value the question names may stand in the query it is about.
-    let earlier = ask::named(&session.earlier, &reading.values());
-    ask::write_request(
-        &session.question,
-        reading,
-        &ground,
-        (&session.engine, &earlier),
-    )
 }
 
 /// Runs the checked query through the AI's read-only session, then has the
@@ -348,6 +165,19 @@ async fn answered(
     (by_you, again): (bool, bool),
     cx: &mut AsyncApp,
 ) -> State {
+    let checks = this
+        .read_with(cx, |assistant, _| {
+            let asking = assistant.turns.last()?.ask.as_ref()?;
+            // The person's own SQL is theirs, and one query is put right once.
+            Some(
+                asking.written.is_some()
+                    && asking.looked == Looked::NotYet
+                    && assistant.turns.last()?.own.is_none(),
+            )
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false);
     let ran = Ran {
         by_you,
         ..Ran::read(rows, ms)
@@ -364,20 +194,68 @@ async fn answered(
     } else {
         None
     };
+    let checks = checks && better.is_none();
     let ran = better.unwrap_or(ran);
+    let Some(wrong) = said(this, session, ran, checks, cx).await else {
+        return State::Done;
+    };
+    match write::put_right(this, session, &wrong, cx).await {
+        write::PutRight::Waits => return State::Done,
+        write::PutRight::Ran(rows, ms) => {
+            let ran = Ran {
+                by_you,
+                ..Ran::read(rows, ms)
+            };
+            said(this, session, ran, false, cx).await;
+        }
+        // It stands by the query: its rows are said as they are.
+        write::PutRight::Stands => {
+            let again = this
+                .read_with(cx, |assistant, _| {
+                    let asking = assistant.turns.last()?.ask.as_ref()?;
+                    let ran = asking.ran.as_ref()?;
+                    summary_request(session, ran.sent, ran, asking)
+                })
+                .ok()
+                .flatten();
+            if let Some(request) = again {
+                sum_up(this, session, &request, false, cx).await;
+            }
+        }
+    }
+    set_phase(this, Phase::Done, "", cx);
+    State::Done
+}
+
+/// Draws the rows and has the model say what they answer, where they may
+/// be sent. With `checks` it first holds the query against the question:
+/// what is wrong with it, if that is what it says.
+async fn said(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    ran: Ran,
+    checks: bool,
+    cx: &mut AsyncApp,
+) -> Option<String> {
     let before = compare::before(this, session, &ran, cx).await;
     let ran = Ran { before, ..ran };
     let most = sent_now(this, session, cx);
-    let request = summary_request(session, most, &ran);
+    let request = this
+        .read_with(cx, |assistant, _| {
+            let asking = assistant.turns.last()?.ask.as_ref()?;
+            summary_request(session, most, &ran, asking)
+        })
+        .ok()
+        .flatten();
     let sent = request
         .as_ref()
         .map_or(0, |_| ran.listed.rows.len().min(most));
     landed(this, session, Ran { sent, ..ran }, cx);
     if let Some(request) = request {
-        return sum_up(this, session, &request, cx).await;
+        return sum_up(this, session, &request, checks, cx).await;
     }
     set_phase(this, Phase::Done, "", cx);
-    State::Done
+    None
 }
 
 /// The person's own SQL, as a turn: run as it is. Where the AI may read and
@@ -518,7 +396,14 @@ pub(super) async fn explain(
     };
     let held = Ran::read(rows, millis(started));
     let count = held.listed.rows.len();
-    let Some(request) = summary_request(session, count, &held) else {
+    let request = this
+        .read_with(cx, |assistant, _| {
+            let asking = assistant.turns.last()?.ask.as_ref()?;
+            summary_request(session, count, &held, asking)
+        })
+        .ok()
+        .flatten();
+    let Some(request) = request else {
         set_phase(this, Phase::Done, "", cx);
         return State::Done;
     };
@@ -536,7 +421,8 @@ pub(super) async fn explain(
         cx.notify();
     })
     .ok();
-    sum_up(this, session, &request, cx).await
+    sum_up(this, session, &request, false, cx).await;
+    State::Done
 }
 
 /// The rows are in: drawn, and said on the trail.
@@ -562,33 +448,50 @@ fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut As
 }
 
 /// Has the model answer from the rows in `request`, its words drawn as
-/// they arrive. The rows stand without them.
+/// they arrive. The rows stand without them. With `checks`, what it finds
+/// wrong with the query instead, if it does: then nothing is said yet.
 async fn sum_up(
     this: &WeakEntity<Assistant>,
     session: &Session,
     request: &str,
+    checks: bool,
     cx: &mut AsyncApp,
-) -> State {
+) -> Option<String> {
     set_phase(this, Phase::Summing, "Reading the rows…", cx);
     let started = Instant::now();
-    let (_, stepped) = one_shot(
-        this,
-        session,
-        ask::SUMMARY_RULES,
-        asking(request),
-        Words::Summary,
-        cx,
-    )
-    .await;
+    let rules = if checks {
+        format!("{}{}", ask::SUMMARY_RULES, ask::CHECK_RULES)
+    } else {
+        ask::SUMMARY_RULES.to_owned()
+    };
+    let (_, stepped) = one_shot(this, session, &rules, asking(request), Words::Summary, cx).await;
     let Ok(stepped) = stepped else {
         set_phase(this, Phase::Done, "", cx);
-        return State::Done;
+        return None;
     };
-    let what = "Answered from the rows";
+    let wrong = checks
+        .then(|| ask::wrong_in(&stepped.text).map(str::to_owned))
+        .flatten();
+    let what = if wrong.is_some() {
+        "Held the rows against your question"
+    } else {
+        "Answered from the rows"
+    };
     record(this, session, what, started, stepped.spend, cx).await;
+    if wrong.is_some() {
+        this.update(cx, |assistant, _| {
+            if let Some(asking) = assistant.asking_mut() {
+                asking.summary.clear();
+            }
+        })
+        .ok();
+        return wrong;
+    }
+    // Told once more that it is wrong, after it was put right: said plainly.
+    let text = ask::wrong_in(&stepped.text).unwrap_or(&stepped.text);
     this.update(cx, |assistant, cx| {
         let said = assistant.asking_mut().map(|asking| {
-            stepped.text.trim().clone_into(&mut asking.summary);
+            text.trim().clone_into(&mut asking.summary);
             asking.phase = Phase::Done;
             told(asking.written.as_deref(), &asking.summary)
         });
@@ -598,7 +501,7 @@ async fn sum_up(
         cx.notify();
     })
     .ok();
-    State::Done
+    None
 }
 
 /// How many rows may go to the model now: what this answer started with,
@@ -616,9 +519,15 @@ fn sent_now(this: &WeakEntity<Assistant>, session: &Session, cx: &AsyncApp) -> u
     usize::from(started.min(now))
 }
 
-/// What the model is told to say what the rows answer: the question, the
-/// rows AI privacy lets go, and what code noticed. `None` when no rows go.
-fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<String> {
+/// What the model is told to say what the rows answer: the question, how
+/// it was read, the query, the rows AI privacy lets go, and what code
+/// noticed. `None` when no rows go.
+fn summary_request(
+    session: &Session,
+    sent_rows: usize,
+    ran: &Ran,
+    asking: &Asking,
+) -> Option<String> {
     let count = ran.listed.rows.len();
     (sent_rows > 0 && count > 0).then(|| {
         let noticed = ran.shape.noticed();
@@ -651,8 +560,28 @@ fn summary_request(session: &Session, sent_rows: usize, ran: &Ran) -> Option<Str
             }
             None => noticed,
         };
+        let known = asking.reading.known();
+        let read = match asking.reading.lines(&known) {
+            lines if lines.is_empty() => lines,
+            lines => format!("\n\nHow it was read:\n{lines}"),
+        };
+        let note = asking
+            .note
+            .as_ref()
+            .map_or_else(String::new, |note| format!("\n\nThe note: {note}"));
+        let query = asking.written.as_ref().map_or_else(String::new, |sql| {
+            format!("\n\nThe query:\n```sql\n{sql}\n```")
+        });
+        let before = if session.earlier.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "The conversation before:\n{}\n\n",
+                session.earlier.trim_end()
+            )
+        };
         format!(
-            "The question: {}\n\nThe rows:\n{}{noticed}",
+            "{before}The question: {}{read}{note}{query}\n\nThe rows:\n{}{noticed}",
             session.question,
             sequelizer_context::result_text(
                 &ran.listed.columns,

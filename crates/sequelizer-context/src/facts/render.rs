@@ -261,11 +261,26 @@ pub fn render_schema(schema: &str, facts: &SchemaFacts) -> String {
 pub fn render_database(facts: &DatabaseFacts) -> String {
     let mut out = String::new();
     // Writing to a String can't fail.
-    render_database_into(&mut out, facts).ok();
+    general(&mut out, facts)
+        .and_then(|()| terms(&mut out, facts))
+        .and_then(|()| rules(&mut out, facts))
+        .ok();
     out
 }
 
-fn render_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
+/// As [`render_database`], without the team's terms: a question for
+/// figures is told those apart, as definitions and not as readings.
+#[must_use]
+pub fn render_answering(facts: &DatabaseFacts) -> String {
+    let mut out = String::new();
+    // Writing to a String can't fail.
+    general(&mut out, facts)
+        .and_then(|()| rules(&mut out, facts))
+        .ok();
+    out
+}
+
+fn general(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
     if !facts.about.is_empty() {
         let about: Vec<&str> = facts.about.iter().map(super::Line::as_str).collect();
         writeln!(out, "What it is: {}", about.join(" "))?;
@@ -297,6 +312,10 @@ fn render_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Re
             test.table, test.filter.keep, test.filter.why
         )?;
     }
+    Ok(())
+}
+
+fn terms(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
     if !facts.terms.is_empty() {
         out.push_str("Terms (what the team means by a word; use this SQL for it):\n");
         for term in &facts.terms {
@@ -315,6 +334,10 @@ fn render_database_into(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Re
             }
         }
     }
+    Ok(())
+}
+
+fn rules(out: &mut String, facts: &DatabaseFacts) -> std::fmt::Result {
     if !facts.rules.is_empty() {
         out.push_str("Rules every answer follows:\n");
         for rule in &facts.rules {

@@ -143,6 +143,24 @@ impl Day {
         (self.days() + 3).rem_euclid(7)
     }
 
+    /// The day of the week it is: "Monday".
+    #[must_use]
+    pub fn weekday_name(self) -> &'static str {
+        const DAYS: [&str; 7] = [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ];
+        usize::try_from(self.weekday())
+            .ok()
+            .and_then(|day| DAYS.get(day).copied())
+            .unwrap_or("Monday")
+    }
+
     /// As SQL takes it: `2026-10-01`.
     #[must_use]
     pub fn iso(self) -> String {

@@ -89,7 +89,8 @@ def value(cell):
 
 def same(a, b):
     if a[0] == "number" and b[0] == "number":
-        return abs(a[1] - b[1]) <= max(abs(a[1]), abs(b[1])) * 0.01 + 1e-9
+        # Within 1 %, or only rounded to two places.
+        return abs(a[1] - b[1]) <= max(max(abs(a[1]), abs(b[1])) * 0.01, 0.005) + 1e-9
     return a == b
 
 

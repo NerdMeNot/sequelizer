@@ -1623,7 +1623,7 @@ fn scripted_model(
 fn describes_the_shop(asked: &str) -> String {
     if asked.contains("How do refunds and orders relate?") {
         // Read first: it isn't for figures. Then answered.
-        if asked.contains("into its parts") {
+        if asked.contains("careful data analyst") {
             "data: no".to_owned()
         } else {
             "Each refund is for one order.".to_owned()
@@ -1636,29 +1636,14 @@ fn describes_the_shop(asked: &str) -> String {
         }
     } else if asked.contains("is for the courier") {
         "columns:\n  note: \"For the courier\"\n".to_owned()
-    } else if asked.contains("Split the person's question") {
-        if asked.contains("How much sales") {
-            "data: yes\nmeasure: sales\nshape: a total\n".to_owned()
-        } else if asked.contains("from Norway") {
-            "data: yes\nmeasure: orders\nfilter: from Norway\nshape: a total\n".to_owned()
-        } else {
-            "data: no\n".to_owned()
-        }
-    } else if asked.contains("The parts that match nothing") {
-        "2: sales.orders.note = Norway\n".to_owned()
+    } else if asked.contains("careful data analyst") {
+        answers_figures(asked)
     } else if asked.contains("Write this query another way") {
         "```sql\nSELECT customer, count(*) FROM sales.visits WHERE at >= '2026-03-01' \
          AND at < '2026-04-01' GROUP BY customer\n```"
             .to_owned()
     } else if asked.contains("Answer the question from these rows") {
         "They come to **220**.".to_owned()
-    } else if asked.contains("Write one read-only query")
-        && asked.contains("by carrier")
-        && !asked.contains("does not exist")
-    {
-        "```sql\nSELECT carrier, sum(amount) FROM sales.refunds GROUP BY 1\n```".to_owned()
-    } else if asked.contains("Write one read-only query") {
-        "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
     } else if asked.contains("only 9 is real") && asked.contains("Write the facts") {
         "leave_out:\n  - keep: \"status = 9\"\n    why: \"The rest are tests\"\n".to_owned()
     } else if asked.contains("amount is in cents") {
@@ -1674,6 +1659,30 @@ fn describes_the_shop(asked: &str) -> String {
     } else {
         "row: \"One order\"\ncolumns:\n  id: \"Its number\"\n  note: \"Written by the AI\"\n"
             .to_owned()
+    }
+}
+
+/// How the scripted model answers a question about the shop's figures:
+/// sales are the refunds' amounts, taken as a guess.
+fn answers_figures(asked: &str) -> String {
+    if asked.contains("by carrier") && !asked.contains("does not exist") {
+        "measure: sales | sales.refunds.amount | guess\nby: by carrier | sales.refunds.carrier\n\
+         ```sql\nSELECT carrier, sum(amount) FROM sales.refunds GROUP BY 1\n```"
+            .to_owned()
+    } else if asked.contains("How much sales") && asked.contains("- Sales: ") {
+        "measure: sales | term Sales\n\
+         ```sql\nSELECT sum(sales.refunds.amount) AS sales FROM sales.refunds\n```"
+            .to_owned()
+    } else if asked.contains("How much sales") {
+        "measure: sales | sales.refunds.amount | guess\n\
+         ```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```"
+            .to_owned()
+    } else if asked.contains("from Norway") {
+        "measure: orders | sales.orders\nfilter: from Norway | sales.orders.note = Norway\n\
+         ```sql\nSELECT count(*) FROM sales.orders WHERE note = 'Norway'\n```"
+            .to_owned()
+    } else {
+        "data: no\n".to_owned()
     }
 }
 
@@ -2191,6 +2200,43 @@ fn what_an_answer_costs_is_counted_once(cx: &mut TestAppContext) {
     let spend = wait(read).unwrap();
     let tokens: u64 = spend.by_job.iter().map(|job| job.tokens_in).sum();
     assert_eq!(tokens, 800, "{spend:?}");
+}
+
+/// The AI wrote what counts as late as a rule on which flights count, and
+/// every answer lost most of its rows.
+#[gpui::test]
+fn a_rule_that_leaves_most_rows_out_is_not_kept(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("Write the facts about sales.refunds") {
+            "row: \"One refund\"\nleave_out:\n  - keep: \"status = 77\"\n    why: \"Late\"\n"
+                .to_owned()
+        } else {
+            describes_the_shop(asked)
+        }
+    }
+    let (shell, _, cx) = shop_answered(
+        "sqz_window_counted",
+        sequelizer_engine::AiAccess::Read,
+        reply,
+        cx,
+    );
+    let refunds = Name::new("sales", "refunds");
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let table = sequelizer_engine::ObjectKind::Table;
+            shell.open_object("sales", "refunds", table, true, true, window, cx);
+        });
+    });
+    show_meaning(cx);
+    until(cx, "its lines", |cx| {
+        cx.debug_bounds("table-describe").is_some()
+    });
+    click("table-describe", cx);
+    until(cx, "the table described", |cx| {
+        !kept(&shell, &refunds, cx).0.is_empty()
+    });
+    let facts = kept(&shell, &refunds, cx).0;
+    assert!(facts.row.is_some() && facts.leave_out.is_empty());
 }
 
 #[gpui::test]
@@ -3708,7 +3754,7 @@ fn two_different_columns_are_not_asked_about_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_query_that_names_a_value_nobody_gave_is_put_right(cx: &mut TestAppContext) {
     fn reply(asked: &str) -> String {
-        if asked.contains("Write one read-only query") && !asked.contains("use no :v at all") {
+        if asked.contains("careful data analyst") && !asked.contains("use no :v at all") {
             "```sql\nSELECT count(*) FROM sales.refunds WHERE id >= :v1\n```".to_owned()
         } else {
             describes_the_shop(asked)
@@ -3734,7 +3780,7 @@ fn a_query_that_names_a_value_nobody_gave_is_put_right(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_answer_given_up_on_has_ways_on(cx: &mut TestAppContext) {
     fn reply(asked: &str) -> String {
-        if asked.contains("Write one read-only query") {
+        if asked.contains("careful data analyst") {
             "```sql\nSELECT carrier FROM sales.refunds\n```".to_owned()
         } else {
             describes_the_shop(asked)
@@ -3754,7 +3800,7 @@ fn an_answer_given_up_on_has_ways_on(cx: &mut TestAppContext) {
     let tries = |sent: &std::sync::Mutex<Vec<String>>| {
         let sent = sent.lock().unwrap();
         sent.iter()
-            .filter(|asked| asked.contains("Write one read-only query"))
+            .filter(|asked| asked.contains("careful data analyst"))
             .count()
     };
     assert_eq!(tries(&sent), 4);
@@ -3799,8 +3845,12 @@ fn a_guess_agreed_with_is_kept_and_not_made_again(cx: &mut TestAppContext) {
     assistant.update(cx, super::assistant::Assistant::forget);
     asks(&shell, "How much sales?", cx);
     until(cx, "the second answer", |cx| {
-        sent.lock().unwrap().len() >= before + 2 && assistant.read_with(cx, |a, _| !a.busy())
+        sent.lock().unwrap().len() > before && assistant.read_with(cx, |a, _| !a.busy())
     });
+    assert!(
+        sent.lock().unwrap().last().unwrap().contains("- Sales: "),
+        "the word goes with the next question"
+    );
     assert!(
         cx.debug_bounds("guess-yes").is_none(),
         "a term, not a guess"

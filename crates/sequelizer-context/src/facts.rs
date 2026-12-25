@@ -28,7 +28,9 @@ use std::fmt;
 pub use check::{Finding, Problem, check, check_database, holds_number, holds_time};
 pub use diff::{Field, FieldChange, apply, changes, fields, undone};
 pub use read::{ReadError, read_database, read_draft, read_schema, read_table};
-pub use render::{Touch, render, render_database, render_schema, terms_in, touched};
+pub use render::{
+    Touch, render, render_answering, render_database, render_schema, terms_in, touched,
+};
 pub use whole::{Ask, Choice, Reply, Whole, WholeFrom, read_whole, whole_preamble};
 
 use crate::Name;

@@ -1,153 +1,9 @@
-//! Writing the query once a question is read: the model is sent the
-//! reading and the facts of the tables it touches, and nothing else. The
-//! values the reading matched are named `:v1`, `:v2`…; they are filled in
-//! here, after the model answers, so they never travel. A query the
-//! planner refuses goes back with the planner's words, a few times at most.
+//! The query in the model's answer. The values found on this Mac are
+//! named `:v1`, `:v2`…; they are filled in here, after the model answers,
+//! so they never travel. A query the planner refuses goes back with the
+//! planner's words, a few times at most; then the rows are said in words.
 
-use std::fmt::Write as _;
-
-use super::propose::read_proposals;
-use super::reading::{Ground, Meaning, Reading};
-use crate::card::Card;
-use crate::facts::{render, touched};
-use crate::{Name, Table};
-
-/// The most tables sent: those the reading touches, then those they
-/// refer to, for joins.
-const TABLES: usize = 6;
-
-/// What the model is told when it writes the query.
-pub const WRITE_RULES: &str = "\
-Write one read-only query that answers the person's question as it was read. \
-Use only the tables and columns given, or that you looked up. Use the team's terms' SQL as written. \
-A value the reading gives a name (:v1, :v2 and so on) is written as that name, never as a literal: it is filled in afterwards. \
-There are no other names: dates, numbers and anything else are written out as literals. \
-Leave out the rows the facts say to leave out. \
-A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT. \
-Figures over time are in time's order. \
-Name each result column plainly, in a few words. \
-Answer with the query alone, in one ```sql block.";
-
-/// What the model is sent to write the query.
-#[must_use]
-pub fn write_request(
-    question: &str,
-    reading: &Reading,
-    ground: &Ground<'_>,
-    (engine, earlier): (&str, &str),
-) -> String {
-    let mut out = String::new();
-    // Writing to a String can't fail.
-    write!(out, "The database is {engine}.\n\n").ok();
-    if !earlier.trim().is_empty() {
-        write!(out, "Earlier in this conversation (build on its query when the question follows from it):\n{}\n", earlier.trim_end()).ok();
-    }
-    write!(
-        out,
-        "The question: {question}\n\nHow it was read:\n{}\n\n",
-        reading.lines()
-    )
-    .ok();
-    let guesses = reading.guesses();
-    if !guesses.is_empty() {
-        out.push_str("Guessed, as nothing here is called that:\n");
-        for (at, part) in guesses {
-            if let Some(taken) = part.meaning().and_then(|meaning| meaning.source.place()) {
-                writeln!(out, "{}: {}, taken as {taken}", at + 1, part.words).ok();
-            }
-        }
-        out.push('\n');
-    }
-    out.push_str("The tables:\n");
-    let texts = [question, &reading.lines()];
-    for table in tables(reading, ground) {
-        write!(out, "{}", Card(table)).ok();
-        if let Some(facts) = ground
-            .facts
-            .iter()
-            .find(|(name, _)| *name == table.name)
-            .map(|(_, f)| f)
-        {
-            let touch = touched(facts, &texts);
-            let said = render(&table.name, facts, &touch);
-            if !said.trim().is_empty() {
-                writeln!(out, "{said}").ok();
-            }
-        }
-    }
-    if let Some(about) = ground.about {
-        for test in about
-            .test_data
-            .iter()
-            .filter(|t| reading.tables().contains(&&t.table))
-        {
-            writeln!(
-                out,
-                "Leave out test data in {}: keep only rows where {}",
-                test.table, test.filter.keep
-            )
-            .ok();
-        }
-    }
-    out
-}
-
-/// The guesses the model's answer puts right, said before its query:
-/// each part's place and its better meaning, checked against the catalog.
-#[must_use]
-pub fn corrections(answer: &str, reading: &Reading, ground: &Ground<'_>) -> Vec<(usize, Meaning)> {
-    let said = answer.split("```").next().unwrap_or_default();
-    let guesses = reading.guesses();
-    let mut found: Vec<(usize, Meaning)> = Vec::new();
-    for proposal in read_proposals(said, &guesses, ground) {
-        let Some((_, part)) = guesses.iter().find(|(at, _)| *at == proposal.part) else {
-            continue;
-        };
-        let better = proposal.meaning(&part.words, true);
-        let new = proposal.value.is_none()
-            && part
-                .meaning()
-                .is_some_and(|old| old.source != better.source)
-            && found.iter().all(|(at, _)| *at != proposal.part);
-        if new {
-            found.push((proposal.part, better));
-        }
-    }
-    found
-}
-
-/// The tables sent: the ones the reading touches, then the tables they
-/// refer to and that refer to them, up to [`TABLES`].
-fn tables<'g>(reading: &Reading, ground: &Ground<'g>) -> Vec<&'g Table> {
-    let touched: Vec<&Name> = reading.tables();
-    let mut chosen: Vec<&'g Table> = touched
-        .iter()
-        .filter_map(|name| ground.catalog.get(name))
-        .collect();
-    let near: Vec<&'g Table> = ground
-        .catalog
-        .tables()
-        .iter()
-        .filter(|table| {
-            table
-                .references
-                .iter()
-                .any(|r| touched.contains(&&r.target))
-                || chosen
-                    .iter()
-                    .any(|c| c.references.iter().any(|r| r.target == table.name))
-        })
-        .collect();
-    for table in near {
-        if chosen.len() >= TABLES {
-            break;
-        }
-        if !chosen.iter().any(|c| c.name == table.name) {
-            chosen.push(table);
-        }
-    }
-    chosen
-}
+use super::understand::AGAIN;
 
 /// The query in the model's answer: its first fenced `sql` block, or the whole
 /// answer when it is plainly a query.
@@ -191,14 +47,13 @@ impl Unfilled {
     #[must_use]
     pub fn told(&self, count: usize) -> String {
         let names = match count {
-            0 => "The reading names no values, so use no :v at all".to_owned(),
+            0 => "No value has a name here, so use no :v at all".to_owned(),
             1 => "The only name is :v1".to_owned(),
             count => format!("The only names are :v1 to :v{count}"),
         };
         format!(
             "That can't be used: {self}. {names}. Write dates, numbers and anything else out as \
-             literals, as the reading gives them: '2026-10-01'. Answer with the query alone, in \
-             one ```sql block."
+             literals: '2026-10-01'. {AGAIN}"
         )
     }
 }
@@ -288,11 +143,10 @@ pub fn named(text: &str, values: &[&str]) -> String {
 pub fn fix_request(sql: &str, error: &str) -> String {
     format!(
         "The database refused this query:\n```sql\n{sql}\n```\nIt said: {error}\n\
-         Write it again, correctly, with the same rules. Answer with the query alone, in one ```sql block."
+         Put it right, with the same rules. {AGAIN}"
     )
 }
 
-/// What the model is told when it says what the rows answer.
 /// The planner's words with each value replaced by its name (`:v1`…), so
 /// what goes back to the model never quotes one. Only whole words are
 /// replaced: a value `DE` leaves `DESC` alone.
@@ -323,23 +177,52 @@ pub fn redact(text: &str, values: &[&str]) -> String {
         })
 }
 
+/// What the model is told when it says what the rows answer.
 pub const SUMMARY_RULES: &str = "\
 Answer the question from these rows, as an analyst would, in at most three short sentences of plain text. \
 Lead with the answer itself: the figure that answers it, said plainly with its unit. \
 Then, only if the rows show it, one sentence of context: how it changed, what dominates, \
 or a point code noticed as unusual. Then one caveat only if the rows suggest one \
 (a period not over yet, very few rows, values left out). \
+The person has read the note, if there is one: don't repeat or mention it, and answer for the time it says. \
+Never say what the rows don't hold or can't show, or how the query works. \
 No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows don't show.";
+
+/// Said after [`SUMMARY_RULES`] where the query may still be put right.
+pub const CHECK_RULES: &str = "\
+\n\nFirst hold the query against the question. If its rows don't answer what was asked \
+(another thing is counted, a condition nobody asked for, a part of the question left out, \
+another time than the one asked for that the note doesn't explain), don't answer from them: say only \
+wrong: and in one sentence what is wrong. Few rows or a surprising figure isn't wrong.";
+
+/// How an answer that is no answer starts.
+const WRONG: &str = "wrong:";
+
+/// What is wrong with the query, where that is what the model answered
+/// instead of from its rows.
+#[must_use]
+pub fn wrong_in(said: &str) -> Option<&str> {
+    let said = said.trim_start();
+    let start = said.get(..WRONG.len())?;
+    (start.eq_ignore_ascii_case(WRONG)).then(|| said.get(WRONG.len()..).unwrap_or_default().trim())
+}
+
+/// Whether words that have begun to arrive may still turn out to be
+/// [`wrong_in`]'s: they aren't shown until that is known.
+#[must_use]
+pub fn may_be_wrong(said: &str) -> bool {
+    let said = said.trim_start();
+    let start = said.get(..WRONG.len()).unwrap_or(said);
+    !start.is_empty()
+        && WRONG
+            .get(..start.len())
+            .is_some_and(|wrong| start.eq_ignore_ascii_case(wrong))
+}
 
 #[cfg(test)]
 mod tests {
+    use super::super::understand::UNDERSTAND_RULES;
     use super::*;
-
-    /// "The 20 newest flights" came back as a hundred.
-    #[test]
-    fn a_list_is_as_long_as_the_person_asked() {
-        assert!(WRITE_RULES.contains("LIMIT 100, or in the number the person names"));
-    }
 
     #[test]
     fn a_value_the_question_names_is_named_in_the_query_it_is_about() {
@@ -375,7 +258,7 @@ mod tests {
         assert!(told.contains("use no :v at all"), "{told}");
         assert!(told.contains("Write dates"), "{told}");
         assert!(Unfilled::Unknown(3).told(2).contains(":v1 to :v2"));
-        assert!(WRITE_RULES.contains("dates, numbers and anything else are written out"));
+        assert!(UNDERSTAND_RULES.contains("dates, numbers and anything else are written out"));
     }
 
     #[test]
@@ -404,5 +287,21 @@ mod tests {
         );
         assert_eq!(redact("DEDE", &["DE"]), "DEDE");
         assert_eq!(redact("x", &[""]), "x");
+    }
+
+    #[test]
+    fn an_answer_that_finds_the_query_wrong_is_told_from_one() {
+        assert_eq!(
+            wrong_in("Wrong: it counts late flights only."),
+            Some("it counts late flights only.")
+        );
+        assert_eq!(wrong_in("Wrong airports aren't in it."), None);
+        assert_eq!(wrong_in("né: 5"), None);
+        for begun in ["w", "Wron", "wrong: it"] {
+            assert!(may_be_wrong(begun), "{begun}");
+        }
+        for answer in ["", "With 12", "Wrong airports", "12"] {
+            assert!(!may_be_wrong(answer), "{answer}");
+        }
     }
 }

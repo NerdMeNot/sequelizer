@@ -1,9 +1,10 @@
-//! A question for figures, answered in phases the person can follow (the
-//! Q boards): the model splits it, this Mac matches each part, the person
-//! picks where a part has several readings, the model writes the query
-//! from the reading and the touched tables' facts, the planner checks it,
-//! and it waits for Run. The rows come back to export or go on from; the
-//! model reads them only where the connection's AI privacy sends rows.
+//! A question about what the data holds, answered in phases the person can
+//! follow: the model reads it beside the tables and what is known, says how
+//! it read each part and writes the query; code checks both; the person
+//! sees the reading, changes what is wrong, and picks where it asked; the
+//! query waits for Run. The rows come back to export or go on from; the
+//! model reads them only where the connection's AI privacy sends rows, and
+//! holds them against the question before it answers.
 //!
 //! Questions that aren't for figures (about the schema, SQL, an error, the
 //! server) go to the assistant's usual loop instead.
@@ -37,7 +38,7 @@ pub(super) use flow::begin;
 /// Where an answer read in phases has got to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// The model is splitting the question.
+    /// The model is reading the question.
     Reading,
     /// A part has several readings: the person picks.
     Choosing,
@@ -212,6 +213,13 @@ pub(super) enum Guess {
     Why,
 }
 
+/// Whether a query went back to the model once its rows were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Looked {
+    NotYet,
+    Again,
+}
+
 /// What the person's last word on a meaning came to.
 #[derive(Debug, Clone)]
 pub(super) struct Remembered {
@@ -267,6 +275,16 @@ pub(super) struct Asking {
     /// Parts whose assumed meaning the person pressed to change: what
     /// they pick for one is confirmed.
     pub(super) doubted: Vec<usize>,
+    /// What the person settled about the reading: held to whatever the
+    /// model reads next.
+    pub(super) settled: Vec<ask::Part>,
+    /// The words they took out of the question.
+    pub(super) without: Vec<Box<str>>,
+    /// What they must know to read the answer rightly: "The data ends on
+    /// 31 December 2013, so this is December 2013."
+    pub(super) note: Option<Box<str>>,
+    /// Whether the query was looked at again already: once is enough.
+    pub(super) looked: Looked,
     /// What the line about a guessed word says.
     pub(super) guess: Guess,
     pub(super) remembered: Option<Remembered>,
@@ -343,6 +361,10 @@ impl Asking {
             tried: None,
             overview: None,
             doubted: Vec::new(),
+            settled: Vec::new(),
+            without: Vec::new(),
+            note: None,
+            looked: Looked::NotYet,
             guess: Guess::default(),
             remembered: None,
             kept: None,
@@ -368,6 +390,15 @@ impl Asking {
                 crate::units::secs_said(secs)
             ),
         }
+    }
+
+    /// Part `part` is as the person settled it.
+    fn settle(&mut self, part: usize) {
+        let Some(part) = self.reading.parts.get(part) else {
+            return;
+        };
+        self.settled.retain(|said| !said.same_words(part));
+        self.settled.push(part.clone()); // kept beside the reading, which is made again
     }
 
     /// What it has cost so far.
@@ -467,6 +498,8 @@ pub(super) struct Session {
     /// What the conversation settled before this question, as the model
     /// is told it: shared by the task's phases.
     pub(super) earlier: Arc<str>,
+    /// The values the question before used, which its query names.
+    pub(super) known: Arc<[ask::Known]>,
 }
 
 impl std::fmt::Debug for Session {
@@ -586,6 +619,7 @@ impl Assistant {
             asking.year_open = true;
         } else {
             asking.reading.choose(part, pick);
+            asking.settle(part);
         }
         if let Some((term, said)) = term {
             self.keep_term(term, said, cx);
@@ -600,7 +634,11 @@ impl Assistant {
         let Some(asking) = self.asking_mut() else {
             return;
         };
-        let Some(agreed) = asking.reading.agree(part) else {
+        if asking.reading.agree(part).is_none() {
+            return;
+        }
+        asking.settle(part);
+        let Some(agreed) = asking.reading.parts.get(part) else {
             return;
         };
         let term = agreed.meaning().and_then(|m| ask::as_term(agreed, m));
@@ -719,6 +757,7 @@ impl Assistant {
                 .collect();
             for (at, words) in times {
                 asking.reading.reword(at, &words, &ground);
+                asking.settle(at);
             }
         }
         self.keep_about(&about, "You said when the year starts", None, cx);
@@ -785,17 +824,13 @@ impl Assistant {
         .detach();
     }
 
-    /// The person said what a word means: that part is read again.
+    /// The person said what a word means: the question is read again with it.
     pub(super) fn reword(&mut self, part: usize, words: &str, cx: &mut Context<Self>) {
-        let (Some(session), Some(asking)) = (
-            self.session.as_ref(),
-            self.turns.last_mut().and_then(|t| t.ask.as_mut()),
-        ) else {
+        let Some(asking) = self.asking_mut() else {
             return;
         };
-        asking
-            .reading
-            .reword(part, words, &session.grounds.ground(&session.catalog));
+        asking.reading.say(part, words);
+        asking.settle(part);
         self.meaning = None;
         self.settle_reading(cx);
     }
@@ -805,7 +840,9 @@ impl Assistant {
         if let Some(asking) = self.asking_mut()
             && part < asking.reading.parts.len()
         {
-            asking.reading.parts.remove(part);
+            let left = asking.reading.parts.remove(part);
+            asking.settled.retain(|said| !said.same_words(&left));
+            asking.without.push(left.words);
         }
         self.meaning = None;
         self.settle_reading(cx);
@@ -856,6 +893,8 @@ impl Assistant {
         asking.summary.clear();
         asking.why = None;
         asking.tried = None;
+        asking.note = None;
+        asking.looked = Looked::NotYet;
         self.settle_reading(cx);
     }
 
@@ -909,7 +948,7 @@ impl Assistant {
     /// Writes and checks the newest answer's query, once its reading settled.
     fn go_on(&mut self, cx: &mut Context<Self>) {
         self.on_newest(cx, async |this, session, cx| {
-            flow::write(this, session, cx).await
+            flow::go_on(this, session, cx).await
         });
     }
 
@@ -1204,11 +1243,42 @@ impl Assistant {
     /// query it was asked about.
     pub(super) fn carried_before(&self, query_text: bool) -> String {
         let before = self.turns.len().checked_sub(2);
-        let mut told = before.map_or_else(String::new, |before| self.carried(before).0);
+        let mut told = before.map_or_else(String::new, |before| self.asked_before(before));
+        if let Some(before) = before {
+            told.push_str(&self.carried(before).0);
+        }
         if let Some(about) = self.turns.last().and_then(|turn| turn.about.as_ref()) {
             told.push_str(&about.told(query_text));
         }
         told
+    }
+
+    /// The questions before turn `index`, oldest first: what the
+    /// conversation has been about.
+    fn asked_before(&self, index: usize) -> String {
+        const ASKED: usize = 4;
+        let before = self.turns.get(..index).unwrap_or_default();
+        let from = before.len().saturating_sub(ASKED);
+        let asked: Vec<&str> = before
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .map(super::Turn::asks)
+            .collect();
+        if asked.is_empty() {
+            String::new()
+        } else {
+            format!("Asked earlier: {}\n", asked.join(" / "))
+        }
+    }
+
+    /// The values the turn before the newest used, in its query's order.
+    pub(super) fn known_before(&self) -> Vec<ask::Known> {
+        self.turns
+            .len()
+            .checked_sub(2)
+            .and_then(|before| self.turns.get(before)?.ask.as_ref())
+            .map_or_else(Vec::new, |asking| asking.reading.known())
     }
 
     /// What a follow-up to turn `index` is told, and the line the person
@@ -1224,12 +1294,23 @@ impl Assistant {
         }
         let carried = |carried: ask::Carried<'_>| (carried.text(), carried.line());
         match &turn.ask {
-            Some(asking) => carried(ask::Carried {
-                question: turn.asks(),
-                reading: asking.reading.settled().then_some(&asking.reading),
-                sql: asking.written.as_deref(),
-                said: Some(asking.summary.as_str()),
-            }),
+            Some(asking) => {
+                // That it found nothing is what "zero rows, when did…" goes
+                // on from.
+                let nothing = asking.nothing.as_ref().map(|nothing| nothing.why.told());
+                let said = [
+                    asking.note.as_deref(),
+                    nothing.as_deref(),
+                    Some(asking.summary.as_str()),
+                ];
+                let said: Vec<&str> = said.into_iter().flatten().collect();
+                carried(ask::Carried {
+                    question: turn.asks(),
+                    reading: asking.reading.settled().then_some(&asking.reading),
+                    sql: asking.written.as_deref(),
+                    said: Some(&said.join(" ")),
+                })
+            }
             None if turn.answer.trim().is_empty() => (String::new(), None),
             None => {
                 let parts = sequelizer_context::parts(&turn.answer);

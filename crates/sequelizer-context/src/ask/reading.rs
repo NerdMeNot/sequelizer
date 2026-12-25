@@ -1,12 +1,11 @@
-//! How a question was read: each part the model split out, matched on this
-//! Mac against the team's terms, the tables and columns, the facts' codes,
-//! the values kept for questions, and the calendar. How sure the reading is
-//! comes from how matching came out, never from the model: one match is
-//! settled, several are asked about, none is said plainly.
+//! How a question was read: each thing the model decided its words mean,
+//! checked against what is here. What the person may change it to is worked
+//! out on this Mac ([`others`]): the team's terms, the tables and columns,
+//! the facts' codes, the values kept for questions, and the calendar.
 
 use super::period::{Day, Period, When, when};
-use super::split::Split;
 use super::text::{normal, words};
+use super::understand::Known;
 use super::values::{How, Values};
 use crate::facts::{DatabaseFacts, Facts, holds_number};
 use crate::{Catalog, Name, Table};
@@ -38,10 +37,16 @@ pub enum Role {
     Filter,
     Time,
     By,
-    Shape,
 }
 
 impl Role {
+    /// The part a line's first word says it is.
+    pub(super) fn called(word: &str) -> Option<Self> {
+        [Self::Measure, Self::Filter, Self::Time, Self::By]
+            .into_iter()
+            .find(|role| role.key() == word)
+    }
+
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -49,7 +54,6 @@ impl Role {
             Self::Filter => "filter",
             Self::Time => "time",
             Self::By => "by",
-            Self::Shape => "shape",
         }
     }
 }
@@ -65,7 +69,7 @@ pub enum Grain {
 }
 
 impl Grain {
-    fn of(word: &str) -> Option<Self> {
+    pub(super) fn of(word: &str) -> Option<Self> {
         Some(match word {
             "day" | "daily" | "date" => Self::Day,
             "week" | "weekly" => Self::Week,
@@ -154,11 +158,9 @@ pub enum Outcome {
     Several(Vec<Meaning>),
     /// Nothing here matches its words: nothing is guessed.
     Missing,
-    /// Not matched, only suggested (the shape of the answer).
-    Suggested(Meaning),
-    /// Nothing is named by its words, but the catalog has a likely
-    /// meaning: taken, and shown as an assumption the person can change
-    /// to one of `others`, or to their own words.
+    /// Someone could have meant something else: taken, and shown as an
+    /// assumption the person can change to one of `others`, or to their
+    /// own words.
     Assumed {
         meaning: Meaning,
         others: Vec<Meaning>,
@@ -179,10 +181,63 @@ impl Part {
     #[must_use]
     pub const fn meaning(&self) -> Option<&Meaning> {
         match &self.outcome {
-            Outcome::One(meaning)
-            | Outcome::Suggested(meaning)
-            | Outcome::Assumed { meaning, .. } => Some(meaning),
+            Outcome::One(meaning) | Outcome::Assumed { meaning, .. } => Some(meaning),
             Outcome::Several(_) | Outcome::Missing => None,
+        }
+    }
+
+    /// Whether `other` is the same part of a question.
+    #[must_use]
+    pub fn same_words(&self, other: &Self) -> bool {
+        self.role == other.role && normal(&self.words) == normal(&other.words)
+    }
+
+    /// As the model says it and is told it: `filter: late | …`. A value
+    /// goes by its name in `known`; one it wrote itself, as it wrote it.
+    #[must_use]
+    pub fn line(&self, known: &[Known]) -> String {
+        let named = |table: &Name, column: &str, value: &str| {
+            known
+                .iter()
+                .position(|k| k.table == *table && *k.column == *column && *k.value == *value)
+                .map(|at| format!("{table}.{column} = :v{}", at + 1))
+        };
+        let what = self.meaning().map(|meaning| match &meaning.source {
+            Source::Term { name, .. } => format!("term {name}"),
+            Source::Column { table, column } => format!("{table}.{column}"),
+            Source::Value {
+                table,
+                column,
+                value,
+                how,
+            } => named(table, column, value).unwrap_or_else(|| match how {
+                How::Proposed => format!("{table}.{column} = {value}"),
+                // Found here, and not to be sent.
+                _ => format!("{table}.{column}"),
+            }),
+            Source::Code {
+                table,
+                column,
+                value,
+            } => {
+                named(table, column, value).unwrap_or_else(|| format!("{table}.{column} = {value}"))
+            }
+            Source::Period(period) => {
+                format!("{} to {}", period.from, period.until.plus_days(-1))
+            }
+            Source::Table(table) => table.to_string(),
+            Source::Grain(grain) => grain.key().to_owned(),
+            Source::YearStart | Source::Words => {
+                let chip = &*meaning.chip;
+                chip.split_once(" → ")
+                    .map_or(chip, |(_, taken)| taken)
+                    .to_owned()
+            }
+        });
+        let role = self.role.key();
+        match what {
+            Some(what) => format!("{role}: {} | {what}", self.words),
+            None => format!("{role}: {}", self.words),
         }
     }
 }
@@ -249,48 +304,6 @@ impl Reading {
             })
     }
 
-    /// The parts whose column or table was guessed, with their places: what
-    /// the model may put right. A guessed value isn't one of them, as the
-    /// query names values by their place.
-    #[must_use]
-    pub fn guesses(&self) -> Vec<(usize, &Part)> {
-        self.parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| {
-                matches!(
-                    &part.outcome,
-                    Outcome::Assumed {
-                        meaning: Meaning {
-                            source: Source::Column { .. } | Source::Table(_),
-                            ..
-                        },
-                        ..
-                    }
-                )
-            })
-            .collect()
-    }
-
-    /// The guess made for part `part` was wrong: it is `better`, still a
-    /// guess, with the one before offered beside it.
-    pub fn correct(&mut self, part: usize, better: Meaning) {
-        let Some(part) = self.parts.get_mut(part) else {
-            return;
-        };
-        if let Outcome::Assumed { meaning, others } = &part.outcome {
-            let others = std::iter::once(meaning)
-                .chain(others)
-                .filter(|other| other.source != better.source)
-                .cloned()
-                .collect();
-            part.outcome = Outcome::Assumed {
-                meaning: better,
-                others,
-            };
-        }
-    }
-
     /// The person says the guess made for part `part` is right: it is one
     /// no more. The part as it reads now, if it was a guess.
     pub fn agree(&mut self, part: usize) -> Option<&Part> {
@@ -310,7 +323,20 @@ impl Reading {
         }
     }
 
-    /// The person put their own words to part `part`: read again.
+    /// The person said in their own words what part `part` means: the
+    /// model places it.
+    pub fn say(&mut self, part: usize, said: &str) {
+        if let Some(part) = self.parts.get_mut(part) {
+            part.outcome = Outcome::One(Meaning {
+                chip: said.into(),
+                tip: format!("“{}” → {said}, as you said", part.words).into(),
+                source: Source::Words,
+            });
+        }
+    }
+
+    /// Part `part` read again on this Mac, once the calendar it is read by
+    /// has changed.
     pub fn reword(&mut self, part: usize, words: &str, ground: &Ground<'_>) {
         if let Some(part) = self.parts.get_mut(part) {
             part.words = words.into();
@@ -350,85 +376,87 @@ impl Reading {
             .collect()
     }
 
-    /// The reading as the model is told it, a line a part. Values are
-    /// named `:v1`, `:v2`…, never written out.
+    /// The values the query uses, with whose words they are, in the same
+    /// order: what the next question may go on using.
     #[must_use]
-    pub fn lines(&self) -> String {
-        let mut value = 0;
+    pub fn known(&self) -> Vec<Known> {
         self.parts
             .iter()
-            .filter_map(|part| {
-                let meaning = part.meaning()?;
-                let said = match &meaning.source {
-                    Source::Term { name, sql } => format!("the term {name} = {sql}"),
-                    Source::Column { table, column } => format!("{table}.{column}"),
-                    Source::Value { table, column, .. } | Source::Code { table, column, .. } => {
-                        value += 1;
-                        format!("{table}.{column} = :v{value}")
-                    }
-                    Source::Period(period) => format!(
-                        "from {} up to, not including, {}{}",
-                        period.from,
-                        period.until,
-                        if period.so_far { " (so far)" } else { "" }
-                    ),
-                    Source::Table(table) => format!("rows of {table}"),
-                    Source::Grain(grain) => format!("each {}", grain.key()),
-                    Source::YearStart => return None,
-                    Source::Words => meaning.chip.to_string(),
-                };
-                Some(format!("{}: {said}", part.role.key()))
+            .filter_map(|part| match &part.meaning()?.source {
+                Source::Value {
+                    table,
+                    column,
+                    value,
+                    ..
+                }
+                | Source::Code {
+                    table,
+                    column,
+                    value,
+                } => Some(Known {
+                    words: part.words.clone(),
+                    table: table.clone(),
+                    column: column.clone(),
+                    value: value.clone(),
+                }),
+                _ => None,
             })
+            .collect()
+    }
+
+    /// The reading as the model is told it, a line a part, its values by
+    /// their names in `known`.
+    #[must_use]
+    pub fn lines(&self, known: &[Known]) -> String {
+        self.parts
+            .iter()
+            .map(|part| part.line(known))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    /// The reading in the person's words, sent with a follow-up so the
-    /// model splits the whole new question.
+    /// This reading with what the person settled themselves: theirs
+    /// stands where the model reads the same words another way. Their own
+    /// words for a meaning stay the model's to place.
     #[must_use]
-    pub fn earlier(&self) -> String {
-        self.parts
-            .iter()
-            .map(|part| {
-                let chip = part.meaning().map_or(&*part.words, |m| &*m.chip);
-                format!("{}: {chip}", part.role.key())
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    pub fn settle(self, settled: &[Part]) -> Self {
+        let mut parts = self.parts;
+        for theirs in settled {
+            let words = theirs
+                .meaning()
+                .is_some_and(|meaning| meaning.source == Source::Words);
+            match parts.iter_mut().find(|part| part.same_words(theirs)) {
+                Some(part) if words => {
+                    if let Some(meaning) = part.meaning() {
+                        part.outcome = Outcome::One(meaning.clone());
+                    }
+                }
+                Some(part) => part.outcome = theirs.outcome.clone(),
+                None => parts.push(theirs.clone()),
+            }
+        }
+        Self { parts }
     }
 }
 
-/// Reads `split` against `ground`.
-#[must_use]
-pub fn read(split: &Split, ground: &Ground<'_>) -> Reading {
-    let roles = [
-        (Role::Measure, &split.measures),
-        (Role::Filter, &split.filters),
-        (Role::Time, &split.times),
-        (Role::By, &split.by),
-    ];
-    let mut parts: Vec<Part> = roles
+/// What else `words` could mean here, beside what they were `taken` as.
+pub(super) fn others(role: Role, words: &str, ground: &Ground<'_>, taken: &Source) -> Vec<Meaning> {
+    let here = match named(role, words, ground) {
+        Outcome::One(meaning) => vec![meaning],
+        Outcome::Several(meanings) => meanings,
+        Outcome::Assumed { .. } | Outcome::Missing => Vec::new(),
+    };
+    let mut other: Vec<Meaning> = Vec::new();
+    for meaning in here
         .into_iter()
-        .flat_map(|(role, all)| {
-            all.iter().map(move |words| Part {
-                role,
-                words: words.clone(),
-                outcome: match_part(role, words, ground),
-            })
-        })
-        .collect();
-    if let Some(shape) = &split.shape {
-        parts.push(Part {
-            role: Role::Shape,
-            words: shape.clone(),
-            outcome: Outcome::Suggested(Meaning {
-                chip: shape.clone(),
-                tip: "How the answer is laid out: change it if it isn't what you want".into(),
-                source: Source::Words,
-            }),
-        });
+        .chain(super::propose::propose(role, words, ground))
+    {
+        let new = meaning.source != *taken && other.iter().all(|o| o.source != meaning.source);
+        if new && other.len() < OFFERED {
+            other.push(meaning);
+        }
     }
-    Reading { parts }
+    other
 }
 
 fn match_part(role: Role, words: &str, ground: &Ground<'_>) -> Outcome {
@@ -453,13 +481,6 @@ fn named(role: Role, words: &str, ground: &Ground<'_>) -> Outcome {
         Role::Filter => filters(words, ground),
         Role::Time => return time(words, ground),
         Role::By => by(words, ground),
-        Role::Shape => {
-            return Outcome::Suggested(Meaning {
-                chip: words.into(),
-                tip: "How the answer is laid out".into(),
-                source: Source::Words,
-            });
-        }
     };
     outcome(found)
 }
@@ -767,14 +788,22 @@ mod tests {
         }])
     }
 
-    fn split(measure: &str, filter: &str, time: &str) -> Split {
-        Split {
-            data: true,
-            measures: vec![measure.into()],
-            filters: vec![filter.into()],
-            times: vec![time.into()],
-            by: Vec::new(),
-            shape: Some("a total".into()),
+    /// Each part of a question matched on this Mac.
+    fn read(measure: &str, filter: &str, time: &str, ground: &Ground<'_>) -> Reading {
+        let parts = [
+            (Role::Measure, measure),
+            (Role::Filter, filter),
+            (Role::Time, time),
+        ];
+        Reading {
+            parts: parts
+                .into_iter()
+                .map(|(role, words)| Part {
+                    role,
+                    words: words.into(),
+                    outcome: match_part(role, words, ground),
+                })
+                .collect(),
         }
     }
 
@@ -821,10 +850,7 @@ mod tests {
             values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
-        let mut reading = read(
-            &split("sales", "the clothing category", "this quarter"),
-            &ground,
-        );
+        let mut reading = read("sales", "the clothing category", "this quarter", &ground);
         // The quarter is asked about: nobody said when the year starts.
         assert!(!reading.settled());
         let time = reading
@@ -835,10 +861,13 @@ mod tests {
         reading.choose(time, 0);
         assert!(reading.settled());
         assert_eq!(reading.values(), vec!["Clothing"]);
-        let lines = reading.lines();
-        assert!(lines.contains("measure: the term Item sales = SUM("));
-        assert!(lines.contains("filter: public.product_categories.name = :v1"));
-        assert!(lines.contains("time: from 2026-10-01 up to, not including, 2026-12-14 (so far)"));
+        let lines = reading.lines(&reading.known());
+        assert!(lines.contains("measure: sales | term Item sales"));
+        assert!(
+            lines.contains("the clothing category | public.product_categories.name = :v1"),
+            "{lines}"
+        );
+        assert!(lines.contains("time: this quarter | 2026-10-01 to 2026-12-13"));
         assert!(!lines.contains("Clothing"), "values never go in the lines");
         assert_eq!(
             reading.tables(),
@@ -856,11 +885,11 @@ mod tests {
             values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
-        let reading = read(&split("sales", "athleisure", "last month"), &ground);
+        let reading = read("sales", "athleisure", "last month", &ground);
         assert_eq!(reading.missing().len(), 1);
         assert_eq!(&*reading.missing()[0].words, "athleisure");
         // A measure with no term falls back to number columns it names.
-        let total = read(&split("order total", "clothing", "last month"), &ground);
+        let total = read("order total", "clothing", "last month", &ground);
         assert!(matches!(
             &total.parts[0].outcome,
             Outcome::One(Meaning { source: Source::Column { column, .. }, .. }) if &**column == "total_cents"
@@ -878,7 +907,7 @@ mod tests {
             values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
-        let mut reading = read(&split("sales", "clothing", "last month"), &ground);
+        let mut reading = read("sales", "clothing", "last month", &ground);
         assert_eq!(reading.missing(), Vec::<&Part>::new());
         assert!(reading.settled(), "an assumption settles the part");
         assert!(matches!(
@@ -888,8 +917,8 @@ mod tests {
         ));
         assert!(
             reading
-                .lines()
-                .contains("measure: public.orders.total_cents")
+                .lines(&[])
+                .contains("measure: sales | public.orders.total_cents")
         );
         // Doubted, what was assumed is offered to confirm; none of it, and
         // the person's words are asked for.
@@ -899,7 +928,57 @@ mod tests {
         reading.unsure(0);
         assert_eq!(reading.missing().len(), 1);
         // People are counted from the table that holds them, if there is one.
-        let people = read(&split("customers", "clothing", "last month"), &ground);
+        let people = read("customers", "clothing", "last month", &ground);
         assert_eq!(people.parts[0].outcome, Outcome::Missing);
+    }
+
+    /// What the person settled stands, whatever the model reads next; in
+    /// their own words, it is the model's to place.
+    #[test]
+    fn what_the_person_settled_stands() {
+        let part = |words: &str, chip: &str, source: Source| Part {
+            role: Role::Filter,
+            words: words.into(),
+            outcome: Outcome::One(Meaning {
+                chip: chip.into(),
+                tip: "".into(),
+                source,
+            }),
+        };
+        let column = |name: &str| Source::Column {
+            table: Name::new("public", "orders"),
+            column: name.into(),
+        };
+        let guess = |mut part: Part| {
+            if let Outcome::One(meaning) = part.outcome {
+                part.outcome = Outcome::Assumed {
+                    meaning,
+                    others: Vec::new(),
+                };
+            }
+            part
+        };
+        let read = Reading {
+            parts: vec![
+                guess(part("big", "total", column("total_cents"))),
+                guess(part("Late ones", "placed_at", column("placed_at"))),
+            ],
+        };
+        let settled = [
+            part("big", "channel", column("channel")),
+            part("late ones", "after a week", Source::Words),
+            part("open", "status", column("status")),
+        ];
+        let read = read.settle(&settled);
+        let sources: Vec<&Source> = read
+            .parts
+            .iter()
+            .map(|part| &part.meaning().unwrap().source)
+            .collect();
+        assert_eq!(
+            sources,
+            [&column("channel"), &column("placed_at"), &column("status")]
+        );
+        assert!(read.guessed().is_none(), "none is a guess any more");
     }
 }

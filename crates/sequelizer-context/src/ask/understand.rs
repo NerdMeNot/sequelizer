@@ -1,0 +1,1004 @@
+//! Understanding a question: the model reads what the person actually
+//! asked, beside the tables, what is known of them and the team's words,
+//! and decides what was meant. It answers with a line for each thing it
+//! decided and the query ([`Answer`]); those lines become the reading the
+//! person sees and can change. Code never decides what was meant: it
+//! checks that what the lines name is here, and fills in the values it
+//! gave a name (`:v1`), which are never sent.
+
+use std::fmt::Write as _;
+
+use super::period::{Day, Period, When, when};
+use super::propose::{found, plain, table_called};
+use super::reading::{Grain, Ground, Meaning, Outcome, Part, Reading, Role, Source, others};
+use super::text::normal;
+use super::values::How;
+use super::write::sql_of;
+use crate::facts::{Touch, holds_number, month_name, render, render_answering};
+use crate::{Budget, Name, select_with};
+
+/// The most tokens of tables and facts sent with a question.
+const TOKENS: usize = 3_000;
+/// The most tables sent.
+const TABLES: usize = 12;
+/// The most values of a question given a name.
+const NAMED: usize = 12;
+/// The longest a line's parts may be, in characters.
+const WORDS: usize = 80;
+const WHAT: usize = 160;
+/// The most readings a question back offers.
+const OPTIONS: usize = 4;
+
+/// What the model is told when it answers a question.
+pub const UNDERSTAND_RULES: &str = "\
+You are a careful data analyst. A person asks about their database in their own words, loosely, as people talk. \
+Work out what they actually ask, with the conversation before it, and answer it with one read-only query.
+
+Deciding what they mean:
+- Go by their words, the conversation, and the tables. Take the plain, everyday reading, no narrower and no wider.
+- The team's words are definitions, for when the person asks for that very thing. A question that only shares a word with one isn't asking for it: \
+\"loans\" are all the loans, though \"Overdue loan\" is a word of theirs.
+- Every condition in the query comes from the person's words, from the conversation, or from something known that says rows never count (tests, deleted rows, duplicates). \
+Where what is known keeps only some rows because of a definition (only those over a size, say), that isn't a rule: use it only when the person asks for that.
+- A follow-up goes on from the question before: keep what it doesn't change, and answer the whole of what it asks now. When it asks for something else, start afresh.
+- Data often ends long before today. When a time is relative (this month, lately) or comes without its year, make sure of when the data is from. \
+When it has nothing for that time, answer for the latest such time it has, and say so in the note.
+
+Answer in this form and nothing else: a line for each thing you decided, with their words first and then what that is here; then the query in one ```sql block.
+measure: loans | public.loans
+filter: overdue | public.loans.returned_at is empty
+filter: from the north branch | public.branches.name = North
+time: this month | 2019-06-01 to 2019-06-30 | guess
+by: per month | month
+note: The loans end on 30 June 2019, so this is June 2019.
+What it is here is one of: a table, for its rows; schema.table.column; schema.table.column = value; term and its name; \
+two dates, both included; or a few plain words. \
+End a line with | guess only when someone could well have meant something else by their words. \
+Write a note only when the person must know it to read the answer rightly, as when the time was moved: one short sentence, never of what you left out or didn't use.
+
+Three other answers are possible:
+- When it isn't a question about what the data holds (how to do something, help with SQL, an error, the server, chat), answer only: data: no
+- When what you were given or have looked up already answers it without a query (what a column means, which years there are), answer in a sentence or two of plain words. Never a figure you haven't seen.
+- When two readings would give clearly different answers and nothing tells which, ask, in place of the query, about one thing at most: \
+measure: sales | ask | public.orders.total | public.invoices.amount
+Ask seldom. Usually one reading is likelier: take it and mark it as a guess.
+
+The query:
+- Use only the tables and columns given, or that you looked up. A term's SQL is used as written.
+- A value given a name (:v1, :v2 and so on) is written as that name, in the lines and in the query, never as a literal: it is filled in afterwards. \
+There are no other names: dates, numbers and anything else are written out as literals.
+- Show what people read: a name rather than its code or id where a table given has it, a month as its first day rather than its number, unless they ask otherwise.
+- A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT.
+- Group by what they asked for and nothing more: a column put beside a name must never split its row in two.
+- Which is the most, the best or the worst is answered with the first five, that one on top: it says more beside the next ones.
+- Figures over time are in time's order. Name each result column plainly, in a few words.
+Before you answer, hold the query against the question once more: would its rows answer exactly what was asked?";
+
+/// Said after the rules where it may look when a table's rows are from.
+pub const SPAN_RULES: &str = "\
+\n\ntime_span says when a table's oldest and newest rows are from. Use it before you settle a relative time or one without its year, \
+unless the conversation already shows it.";
+
+/// A value a question's words name, found on this Mac: the model is told
+/// where it is and gets its name (`:v1`, from its place), never the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    /// The person's words for it.
+    pub words: Box<str>,
+    pub table: Name,
+    pub column: Box<str>,
+    pub value: Box<str>,
+}
+
+/// The values a question may use: those the conversation has already
+/// named (`earlier`), in their order, then the ones its words are exactly.
+#[must_use]
+pub fn known_values(question: &str, earlier: Vec<Known>, ground: &Ground<'_>) -> Vec<Known> {
+    let mut known = earlier;
+    let typed: Vec<&str> = question.split_whitespace().collect();
+    for n in (1..=4.min(typed.len())).rev() {
+        for run in typed.windows(n) {
+            let run = run.join(" ");
+            let run = run.trim_matches(|c: char| !c.is_alphanumeric());
+            if run.chars().count() < 3 {
+                continue;
+            }
+            for hit in ground.values.exactly(run) {
+                let there = known.iter().any(|k| {
+                    k.table == *hit.table && *k.column == *hit.column && *k.value == *hit.value
+                });
+                if !there && known.len() < NAMED {
+                    known.push(Known {
+                        words: run.into(),
+                        table: hit.table.clone(),
+                        column: hit.column.into(),
+                        value: hit.value.into(),
+                    });
+                }
+            }
+        }
+    }
+    known
+}
+
+/// What a question is sent with.
+#[derive(Debug, Clone, Copy)]
+pub struct Asks<'a> {
+    pub question: &'a str,
+    pub engine: &'a str,
+    /// What the conversation settled before it.
+    pub earlier: &'a str,
+    pub known: &'a [Known],
+    /// How it was read, once the person has changed something about it.
+    pub reading: Option<&'a Reading>,
+    /// The parts of that reading the person settled themselves.
+    pub settled: &'a [Part],
+    /// Words the person took out of the question.
+    pub without: &'a [Box<str>],
+}
+
+/// What the model is sent: the tables and what is known first, the
+/// question last.
+#[must_use]
+pub fn understand_request(asks: &Asks<'_>, ground: &Ground<'_>) -> String {
+    let mut out = String::new();
+    // Writing to a String can't fail.
+    asks.write(&mut out, ground).ok();
+    out
+}
+
+impl Asks<'_> {
+    fn write(&self, out: &mut String, ground: &Ground<'_>) -> std::fmt::Result {
+        let today = ground.today;
+        writeln!(
+            out,
+            "The database is {}. Today is {} {}.",
+            self.engine,
+            today.weekday_name(),
+            today.iso()
+        )?;
+        if let Some(starts) = ground.about.and_then(|about| about.year_starts) {
+            let month = month_name(starts).unwrap_or("January");
+            writeln!(out, "The team's year and its quarters start in {month}.")?;
+        }
+        if let Some(about) = ground.about {
+            out.push_str(&render_answering(about));
+        }
+        self.tables(out, ground)?;
+        if let Some(about) = ground.about.filter(|about| !about.terms.is_empty()) {
+            out.push_str("\nThe team's words, for when the question asks for that very thing:\n");
+            for term in &about.terms {
+                writeln!(out, "- {}: {} — {}", term.name, term.means, term.sql)?;
+            }
+        }
+        if !self.known.is_empty() {
+            out.push_str("\nWords that are values here, by name:\n");
+            for (at, known) in self.known.iter().enumerate() {
+                writeln!(
+                    out,
+                    ":v{}: “{}”, in {}.{}",
+                    at + 1,
+                    known.words,
+                    known.table,
+                    known.column
+                )?;
+            }
+        }
+        if !self.earlier.trim().is_empty() {
+            write!(
+                out,
+                "\nThe conversation before:\n{}\n",
+                self.earlier.trim_end()
+            )?;
+        }
+        write!(out, "\nThe question: {}\n", self.question)?;
+        self.said(out)
+    }
+
+    /// The tables the question's words reach, with what is known of each;
+    /// all there are where they fit.
+    fn tables(&self, out: &mut String, ground: &Ground<'_>) -> std::fmt::Result {
+        let facts: Vec<(&Name, String)> = ground
+            .facts
+            .iter()
+            .map(|(name, facts)| (name, render(name, facts, &Touch::All)))
+            .collect();
+        let described: Vec<(&Name, &str)> = facts
+            .iter()
+            .map(|(name, said)| (*name, said.as_str()))
+            .collect();
+        let mut words = format!("{} {}", self.question, self.earlier);
+        for known in self.known {
+            write!(words, " {}", known.table)?;
+        }
+        for table in self.reading.iter().flat_map(|reading| reading.tables()) {
+            write!(words, " {table}")?;
+        }
+        let budget = Budget::default()
+            .with_tokens(TOKENS)
+            .with_max_tables(TABLES);
+        let picked = select_with(ground.catalog, &words, budget, &described).tables;
+        let rest = ground
+            .catalog
+            .tables()
+            .iter()
+            .filter(|table| picked.iter().all(|p| p.name != table.name));
+        out.push_str("\nThe tables:\n");
+        let (from, most) = (out.len(), TOKENS * 4);
+        let mut sent = 0;
+        for table in picked.iter().copied().chain(rest).take(TABLES) {
+            let card = crate::card::Card(table).to_string();
+            let about = described
+                .iter()
+                .find(|(name, _)| **name == table.name)
+                .map_or("", |(_, said)| *said);
+            // The best match goes whatever its size.
+            if sent > 0 && out.len() - from + card.len() + about.len() > most {
+                continue;
+            }
+            writeln!(out, "{card}{}", about.trim_end())?;
+            sent += 1;
+        }
+        let left = ground.catalog.readable().count().saturating_sub(sent);
+        if left > 0 {
+            writeln!(out, "({left} more tables and views aren't shown.)")?;
+        }
+        Ok(())
+    }
+
+    /// What the person has said of its reading.
+    fn said(&self, out: &mut String) -> std::fmt::Result {
+        let Some(reading) = self.reading else {
+            return Ok(());
+        };
+        let (theirs, mine): (Vec<&Part>, Vec<&Part>) = reading
+            .parts
+            .iter()
+            .partition(|part| self.settled.iter().any(|said| said.same_words(part)));
+        if !theirs.is_empty() {
+            out.push_str("\nThe person said what these mean. Hold to it exactly:\n");
+            for part in theirs {
+                writeln!(out, "{}", part.line(self.known))?;
+            }
+        }
+        if !self.without.is_empty() {
+            writeln!(
+                out,
+                "\nThe person took this out of the question: {}",
+                self.without.join("; ")
+            )?;
+        }
+        if !mine.is_empty() {
+            out.push_str("\nYou read the rest so before:\n");
+            for part in mine {
+                writeln!(out, "{}", part.line(self.known))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the model answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// It isn't a question about what the data holds.
+    Elsewhere,
+    /// The whole answer, in words.
+    Words(String),
+    /// It needs the person to say which of a few readings is meant.
+    Asks(Reading),
+    /// How it was read, and the query.
+    Query {
+        reading: Reading,
+        /// What the person must know to read the answer rightly.
+        note: Option<Box<str>>,
+        sql: String,
+    },
+}
+
+/// Reads the model's answer; `None` when it is none of them: lines with
+/// no query, or a block that isn't one read-only query.
+#[must_use]
+pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option<Answer> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut note: Option<Box<str>> = None;
+    let said = answer.split("```").next().unwrap_or_default();
+    for line in said.lines() {
+        let line = line.trim().trim_start_matches(['-', '*', ' ', '`']);
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let rest = rest.trim().trim_matches('`');
+        match key.trim().to_ascii_lowercase().as_str() {
+            "data" if rest.to_ascii_lowercase().starts_with("no") => {
+                return Some(Answer::Elsewhere);
+            }
+            "note" if !rest.is_empty() => note = Some(cut(rest, WHAT * 2).into()),
+            key => {
+                if let Some(role) = Role::called(key)
+                    && let Some(part) = read_part(role, rest, ground, known)
+                {
+                    parts.push(part);
+                }
+            }
+        }
+    }
+    let asks = |part: &Part| matches!(part.outcome, Outcome::Several(_));
+    if let Some(sql) = sql_of(answer) {
+        for part in &mut parts {
+            // It wrote the query all the same: its first reading is a guess.
+            if let Outcome::Several(meanings) = &part.outcome
+                && let [first, rest @ ..] = meanings.as_slice()
+            {
+                part.outcome = Outcome::Assumed {
+                    meaning: first.clone(),
+                    others: rest.to_vec(),
+                };
+            }
+        }
+        return Some(Answer::Query {
+            reading: Reading { parts },
+            note,
+            sql,
+        });
+    }
+    if parts.iter().any(asks) {
+        return Some(Answer::Asks(Reading { parts }));
+    }
+    let words = answer.trim();
+    (parts.is_empty() && note.is_none() && !words.is_empty() && !answer.contains("```"))
+        .then(|| Answer::Words(words.to_owned()))
+}
+
+/// One line: `their words | what it is`, `… | guess`, or
+/// `their words | ask | one | another`.
+fn read_part(role: Role, rest: &str, ground: &Ground<'_>, known: &[Known]) -> Option<Part> {
+    let mut fields = rest.split('|').map(str::trim).filter(|f| !f.is_empty());
+    let words = cut(
+        fields.next()?.trim_matches(['"', '\u{201c}', '\u{201d}']),
+        WORDS,
+    );
+    let fields: Vec<&str> = fields.collect();
+    let outcome = match fields.as_slice() {
+        [] => Outcome::One(plain_words(words, words)),
+        [ask, options @ ..] if ask.eq_ignore_ascii_case("ask") => {
+            let options: Vec<Meaning> = options
+                .iter()
+                .take(OPTIONS)
+                .map(|what| meaning(role, (words, what), ground, known))
+                .collect();
+            match options.len() {
+                0 => return None,
+                1 => Outcome::One(options.into_iter().next()?),
+                _ => Outcome::Several(options),
+            }
+        }
+        [what, rest @ ..] => {
+            let taken = meaning(role, (words, what), ground, known);
+            let guessed = rest.iter().any(|f| f.eq_ignore_ascii_case("guess"))
+                || (role == Role::Time && year_unsaid(words, ground));
+            if guessed {
+                Outcome::Assumed {
+                    others: others(role, words, ground, &taken.source),
+                    meaning: Meaning {
+                        chip: format!("{words} → {}", taken.chip).into(),
+                        tip: format!(
+                            "“{words}” could mean something else: taken as {}. Press to change it.",
+                            taken.chip
+                        )
+                        .into(),
+                        source: taken.source,
+                    },
+                }
+            } else {
+                Outcome::One(taken)
+            }
+        }
+    };
+    Some(Part {
+        role,
+        words: words.into(),
+        outcome,
+    })
+}
+
+/// Whether `words` name a quarter, or this or last year, and nobody has
+/// said when the team's year starts. A year by its number is itself.
+fn year_unsaid(words: &str, ground: &Ground<'_>) -> bool {
+    let starts = ground.about.and_then(|about| about.year_starts);
+    let numbered = normal(words)
+        .trim_start_matches("in ")
+        .chars()
+        .all(|c| c.is_ascii_digit());
+    !numbered
+        && matches!(
+            when(words, ground.today, starts),
+            Some(When::YearUnknown(_))
+        )
+}
+
+/// What a line's right side is, checked against what is here: anything
+/// that isn't a place, a value, a time or a term stays the model's words.
+fn meaning(
+    role: Role,
+    (words, what): (&str, &str),
+    ground: &Ground<'_>,
+    known: &[Known],
+) -> Meaning {
+    let what = cut(what.trim_matches(['`', '"']), WHAT);
+    term(words, what, ground)
+        .or_else(|| period(words, what, ground.today))
+        .or_else(|| value(words, what, ground, known))
+        .or_else(|| place(words, what, ground))
+        .or_else(|| grain(role, words, what))
+        .unwrap_or_else(|| plain_words(words, what))
+}
+
+fn plain_words(words: &str, what: &str) -> Meaning {
+    Meaning {
+        chip: what.into(),
+        tip: format!("“{words}” → {what}").into(),
+        source: Source::Words,
+    }
+}
+
+fn term(words: &str, what: &str, ground: &Ground<'_>) -> Option<Meaning> {
+    let bare = what.strip_prefix("the ").unwrap_or(what);
+    let (first, name) = bare.split_once(' ')?;
+    if !first.trim_end_matches(':').eq_ignore_ascii_case("term") {
+        return None;
+    }
+    let name = normal(name);
+    let term = ground
+        .about?
+        .terms
+        .iter()
+        .find(|term| normal(term.name.as_str()) == name)?;
+    Some(Meaning {
+        chip: term.name.as_str().into(),
+        tip: format!("“{words}” → the term {}: {}", term.name, term.sql).into(),
+        source: Source::Term {
+            name: term.name.as_str().into(),
+            sql: term.sql.clone(),
+        },
+    })
+}
+
+/// `2019-06-01 to 2019-06-30`, both days included, or one day.
+fn period(words: &str, what: &str, today: Day) -> Option<Meaning> {
+    let day = |text: &str| Day::said(text.trim(), today).filter(|_| text.trim().len() == 10);
+    let (from, last) = match what.split_once(" to ") {
+        Some((from, last)) => (day(from)?, day(last)?),
+        None => (day(what)?, day(what)?),
+    };
+    if last < from {
+        return None;
+    }
+    let until = last.plus_days(1);
+    let period = Period {
+        from,
+        until,
+        so_far: until > today && from <= today,
+    };
+    Some(Meaning {
+        chip: period.said(today).into(),
+        tip: format!("“{words}” → {from} up to {last}").into(),
+        source: Source::Period(period),
+    })
+}
+
+/// `schema.table.column = value`, or `= :v1`. A number's or a yes-or-no
+/// column's isn't a value to look for: it stays as it is said.
+fn value(words: &str, what: &str, ground: &Ground<'_>, known: &[Known]) -> Option<Meaning> {
+    let (left, right) = what.split_once(" = ")?;
+    let (table, column) = found(left.trim(), ground)?;
+    let named = right
+        .trim()
+        .strip_prefix(":v")
+        .and_then(|n| n.parse::<usize>().ok()?.checked_sub(1))
+        .and_then(|at| known.get(at));
+    let (value, how) = match named {
+        Some(known) => (known.value.clone(), How::Same), // the reading's own
+        None if right.trim().starts_with(':') => return None,
+        None => (plain(right)?, How::Proposed),
+    };
+    let texts = !holds_number(&column.type_name) && !column.type_name.starts_with("bool");
+    texts.then(|| Meaning {
+        chip: format!("{} = {value}", column.name).into(),
+        tip: format!("“{words}” → {}.{} = {value}", table.name, column.name).into(),
+        source: Source::Value {
+            table: table.name.clone(),
+            column: column.name.clone(),
+            value,
+            how,
+        },
+    })
+}
+
+/// A column, or a table for its rows.
+fn place(words: &str, what: &str, ground: &Ground<'_>) -> Option<Meaning> {
+    if let Some((table, column)) = found(what, ground) {
+        return Some(Meaning {
+            chip: format!("{}.{}", table.name.table, column.name).into(),
+            tip: format!("“{words}” → {}.{}", table.name, column.name).into(),
+            source: Source::Column {
+                table: table.name.clone(),
+                column: column.name.clone(),
+            },
+        });
+    }
+    let table = table_called(what, ground)?;
+    Some(Meaning {
+        chip: table.name.table.clone(),
+        tip: format!("“{words}” → rows of {}", table.name).into(),
+        source: Source::Table(table.name.clone()),
+    })
+}
+
+fn grain(role: Role, words: &str, what: &str) -> Option<Meaning> {
+    let of = |text: &str| normal(text).split(' ').find_map(Grain::of);
+    let grain = (role == Role::By).then(|| of(what).or_else(|| of(words)))??;
+    Some(Meaning {
+        chip: format!("by {}", grain.key()).into(),
+        tip: format!("“{words}” → each {}", grain.key()).into(),
+        source: Source::Grain(grain),
+    })
+}
+
+/// `text` cut to `most` characters.
+fn cut(text: &str, most: usize) -> &str {
+    text.char_indices()
+        .nth(most)
+        .map_or(text, |(at, _)| text.get(..at).unwrap_or(text))
+}
+
+/// The texts `sql` writes out, as they are quoted there.
+fn literals(sql: &str) -> impl Iterator<Item = &str> {
+    // Between quotes is every second piece; a doubled quote only splits one
+    // that then matches nothing, which is safe here.
+    sql.split('\'').skip(1).step_by(2)
+}
+
+/// Each value a line says as the query writes it: a line may explain it
+/// (`carrier = AA (American Airlines)`) where only `'AA'` is asked of the
+/// data, and the next question goes on from what was asked.
+fn as_written(reading: &mut Reading, sql: &str) {
+    for part in &mut reading.parts {
+        let (Outcome::One(meaning) | Outcome::Assumed { meaning, .. }) = &mut part.outcome else {
+            continue;
+        };
+        let Source::Value {
+            value,
+            how: How::Proposed,
+            ..
+        } = &mut meaning.source
+        else {
+            continue;
+        };
+        let explained = |literal: &&str| {
+            value.match_indices(literal).any(|(at, _)| {
+                let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+                let (before, rest) = value.split_at(at);
+                edge(before.chars().next_back())
+                    && edge(rest.get(literal.len()..).and_then(|r| r.chars().next()))
+            })
+        };
+        if literals(sql).any(|literal| literal == &**value) {
+            continue;
+        }
+        let asked = literals(sql)
+            .filter(|literal| !literal.trim().is_empty())
+            .filter(explained)
+            .max_by_key(|literal| literal.len());
+        if let Some(asked) = asked {
+            meaning.chip = meaning.chip.replace(&**value, asked).into();
+            *value = asked.into();
+        }
+    }
+}
+
+/// `reading` held against its query: its values as `sql` writes them, and
+/// a part for each value `sql` names that its lines didn't say, so the
+/// person sees every condition and none is sent on unnamed.
+#[must_use]
+pub fn with_named(mut reading: Reading, sql: &str, known: &[Known]) -> Reading {
+    as_written(&mut reading, sql);
+    let told = reading.known();
+    for (at, value) in known.iter().enumerate() {
+        let name = format!(":v{}", at + 1);
+        let used = sql
+            .match_indices(&name)
+            .any(|(from, _)| !next_is_digit(sql, from + name.len()));
+        let said = told
+            .iter()
+            .any(|t| t.table == value.table && t.column == value.column && t.value == value.value);
+        if used && !said {
+            reading.parts.push(Part {
+                role: Role::Filter,
+                words: value.words.clone(),
+                outcome: Outcome::One(Meaning {
+                    chip: format!("{} = {}", value.column, value.value).into(),
+                    tip: format!(
+                        "“{}” → {}.{} = {}",
+                        value.words, value.table, value.column, value.value
+                    )
+                    .into(),
+                    source: Source::Value {
+                        table: value.table.clone(),
+                        column: value.column.clone(),
+                        value: value.value.clone(),
+                        how: How::Same,
+                    },
+                }),
+            });
+        }
+    }
+    reading
+}
+
+fn next_is_digit(sql: &str, at: usize) -> bool {
+    sql.get(at..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit())
+}
+
+/// What the model is sent when a value it wrote is in no row.
+#[must_use]
+pub fn absent_request(table: &Name, column: &str, value: &str) -> String {
+    format!(
+        "No row of {table} has {column} = '{value}', in any case. Look for where it is or how it is \
+         written, in this table or one it joins. If nothing here can be it, answer again as you did. \
+         {AGAIN}"
+    )
+}
+
+/// How an answer that goes back is to come again.
+pub(super) const AGAIN: &str =
+    "Answer in the same form as before: the lines, then the whole query in one ```sql block.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::values::{Indexed, Values};
+    use crate::facts::{DatabaseFacts, Facts, Filter, Line, Term};
+    use crate::{Catalog, Column, Table};
+
+    fn catalog() -> Catalog {
+        Catalog::new(vec![
+            Table::new(
+                Name::new("public", "flights"),
+                vec![
+                    Column::new("carrier", "text"),
+                    Column::new("dep_time", "integer"),
+                    Column::new("dep_delay", "numeric"),
+                    Column::new("month", "integer"),
+                    Column::new("time_hour", "timestamptz"),
+                ],
+            ),
+            Table::new(
+                Name::new("public", "airlines"),
+                vec![Column::new("carrier", "text"), Column::new("name", "text")],
+            ),
+        ])
+    }
+
+    fn about() -> DatabaseFacts {
+        DatabaseFacts {
+            terms: vec![Term {
+                name: Line::new("Cancelled flight").unwrap(),
+                also: Vec::new(),
+                sql: "COUNT(*) FILTER (WHERE flights.dep_time IS NULL)".into(),
+                means: Line::new("A flight that never left.").unwrap(),
+            }],
+            ..DatabaseFacts::default()
+        }
+    }
+
+    fn values() -> Values {
+        Values::new(vec![Indexed {
+            table: Name::new("public", "airlines"),
+            column: "name".into(),
+            values: vec!["United Air Lines Inc.".into(), "JetBlue Airways".into()],
+            also: vec![("jetblue".into(), "JetBlue Airways".into())],
+            complete: true,
+        }])
+    }
+
+    fn with<T>(test: impl FnOnce(&Ground<'_>) -> T) -> T {
+        let (catalog, about, values) = (catalog(), about(), values());
+        test(&Ground {
+            catalog: &catalog,
+            facts: &[],
+            about: Some(&about),
+            values: &values,
+            today: Day::new(2026, 12, 26).unwrap(),
+        })
+    }
+
+    fn asks(question: &str) -> Asks<'_> {
+        Asks {
+            question,
+            engine: "PostgreSQL 17",
+            earlier: "",
+            known: &[],
+            reading: None,
+            settled: &[],
+            without: &[],
+        }
+    }
+
+    /// "How many flights" counted cancelled ones, as the team's word for
+    /// those has "flight" in it. The word goes as a definition, and the
+    /// model's own reading is what holds.
+    #[test]
+    fn a_word_shared_with_a_term_is_not_that_term() {
+        with(|ground| {
+            let request = understand_request(&asks("How many flights a day?"), ground);
+            assert!(request.contains("asks for that very thing:\n- Cancelled flight:"));
+            assert!(request.contains("Today is Saturday 2026-12-26"));
+            assert!(request.trim_end().ends_with("How many flights a day?"));
+            assert!(UNDERSTAND_RULES.contains("only shares a word with one isn't asking for it"));
+            let answer = "measure: flights | public.flights\nby: a day | day\n\
+                          ```sql\nSELECT count(*) FROM public.flights\n```";
+            let Some(Answer::Query { reading, .. }) = read_answer(answer, ground, &[]) else {
+                panic!("a query");
+            };
+            assert!(reading.settled() && reading.guessed().is_none());
+            assert_eq!(
+                reading.parts[0].meaning().unwrap().source,
+                Source::Table(Name::new("public", "flights"))
+            );
+            assert_eq!(&*reading.parts[1].meaning().unwrap().chip, "by day");
+        });
+    }
+
+    /// "And in july?" looked for a carrier called "AA (American Airlines
+    /// Inc.)": the line had explained the value the query asked for.
+    #[test]
+    fn a_value_is_kept_as_its_query_writes_it() {
+        with(|ground| {
+            let value = |line: &str, sql: &str| {
+                let answer = format!("{line}\n```sql\n{sql}\n```");
+                let Some(Answer::Query { reading, sql, .. }) = read_answer(&answer, ground, &[])
+                else {
+                    panic!("a query");
+                };
+                let known = with_named(reading, &sql, &[]).known();
+                known.first().unwrap().value.to_string()
+            };
+            let line = "filter: american | public.flights.carrier = AA (American Airlines Inc.)";
+            let asks = |of: &str| format!("SELECT 1 FROM flights WHERE carrier = '{of}'");
+            assert_eq!(value(line, &asks("AA")), "AA");
+            // Not a piece of a word, nor something else the query says.
+            assert_eq!(value(line, &asks("Ameri")), "AA (American Airlines Inc.)");
+            let whole = "filter: american | public.airlines.name = American Airlines Inc.";
+            assert_eq!(
+                value(whole, &asks("American Airlines Inc.")),
+                "American Airlines Inc."
+            );
+        });
+    }
+
+    #[test]
+    fn every_kind_of_line_is_read_against_what_is_here() {
+        with(|ground| {
+            let known = [Known {
+                words: "jetblue".into(),
+                table: Name::new("public", "airlines"),
+                column: "name".into(),
+                value: "JetBlue Airways".into(),
+            }];
+            let answer = "\
+measure: cancelled flights | term Cancelled flight
+filter: JetBlue | public.airlines.name = :v1
+filter: united | public.flights.carrier = 'UA' | guess
+filter: February | public.flights.month = 2
+filter: late | public.flights.dep_delay > 15
+time: this month | 2013-12-01 to 2013-12-31 | guess
+by: airline | public.airlines.name
+by: planet | public.planets.name
+note: The flights end on 31 December 2013, so this is December 2013.
+```sql
+SELECT 1
+```";
+            let Some(Answer::Query { reading, note, sql }) = read_answer(answer, ground, &known)
+            else {
+                panic!("a query");
+            };
+            assert_eq!(sql, "SELECT 1");
+            assert!(note.unwrap().ends_with("December 2013."));
+            let sources: Vec<&Source> = reading
+                .parts
+                .iter()
+                .map(|part| &part.meaning().unwrap().source)
+                .collect();
+            assert!(matches!(sources[0], Source::Term { .. }));
+            assert!(matches!(sources[1], Source::Value { how: How::Same, .. }));
+            assert!(
+                matches!(sources[2], Source::Value { how: How::Proposed, value, .. } if &**value == "UA")
+            );
+            // A number isn't looked for as a value, a comparison isn't one.
+            assert_eq!((sources[3], sources[4]), (&Source::Words, &Source::Words));
+            let Source::Period(period) = sources[5] else {
+                panic!("a time");
+            };
+            assert_eq!(period.until.iso(), "2014-01-01");
+            assert!(!period.so_far);
+            assert!(matches!(sources[6], Source::Column { .. }));
+            // No such table: its words are shown, and nothing is claimed.
+            assert_eq!(sources[7], &Source::Words);
+            let guesses = reading
+                .parts
+                .iter()
+                .filter(|part| matches!(part.outcome, Outcome::Assumed { .. }));
+            assert_eq!(guesses.count(), 2);
+            // What was found here is named when it is told again.
+            let lines = reading.lines(&known);
+            assert!(lines.contains("filter: JetBlue | public.airlines.name = :v1"));
+            assert!(!lines.contains("JetBlue Airways"), "{lines}");
+        });
+    }
+
+    /// "2013" was asked about, as a team's year may start in another
+    /// month. A year by its number is itself; "this quarter" is a guess.
+    #[test]
+    fn a_year_by_its_number_is_never_asked_about() {
+        with(|ground| {
+            let read = |line: &str| {
+                let answer = format!("{line}\n```sql\nSELECT 1\n```");
+                match read_answer(&answer, ground, &[]) {
+                    Some(Answer::Query { reading, .. }) => reading.parts[0].outcome.clone(),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert!(matches!(
+                read("time: in 2013 | 2013-01-01 to 2013-12-31"),
+                Outcome::One(_)
+            ));
+            let Outcome::Assumed { others, .. } =
+                read("time: this quarter | 2026-10-01 to 2026-12-26")
+            else {
+                panic!("a guess");
+            };
+            assert!(others.iter().any(|m| m.source == Source::YearStart));
+        });
+    }
+
+    #[test]
+    fn the_other_answers_are_told_apart() {
+        with(|ground| {
+            let read = |answer: &str| read_answer(answer, ground, &[]);
+            assert_eq!(read("data: no"), Some(Answer::Elsewhere));
+            let words = "Yes: the flights are all from 2013.";
+            assert_eq!(read(words), Some(Answer::Words(words.to_owned())));
+            let asked = read("measure: delay | ask | public.flights.dep_delay | public.flights");
+            assert!(
+                matches!(asked, Some(Answer::Asks(reading)) if matches!(&reading.parts[0].outcome, Outcome::Several(m) if m.len() == 2))
+            );
+            // Lines without a query, or one that writes, are no answer.
+            assert_eq!(read("measure: flights | public.flights"), None);
+            assert_eq!(read("```sql\nDELETE FROM flights\n```"), None);
+            assert_eq!(read(""), None);
+        });
+    }
+
+    /// A question asked back with the query written anyway isn't asked.
+    #[test]
+    fn a_query_that_came_with_a_question_is_used() {
+        with(|ground| {
+            let answer = "measure: delay | ask | public.flights.dep_delay | public.flights\n```sql\nSELECT 1\n```";
+            let Some(Answer::Query { reading, .. }) = read_answer(answer, ground, &[]) else {
+                panic!("a query");
+            };
+            assert!(
+                matches!(&reading.parts[0].outcome, Outcome::Assumed { others, .. } if others.len() == 1)
+            );
+        });
+    }
+
+    #[test]
+    fn values_found_here_go_by_name_and_keep_it_through_a_conversation() {
+        with(|ground| {
+            let earlier = Known {
+                words: "United".into(),
+                table: Name::new("public", "airlines"),
+                column: "name".into(),
+                value: "United Air Lines Inc.".into(),
+            };
+            let known = known_values("and JetBlue?", vec![earlier], ground);
+            assert_eq!(known.len(), 2);
+            assert_eq!(&*known[1].words, "JetBlue");
+            let asks = Asks {
+                known: &known,
+                ..asks("and JetBlue?")
+            };
+            let request = understand_request(&asks, ground);
+            assert!(request.contains(":v2: “JetBlue”, in public.airlines.name"));
+            assert!(!request.contains("JetBlue Airways") && !request.contains("Inc."));
+        });
+    }
+
+    /// A value the query names is a condition the person sees, though the
+    /// model's lines forgot it: unsaid, it would go on as it is written.
+    #[test]
+    fn a_value_used_and_not_said_is_said() {
+        let known = |value: &str| Known {
+            words: value.into(),
+            table: Name::new("public", "airlines"),
+            column: "name".into(),
+            value: value.into(),
+        };
+        let all: Vec<Known> = ["a", "b"].map(known).into();
+        let none = with_named(Reading::default(), "SELECT ':v'", &all);
+        assert_eq!(none.parts, []);
+        let read = with_named(Reading::default(), "WHERE name = :v2 OR x = :v12", &all);
+        assert_eq!(read.values(), ["b"]);
+        let again = with_named(read.clone(), "WHERE name = :v2", &all);
+        assert_eq!(again, read, "said once");
+    }
+
+    #[test]
+    fn what_the_person_settled_is_held_to() {
+        with(|ground| {
+            let settled = Part {
+                role: Role::Filter,
+                words: "late".into(),
+                outcome: Outcome::One(plain_words("late", "more than an hour")),
+            };
+            let reading = Reading {
+                parts: vec![
+                    Part {
+                        role: Role::Measure,
+                        words: "flights".into(),
+                        outcome: Outcome::One(place("flights", "public.flights", ground).unwrap()),
+                    },
+                    settled.clone(),
+                ],
+            };
+            let asks = Asks {
+                reading: Some(&reading),
+                settled: std::slice::from_ref(&settled),
+                without: &["at night".into()],
+                ..asks("How many flights were late at night?")
+            };
+            let request = understand_request(&asks, ground);
+            assert!(request.contains("Hold to it exactly:\nfilter: late | more than an hour"));
+            assert!(request.contains("took this out of the question: at night"));
+            assert!(
+                request.contains("read the rest so before:\nmeasure: flights | public.flights")
+            );
+        });
+    }
+
+    /// A definition kept as rows to leave out ("late means over 15
+    /// minutes") was put on every question.
+    #[test]
+    fn a_definition_among_the_rows_to_leave_out_is_told_from_a_rule() {
+        let (catalog, about, values) = (catalog(), about(), values());
+        let facts = [(
+            Name::new("public", "flights"),
+            Facts {
+                leave_out: vec![Filter {
+                    keep: "dep_delay > 15".into(),
+                    why: Line::new("Late means more than 15 minutes").unwrap(),
+                }],
+                ..Facts::default()
+            },
+        )];
+        let ground = Ground {
+            catalog: &catalog,
+            facts: &facts,
+            about: Some(&about),
+            values: &values,
+            today: Day::new(2026, 12, 26).unwrap(),
+        };
+        let request = understand_request(&asks("Top destinations"), &ground);
+        assert!(request.contains("dep_delay > 15 (Late means more than 15 minutes)"));
+        assert!(UNDERSTAND_RULES.contains("because of a definition"));
+    }
+
+    #[test]
+    fn a_list_is_as_long_as_the_person_asked() {
+        assert!(UNDERSTAND_RULES.contains("LIMIT 100, or in the number the person names"));
+    }
+}

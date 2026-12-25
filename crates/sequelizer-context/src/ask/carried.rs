@@ -40,12 +40,13 @@ impl Carried<'_> {
         // Writing to a String can't fail.
         writeln!(out, "The question before: {}", self.question.trim()).ok();
         if let Some(reading) = self.reading.filter(|r| !r.parts.is_empty()) {
-            writeln!(out, "How it was read:\n{}", reading.earlier()).ok();
+            let lines = reading.lines(&reading.known());
+            writeln!(out, "How it was read:\n{lines}").ok();
         }
         if let Some(sql) = self.sql.map(str::trim).filter(|s| !s.is_empty()) {
             writeln!(
                 out,
-                "Its query (its values were :v1, :v2… then):\n```sql\n{sql}\n```"
+                "Its query (:v1, :v2… stand for its values):\n```sql\n{sql}\n```"
             )
             .ok();
         }
@@ -154,7 +155,7 @@ mod tests {
         };
         let text = carried.text();
         assert!(text.contains("The question before: What were sales last month?"));
-        assert!(text.contains("measure: Sales\ntime: 1 Nov – 30 Nov"));
+        assert!(text.contains("measure: sales | Sales\ntime: last month | 1 Nov – 30 Nov"));
         assert!(text.contains("status = :v1"));
         assert!(text.contains("€41,380"));
         assert_eq!(carried.line().as_deref(), Some("Sales · 1 Nov – 30 Nov"));

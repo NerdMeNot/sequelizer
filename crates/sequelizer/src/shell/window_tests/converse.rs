@@ -224,9 +224,7 @@ fn a_line_that_differs_is_settled_under_the_answer(cx: &mut TestAppContext) {
     };
     let written = |sent: &Sent| {
         let sent = sent.lock().unwrap();
-        let queries = sent
-            .iter()
-            .filter(|s| s.contains("Write one read-only query"));
+        let queries = sent.iter().filter(|s| s.contains("careful data analyst"));
         queries.count()
     };
     asks(&shell, SALES, cx);
@@ -309,19 +307,19 @@ fn told(sent: &Sent, words: &str) -> usize {
 }
 
 /// The model looks before it answers: in the catalog, then with a query
-/// of its own. What it finds puts a guess right, and the answer uses it.
+/// of its own. What it finds is what the answer is made of.
 #[gpui::test]
 fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_converse_looks";
     fn reply(asked: &str) -> String {
-        if !asked.contains("Write one read-only query") {
+        if !asked.contains("careful data analyst") {
             describes_the_shop(asked)
-        } else if !asked.contains("Row estimate") && !asked.contains("\"tool\"") {
+        } else if !asked.contains("\"tool\"") {
             "CALL describe_table {\"table\":\"sales.refunds\"}".to_owned()
         } else if !asked.contains("marker-zq") {
             "CALL run_query {\"sql\":\"SELECT id, note FROM sales.orders LIMIT 3\"}".to_owned()
         } else {
-            "1: sales.refunds.id\n```sql\nSELECT sum(id) AS sales FROM sales.refunds\n```"
+            "measure: sales | sales.refunds.id\n```sql\nSELECT sum(id) AS sales FROM sales.refunds\n```"
                 .to_owned()
         }
     }
@@ -338,7 +336,7 @@ fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
     for step in [
         "Looked at sales.refunds",
         "Tried a query: 3 rows",
-        "Found better: sales → refunds.id",
+        "Read your question and wrote the query",
     ] {
         assert!(trail.iter().any(|s| s.contains(step)), "{step}: {trail:?}");
     }
@@ -350,7 +348,7 @@ fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
 fn no_query_is_tried_where_the_person_runs_them(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_converse_no_tries";
     fn reply(asked: &str) -> String {
-        if !asked.contains("Write one read-only query") {
+        if !asked.contains("careful data analyst") {
             describes_the_shop(asked)
         } else if asked.contains("can't be tried here") {
             "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
@@ -372,7 +370,7 @@ fn no_query_is_tried_where_the_person_runs_them(cx: &mut TestAppContext) {
 fn an_answer_with_no_figure_is_looked_into_again(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_converse_again";
     fn reply(asked: &str) -> String {
-        if !asked.contains("Write one read-only query") {
+        if !asked.contains("careful data analyst") {
             describes_the_shop(asked)
         } else if asked.contains("came back empty") {
             "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
@@ -398,7 +396,7 @@ fn an_answer_with_no_figure_is_looked_into_again(cx: &mut TestAppContext) {
 fn a_total_a_join_repeats_is_checked_before_it_waits(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_converse_repeats";
     fn reply(asked: &str) -> String {
-        if asked.contains("Write one read-only query") {
+        if asked.contains("careful data analyst") {
             "```sql\nSELECT sum(o.id) AS sales FROM sales.orders o \
              JOIN sales.refunds r ON r.order_id = o.id\n```"
                 .to_owned()
@@ -428,7 +426,7 @@ fn a_total_a_join_repeats_is_checked_before_it_waits(cx: &mut TestAppContext) {
 fn a_model_without_tools_writes_without_them(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_converse_no_tools";
     fn reply(asked: &str) -> String {
-        if asked.contains("Write one read-only query") && asked.contains("find_tables") {
+        if asked.contains("careful data analyst") && asked.contains("find_tables") {
             "FAIL none does not support tools".to_owned()
         } else {
             describes_the_shop(asked)

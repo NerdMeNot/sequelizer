@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use gpui::{AsyncApp, Context, SharedString, Task, WeakEntity};
 use sequelizer_ai::{Cause, Trouble};
+use sequelizer_context::against::{looks, refutes};
 use sequelizer_context::atlas::probes;
-use sequelizer_context::facts::{self, Ask, Facts, WholeFrom};
+use sequelizer_context::facts::{self, Ask, Facts, Field, WholeFrom};
 use sequelizer_context::meaning::{ColumnLine, settle};
 use sequelizer_context::{Catalog, Name, Table, atlas};
 
@@ -509,6 +510,29 @@ pub(super) fn preamble(
     })
 }
 
+/// `facts` without the rules on which rows count that would leave out most
+/// of them: that is a definition someone may ask for, not rows to ignore.
+async fn counted(
+    assistant: &WeakEntity<Assistant>,
+    table: &Table,
+    facts: Facts,
+    cx: &mut AsyncApp,
+) -> Facts {
+    let nothing = Facts::default();
+    let rules = looks(table, &nothing, &facts)
+        .into_iter()
+        .filter(|look| matches!(look.field, Field::LeaveOut(_)));
+    let mut kept = facts;
+    for look in rules {
+        if let Some(seen) = draft::check(assistant, &table.name, &look.probe, cx).await
+            && !refutes(&look, &nothing, &kept, &seen).is_empty()
+        {
+            kept = atlas::without(&kept, &look.field);
+        }
+    }
+    kept
+}
+
 /// Writes one table, checks what it can against the data, and keeps it,
 /// unless the `run` it was for has stopped.
 async fn describe(
@@ -541,6 +565,9 @@ async fn describe(
             .refuted
             .iter()
             .fold(facts, |facts, field| atlas::without(&facts, field));
+    }
+    if job.values {
+        facts = counted(assistant, &job.table, facts, cx).await;
     }
     let count = held.len();
     let written = Written {

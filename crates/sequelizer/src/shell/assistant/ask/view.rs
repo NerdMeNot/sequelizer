@@ -9,7 +9,7 @@ use gpui::{
     Animation, AnimationExt as _, Context, Div, ElementId, IntoElement, ParentElement,
     SharedString, Styled, WeakEntity, div, ease_out_quint, prelude::*, px, rgb,
 };
-use sequelizer_context::ask::Outcome;
+use sequelizer_context::ask::{self, Outcome};
 
 mod card;
 mod choose;
@@ -77,6 +77,8 @@ pub(in crate::shell::assistant) fn asking_view(
         .get(index)
         .map_or("", |turn| &*turn.thinking);
     let shown = newest && !asking.working();
+    // Words that may yet say the query is wrong wait until that is known.
+    let held = asking.working() && ask::may_be_wrong(&asking.summary);
     let body = div()
         .flex()
         .flex_col()
@@ -95,9 +97,16 @@ pub(in crate::shell::assistant) fn asking_view(
             ))
         })
         .children(waiting_words(assistant, asking, newest))
-        .when(!asking.summary.is_empty(), |d| {
+        .when(!asking.summary.is_empty() && !held, |d| {
             d.child(markdown::view(&asking.summary, 0, palette))
         })
+        .children(asking.note.as_ref().map(|note| {
+            div()
+                .small()
+                .text_color(rgb(palette.muted))
+                // Shown text is owned by the element.
+                .child(note.to_string())
+        }))
         .children(
             asking
                 .nothing

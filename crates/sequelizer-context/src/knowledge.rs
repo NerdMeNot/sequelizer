@@ -268,8 +268,8 @@ pub struct DraftFrom<'a> {
 const SHAPE: &str = "row: \"What one row is\"\n\
 per: [the columns that make a row unique, only where the primary key doesn't say it]\n\
 deprecated: \"What to use instead\"   # only for a table no longer used\n\
-leave_out:   # rows any answer should leave out unless asked\n\
-  - keep: \"an SQL condition true for the rows to keep: customer_id > 50\"\n\
+leave_out:   # only rows that never count: tests, deleted rows, duplicates. Never a definition (what counts as late, or large)\n\
+  - keep: \"an SQL condition true for the rows to keep: is_test = false\"\n\
     why: \"why the others are left out\"\n\
 columns:\n\
   column_name:\n\

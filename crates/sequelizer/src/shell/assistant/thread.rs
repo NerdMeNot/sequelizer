@@ -68,8 +68,12 @@ impl Turn {
             .written
             .as_deref()
             .map(|sql| format!("```sql\n{sql}\n```"));
-        let said = summary
+        // What it was answered for goes with the answer.
+        let note = asking.note.as_ref().filter(|_| summary.is_some());
+        let said = note
+            .map(ToString::to_string)
             .into_iter()
+            .chain(summary)
             .chain(sql)
             .collect::<Vec<_>>()
             .join("\n\n");

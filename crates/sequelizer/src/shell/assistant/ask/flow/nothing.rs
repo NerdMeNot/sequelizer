@@ -7,7 +7,7 @@
 use gpui::{AsyncApp, WeakEntity};
 use sequelizer_context::ask::nothing::{BESIDE, Why, bare, outside};
 use sequelizer_context::ask::shape::Shape;
-use sequelizer_context::ask::{self, Day, Outcome, Period, Role, Source};
+use sequelizer_context::ask::{self, Day, Period, Source};
 use sequelizer_context::{Name, Table};
 use sequelizer_pg::values::{held_probe, span_probe, spelled_probe, value_probe};
 
@@ -59,28 +59,100 @@ fn first(rows: &sequelizer_engine::result::Rows) -> Option<&str> {
     rows.rows.first()?.first()?.as_deref()
 }
 
-/// The answer when the words of a condition stand for a value no row has:
-/// every value they could mean was looked for, and none was found.
+/// The answer when part `part` of `reading` is a value no row has, and
+/// the model found nothing it could be instead.
 pub(super) async fn no_value(
     this: &WeakEntity<Assistant>,
     session: &Session,
-    (reading, proposals): (&ask::Reading, &[ask::Proposal]),
-    refuted: &[&ask::Proposal],
+    (reading, part): (&ask::Reading, usize),
     cx: &mut AsyncApp,
 ) -> Option<Nothing> {
-    let proposal = refuted.iter().find(|one| {
-        let filter = reading
-            .parts
-            .get(one.part)
-            .is_some_and(|part| part.role == Role::Filter && part.outcome == Outcome::Missing);
-        let of = |p: &&ask::Proposal| p.part == one.part;
-        filter && proposals.iter().filter(of).count() == refuted.iter().copied().filter(of).count()
-    })?;
-    let words = &reading.parts.get(proposal.part)?.words;
-    let place = (&proposal.table, &*proposal.column);
-    let value = proposal.value.as_deref()?;
-    let why = with_held(this, session, place, (value, words), cx).await;
-    asked_instead(this, why, Some(proposal.part), cx)
+    let asked = reading.parts.get(part)?;
+    let Source::Value {
+        table,
+        column,
+        value,
+        ..
+    } = &asked.meaning()?.source
+    else {
+        return None;
+    };
+    let place = (table, &**column);
+    let why = with_held(this, session, place, (value, &asked.words), cx).await;
+    asked_instead(this, why, Some(part), cx)
+}
+
+/// The most columns of a table looked at for when its rows are from.
+const TIMES: usize = 3;
+
+/// When a table's oldest and newest rows are from, as the model is told
+/// it: a line a column of dates or times, personal ones never.
+pub(super) async fn spans(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    table: &str,
+    cx: &mut AsyncApp,
+) -> Result<(String, String), String> {
+    let ground = session.grounds.ground(&session.catalog);
+    let table = ask::table_called(table, &ground)
+        .ok_or_else(|| format!("There is no table called {table}."))?;
+    let kept_back = |column: &str| {
+        let facts = ground.facts.iter().find(|(name, _)| *name == table.name);
+        facts
+            .and_then(|(_, facts)| facts.column(column))
+            .is_some_and(|column| column.personal || column.avoid)
+    };
+    let columns: Vec<&str> = table
+        .columns
+        .iter()
+        .filter(|c| c.type_name.starts_with("timestamp") || &*c.type_name == "date")
+        .map(|c| &*c.name)
+        .filter(|name| !kept_back(name))
+        .take(TIMES)
+        .collect();
+    if columns.is_empty() {
+        return Err(format!(
+            "{} has no column of dates or times to tell by.",
+            table.name
+        ));
+    }
+    let now = today();
+    let (from, until) = (now.iso(), now.plus_days(1).iso());
+    let mut lines = Vec::with_capacity(columns.len());
+    let mut said = String::new();
+    for column in columns {
+        let probe = span_probe(at((&table.name, column)), (&from, &until));
+        let asked = (&*probe, 1, "to see when its rows are from");
+        let rows = match read_for(this, session, asked, cx).await {
+            Ok(rows) if rows.withheld.is_empty() => rows,
+            _ => continue,
+        };
+        let Some([Some(first), Some(last), ..]) = rows.rows.first().map(|row| &**row) else {
+            continue;
+        };
+        if said.is_empty() {
+            let short = |day: &str| {
+                Day::said(day, now).map_or_else(
+                    || day.to_owned(),
+                    |day| format!("{} {}", day.short(), day.year),
+                )
+            };
+            said = format!(
+                "{} has rows from {} to {}",
+                table.name.table,
+                short(first),
+                short(last)
+            );
+        }
+        lines.push(format!("{column}: from {first} to {last}"));
+    }
+    if lines.is_empty() {
+        return Err(format!(
+            "When {}'s rows are from can't be read.",
+            table.name
+        ));
+    }
+    Ok((said, format!("{}\n{}", table.name, lines.join("\n"))))
 }
 
 /// `Why::NoValue`, with some of what the column does hold.

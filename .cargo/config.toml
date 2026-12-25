@@ -6,3 +6,8 @@ runner = "scripts/dev-signing.sh run"
 
 [target.x86_64-apple-darwin]
 runner = "scripts/dev-signing.sh run"
+
+# The DuckDB linked into the app, built by scripts/duckdb.sh.
+[env]
+DUCKDB_STATIC = "1"
+DUCKDB_LIB_DIR = { value = "target/duckdb/arm64", relative = true }

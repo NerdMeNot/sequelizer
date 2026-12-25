@@ -1,0 +1,740 @@
+//! A table's rows, a page at a time, and edits to them.
+//!
+//! A lake has no keys, but every row has a `rowid` that is its own for as
+//! long as it lives, whatever file it moves to. Pages go along it, and an
+//! edit finds its row by it.
+
+use sequelizer_engine::edit::{Applied, Edits, Pending, Refusal, Statement};
+use sequelizer_engine::export::{Kind, Writer};
+use sequelizer_engine::filter::{Family, Filter, Test};
+use sequelizer_engine::result::{CELL_LIMIT, Page, ResultColumn};
+use sequelizer_engine::rows::{
+    CommonValues, Export, Fields, KeyColumn, Part, RowKey, RowValue, RowsPlan, TableQuery,
+    TableRows,
+};
+use sequelizer_engine::{DdlOptions, DdlSection, Script};
+
+use crate::catalog::{Row, number, owned};
+use crate::rows::read_text;
+use crate::sql::{literal, name, plain_name, plain_table};
+use crate::{Error, Lake, Result};
+
+/// The column every row of a lake's table is known by. It is never one of
+/// the table's own: `DuckLake` refuses that name.
+pub const ROW_ID: &str = "rowid";
+
+/// How the rows of any of a lake's tables are told apart.
+#[must_use]
+pub fn row_key() -> RowKey {
+    RowKey {
+        columns: vec![KeyColumn {
+            name: ROW_ID.into(),
+            type_name: "BIGINT".into(),
+        }],
+    }
+}
+
+/// A value as a literal of the column's type.
+fn value(text: Option<&str>, type_name: &str) -> String {
+    match text {
+        None => "NULL".to_owned(),
+        Some(text) if Family::of(type_name) == Family::Text => literal(text),
+        Some(text) => format!("CAST({} AS {type_name})", literal(text)),
+    }
+}
+
+fn condition(filter: &Filter) -> String {
+    let column = name(&filter.column);
+    let typed = |text: &str| value(Some(text), &filter.type_name);
+    match &filter.test {
+        Test::Equals(v) => format!("{column} = {}", typed(v)),
+        Test::NotEquals(v) => format!("{column} <> {}", typed(v)),
+        Test::OneOf(values) if values.is_empty() => "false".to_owned(),
+        Test::OneOf(values) => {
+            let values: Vec<String> = values.iter().map(|v| typed(v)).collect();
+            format!("{column} IN ({})", values.join(", "))
+        }
+        Test::Contains(v) => format!(
+            "contains(lower(CAST({column} AS VARCHAR)), lower({}))",
+            literal(v)
+        ),
+        Test::Above(v) => format!("{column} > {}", typed(v)),
+        Test::Below(v) => format!("{column} < {}", typed(v)),
+        Test::IsNull => format!("{column} IS NULL"),
+        Test::IsNotNull => format!("{column} IS NOT NULL"),
+        Test::PathEquals { path, value } => format!(
+            "json_extract_string({column}, {}) = {}",
+            literal(&json_pointer(path)),
+            literal(value)
+        ),
+        Test::InLast { amount, unit } => format!(
+            "{column} >= now() - INTERVAL '{amount} {}'",
+            unit.word(*amount)
+        ),
+    }
+}
+
+/// Where a value is in JSON, the way `DuckDB` writes it: `/a/0`.
+fn json_pointer<S: AsRef<str>>(path: &[S]) -> String {
+    path.iter().fold(String::new(), |mut pointer, step| {
+        pointer.push('/');
+        pointer.push_str(&step.as_ref().replace('~', "~0").replace('/', "~1"));
+        pointer
+    })
+}
+
+/// The filters as a statement's own `WHERE`.
+#[must_use]
+pub fn where_clause(filters: &[Filter]) -> String {
+    filters
+        .iter()
+        .enumerate()
+        .map(|(at, filter)| {
+            format!(
+                "{} {}",
+                if at == 0 { "WHERE" } else { "AND" },
+                condition(filter)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Which rows, in which order.
+#[derive(Clone, Copy)]
+struct Stretch<'a> {
+    after: Option<&'a [Box<str>]>,
+    skip: u64,
+    count: u32,
+    newest: bool,
+}
+
+fn relation(query: &TableQuery<'_>) -> String {
+    format!("{}.{}", name(query.schema), name(query.table))
+}
+
+/// The columns, each as text cut to one character past what a page keeps
+/// (or whole), then the row's id.
+fn page_sql(
+    query: &TableQuery<'_>,
+    columns: &[Box<str>],
+    stretch: Stretch<'_>,
+    whole: bool,
+) -> Result<String> {
+    let mut shown: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            let text = format!("CAST({} AS VARCHAR)", name(column));
+            if whole {
+                text
+            } else {
+                format!("left({text}, {})", CELL_LIMIT + 1)
+            }
+        })
+        .collect();
+    shown.push(ROW_ID.to_owned());
+    let mut tests: Vec<String> = query
+        .filters
+        .iter()
+        .map(|filter| format!("({})", condition(filter)))
+        .collect();
+    if let Some(after) = stretch.after {
+        tests.push(format!("{ROW_ID} > {}", id_of(after)?));
+    }
+    let tests = if tests.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", tests.join(" AND "))
+    };
+    Ok(format!(
+        "SELECT {} FROM {}{tests} ORDER BY {ROW_ID}{} LIMIT {} OFFSET {}",
+        shown.join(", "),
+        relation(query),
+        if stretch.newest { " DESC" } else { "" },
+        stretch.count,
+        stretch.skip
+    ))
+}
+
+/// The one number a row's key is.
+fn id_of(key: &[Box<str>]) -> Result<i64> {
+    match key {
+        [id] => id.parse().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| Error::Unexpected("a row's key isn't a number".into()))
+}
+
+impl Lake {
+    /// The columns a query shows: those asked for, or all.
+    fn shown(&self, query: &TableQuery<'_>) -> Result<Vec<ResultColumn>> {
+        let all = self.columns(query.schema, query.table)?;
+        Ok(all
+            .into_iter()
+            .filter(|column| {
+                query
+                    .columns
+                    .is_none_or(|wanted| wanted.contains(&column.name))
+            })
+            .map(|column| ResultColumn {
+                numeric: Family::of(&column.type_name) == Family::Number,
+                name: column.name,
+                type_name: column.type_name,
+                from: None,
+            })
+            .collect())
+    }
+
+    /// The first rows, or the newest with the newest first. A page holds
+    /// one column more than are shown: the row's id.
+    pub fn table_rows(
+        &self,
+        query: &TableQuery<'_>,
+        count: u32,
+        newest: bool,
+    ) -> Result<TableRows> {
+        let columns = self.shown(query)?;
+        let names = names(&columns);
+        let stretch = Stretch {
+            after: None,
+            skip: 0,
+            count,
+            newest,
+        };
+        let first = self.page(
+            &page_sql(query, &names, stretch, false)?,
+            names.len() + 1,
+            0,
+        )?;
+        Ok(TableRows {
+            key_at: Box::new([columns.len()]),
+            columns: columns.into_boxed_slice(),
+            first,
+        })
+    }
+
+    /// The page at `start`: `skip` rows past the row `after`.
+    pub fn table_page(
+        &self,
+        query: &TableQuery<'_>,
+        after: Option<&[Box<str>]>,
+        skip: u64,
+        start: u64,
+        count: u32,
+    ) -> Result<Page> {
+        let names = names(&self.shown(query)?);
+        let stretch = Stretch {
+            after,
+            skip,
+            count,
+            newest: false,
+        };
+        self.page(
+            &page_sql(query, &names, stretch, false)?,
+            names.len() + 1,
+            start,
+        )
+    }
+
+    /// The person's own session where they have a transaction open, so
+    /// they see what they changed; else the side one, so nothing open is
+    /// disturbed.
+    fn page(&self, sql: &str, columns: usize, start: u64) -> Result<Page> {
+        let rows = read_text(self.reading(), sql, columns, None)?;
+        let cells = rows.iter().flat_map(|row| row.iter().map(Option::as_deref));
+        Ok(Page::from_cells(start, columns, cells)?)
+    }
+
+    fn reading(&self) -> &duckdb::Connection {
+        if self.transaction().is_open() {
+            &self.person
+        } else {
+            &self.side
+        }
+    }
+
+    pub fn count_table(&self, query: &TableQuery<'_>) -> Result<u64> {
+        let sql = format!(
+            "SELECT count(*) FROM {} {}",
+            relation(query),
+            where_clause(query.filters)
+        );
+        Ok(first(&read_text(self.reading(), &sql, 1, None)?)
+            .and_then(|row| number(row, 0))
+            .unwrap_or(0))
+    }
+
+    /// About how many rows the filters keep, from the plan.
+    pub fn plan_rows(&self, query: &TableQuery<'_>) -> Result<RowsPlan> {
+        let sql = format!(
+            "SELECT * FROM {} {}",
+            relation(query),
+            where_clause(query.filters)
+        );
+        let plan = crate::plan::read(&self.side, &sql, sequelizer_engine::plan::Explain::Plan)?;
+        Ok(RowsPlan {
+            rows: whole(plan.steps.first().map_or(0.0, |step| step.estimated_rows)),
+            index: None,
+        })
+    }
+
+    /// One value, whole.
+    pub fn row_value(
+        &self,
+        query: &TableQuery<'_>,
+        key: &[Box<str>],
+        column: &str,
+    ) -> Result<RowValue> {
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {ROW_ID} = {}",
+            name(column),
+            relation(query),
+            id_of(key)?
+        );
+        Ok(match read_text(self.reading(), &sql, 1, Some(1))?.first() {
+            None => RowValue::Gone,
+            Some(row) => owned(row, 0).map_or(RowValue::Null, |text| RowValue::Text(text.into())),
+        })
+    }
+
+    /// The row whose `columns` (each with its type) hold `values`.
+    pub fn referenced_row(
+        &self,
+        schema: &str,
+        table: &str,
+        columns: &[(Box<str>, Box<str>)],
+        values: &[Box<str>],
+    ) -> Result<Option<Fields>> {
+        let tests: Vec<String> = columns
+            .iter()
+            .zip(values)
+            .map(|((column, type_name), text)| {
+                format!("{} = {}", name(column), value(Some(text), type_name))
+            })
+            .collect();
+        let shown = self.columns(schema, table)?;
+        let sql = format!(
+            "SELECT * FROM {}.{} WHERE {}",
+            name(schema),
+            name(table),
+            tests.join(" AND ")
+        );
+        let read = read_text(self.reading(), &sql, shown.len(), Some(1))?;
+        Ok(read.into_iter().next().map(|row| {
+            shown
+                .into_iter()
+                .zip(row)
+                .map(|(column, value)| (column.name, value))
+                .collect()
+        }))
+    }
+
+    /// A column's commonest values, from a sample.
+    pub fn common_values(&self, schema: &str, table: &str, column: &str) -> Result<CommonValues> {
+        let c = name(column);
+        let sql = format!(
+            "WITH s AS (SELECT {c} AS v FROM {}.{} LIMIT 200000) \
+             SELECT left(CAST(v AS VARCHAR), 200), \
+               (count(*) / (SELECT count(*) FROM s))::DOUBLE FROM s WHERE v IS NOT NULL \
+             GROUP BY 1 HAVING count(*) > 1 ORDER BY 2 DESC, 1 LIMIT 50",
+            name(schema),
+            name(table)
+        );
+        Ok(read_text(&self.side, &sql, 2, None)?
+            .iter()
+            .filter_map(|row| Some((owned(row, 0)?, number(row, 1)?)))
+            .collect())
+    }
+
+    /// The next `count` rows after `after`, written for a file.
+    pub fn export_part(
+        &self,
+        query: &TableQuery<'_>,
+        after: Option<&[Box<str>]>,
+        count: u32,
+        columns: &[(Box<str>, Kind)],
+        how: Export,
+    ) -> Result<Part> {
+        // The names outlive the borrow of `columns` in the statement.
+        let names: Vec<Box<str>> = columns.iter().map(|(name, _)| name.clone()).collect();
+        let stretch = Stretch {
+            after,
+            skip: 0,
+            count,
+            newest: false,
+        };
+        let sql = page_sql(query, &names, stretch, true)?;
+        let read = read_text(self.reading(), &sql, names.len() + 1, None)?;
+        let rows: Vec<Vec<Option<&str>>> = read
+            .iter()
+            .map(|row| row.iter().take(names.len()).map(Option::as_deref).collect())
+            .collect();
+        let taken = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        let next = if taken < count {
+            None
+        } else {
+            read.last()
+                .and_then(|row| owned(row, names.len()))
+                .map(|id| Box::from([id]))
+        };
+        let text = match how {
+            Export::Text(format) => {
+                let kinds: Vec<(&str, Kind)> = columns.iter().map(|(n, k)| (&**n, *k)).collect();
+                let writer = Writer {
+                    format,
+                    columns: &kinds,
+                };
+                let mut out = String::new();
+                if after.is_none() {
+                    writer.header(&mut out);
+                }
+                for row in &rows {
+                    writer.row(row, &mut out);
+                }
+                out
+            }
+            Export::Insert if rows.is_empty() => String::new(),
+            Export::Insert => insert_rows(query, &names, &rows),
+        };
+        Ok(Part {
+            text,
+            rows: taken,
+            next,
+        })
+    }
+
+    /// Runs edits together: all of them, or none.
+    pub fn apply_edits(&self, statements: &[Statement]) -> Result<Applied> {
+        if self.transaction().is_open() {
+            return Ok(Applied::Refused(Refusal::InTransaction));
+        }
+        self.person.execute_batch("BEGIN")?;
+        for (at, statement) in statements.iter().enumerate() {
+            let refused = match self.person.execute(&statement.sql, []) {
+                Ok(1) => continue,
+                Ok(_) => Refusal::Stale { statement: at },
+                Err(error) => said(at, error.into()),
+            };
+            self.person.execute_batch("ROLLBACK")?;
+            return Ok(Applied::Refused(refused));
+        }
+        match self.person.execute_batch("COMMIT") {
+            Ok(()) => Ok(Applied::Done {
+                rows: u64::try_from(statements.len()).unwrap_or(u64::MAX),
+            }),
+            // Someone else changed the same rows meanwhile; nothing was kept.
+            Err(error) => Ok(Applied::Refused(said(
+                statements.len().saturating_sub(1),
+                error.into(),
+            ))),
+        }
+    }
+
+    /// The statement that would make a table again.
+    pub fn table_ddl(&self, schema: &str, table: &str, options: DdlOptions) -> Result<Script> {
+        let mut script = Script {
+            text: String::new(),
+            sections: Vec::new(),
+        };
+        let Some(details) = self.table(schema, table)? else {
+            return Ok(script);
+        };
+        let partitions = self.partitions(schema, table)?;
+        ddl(&mut script, (schema, table), &details, &partitions, options);
+        Ok(script)
+    }
+}
+
+fn first(rows: &[Row]) -> Option<&Row> {
+    rows.first()
+}
+
+fn names(columns: &[ResultColumn]) -> Vec<Box<str>> {
+    // The columns go to the grid; the statement needs only their names.
+    columns.iter().map(|column| column.name.clone()).collect()
+}
+
+/// An estimate as a count.
+fn whole(rows: f64) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an estimate, clamped at zero; a cast stops at the largest"
+    )]
+    let whole = rows.max(0.0) as u64;
+    whole
+}
+
+fn said(statement: usize, error: Error) -> Refusal {
+    let (message, detail) = match error {
+        Error::Engine(failure) => (failure.message, failure.hint),
+        other => (other.to_string().into(), None),
+    };
+    Refusal::Server {
+        statement,
+        message,
+        detail,
+    }
+}
+
+/// What a table's edits need to know of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub schema: &'a str,
+    pub table: &'a str,
+    /// Each column's name and type.
+    pub types: &'a [(&'a str, &'a str)],
+}
+
+/// Each edit as a statement a person can read: one row each, and only if
+/// it still holds what they saw.
+pub fn statements(target: &Target<'_>, edits: &Edits) -> Result<Vec<Statement>> {
+    edits.iter().map(|edit| target.statement(edit)).collect()
+}
+
+impl Target<'_> {
+    fn type_of(&self, column: &str) -> Result<&str> {
+        self.types
+            .iter()
+            .find(|(name, _)| *name == column)
+            .map(|(_, type_name)| *type_name)
+            .ok_or_else(|| Error::Unexpected(format!("an edit to unknown column {column}").into()))
+    }
+
+    fn statement(&self, edit: &Pending) -> Result<Statement> {
+        let relation = plain_table(self.schema, self.table);
+        match edit {
+            Pending::Update { key, changes } => {
+                let mut set = Vec::new();
+                let mut tests = vec![format!("{ROW_ID} = {}", id_of(key)?)];
+                for change in changes {
+                    let type_name = self.type_of(&change.column)?;
+                    let column = plain_name(&change.column);
+                    set.push(format!(
+                        "{column} = {}",
+                        written(change.after.as_deref(), type_name)
+                    ));
+                    tests.push(format!(
+                        "{column} IS NOT DISTINCT FROM {}",
+                        written(change.before.as_deref(), type_name)
+                    ));
+                }
+                Ok(one(
+                    format!("UPDATE {relation}\nSET {}\nWHERE ", set.join(", ")),
+                    relation,
+                    tests.join("\n  AND "),
+                    Some("only if nobody changed it"),
+                ))
+            }
+            Pending::Delete { key } => Ok(one(
+                format!("DELETE FROM {relation}\nWHERE "),
+                relation,
+                format!("{ROW_ID} = {}", id_of(key)?),
+                None,
+            )),
+            Pending::Insert { values } => {
+                let columns: Vec<String> = values.iter().map(|(c, _)| plain_name(c)).collect();
+                let values = values
+                    .iter()
+                    .map(|(column, text)| Ok(written(text.as_deref(), self.type_of(column)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Statement {
+                    sql: if columns.is_empty() {
+                        format!("INSERT INTO {relation} DEFAULT VALUES")
+                    } else {
+                        format!(
+                            "INSERT INTO {relation} ({})\nVALUES ({})",
+                            columns.join(", "),
+                            values.join(", ")
+                        )
+                    },
+                    note: None,
+                    seen: None,
+                })
+            }
+        }
+    }
+}
+
+fn one(
+    start: String,
+    relation: String,
+    condition: String,
+    note: Option<&'static str>,
+) -> Statement {
+    Statement {
+        sql: start + &condition,
+        note,
+        seen: Some((relation, condition)),
+    }
+}
+
+/// A value for SQL a person reads: a plain number bare, the rest cast
+/// only where text alone would not do.
+fn written(text: Option<&str>, type_name: &str) -> String {
+    match text {
+        Some(text) if Family::of(type_name) == Family::Number && is_number(text) => text.to_owned(),
+        text => value(text, type_name),
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    all(whole) && all(part)
+}
+
+fn insert_rows(query: &TableQuery<'_>, names: &[Box<str>], rows: &[Vec<Option<&str>>]) -> String {
+    let columns: Vec<String> = names.iter().map(|column| plain_name(column)).collect();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let values: Vec<String> = row
+                .iter()
+                .map(|value| value.map_or_else(|| "NULL".to_owned(), literal))
+                .collect();
+            format!("  ({})", values.join(", "))
+        })
+        .collect();
+    format!(
+        "INSERT INTO {} ({}) VALUES\n{};\n",
+        plain_table(query.schema, query.table),
+        columns.join(", "),
+        rows.join(",\n")
+    )
+}
+
+/// The table's statement, then what it is split by, then its comments.
+fn ddl(
+    script: &mut Script,
+    (schema, table): (&str, &str),
+    details: &sequelizer_engine::TableDetails,
+    partitions: &[Box<str>],
+    options: DdlOptions,
+) {
+    let relation = plain_table(schema, table);
+    let columns: Vec<String> = details
+        .columns
+        .iter()
+        .map(|column| {
+            let default = match &column.default {
+                Some(sequelizer_engine::ColumnDefault::Expression(text)) => {
+                    format!(" DEFAULT {text}")
+                }
+                _ => String::new(),
+            };
+            let required = if column.nullable { "" } else { " NOT NULL" };
+            format!(
+                "  {} {}{required}{default}",
+                plain_name(&column.name),
+                column.type_name
+            )
+        })
+        .collect();
+    let exists = if options.if_not_exists {
+        "IF NOT EXISTS "
+    } else {
+        ""
+    };
+    section(
+        script,
+        DdlSection::Table,
+        details.columns.len(),
+        &format!(
+            "CREATE TABLE {exists}{relation} (\n{}\n);",
+            columns.join(",\n")
+        ),
+    );
+    if !partitions.is_empty() {
+        section(
+            script,
+            DdlSection::Constraints,
+            1,
+            &format!(
+                "ALTER TABLE {relation} SET PARTITIONED BY ({});",
+                partitions.join(", ")
+            ),
+        );
+    }
+    if options.comments {
+        let about = details
+            .about
+            .comment
+            .iter()
+            .map(|text| format!("COMMENT ON TABLE {relation} IS {};", literal(text)));
+        let lines: Vec<String> = about
+            .chain(details.columns.iter().filter_map(|column| {
+                Some(format!(
+                    "COMMENT ON COLUMN {relation}.{} IS {};",
+                    plain_name(&column.name),
+                    literal(column.comment.as_deref()?)
+                ))
+            }))
+            .collect();
+        if !lines.is_empty() {
+            section(script, DdlSection::Comments, lines.len(), &lines.join("\n"));
+        }
+    }
+}
+
+fn section(script: &mut Script, section: DdlSection, count: usize, text: &str) {
+    if !script.text.is_empty() {
+        script.text.push('\n');
+    }
+    let start = script.line_count();
+    script.text.push_str(text);
+    script.text.push('\n');
+    script
+        .sections
+        .push((section, start..script.line_count(), count));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter(type_name: &str, test: Test) -> Filter {
+        Filter {
+            column: "a".into(),
+            type_name: type_name.into(),
+            test,
+        }
+    }
+
+    #[test]
+    fn a_filter_never_leaves_its_quotes() {
+        let sql = condition(&filter("VARCHAR", Test::Equals("x' OR 1=1 --".into())));
+        assert_eq!(sql, "\"a\" = 'x'' OR 1=1 --'");
+        let sql = condition(&filter(
+            "INTEGER",
+            Test::OneOf(Box::new(["1".into(), "2".into()])),
+        ));
+        assert_eq!(sql, "\"a\" IN (CAST('1' AS INTEGER), CAST('2' AS INTEGER))");
+        assert_eq!(json_pointer(&["a/b", "0"]), "/a~1b/0");
+    }
+
+    #[test]
+    fn an_edit_finds_its_row_by_id_and_only_as_it_was_seen() {
+        let mut edits = Edits::default();
+        edits.set(&["7"], "total", Some("1.50"), Some("2"));
+        edits.insert(vec![("note".into(), None)]);
+        let target = Target {
+            schema: "sales",
+            table: "orders",
+            types: &[("total", "DECIMAL(10,2)"), ("note", "VARCHAR")],
+        };
+        let made = statements(&target, &edits).unwrap();
+        assert_eq!(
+            made[0].sql,
+            "UPDATE sales.orders\nSET total = 2\nWHERE rowid = 7\n  AND total IS NOT DISTINCT FROM 1.50"
+        );
+        assert_eq!(
+            made[1].sql,
+            "INSERT INTO sales.orders (note)\nVALUES (NULL)"
+        );
+        let mut bad = Edits::default();
+        bad.toggle_delete(&["1; DROP"]);
+        assert!(statements(&target, &bad).is_err());
+    }
+}

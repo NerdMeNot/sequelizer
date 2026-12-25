@@ -8,7 +8,7 @@
 pub const DEPTH: usize = 64;
 
 /// One step into a document: a member's key, or an element's place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Step {
     Key(Box<str>),
     Index(usize),

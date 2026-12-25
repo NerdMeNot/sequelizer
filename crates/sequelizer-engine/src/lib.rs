@@ -50,6 +50,7 @@ pub mod plan;
 pub mod profile;
 pub mod question;
 pub mod result;
+pub mod rows;
 pub mod rows_file;
 pub mod search;
 pub use object::{
@@ -72,21 +73,24 @@ pub use table::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Engine {
     Postgres,
+    /// Tables in Parquet files, listed in a SQL database, read by `DuckDB`.
+    DuckLake,
 }
 
 impl Engine {
     /// Every engine this build supports.
-    pub const ALL: [Self; 1] = [Self::Postgres];
+    pub const ALL: [Self; 2] = [Self::Postgres, Self::DuckLake];
 
     /// Engines on their way, by the names people know them by: shown
     /// where an engine is picked, and not yet connected to.
-    pub const COMING: [&'static str; 5] = ["DuckLake", "SQLite", "Turso", "MySQL", "MariaDB"];
+    pub const COMING: [&'static str; 4] = ["SQLite", "Turso", "MySQL", "MariaDB"];
 
     /// The name people know it by.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
+            Self::DuckLake => "DuckLake",
         }
     }
 
@@ -95,6 +99,7 @@ impl Engine {
     pub const fn url_scheme(self) -> &'static str {
         match self {
             Self::Postgres => "postgres",
+            Self::DuckLake => "ducklake",
         }
     }
 
@@ -103,6 +108,7 @@ impl Engine {
     pub const fn short_name(self) -> &'static str {
         match self {
             Self::Postgres => "PG",
+            Self::DuckLake => "DuckLake",
         }
     }
 
@@ -111,6 +117,7 @@ impl Engine {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Postgres => "postgres",
+            Self::DuckLake => "ducklake",
         }
     }
 
@@ -124,7 +131,8 @@ impl Engine {
     #[must_use]
     pub const fn default_port(self) -> u16 {
         match self {
-            Self::Postgres => 5432,
+            // A lake's is its catalog's, when that is a PostgreSQL database.
+            Self::Postgres | Self::DuckLake => 5432,
         }
     }
 
@@ -134,6 +142,8 @@ impl Engine {
     pub const fn oldest_supported(self) -> Version {
         match self {
             Self::Postgres => Version::new(14, 0),
+            // DuckDB 2.0 reads every format since the first stable one.
+            Self::DuckLake => Version::new(0, 1),
         }
     }
 
@@ -188,6 +198,33 @@ impl Engine {
                 io_stats: version.major >= 16,
                 index_last_used: version.major >= 16,
                 view_security_invoker: version.major >= 15,
+                keys: true,
+                indexes: true,
+                statement_stats: true,
+                snapshots: false,
+            },
+            Self::DuckLake => Capabilities {
+                dialect: Dialect::DuckDb,
+                containers: &[Container::Database, Container::Schema],
+                object_kinds: &[ObjectKind::Table, ObjectKind::View, ObjectKind::Function],
+                cheap_row_estimates: true,
+                roles: false,
+                row_security: false,
+                transactional_ddl: true,
+                explain_analyze: true,
+                generic_plan: false,
+                extensions: false,
+                live_sessions: false,
+                end_session: false,
+                vacuum: false,
+                replication: false,
+                io_stats: false,
+                index_last_used: false,
+                view_security_invoker: false,
+                keys: false,
+                indexes: false,
+                statement_stats: false,
+                snapshots: true,
             },
         }
     }
@@ -276,6 +313,14 @@ pub struct Capabilities {
     /// A view can run with its reader's rights rather than its owner's
     /// (`security_invoker`, PG 15+).
     pub view_security_invoker: bool,
+    /// Primary, foreign and unique keys.
+    pub keys: bool,
+    pub indexes: bool,
+    /// The engine keeps statistics of the statements it ran, for Optimise.
+    pub statement_stats: bool,
+    /// Every change is a snapshot: a table can be read as it was, and what
+    /// changed between two can be listed.
+    pub snapshots: bool,
 }
 
 impl Capabilities {

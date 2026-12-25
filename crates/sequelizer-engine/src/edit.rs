@@ -7,6 +7,26 @@
 //! old value is exactly what the person saw, and a statement can say "only
 //! if nobody changed it" by comparing with it.
 
+/// One statement of a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub sql: String,
+    /// Said after it in the script, as a comment.
+    pub note: Option<&'static str>,
+    /// For an existing row, its table and the conditions that find it as
+    /// the person saw it, to look for when the statement touches none.
+    pub seen: Option<(String, String)>,
+}
+
+/// What a commit did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// Committed: every statement touched its row.
+    Done { rows: u64 },
+    /// Rolled back, and why.
+    Refused(Refusal),
+}
+
 /// One column's new value in one row, and what it held when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {

@@ -1,0 +1,174 @@
+//! Opening a lake and running statements on it.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test helper that fails is a failed test"
+)]
+
+mod common;
+
+use common::{open, shop};
+use sequelizer_engine::Transaction;
+use sequelizer_engine::result::Cell;
+use sequelizer_lake::{Address, Catalog, Lake, OpenRows, Opening, Ran, Storage};
+
+fn rows<'c>(lake: &'c Lake, sql: &str) -> OpenRows<'c> {
+    match lake.run(sql).unwrap() {
+        Ran::Rows(rows) => *rows,
+        Ran::Done { .. } => panic!("rows"),
+    }
+}
+
+fn text(page: &sequelizer_engine::result::Page, row: usize, column: usize) -> Option<String> {
+    match page.cell(row, column)? {
+        Cell::Text { text, .. } => Some(text.to_owned()),
+        Cell::Null => None,
+    }
+}
+
+#[test]
+fn rows_come_a_page_at_a_time_and_backwards_too() {
+    let folder = shop();
+    let lake = open(&folder);
+    let mut orders = rows(
+        &lake,
+        "SELECT * FROM sales.orders ORDER BY id -- newest last",
+    );
+    let names: Vec<&str> = orders.columns().iter().map(|c| &*c.name).collect();
+    assert_eq!(
+        names,
+        ["id", "customer_id", "status", "total", "placed_at", "tags"]
+    );
+    assert_eq!(&*orders.columns()[3].type_name, "DECIMAL(10,2)");
+    assert!(orders.columns()[0].numeric && !orders.columns()[2].numeric);
+
+    let first = orders.fetch(0, 256).unwrap();
+    assert_eq!(first.rows(), 256);
+    assert_eq!(text(&first, 0, 2).as_deref(), Some("paid"));
+    assert_eq!(text(&first, 3, 2), None);
+    assert_eq!(text(&first, 3, 5).as_deref(), Some("[a, b]"));
+    let last = orders.fetch(9_990, 256).unwrap();
+    assert_eq!((last.start, last.rows()), (9_990, 10));
+    assert_eq!(text(&last, 9, 0).as_deref(), Some("9999"));
+    assert_eq!(orders.known_len(), Some(10_000));
+    let back = orders.fetch(100, 2).unwrap();
+    assert_eq!(text(&back, 0, 0).as_deref(), Some("100"));
+}
+
+#[test]
+fn counting_leaves_the_rows_readable() {
+    let folder = shop();
+    let lake = open(&folder);
+    let mut orders = rows(&lake, "FROM sales.orders ORDER BY id");
+    assert_eq!(
+        text(&orders.fetch(0, 10).unwrap(), 9, 0).as_deref(),
+        Some("9")
+    );
+    assert_eq!(orders.count().unwrap(), 10_000);
+    let later = orders.fetch(5_000, 10).unwrap();
+    assert_eq!(text(&later, 0, 0).as_deref(), Some("5000"));
+}
+
+#[test]
+fn a_change_says_how_many_rows_and_an_odd_statement_still_shows_rows() {
+    let folder = shop();
+    let lake = open(&folder);
+    let changed = |sql: &str| match lake.run(sql).unwrap() {
+        Ran::Done { rows } => rows,
+        Ran::Rows(rows) => panic!("no rows, got {:?}", rows.columns()),
+    };
+    assert_eq!(
+        changed("UPDATE sales.orders SET status = 'x' WHERE id < 5"),
+        Some(5)
+    );
+    assert_eq!(
+        changed("WITH n AS (SELECT 1) INSERT INTO sales.customers SELECT 7, 'a', 'b' FROM n"),
+        Some(1)
+    );
+    assert_eq!(changed("CREATE TABLE sales.t (a INT)"), None);
+    let mut shown = rows(&lake, "SHOW ALL TABLES");
+    assert!(shown.fetch(0, 100).unwrap().rows() > 0);
+    let mut twice = rows(&lake, "SELECT 1 AS a, 2 AS a, NULL AS b");
+    let page = twice.fetch(0, 5).unwrap();
+    assert_eq!(text(&page, 0, 1).as_deref(), Some("2"));
+    assert_eq!(text(&page, 0, 2), None);
+}
+
+#[test]
+fn a_mistake_is_placed_in_the_statement_as_written() {
+    let folder = shop();
+    let lake = open(&folder);
+    let error = lake.run("SELECT nope FROM sales.orders").unwrap_err();
+    let failure = error.failure().unwrap();
+    assert_eq!(failure.at, Some(7), "{failure:?}");
+    assert!(failure.message.contains("nope"), "{failure:?}");
+    let error = lake
+        .run("SELECT id FROM sales.orders WHER id = 1 x")
+        .unwrap_err();
+    assert!(error.failure().unwrap().at.is_some(), "{error:?}");
+}
+
+#[test]
+fn a_transaction_is_followed_from_start_to_end() {
+    let folder = shop();
+    let lake = open(&folder);
+    assert_eq!(lake.transaction(), Transaction::Idle);
+    lake.run("BEGIN").unwrap();
+    assert_eq!(lake.transaction(), Transaction::Open);
+    lake.run("DELETE FROM sales.orders").unwrap();
+    lake.run("SELECT nope").unwrap_err();
+    lake.run("ROLLBACK").unwrap();
+    assert_eq!(lake.transaction(), Transaction::Idle);
+    assert_eq!(rows(&lake, "FROM sales.orders").count().unwrap(), 10_000);
+}
+
+#[test]
+fn a_statement_can_be_stopped_from_another_thread() {
+    let folder = shop();
+    let lake = open(&folder);
+    let canceller = lake.canceller();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let mut slow = rows(
+        &lake,
+        "SELECT count(*) FROM range(100000000000) a WHERE hash(a.range) = 1",
+    );
+    let error = slow.fetch(0, 1).unwrap_err();
+    drop(slow);
+    stop.join().unwrap();
+    assert!(error.interrupted(), "{error:?}");
+    assert_eq!(rows(&lake, "SELECT 1").fetch(0, 1).unwrap().rows(), 1);
+}
+
+#[test]
+fn opening_never_makes_a_lake() {
+    let folder = common::Folder::new();
+    let path = folder.catalog();
+    let error = Lake::open(
+        &Address {
+            catalog: Catalog::DuckDb { path: &path },
+            storage: Storage::Plain,
+        },
+        Opening::default(),
+    )
+    .unwrap_err();
+    assert!(!std::path::Path::new(&path).exists(), "{error}");
+}
+
+#[test]
+fn opened_read_only_nothing_in_it_changes() {
+    let folder = shop();
+    let path = folder.catalog();
+    let lake = Lake::open(
+        &Address {
+            catalog: Catalog::DuckDb { path: &path },
+            storage: Storage::Plain,
+        },
+        Opening { read_only: true },
+    )
+    .unwrap();
+    lake.run("DELETE FROM sales.orders").unwrap_err();
+    assert_eq!(rows(&lake, "FROM sales.orders").count().unwrap(), 10_000);
+}

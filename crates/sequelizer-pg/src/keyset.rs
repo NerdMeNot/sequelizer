@@ -17,56 +17,15 @@ use std::fmt::Write as _;
 
 use sequelizer_engine::filter::{Filter, Test};
 use sequelizer_engine::json::Step;
+pub use sequelizer_engine::rows::{
+    CommonValues, Export, Fields, KeyColumn, Part, RowKey, RowValue, RowsPlan, TableQuery,
+    TableRows, key_of, last_key,
+};
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::ddl::name;
-use crate::results::{Cell, INSIDE, Page, ResultColumn, inside_of, numeric, page_of};
+use crate::results::{INSIDE, Page, ResultColumn, inside_of, numeric, page_of};
 use crate::{Error, Result, Server};
-
-/// A key that orders a table's rows and tells each apart.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowKey {
-    pub columns: Vec<KeyColumn>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyColumn {
-    pub name: Box<str>,
-    /// As `format_type` writes it: `bigint`, `character varying(20)`.
-    pub type_name: Box<str>,
-}
-
-/// A table's first page, with its columns and where the key's columns
-/// are among them.
-#[derive(Debug)]
-pub struct TableRows {
-    pub columns: Box<[ResultColumn]>,
-    pub first: Page,
-    /// Each key column's position in `columns`, in key order.
-    pub key_at: Box<[usize]>,
-}
-
-/// Which rows of which table to read, and which of its columns.
-#[derive(Debug, Clone, Copy)]
-pub struct TableQuery<'a> {
-    pub schema: &'a str,
-    pub table: &'a str,
-    pub key: &'a RowKey,
-    /// Every one must hold for a row to be read.
-    pub filters: &'a [Filter],
-    /// The columns to read, by name; every column (`*`) when `None`. A
-    /// login that may read only some columns reads those.
-    pub columns: Option<&'a [Box<str>]>,
-}
-
-/// What the server expects a filtered read of a table to cost.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowsPlan {
-    /// The planner's estimate of the rows that pass.
-    pub rows: u64,
-    /// The index it would read, if any: without one it reads the table.
-    pub index: Option<Box<str>>,
-}
 
 /// Savepoint around a page read inside the person's transaction.
 const SAVEPOINT: &str = "sequelizer_page";
@@ -119,21 +78,6 @@ pub fn condition(filter: &Filter) -> String {
             unit.word(*amount)
         ),
     }
-}
-
-/// A row's columns by name, each as text (`None` for NULL).
-pub type Fields = Vec<(Box<str>, Option<Box<str>>)>;
-
-/// A column's most common values and the share of rows holding each.
-pub type CommonValues = Vec<(Box<str>, f32)>;
-
-/// One value of one row, read again by the row's key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RowValue {
-    /// No row has that key any more.
-    Gone,
-    Null,
-    Text(String),
 }
 
 /// The SQL for the value at `path` in a JSON column, to paste into a
@@ -331,44 +275,6 @@ fn newest_sql(query: &TableQuery<'_>, count: u32, cells: Cells) -> String {
 /// collation: the text types.
 fn collatable(type_name: &str) -> bool {
     matches!(type_name, "text" | "name" | "citext") || type_name.starts_with("character")
-}
-
-/// The key of the page's row `row`: its key columns' text, at `key_at`.
-/// `None` if a value is missing, null, or was cut to fit the page (a key
-/// that long can't be sent back whole).
-#[must_use]
-pub fn key_of(page: &Page, row: usize, key_at: &[usize]) -> Option<Box<[Box<str>]>> {
-    key_at
-        .iter()
-        .map(|&column| match page.cell(row, column)? {
-            Cell::Text { text, cut: false } => Some(text.into()),
-            Cell::Text { cut: true, .. } | Cell::Null => None,
-        })
-        .collect()
-}
-
-/// The page's last row's key, where the next page starts.
-#[must_use]
-pub fn last_key(page: &Page, key_at: &[usize]) -> Option<Box<[Box<str>]>> {
-    key_of(page, page.rows().checked_sub(1)?, key_at)
-}
-
-/// How an export writes rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Export {
-    Text(sequelizer_engine::export::Format),
-    /// One INSERT into the table per part.
-    Insert,
-}
-
-/// A part of an export: its rows written whole (no value is cut, unlike a
-/// page for the grid), how many, and the key to read the next part after;
-/// `None` once the rows have run out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
-    pub text: String,
-    pub rows: u32,
-    pub next: Option<Box<[Box<str>]>>,
 }
 
 /// `messages`' rows written as `how`, with `columns`' names and kinds

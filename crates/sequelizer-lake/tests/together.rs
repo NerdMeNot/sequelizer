@@ -1,0 +1,94 @@
+//! Sessions open on one lake at the same time.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test helper that fails is a failed test"
+)]
+
+mod common;
+
+use common::{open, shop};
+use sequelizer_engine::result::Limits;
+use sequelizer_engine::{AiAccess, AiScope, Marked, Personal};
+use sequelizer_lake::{Address, AiLake, Catalog, Lake, Ran, Reading, Storage};
+
+fn count(lake: &Lake) -> u64 {
+    match lake.run("FROM sales.orders").unwrap() {
+        Ran::Rows(mut rows) => rows.count().unwrap(),
+        Ran::Done { .. } => panic!("rows"),
+    }
+}
+
+#[test]
+fn windows_on_one_file_see_each_others_changes() {
+    let folder = shop();
+    let (one, two) = (open(&folder), open(&folder));
+    one.run("DELETE FROM sales.orders WHERE id < 10").unwrap();
+    assert_eq!(count(&two), 9_990);
+    // Each has its own transaction.
+    two.run("BEGIN").unwrap();
+    two.run("DELETE FROM sales.orders").unwrap();
+    assert_eq!(count(&one), 9_990);
+    two.run("ROLLBACK").unwrap();
+    drop(one);
+    assert_eq!(count(&two), 9_990);
+    drop(two);
+    assert_eq!(count(&open(&folder)), 9_990);
+}
+
+#[test]
+fn the_ai_reads_the_lake_as_it_is_while_a_window_changes_it() {
+    let folder = shop();
+    let person = open(&folder);
+    let path = folder.catalog();
+    let address = Address {
+        catalog: Catalog::DuckDb { path: &path },
+        storage: Storage::Plain,
+    };
+    let reading = Reading {
+        access: AiAccess::Read,
+        scope: AiScope::everything(),
+        limits: Limits::default(),
+        personal: (Personal::Sent, Marked::default()),
+    };
+    let ai = AiLake::open(&address).unwrap();
+    let counted = |ai: &AiLake| {
+        let rows = ai
+            .read("SELECT count(*) FROM shop.sales.orders", &reading)
+            .unwrap();
+        rows.rows[0][0].as_deref().map(str::to_owned)
+    };
+    assert_eq!(counted(&ai).as_deref(), Some("10000"));
+    assert!(!ai.is_old().unwrap());
+    person
+        .run("DELETE FROM sales.orders WHERE id < 10")
+        .unwrap();
+    assert!(ai.is_old().unwrap());
+    let ai = AiLake::open(&address).unwrap();
+    assert_eq!(counted(&ai).as_deref(), Some("9990"));
+}
+
+#[test]
+fn a_question_reads_and_can_never_write() {
+    let folder = shop();
+    let lake = open(&folder);
+    let rows = lake
+        .read_only_rows("SELECT id FROM sales.orders ORDER BY id;", 3)
+        .unwrap();
+    assert_eq!((rows.rows.len(), rows.more), (3, true));
+    for sql in [
+        "DELETE FROM sales.orders",
+        "WITH x AS (DELETE FROM sales.orders RETURNING *) SELECT * FROM x",
+        "SELECT 1; COMMIT; DELETE FROM sales.orders",
+        "SELECT 1); COMMIT; DELETE FROM sales.orders; SELECT * FROM (SELECT 1",
+        "SELECT * FROM ducklake_expire_snapshots('shop', older_than => now())",
+        "SELECT * FROM ducklake_merge_adjacent_files('shop')",
+    ] {
+        lake.read_only_rows(sql, 3).expect_err(sql);
+    }
+    assert_eq!(count(&lake), 10_000);
+    assert!(lake.snapshots(None, None, 99).unwrap().len() > 3);
+    lake.run("BEGIN").unwrap();
+    lake.read_only_rows("SELECT 1", 3).unwrap();
+    assert!(lake.transaction().is_open());
+}

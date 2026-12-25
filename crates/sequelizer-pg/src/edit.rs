@@ -11,6 +11,7 @@
 //! number), which the server reads as the column's own type, so enums,
 //! domains and arrays need no casts.
 
+pub use sequelizer_engine::edit::{Applied, Statement};
 use sequelizer_engine::edit::{Edits, Pending, Refusal};
 use tokio_postgres::SimpleQueryMessage;
 
@@ -26,26 +27,6 @@ pub struct Target<'a> {
     pub key: &'a RowKey,
     /// Each column's name and type, as `format_type` writes it.
     pub types: &'a [(&'a str, &'a str)],
-}
-
-/// One statement of a commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Statement {
-    pub sql: String,
-    /// Said after it in the script, as a comment.
-    pub note: Option<&'static str>,
-    /// For an existing row, its table and the conditions that find it as
-    /// the person saw it, to look for when the statement touches none.
-    seen: Option<(String, String)>,
-}
-
-/// What a commit did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Applied {
-    /// Committed: every statement touched its row.
-    Done { rows: u64 },
-    /// Rolled back, and why.
-    Refused(Refusal),
 }
 
 /// Exact numbers, written bare.

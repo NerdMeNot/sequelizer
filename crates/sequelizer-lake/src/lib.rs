@@ -1,0 +1,251 @@
+//! `DuckLake` for Sequelizer.
+//!
+//! A lake is not a server: a SQL database (its catalog) lists the tables,
+//! their files and every snapshot, and the rows are Parquet files on this
+//! computer or in an object store. `DuckDB`, linked in with all it needs
+//! (`scripts/duckdb.sh`), reads and writes both; nothing is downloaded
+//! while the app runs, and nothing of `DuckDB`'s own is kept on disk.
+//!
+//! A [`Lake`] holds two connections to one `DuckDB`: the person's, with
+//! their transaction and their open rows, and one for what Sequelizer
+//! reads itself, so a refresh never disturbs either. Everything here
+//! blocks: each lake is used from a thread of its own.
+//!
+//! A catalog that is a `DuckDB` file is open in one `DuckDB` at a time in
+//! the whole program (`shared.rs`): the lock on the file keeps other
+//! programs out, but not a second one in this program, and two would
+//! write over each other.
+
+use std::cell::Cell as StdCell;
+use std::sync::Arc;
+
+use duckdb::InterruptHandle;
+use sequelizer_engine::{Capabilities, Engine, Transaction, Version};
+
+mod address;
+mod ai;
+mod catalog;
+mod error;
+pub mod history;
+mod plan;
+mod rows;
+mod shared;
+mod sql;
+pub mod table;
+
+pub use address::{Address, Catalog, Keys, Pasted, PastedCatalog, Storage, Store, read_address};
+pub use ai::{AiLake, Reading};
+pub use catalog::Mention;
+pub use error::{Error, Failure, Result};
+pub use rows::{OpenRows, Ran};
+pub use sql::{literal, name, plain_name, plain_table};
+
+/// An open lake.
+pub struct Lake {
+    /// The person's: their statements, transaction and open rows.
+    person: duckdb::Connection,
+    /// Sequelizer's own reads.
+    side: duckdb::Connection,
+    /// What the session calls the lake.
+    alias: Box<str>,
+    /// The catalog's own tables, as a prefix: `"__ducklake_metadata_x"."public"`.
+    meta: Box<str>,
+    /// The lake's format.
+    version: Version,
+    transaction: StdCell<Transaction>,
+    /// For a lake listed in a `DuckDB` file: the one `DuckDB` this
+    /// program has that file open in, kept while any lake uses it.
+    #[expect(dead_code, reason = "held, so the file stays open in this one DuckDB")]
+    shared: Option<Arc<shared::Instance>>,
+}
+
+impl std::fmt::Debug for Lake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lake")
+            .field("alias", &self.alias)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stops what a lake is running, from any thread.
+#[derive(Clone)]
+pub struct Canceller(Arc<InterruptHandle>);
+
+impl std::fmt::Debug for Canceller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Canceller")
+    }
+}
+
+impl Canceller {
+    pub fn cancel(&self) {
+        self.0.interrupt();
+    }
+}
+
+/// How a lake is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Opening {
+    /// Nothing in the lake can be changed.
+    pub read_only: bool,
+}
+
+/// What every session starts with. Nothing is fetched, kept or guessed:
+/// extensions are inside already, secrets last as long as the session, and
+/// a query too large for its share of memory spills to a file.
+fn settings() -> Result<duckdb::Config> {
+    let spill = std::env::temp_dir().join("sequelizer-lake");
+    Ok(duckdb::Config::default()
+        .enable_autoload_extension(false)?
+        .with("autoinstall_known_extensions", "false")?
+        .with("allow_community_extensions", "false")?
+        .with("allow_persistent_secrets", "false")?
+        .with("errors_as_json", "true")?
+        // The first crashes on `ORDER BY … LIMIT` over a PostgreSQL
+        // catalog's own tables (2.0.1); the second answers `max(email)`
+        // from kept figures, in a plan that doesn't say it read `email`,
+        // which the AI's guard must see.
+        .with(
+            "disabled_optimizers",
+            "remote_pushdown,statistics_propagation",
+        )?
+        .with("max_memory", "4GB")?
+        .with("temp_directory", spill.to_string_lossy())?
+        .custom_user_agent("sequelizer")?)
+}
+
+impl Lake {
+    /// Opens the lake at `address`.
+    pub fn open(address: &Address<'_>, opening: Opening) -> Result<Self> {
+        address.catalog.must_exist()?;
+        let alias = address::alias(address.catalog.lake_name());
+        let shared = match address.catalog {
+            Catalog::DuckDb { path } if !opening.read_only => Some(shared::instance(path, || {
+                attached(address, &alias, opening)
+            })?),
+            _ => None,
+        };
+        let person = match &shared {
+            Some(shared) => shared.connection()?,
+            None => attached(address, &alias, opening)?,
+        };
+        person.execute_batch(&format!("USE {}", name(&alias)))?;
+        let side = person.try_clone()?;
+        side.execute_batch(&format!("USE {}", name(&alias)))?;
+        let version = format_of(&side, &alias)?;
+        let meta = address.catalog.own_tables(&alias);
+        Ok(Self {
+            person,
+            side,
+            alias: alias.into(),
+            meta: meta.into(),
+            version,
+            transaction: StdCell::new(Transaction::Idle),
+            shared,
+        })
+    }
+
+    /// What the person's session calls the lake: `shop` in
+    /// `shop.sales.orders`.
+    #[must_use]
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    /// The version of the lake's format.
+    #[must_use]
+    pub const fn version(&self) -> Version {
+        self.version
+    }
+
+    #[must_use]
+    pub const fn capabilities(&self) -> Capabilities {
+        Engine::DuckLake.capabilities(self.version)
+    }
+
+    /// Stops the person's statement.
+    #[must_use]
+    pub fn canceller(&self) -> Canceller {
+        Canceller(self.person.interrupt_handle())
+    }
+
+    /// The person's transaction as of their last statement.
+    #[must_use]
+    pub fn transaction(&self) -> Transaction {
+        self.transaction.get()
+    }
+
+    /// Keeps up with the transaction, which `DuckDB` doesn't report.
+    fn note_transaction(&self, word: &str, ran: &Result<Ran<'_>>) {
+        let now = self.transaction.get();
+        let next = match (ran, word) {
+            (Ok(_), "BEGIN" | "START") => Transaction::Open,
+            // A commit that fails (someone else changed the same rows)
+            // leaves nothing to end.
+            (Ok(_), "ROLLBACK" | "ABORT") | (_, "COMMIT" | "END") => Transaction::Idle,
+            (Err(_), _) if now.is_open() && self.is_aborted() => Transaction::Failed,
+            _ => now,
+        };
+        self.transaction.set(next);
+    }
+
+    /// Whether the person's transaction can only be rolled back.
+    fn is_aborted(&self) -> bool {
+        self.person
+            .execute_batch("SELECT 1")
+            .is_err_and(|error| Error::from(error).aborted())
+    }
+}
+
+/// A new `DuckDB` with the lake attached as `alias`.
+fn attached(address: &Address<'_>, alias: &str, opening: Opening) -> Result<duckdb::Connection> {
+    let connection = duckdb::Connection::open_in_memory_with_flags(settings()?)?;
+    let secrets = [
+        address.catalog.secret(),
+        match &address.storage {
+            Storage::Plain => None,
+            Storage::Keys(keys) => Some(keys.secret()),
+        },
+    ];
+    for secret in secrets.into_iter().flatten() {
+        connection.execute_batch(&secret).map_err(|error| {
+            // Its own words may quote the statement, secret and all.
+            Error::Unexpected(
+                match Error::from(error).failure() {
+                    Some(failure) if !failure.kind.is_empty() => {
+                        format!("DuckDB would not take these details ({})", failure.kind)
+                    }
+                    _ => "DuckDB would not take these details".to_owned(),
+                }
+                .into(),
+            )
+        })?;
+    }
+    let how = address::Attach {
+        read_only: opening.read_only,
+    };
+    connection.execute_batch(&address.catalog.attach(alias, how))?;
+    Ok(connection)
+}
+
+/// The lake's format, which it says itself.
+fn format_of(side: &duckdb::Connection, alias: &str) -> Result<Version> {
+    let version: String = side.query_row(
+        &format!(
+            "SELECT value FROM {}.options() WHERE option_name = 'version'",
+            name(alias)
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(version_of(&version))
+}
+
+/// `1.1`, or `1.1-dev1`.
+fn version_of(text: &str) -> Version {
+    let mut parts = text
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|part| part.parse().unwrap_or(0));
+    Version::new(parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}

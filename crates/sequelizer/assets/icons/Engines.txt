@@ -4,3 +4,9 @@ engine-postgres.svg: the PostgreSQL elephant, as one path, from Simple
 Icons (https://simpleicons.org), which publishes its icons under CC0 1.0
 Universal. The PostgreSQL name and logo are trademarks of their owner;
 Sequelizer uses the logo only to say which engine a database runs on.
+
+engine-ducklake.svg: the mark of DuckLake's logo as one path, from the
+DuckLake repository (https://github.com/duckdb/ducklake, logo/), which is
+under the MIT licence. The DuckLake name and logo are trademarks of the
+DuckDB Foundation; Sequelizer uses the logo only to say which engine a
+database runs on.

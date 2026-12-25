@@ -1,0 +1,263 @@
+//! Why something failed, in words for the person.
+
+use sequelizer_engine::ConnectProblem;
+use sequelizer_engine::json::{self, Step};
+use sequelizer_engine::result::PageTooLarge;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// `DuckDB` refused or failed.
+    #[error("{}", .0.message)]
+    Engine(Box<Failure>),
+    /// The AI's session may not run this.
+    #[error("{0}")]
+    Refused(Box<str>),
+    #[error("{0}")]
+    Unexpected(Box<str>),
+    #[error(transparent)]
+    TooLarge(#[from] PageTooLarge),
+}
+
+/// What `DuckDB` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// `Parser`, `Binder`, `Catalog`, `IO`…; empty when it didn't say.
+    pub kind: Box<str>,
+    pub message: Box<str>,
+    /// What it suggests, when it does.
+    pub hint: Option<Box<str>>,
+    /// Where in the statement, in bytes from its start.
+    pub at: Option<usize>,
+}
+
+impl Error {
+    #[must_use]
+    pub const fn failure(&self) -> Option<&Failure> {
+        match self {
+            Self::Engine(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    /// The person stopped it.
+    #[must_use]
+    pub fn interrupted(&self) -> bool {
+        self.failure().is_some_and(|failure| {
+            &*failure.kind == "INTERRUPT"
+                || &*failure.kind == "Interrupt"
+                || failure.message.starts_with("Interrupted")
+        })
+    }
+
+    /// The transaction can only be rolled back now.
+    #[must_use]
+    pub fn aborted(&self) -> bool {
+        self.failure().is_some_and(|failure| {
+            failure.message.contains("transaction is aborted")
+                || failure.message.contains("transaction has been invalidated")
+        })
+    }
+
+    /// Why opening the lake failed, for the connection screens.
+    #[must_use]
+    pub fn connect_problem(&self) -> ConnectProblem {
+        let Some(failure) = self.failure() else {
+            return ConnectProblem::Other;
+        };
+        let said = |words: &[&str]| words.iter().any(|word| failure.message.contains(word));
+        if said(&["no password supplied"]) {
+            ConnectProblem::PasswordNeeded
+        } else if said(&["password authentication failed"]) {
+            ConnectProblem::PasswordRefused
+        } else if said(&["no pg_hba.conf entry", "is not permitted to log in"]) {
+            ConnectProblem::NotAllowed
+        } else if said(&["could not translate host name"]) {
+            ConnectProblem::UnknownHost
+        } else if said(&["timeout expired", "timed out"]) {
+            ConnectProblem::TimedOut
+        } else if said(&[
+            "Connection refused",
+            "could not connect",
+            "No route to host",
+        ]) {
+            ConnectProblem::Unreachable
+        } else if said(&[
+            "SSL error",
+            "certificate verify failed",
+            "server does not support SSL",
+        ]) {
+            ConnectProblem::Tls
+        } else if said(&["database \"", "does not exist"])
+            && failure.message.contains("FATAL")
+            && failure.message.contains("does not exist")
+        {
+            ConnectProblem::NoSuchDatabase
+        } else {
+            ConnectProblem::Other
+        }
+    }
+
+    /// The same failure of a statement that had `extra` bytes put before
+    /// it.
+    pub(crate) fn after(self, extra: usize) -> Self {
+        match self {
+            Self::Engine(failure) => Self::Engine(Box::new(Failure {
+                at: failure.at.and_then(|at| at.checked_sub(extra)),
+                ..*failure
+            })),
+            other => other,
+        }
+    }
+}
+
+impl From<duckdb::Error> for Error {
+    fn from(error: duckdb::Error) -> Self {
+        match error {
+            duckdb::Error::DuckDBFailure(_, Some(said)) => Self::Engine(Box::new(read(&said))),
+            other => Self::Engine(Box::new(Failure {
+                kind: "".into(),
+                message: other.to_string().into(),
+                hint: None,
+                at: None,
+            })),
+        }
+    }
+}
+
+/// Reads what `DuckDB` said: the JSON it is asked to say it in, or, from
+/// its parser, plain words with the line below them.
+fn read(said: &str) -> Failure {
+    json_said(said).unwrap_or_else(|| plain_said(said))
+}
+
+fn json_said(said: &str) -> Option<Failure> {
+    let text = said.trim();
+    // Some wrap the JSON in words of their own.
+    let text = text.get(text.find("{\"exception_type\"")?..)?;
+    let lines = json::lines(text)?;
+    let field = |name: &str| {
+        lines.iter().find_map(|line| match line.path.as_deref()? {
+            [Step::Key(key)] if **key == *name => line.scalar.as_ref()?.text().map(str::to_owned),
+            _ => None,
+        })
+    };
+    let whole = field("exception_message")?;
+    let (message, hint) = parted(&whole);
+    Some(Failure {
+        kind: field("exception_type").unwrap_or_default().into(),
+        message,
+        hint,
+        at: field("position").and_then(|at| at.parse().ok()),
+    })
+}
+
+/// The first line is what went wrong; what follows it is advice.
+fn parted(whole: &str) -> (Box<str>, Option<Box<str>>) {
+    let whole = whole.trim();
+    match whole.split_once('\n') {
+        Some((message, advice)) if !advice.trim().is_empty() => {
+            (message.trim().into(), Some(advice.trim().into()))
+        }
+        _ => (whole.into(), None),
+    }
+}
+
+/// `Parser Error: syntax error at or near "1"`, a line of the statement,
+/// and a caret under where it is.
+fn plain_said(said: &str) -> Failure {
+    let (words, shown) = said.split_once("\n\nLINE ").unwrap_or((said, ""));
+    let (kind, message) = match words.split_once(" Error: ") {
+        Some((kind, message)) if !kind.contains(char::is_whitespace) => (kind, message),
+        _ => ("", words),
+    };
+    let (message, hint) = parted(message);
+    Failure {
+        kind: kind.into(),
+        message,
+        hint,
+        at: caret(shown),
+    }
+}
+
+/// Where the caret points, when the statement's first line is shown whole.
+fn caret(shown: &str) -> Option<usize> {
+    let mut lines = shown.lines();
+    let first = lines.next()?;
+    let pointer = lines.next()?;
+    let (number, text) = first.split_once(": ")?;
+    let before = "LINE ".len() + number.len() + ": ".len();
+    if number != "1" || text.starts_with("...") {
+        return None;
+    }
+    let across = pointer.find('^')?.checked_sub(before)?;
+    // The caret counts characters across; the statement, bytes along.
+    text.char_indices().nth(across).map(|(at, _)| at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_in_json_says_what_where_and_what_to_try() {
+        let failure = read(
+            "{\"exception_type\":\"Catalog\",\"exception_message\":\"Table with name nope does \
+             not exist!\\nDid you mean \\\"orders\\\"?\",\"position\":\"14\",\"type\":\"Table\"}",
+        );
+        assert_eq!(&*failure.kind, "Catalog");
+        assert_eq!(&*failure.message, "Table with name nope does not exist!");
+        assert_eq!(failure.hint.as_deref(), Some("Did you mean \"orders\"?"));
+        assert_eq!(failure.at, Some(14));
+    }
+
+    #[test]
+    fn a_failure_in_words_is_placed_by_its_caret() {
+        let failure = read(
+            "Parser Error: syntax error at or near \"1\"\n\nLINE 1: SELEC 1;\n              ^",
+        );
+        assert_eq!(&*failure.message, "syntax error at or near \"1\"");
+        assert_eq!(failure.at, Some(6));
+        let cut = read("Parser Error: no\n\nLINE 1: ...a 1;\n              ^");
+        assert_eq!(cut.at, None);
+        let later = read("Parser Error: no\n\nLINE 2: a 1;\n              ^");
+        assert_eq!(later.at, None);
+    }
+
+    #[test]
+    fn anything_else_is_said_as_it_is() {
+        assert_eq!(&*read("something odd").message, "something odd");
+        assert_eq!(&*read("").message, "");
+        assert_eq!(read("{\"exception_type\"").at, None);
+    }
+
+    #[test]
+    fn a_failed_sign_in_is_told_from_a_server_that_isnt_there() {
+        let problem = |message: &str| {
+            Error::Engine(Box::new(Failure {
+                kind: "IO".into(),
+                message: message.into(),
+                hint: None,
+                at: None,
+            }))
+            .connect_problem()
+        };
+        assert_eq!(
+            problem("Unable to connect: FATAL: password authentication failed for user \"a\""),
+            ConnectProblem::PasswordRefused
+        );
+        assert_eq!(
+            problem("Unable to connect: fe_sendauth: no password supplied"),
+            ConnectProblem::PasswordNeeded
+        );
+        assert_eq!(
+            problem("connection to server at \"127.0.0.1\", port 1 failed: Connection refused"),
+            ConnectProblem::Unreachable
+        );
+        assert_eq!(
+            problem("FATAL:  database \"x\" does not exist"),
+            ConnectProblem::NoSuchDatabase
+        );
+    }
+}

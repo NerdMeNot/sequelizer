@@ -1,0 +1,25 @@
+[package]
+name = "sequelizer-lake"
+description = "DuckLake for Sequelizer: opening a lake with DuckDB, its rows, its catalog, its history, and the AI's locked session."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Tests that need a PostgreSQL catalog and S3 storage; see scripts/test-lake.sh. Those on
+# local files need nothing and always run.
+server-tests = []
+
+[dependencies]
+sequelizer-context.workspace = true
+sequelizer-engine.workspace = true
+duckdb.workspace = true
+thiserror.workspace = true
+
+[[test]]
+name = "server"
+required-features = ["server-tests"]
+
+[lints]
+workspace = true

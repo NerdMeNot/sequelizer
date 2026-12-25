@@ -21,8 +21,32 @@ or to try a query you aren't sure of; the names :v1 and so on work there too. \
 Its rows may be cut short: never add up from them. \
 Your answer is run for the person afterwards: don't run it only to see the figures.";
 
+/// Said once to an answer in words that came after a look: often it is
+/// what the model noted for itself, not an answer.
+pub const WORDS_CHECK: &str = "\
+The person sees only that, and never what you looked at. If it answers their question whole, say it again. \
+If they still wait for a figure or for rows, answer with the lines and the query instead, in the form given.";
+
 /// Said with the last look there is.
 pub const LAST_LOOK: &str = "That was the last look: answer now, with what you have.";
+
+/// Whether the server stopped a query for taking too long.
+#[must_use]
+pub fn too_slow(error: &str) -> bool {
+    // PostgreSQL's words, then a lake's.
+    error.contains("statement timeout") || error.contains("seconds and was stopped")
+}
+
+/// What the model is sent when its query was stopped for that.
+#[must_use]
+pub fn slow_request(request: &str, written: &str) -> String {
+    format!(
+        "{request}\n\nYou answered with this query:\n```sql\n{written}\n```\n\
+         It means the right thing, but it took too long and was stopped. Write one that gives the \
+         same rows with far less work: read each large table once, gather or join its rows as a \
+         set rather than looking them up again for every row, and leave out what isn't needed. {AGAIN}"
+    )
+}
 
 /// The most missing stretches for their place to be a gap, as a share of
 /// the rows there are: one in so many. More, and things just happen seldom.
@@ -192,6 +216,16 @@ mod tests {
         let rows: Vec<[Option<&str>; 2]> = times.iter().map(|t| [Some(*t), Some("3")]).collect();
         let rows: Vec<&[Option<&str>]> = rows.iter().map(<[_; 2]>::as_slice).collect();
         doubted(&["when", "n"], &rows)
+    }
+
+    #[test]
+    fn a_query_stopped_for_time_is_told_from_one_that_is_wrong() {
+        assert!(too_slow("canceling statement due to statement timeout"));
+        assert!(too_slow(
+            "the query took more than 30 seconds and was stopped"
+        ));
+        assert!(!too_slow("column \"at\" does not exist"));
+        assert!(slow_request("Q", "SELECT 1").contains("```sql\nSELECT 1\n```"));
     }
 
     #[test]

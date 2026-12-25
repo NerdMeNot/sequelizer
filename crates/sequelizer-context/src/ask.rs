@@ -37,8 +37,8 @@ pub mod write;
 
 pub use carried::{Carried, about_query};
 pub use doubt::{
-    LAST_LOOK, LOOK_RULES, TRY_RULES, again_request, doubt_request, doubts, same_query,
-    wrong_request,
+    LAST_LOOK, LOOK_RULES, TRY_RULES, WORDS_CHECK, again_request, doubt_request, doubts,
+    same_query, slow_request, too_slow, wrong_request,
 };
 pub use glance::{Glimpse, glance};
 pub use period::{Day, Period};
@@ -47,11 +47,11 @@ pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source};
 pub use reads::{rows_read, step_of};
 pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use understand::{
-    Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, known_values, read_answer,
-    understand_request, with_named,
+    Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, holds_against, known_values,
+    read_answer, understand_request, with_named,
 };
 pub use values::{Indexed, Values};
 pub use write::{
-    CHECK_RULES, SUMMARY_RULES, Unfilled, fill, fix_request, may_be_wrong, named, redact, sql_of,
-    wrong_in,
+    CHECK_RULES, NEXT_RULES, SUMMARY_RULES, Unfilled, fill, fix_request, may_be_wrong, named,
+    redact, split_next, sql_of, wrong_in,
 };

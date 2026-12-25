@@ -67,14 +67,16 @@ fn row(id: &str, at: usize, press: Option<&Press>, palette: &Palette) -> Statefu
     })
 }
 
-/// A ranking: each against the largest.
+/// A ranking's first `shown`: each against the largest.
 pub(super) fn bars(
     id: &str,
     along: Along<'_>,
     marked: &[usize],
+    shown: usize,
     press: Option<&Press>,
     palette: &Palette,
 ) -> Div {
+    // Sized by them all, so showing the rest moves none.
     let most = values(along).map(|(_, v)| v.abs()).fold(0., f64::max);
     let names = holding(values(along).map(|(name, _)| name));
     let said: Vec<String> = values(along).map(|(_, v)| figure(v)).collect();
@@ -83,43 +85,48 @@ pub(super) fn bars(
         .flex()
         .flex_col()
         .gap(px(S2))
-        .children(values(along).enumerate().map(|(at, (name, value))| {
-            let color = if marked.contains(&at) {
-                palette.accent
-            } else {
-                palette.bar
-            };
-            row(id, at, press, palette)
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .small()
-                .child(
-                    div()
-                        .w(px(names))
-                        .max_w(relative(0.36))
-                        .flex_none()
-                        .truncate()
-                        .child(name.to_owned()),
-                )
-                .child(
-                    div().flex_1().h(px(BAR)).child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction_of(value.abs(), most).max(0.004)))
-                            .rounded_r(px(RADIUS_SMALL))
-                            .bg(rgb(color)),
-                    ),
-                )
-                .child(
-                    div()
-                        .w(px(figures))
-                        .flex_none()
-                        .text_right()
-                        .tabular()
-                        .child(figure(value)),
-                )
-        }))
+        .children(
+            values(along)
+                .enumerate()
+                .take(shown)
+                .map(|(at, (name, value))| {
+                    let color = if marked.contains(&at) {
+                        palette.accent
+                    } else {
+                        palette.bar
+                    };
+                    row(id, at, press, palette)
+                        .flex()
+                        .items_center()
+                        .gap(px(S3))
+                        .small()
+                        .child(
+                            div()
+                                .w(px(names))
+                                .max_w(relative(0.36))
+                                .flex_none()
+                                .truncate()
+                                .child(name.to_owned()),
+                        )
+                        .child(
+                            div().flex_1().h(px(BAR)).child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction_of(value.abs(), most).max(0.004)))
+                                    .rounded_r(px(RADIUS_SMALL))
+                                    .bg(rgb(color)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .w(px(figures))
+                                .flex_none()
+                                .text_right()
+                                .tabular()
+                                .child(figure(value)),
+                        )
+                }),
+        )
 }
 
 /// A part of a whole as people say it: "34%".

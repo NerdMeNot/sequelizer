@@ -482,6 +482,10 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             if self.values(at).any(|value| value == name) {
                 return Some((at, Some(name.into())));
             }
+            if name == BLANK {
+                let blank = self.values(at).find(|value| value.trim().is_empty())?;
+                return Some((at, Some(Box::from(blank))));
+            }
             (name == EMPTY).then_some((at, None))
         };
         match plot {
@@ -702,7 +706,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
                 .into_iter()
                 .map(|name| Series {
                     values: filled(&|row| self.cell(row, names) == Some(&*name), value),
-                    name,
+                    name: called(Some(&name)).into(),
                 })
                 .collect(),
             _ => numbers
@@ -730,7 +734,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         let read: Vec<(Box<str>, f64)> = (0..self.rows.len())
             .map(|row| {
                 (
-                    self.cell(row, name).unwrap_or(EMPTY).into(),
+                    called(self.cell(row, name)).into(),
                     self.cell(row, value).and_then(number).unwrap_or(0.),
                 )
             })
@@ -777,6 +781,19 @@ pub type Held = Vec<(usize, Option<Box<str>>)>;
 
 /// What a row whose name is NULL is called.
 const EMPTY: &str = "(empty)";
+/// What one whose name is there but holds nothing is called: never a mark
+/// with no name beside it.
+const BLANK: &str = "(blank)";
+
+/// A row's name as it is drawn.
+#[must_use]
+pub fn called(name: Option<&str>) -> &str {
+    match name {
+        None => EMPTY,
+        Some(name) if name.trim().is_empty() => BLANK,
+        Some(name) => name,
+    }
+}
 /// What the parts past the first few are called together.
 pub const OTHER: &str = "Other";
 

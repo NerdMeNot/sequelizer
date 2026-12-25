@@ -138,6 +138,11 @@ def ask(q, base, model, timeout, app, unasked, saved):
     (before,) = db.execute("SELECT coalesce(max(id), 0) FROM audit").fetchone()
     if model:
         db.execute("UPDATE setting SET value = ? WHERE key = 'ai.job.answers'", (model,))
+    if saved and unasked:
+        # Only in the copy: nobody is here to press Allow. A connection with
+        # no row of its own is as a personal environment starts.
+        db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
+                   "VALUES (?, 1, 100, 'sent', 1) ON CONFLICT (connection) DO UPDATE SET unasked = 1", (saved,))
     db.commit()
     db.close()
     env = dict(os.environ,

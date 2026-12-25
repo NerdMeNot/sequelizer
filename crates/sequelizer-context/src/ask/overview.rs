@@ -69,8 +69,18 @@ pub const MONTHS_SHOWN: u16 = 24;
 /// Above this many rows (by the catalog's estimate) the reads use a sample.
 const SAMPLE_ABOVE: u64 = 2_000_000;
 
-/// The table a question asks an overview of: it uses an overview's words
-/// and names exactly one table.
+/// Words that say nothing more is asked than an overview.
+const FILLERS: &[&str] = &[
+    "a", "about", "all", "an", "and", "at", "brief", "can", "contain", "contains", "could", "data",
+    "do", "does", "for", "full", "get", "give", "have", "i", "in", "inside", "is", "it", "its",
+    "like", "look", "looks", "me", "need", "of", "on", "please", "quick", "rows", "s", "see",
+    "short", "show", "table", "tables", "that", "the", "this", "through", "to", "us", "view",
+    "want", "what", "whats", "with", "would", "you", "your",
+];
+
+/// The table a question asks an overview of: it uses an overview's words,
+/// names exactly one table and asks for nothing else. "Profile the heroes
+/// whose score is…" is a question for figures.
 #[must_use]
 pub fn asks_overview<'c>(question: &str, catalog: &'c Catalog) -> Option<&'c Table> {
     let lower = question.to_lowercase();
@@ -90,7 +100,13 @@ pub fn asks_overview<'c>(question: &str, catalog: &'c Catalog) -> Option<&'c Tab
     let longest = named.iter().map(|t| t.name.table.len()).max()?;
     let mut best = named.into_iter().filter(|t| t.name.table.len() == longest);
     let table = best.next()?;
-    best.next().is_none().then_some(table)
+    let name = words(&table.name.table.replace('_', " "));
+    let schema = words(&table.name.schema.replace('_', " "));
+    let cued = |word: &String| CUES.iter().any(|cue| cue.split(' ').any(|c| c == word));
+    let only = said.iter().all(|word| {
+        cued(word) || FILLERS.contains(&&**word) || name.contains(word) || schema.contains(word)
+    });
+    (only && best.next().is_none()).then_some(table)
 }
 
 /// The percentage of a large table that is read; `None` for all of one
@@ -499,6 +515,15 @@ mod tests {
         assert_eq!(asked("Describe order events"), Some("order_events"));
         assert_eq!(asked("What were sales from orders last month?"), None);
         assert_eq!(asked("Give me an overview of the database"), None);
+        assert_eq!(asked("What's in public.orders, please?"), Some("orders"));
+        // Each was given an overview, and never its figure.
+        for figures in [
+            "I want to profile the orders whose total matches order 7. What is their average?",
+            "How many customers have no description?",
+            "I'm putting together a summary of customers. How many are adults?",
+        ] {
+            assert_eq!(asked(figures), None, "{figures}");
+        }
     }
 
     #[test]

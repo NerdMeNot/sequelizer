@@ -1643,7 +1643,7 @@ fn describes_the_shop(asked: &str) -> String {
          AND at < '2026-04-01' GROUP BY customer\n```"
             .to_owned()
     } else if asked.contains("Answer the question from these rows") {
-        "They come to **220**.".to_owned()
+        "They come to **220**.\nnext: How many orders are there?".to_owned()
     } else if asked.contains("only 9 is real") && asked.contains("Write the facts") {
         "leave_out:\n  - keep: \"status = 9\"\n    why: \"The rest are tests\"\n".to_owned()
     } else if asked.contains("amount is in cents") {
@@ -1676,6 +1676,10 @@ fn answers_figures(asked: &str) -> String {
     } else if asked.contains("How much sales") {
         "measure: sales | sales.refunds.amount | guess\n\
          ```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```"
+            .to_owned()
+    } else if asked.contains("Refunds by order") {
+        "measure: refunds | sales.refunds.amount\nby: by order | sales.refunds.order_id\n\
+         ```sql\nSELECT 'Order ' || order_id AS name, amount FROM sales.refunds ORDER BY 2 DESC\n```"
             .to_owned()
     } else if asked.contains("from Norway") {
         "measure: orders | sales.orders\nfilter: from Norway | sales.orders.note = Norway\n\

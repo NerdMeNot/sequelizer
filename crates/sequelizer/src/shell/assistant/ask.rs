@@ -257,9 +257,12 @@ pub(super) struct Asking {
     pub(super) was_ms: Option<u64>,
     /// What the rows answer, in a sentence or two.
     pub(super) summary: String,
+    /// What the person may want to ask next, as the model has it.
+    pub(super) next: Vec<Box<str>>,
     pub(super) trail: Vec<Step>,
     pub(super) trail_open: bool,
-    pub(super) sql_open: bool,
+    /// The face of its card shown whole, where that is cut short.
+    pub(super) whole: Option<Face>,
     /// The face of its card the person turned to, once they have.
     pub(super) face: Option<Face>,
     /// The months, after "Our year starts in…" was picked.
@@ -351,9 +354,10 @@ impl Asking {
             read_at: None,
             was_ms: None,
             summary: String::new(),
+            next: Vec::new(),
             trail: Vec::new(),
             trail_open: false,
-            sql_open: false,
+            whole: None,
             face: None,
             year_open: false,
             nothing: None,
@@ -891,6 +895,7 @@ impl Assistant {
         asking.ran = None;
         asking.nothing = None;
         asking.summary.clear();
+        asking.next.clear();
         asking.why = None;
         asking.tried = None;
         asking.note = None;
@@ -1231,10 +1236,11 @@ impl Assistant {
         }
     }
 
-    /// Shows a turn's whole query, or its first lines.
-    pub(super) fn toggle_sql(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Shows all of what a turn's card cuts short on `face`, a long query
+    /// or ranking, or its first lines again.
+    pub(super) fn toggle_whole(&mut self, index: usize, face: Face, cx: &mut Context<Self>) {
         if let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) {
-            asking.sql_open = !asking.sql_open;
+            asking.whole = (asking.whole != Some(face)).then_some(face);
             cx.notify();
         }
     }

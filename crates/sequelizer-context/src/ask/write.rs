@@ -183,7 +183,7 @@ Answer the question from these rows, as an analyst would, in at most three short
 Lead with the answer itself: the figure that answers it, said plainly with its unit. \
 Then, only if the rows show it, one sentence of context: how it changed, what dominates, \
 or a point code noticed as unusual. Then one caveat only if the rows suggest one \
-(a period not over yet, very few rows, values left out). \
+(a period not over yet, very few rows, values left out); with none, say nothing of it. \
 The person has read the note, if there is one: don't repeat or mention it, and answer for the time it says. \
 Never say what the rows don't hold or can't show, or how the query works. \
 No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows don't show.";
@@ -193,7 +193,55 @@ pub const CHECK_RULES: &str = "\
 \n\nFirst hold the query against the question. If its rows don't answer what was asked \
 (another thing is counted, a condition nobody asked for, a part of the question left out, \
 another time than the one asked for that the note doesn't explain), don't answer from them: say only \
-wrong: and in one sentence what is wrong. Few rows or a surprising figure isn't wrong.";
+wrong: and in one sentence what is wrong. Few rows or a surprising figure isn't wrong. \
+If they do answer it, just answer: say nothing of having checked.";
+
+/// Said after [`SUMMARY_RULES`]: what to ask next.
+pub const NEXT_RULES: &str = "\
+\n\nAfter the answer, on lines of their own, two or three questions the person would most likely ask next, each as\n\
+next: Which publishers have the heaviest heroes?\n\
+Short and in their kind of words, at most ten words each, standing on their own, each about something else that these rows raise. \
+Only what the tables given can answer. None where nothing worth asking follows.";
+
+/// How a line that asks something next starts.
+const NEXT: &str = "next:";
+/// The most questions offered next, and the longest one.
+const NEXTS: usize = 3;
+const NEXT_LONG: usize = 90;
+
+/// An answer's own words, and the questions to ask next that end them.
+/// Read while it still arrives too: a line that may become one is held.
+#[must_use]
+pub fn split_next(said: &str) -> (&str, Vec<&str>) {
+    fn next(line: &str) -> Option<&str> {
+        let line = line.trim_start_matches(['-', '*', ' ']);
+        let start = line.get(..NEXT.len())?;
+        start
+            .eq_ignore_ascii_case(NEXT)
+            .then(|| line.get(NEXT.len()..).unwrap_or_default().trim())
+    }
+    let mut at = 0;
+    let mut ends = None;
+    let mut asked = Vec::new();
+    for line in said.split_inclusive('\n') {
+        let open = !line.ends_with('\n');
+        let begun = line.trim().to_ascii_lowercase();
+        if let Some(question) = next(line) {
+            ends.get_or_insert(at);
+            let whole = (1..=NEXT_LONG).contains(&question.chars().count());
+            if whole && asked.len() < NEXTS && !asked.contains(&question) {
+                asked.push(question);
+            }
+        } else if open && !begun.is_empty() && NEXT.starts_with(&*begun) {
+            ends.get_or_insert(at);
+        }
+        at += line.len();
+    }
+    (
+        said.get(..ends.unwrap_or(at)).unwrap_or(said).trim_end(),
+        asked,
+    )
+}
 
 /// How an answer that is no answer starts.
 const WRONG: &str = "wrong:";
@@ -223,6 +271,22 @@ pub fn may_be_wrong(said: &str) -> bool {
 mod tests {
     use super::super::understand::UNDERSTAND_RULES;
     use super::*;
+
+    #[test]
+    fn what_to_ask_next_is_told_from_the_answer_as_it_arrives() {
+        let said = "Marvel made 387.\nnext: Who is heaviest?\n- Next: Who is heaviest?\nnext: \nnext: By year?";
+        let (words, next) = split_next(said);
+        assert_eq!(words, "Marvel made 387.");
+        assert_eq!(next, ["Who is heaviest?", "By year?"]);
+        // Never drawn as part of the answer, not even its first letters.
+        assert_eq!(split_next("Marvel made 387.\nne").0, "Marvel made 387.");
+        assert_eq!(
+            split_next("Marvel made 387.\nNew ones").0,
+            "Marvel made 387.\nNew ones"
+        );
+        assert_eq!(split_next("Next to none.").0, "Next to none.");
+        assert_eq!(split_next(""), ("", Vec::new()));
+    }
 
     #[test]
     fn a_value_the_question_names_is_named_in_the_query_it_is_about() {

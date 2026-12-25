@@ -78,6 +78,8 @@ struct Refused {
 struct SoFar {
     tries: usize,
     looked: bool,
+    /// An answer in words was held against the question already.
+    worded: bool,
     tried: Option<Tried>,
     /// It works, but code doubted it: used if nothing better comes.
     doubted: Option<Box<Written>>,
@@ -292,14 +294,11 @@ pub(super) enum PutRight {
 pub(super) async fn put_right(
     this: &WeakEntity<Assistant>,
     session: &Session,
-    wrong: &str,
+    said: String,
     cx: &mut AsyncApp,
+    request: impl FnOnce(&str, &str) -> String,
 ) -> PutRight {
-    let said = format!("Looked again: {wrong}");
-    let better = rewritten(this, session, said, cx, |request, before| {
-        ask::wrong_request(request, before, wrong)
-    })
-    .await;
+    let better = rewritten(this, session, said, cx, request).await;
     let Some(better) = better else {
         return PutRight::Stands;
     };
@@ -450,6 +449,10 @@ async fn work(
                 conversation.ask(&ask::doubt_request(&doubts));
                 note(this, "Checked the joins: a total may count rows twice", cx);
                 so_far.doubted = Some(written);
+            }
+            Ok(Came::Words(_)) if so_far.looked && !so_far.worded && step < STEPS => {
+                so_far.worded = true;
+                conversation.ask(ask::WORDS_CHECK);
             }
             Ok(came) => return Ok(came),
             Err(refused) => {
@@ -616,7 +619,7 @@ async fn there(
             continue;
         };
         let literal = format!("'{}'", value.replace('\'', "''"));
-        if !sql.contains(&literal) {
+        if !ask::holds_against(&sql, column, value) {
             continue;
         }
         let looked = (&**value, &*words);

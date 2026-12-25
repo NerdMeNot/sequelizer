@@ -175,9 +175,14 @@ impl Drawn {
     ) -> Option<AnyElement> {
         let drawn = match (&self.plot, self.chart) {
             (Plot::Table, _) => return None,
-            (Plot::Along { marks, series }, Chart::Bars) => {
-                parts::bars(id, (marks, series), &self.marked, press, palette)
-            }
+            (Plot::Along { marks, series }, Chart::Bars) => parts::bars(
+                id,
+                (marks, series),
+                &self.marked,
+                usize::MAX,
+                press,
+                palette,
+            ),
             (Plot::Along { marks, series }, Chart::Share) => {
                 parts::share(id, (marks, series), press, palette)
             }
@@ -215,6 +220,25 @@ impl Drawn {
         Some(drawn.into_any_element())
     }
 
+    /// How many bars a ranking has; `None` for any other chart.
+    pub fn ranked(&self) -> Option<usize> {
+        match (&self.plot, self.chart) {
+            (Plot::Along { marks, .. }, Chart::Bars) => Some(marks.len()),
+            _ => None,
+        }
+    }
+
+    /// A ranking's first `shown` bars, where that is what it is.
+    pub fn leading(&self, id: &str, shown: usize, palette: &Palette) -> Option<AnyElement> {
+        match (&self.plot, self.chart) {
+            (Plot::Along { marks, series }, Chart::Bars) => Some(
+                parts::bars(id, (marks, series), &self.marked, shown, None, palette)
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
+    }
+
     /// The chart on a tile of a dashboard: a figure's way there is beside
     /// it, a name the tile already has isn't said again, and a ranking takes
     /// the whole height.
@@ -242,10 +266,17 @@ impl Drawn {
                 Some(whole(id, figure, press).size_full().into_any_element())
             }
             (Plot::Along { marks, series }, Chart::Bars) => Some(
-                parts::bars(id, (marks, series), &self.marked, press, palette)
-                    .size_full()
-                    .justify_around()
-                    .into_any_element(),
+                parts::bars(
+                    id,
+                    (marks, series),
+                    &self.marked,
+                    usize::MAX,
+                    press,
+                    palette,
+                )
+                .size_full()
+                .justify_around()
+                .into_any_element(),
             ),
             _ => self.view(id, height, press, palette),
         }

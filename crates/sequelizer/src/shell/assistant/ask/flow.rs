@@ -148,8 +148,44 @@ pub(super) async fn run(
             // The person's press was for this query, not for another.
             answered(this, session, (rows, ms), (by_you, !by_you), cx).await
         }
+        Err(why) if ask::too_slow(&why) => slow(this, session, by == Actor::Person, cx).await,
         Err(why) => {
             failed(this, &format!("It didn't run: {why}"), cx);
+            State::Done
+        }
+    }
+}
+
+/// The query was stopped for taking too long: written again to do less,
+/// once.
+async fn slow(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    by_you: bool,
+    cx: &mut AsyncApp,
+) -> State {
+    let again = this
+        .read_with(cx, |assistant, _| {
+            let turn = assistant.turns.last()?;
+            // The person's own SQL stays theirs.
+            Some(turn.ask.as_ref()?.looked == Looked::NotYet && turn.own.is_none())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    let better = if again {
+        let said = "It took too long: writing one that does less".to_owned();
+        write::put_right(this, session, said, cx, ask::slow_request).await
+    } else {
+        write::PutRight::Stands
+    };
+    match better {
+        write::PutRight::Waits => State::Done,
+        write::PutRight::Ran(rows, ms) => {
+            answered(this, session, (rows, ms), (by_you, false), cx).await
+        }
+        write::PutRight::Stands => {
+            failed(this, "It took too long, so it was stopped.", cx);
             State::Done
         }
     }
@@ -199,7 +235,11 @@ async fn answered(
     let Some(wrong) = said(this, session, ran, checks, cx).await else {
         return State::Done;
     };
-    match write::put_right(this, session, &wrong, cx).await {
+    let said_so = format!("Looked again: {wrong}");
+    let right = write::put_right(this, session, said_so, cx, |request, before| {
+        ask::wrong_request(request, before, &wrong)
+    });
+    match right.await {
         write::PutRight::Waits => return State::Done,
         write::PutRight::Ran(rows, ms) => {
             let ran = Ran {
@@ -459,18 +499,15 @@ async fn sum_up(
 ) -> Option<String> {
     set_phase(this, Phase::Summing, "Reading the rows…", cx);
     let started = Instant::now();
-    let rules = if checks {
-        format!("{}{}", ask::SUMMARY_RULES, ask::CHECK_RULES)
-    } else {
-        ask::SUMMARY_RULES.to_owned()
-    };
+    let checking = if checks { ask::CHECK_RULES } else { "" };
+    let rules = [ask::SUMMARY_RULES, ask::NEXT_RULES, checking].concat();
     let (_, stepped) = one_shot(this, session, &rules, asking(request), Words::Summary, cx).await;
     let Ok(stepped) = stepped else {
         set_phase(this, Phase::Done, "", cx);
         return None;
     };
     let wrong = checks
-        .then(|| ask::wrong_in(&stepped.text).map(str::to_owned))
+        .then(|| ask::wrong_in(ask::split_next(&stepped.text).0).map(str::to_owned))
         .flatten();
     let what = if wrong.is_some() {
         "Held the rows against your question"
@@ -488,10 +525,14 @@ async fn sum_up(
         return wrong;
     }
     // Told once more that it is wrong, after it was put right: said plainly.
-    let text = ask::wrong_in(&stepped.text).unwrap_or(&stepped.text);
+    let (text, next) = ask::split_next(&stepped.text);
+    let text = ask::wrong_in(text).unwrap_or(text);
+    // Owned: they stay with the turn.
+    let next: Vec<Box<str>> = next.into_iter().map(Box::from).collect();
     this.update(cx, |assistant, cx| {
         let said = assistant.asking_mut().map(|asking| {
             text.trim().clone_into(&mut asking.summary);
+            asking.next = next;
             asking.phase = Phase::Done;
             told(asking.written.as_deref(), &asking.summary)
         });
@@ -570,7 +611,7 @@ fn summary_request(
             .as_ref()
             .map_or_else(String::new, |note| format!("\n\nThe note: {note}"));
         let query = asking.written.as_ref().map_or_else(String::new, |sql| {
-            format!("\n\nThe query:\n```sql\n{sql}\n```")
+            format!("\n\nThe query:\n```sql\n{sql}\n```{}", near(session, sql))
         });
         let before = if session.earlier.trim().is_empty() {
             String::new()
@@ -594,6 +635,51 @@ fn summary_request(
             )
         )
     })
+}
+
+/// The most tables, and the most columns of each, told for what to ask next.
+const NEAR: usize = 6;
+const NEAR_COLUMNS: usize = 30;
+
+/// The tables `sql` reads and those they point to, with their columns: what
+/// the next question can be about.
+fn near(session: &Session, sql: &str) -> String {
+    let read = sequelizer_sql::tables_in(
+        session.dialect,
+        sql,
+        &session.catalog,
+        &[session.dialect.home_schema()],
+    );
+    let read: Vec<&sequelizer_context::Table> = read
+        .iter()
+        .filter_map(|name| session.catalog.get(name))
+        .collect();
+    let beyond = read
+        .iter()
+        .flat_map(|table| &table.references)
+        .filter_map(|to| session.catalog.get(&to.target));
+    let mut told: Vec<&sequelizer_context::Table> = Vec::with_capacity(NEAR);
+    for table in read.iter().copied().chain(beyond) {
+        if told.len() < NEAR && !told.iter().any(|t| t.name == table.name) {
+            told.push(table);
+        }
+    }
+    if told.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = told
+        .iter()
+        .map(|table| {
+            let columns: Vec<&str> = table
+                .columns
+                .iter()
+                .take(NEAR_COLUMNS)
+                .map(|column| &*column.name)
+                .collect();
+            format!("{}: {}", table.name, columns.join(", "))
+        })
+        .collect();
+    format!("\n\nThe tables given:\n{}", lines.join("\n"))
 }
 
 /// Ends a phase's task: the turn's state, and the panel free again.

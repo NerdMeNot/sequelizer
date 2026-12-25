@@ -47,6 +47,23 @@ fn a_date_and_a_number_are_columns_and_what_fits_is_what_the_board_offers() {
 }
 
 #[test]
+fn a_blank_name_is_said_and_pressing_it_finds_its_rows() {
+    let names = columns(&["publisher", "heroes"]);
+    let read = rows(&[&["Marvel", "387"], &["", "17"], &["∅", "3"]]);
+    let shown = Rows::new(&names, &read);
+    let plot = shown.plot(Chart::Bars);
+    let Plot::Along { marks, .. } = &plot else {
+        panic!("not along");
+    };
+    assert_eq!(
+        *marks,
+        ["Marvel".into(), "(blank)".into(), "(empty)".into()] as [Box<str>; 3]
+    );
+    assert_eq!(shown.held(&plot, 1, None), Some(vec![(0, Some("".into()))]));
+    assert_eq!(shown.held(&plot, 2, None), Some(vec![(0, None)]));
+}
+
+#[test]
 fn names_and_a_number_are_bars_largest_first_and_a_share_folds_the_rest() {
     let names = columns(&["reason", "refunds"]);
     let read = rows(&[

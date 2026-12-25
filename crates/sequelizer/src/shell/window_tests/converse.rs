@@ -150,6 +150,40 @@ fn a_query_that_needs_no_leave_runs_by_itself(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("ask-run").is_none());
 }
 
+/// A long ranking shows its first ten until the rest is asked for, and a
+/// question the answer raises is asked when pressed.
+#[gpui::test]
+fn a_long_ranking_is_cut_and_leads_to_the_next_question(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_next";
+    let (shell, sent, cx) = converse(NAME, AiAccess::Read, cx);
+    runs_reads(&shell, NAME, cx);
+    asks(&shell, "Refunds by order", cx);
+    until(cx, "what to ask next", |cx| {
+        cx.debug_bounds("ask-next-0").is_some()
+    });
+    let asked = sent.lock().unwrap().last().unwrap().clone();
+    assert!(
+        asked.contains("sales.orders: id, note"),
+        "what is one step away"
+    );
+    let cut = cx.debug_bounds("ask-bars-more").unwrap().origin.y;
+    click("ask-bars-more", cx);
+    assert_ne!(cx.debug_bounds("ask-bars-more").unwrap().origin.y, cut);
+
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    click("ask-next-0", cx);
+    until(cx, "it is asked", |_| {
+        let sent = sent.lock().unwrap();
+        sent.iter().any(|text| {
+            text.contains("The question: How many orders are there?")
+                || text.contains("How many orders are there?")
+                    && text.contains("careful data analyst")
+        })
+    });
+    settled(&shell, cx);
+    assert!(!assistant.read_with(cx, |a, _| a.busy()));
+}
+
 /// A query the server refuses goes back once, and the person is told.
 #[gpui::test]
 fn a_refused_query_is_put_right_before_it_waits(cx: &mut TestAppContext) {
@@ -340,6 +374,32 @@ fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
     ] {
         assert!(trail.iter().any(|s| s.contains(step)), "{step}: {trail:?}");
     }
+}
+
+/// Words after a look are often the model's notes to itself: held against
+/// the question once, they become the query they were about.
+#[gpui::test]
+fn notes_after_a_look_are_no_answer(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_notes";
+    fn reply(asked: &str) -> String {
+        if !asked.contains("careful data analyst") {
+            describes_the_shop(asked)
+        } else if !asked.contains("\"tool\"") {
+            "CALL describe_table {\"table\":\"sales.refunds\"}".to_owned()
+        } else if asked.contains("The person sees only that") {
+            "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
+        } else {
+            "Each refund has an amount, so you must add those up.".to_owned()
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    runs_reads(&shell, NAME, cx);
+    asks(&shell, SALES, cx);
+    until(cx, "what the rows say", |_| {
+        told(&sent, "Answer the question from these rows") == 1
+    });
+    settled(&shell, cx);
 }
 
 /// Where each query waits for the person, the model tries none: it is

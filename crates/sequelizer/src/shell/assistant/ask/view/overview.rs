@@ -2,15 +2,13 @@
 //! a month as a quiet column chart, each breakdown as bars, the columns
 //! often left empty in a line, and the questions it suggests next.
 
-use gpui::{
-    Div, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*, px, relative, rgb,
-};
+use gpui::{Div, ParentElement, Styled, WeakEntity, div, prelude::*, px, relative, rgb};
 use sequelizer_context::ask::overview::{Group, Overview};
 
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::ask::Profiled;
 use crate::theme::Palette;
-use crate::theme::size::{HAIR, RADIUS, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
 use crate::units::{fraction, grouped, month_name, percent};
 
@@ -55,7 +53,7 @@ pub(super) fn overview_view(
                 }),
         )
         .when(!profiled.next.is_empty(), |d| {
-            d.child(next(this, key, &profiled.next, palette))
+            d.child(super::nexts(this, key, &profiled.next, palette))
         })
 }
 
@@ -215,37 +213,6 @@ fn gaps(overview: &Overview, palette: &Palette) -> Option<Div> {
             .text_color(rgb(palette.muted))
             .child(format!("Often empty: {}", said.join(" · "))),
     )
-}
-
-/// The questions an overview suggests, each asked when pressed.
-fn next(this: &WeakEntity<Assistant>, key: usize, next: &[Box<str>], palette: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(S1))
-        .children(next.iter().enumerate().map(|(at, question)| {
-            let this = this.clone();
-            // Owned by the handler, which outlives this frame.
-            let asked: SharedString = question.to_string().into();
-            div()
-                .id(("overview-next", key * 10 + at))
-                .px(px(S2))
-                .py(px(HAIR))
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.work))
-                .small()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(palette.hover)))
-                .child(asked.clone())
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |assistant, cx| {
-                        assistant.ask(&asked, cx);
-                    })
-                    .ok();
-                })
-        }))
 }
 
 /// `2026-11-03` as "3 Nov 2026".

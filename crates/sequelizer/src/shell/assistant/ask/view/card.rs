@@ -4,8 +4,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*,
-    px, rgb,
+    AnyElement, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, WeakEntity, div,
+    prelude::*, px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
 use sequelizer_engine::optimise::time_said;
@@ -22,7 +22,7 @@ use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
 use crate::shell::run_bar::save_button;
 use crate::sideways::across;
 use crate::theme::Palette;
-use crate::theme::size::{HAIR, ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TIGHT};
+use crate::theme::size::{HAIR, ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, button_shadow, icon, icon_button, tip};
 use crate::units;
@@ -31,6 +31,10 @@ use crate::units;
 const SQL_LINES: usize = 10;
 /// The rows shown in the card; Open in Query has the rest.
 const ROWS: usize = 9;
+/// The bars of a ranking drawn before "Show all"; one with only a few more
+/// is drawn whole.
+const BARS: usize = 10;
+const BARS_WHOLE: usize = 12;
 /// How tall an answer is drawn.
 const DRAWN: f32 = 190.;
 /// The height of a card's head, and of its foot.
@@ -110,7 +114,7 @@ pub(super) fn waiting(
     // What changes data is never run from here.
     let session = session.filter(|_| own.is_none_or(|own| !own.changes));
     let stays = session.is_some_and(|session| !session.runs());
-    let shown = (asking.sql_open, assistant.dialect());
+    let shown = (asking.whole == Some(Face::Sql), assistant.dialect());
     div()
         .flex()
         .flex_col()
@@ -263,23 +267,35 @@ fn sql_lines(
         ))
         .when(lines > SQL_LINES, |d| {
             d.child(
-                div()
-                    .id(("ask-sql-more", index))
-                    .mt(px(S1))
-                    .caption()
-                    .text_color(rgb(palette.accent))
-                    .cursor_pointer()
-                    .child(if open {
+                show_more(
+                    ("ask-sql-more", index),
+                    if open {
                         "Show less".to_owned()
                     } else {
                         format!("Show all {lines} lines")
+                    },
+                    palette,
+                )
+                .on_click(move |_, _, cx| {
+                    more.update(cx, |assistant, cx| {
+                        assistant.toggle_whole(index, Face::Sql, cx);
                     })
-                    .on_click(move |_, _, cx| {
-                        more.update(cx, |assistant, cx| assistant.toggle_sql(index, cx))
-                            .ok();
-                    }),
+                    .ok();
+                }),
             )
         })
+}
+
+/// The line under what is cut short, pressed for the rest.
+fn show_more(id: (&'static str, usize), label: String, palette: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.0.to_owned())
+        .mt(px(S2))
+        .caption()
+        .text_color(rgb(palette.accent))
+        .cursor_pointer()
+        .child(label)
 }
 
 /// What the turn at `index` answers: its question, or, where it only
@@ -358,7 +374,7 @@ pub(super) fn answer(
     let (faces, shown) = asking.faces(ran);
     let inset = || div().px(px(S4)).pb(px(S3));
     let body = match shown {
-        Face::Chart => inset().children(drawing(index, ran, palette)),
+        Face::Chart => inset().children(drawing(this, index, (asking, ran), palette)),
         Face::Rows => div().child(charts::first_rows(
             &format!("ask-rows-{index}"),
             &ran.listed,
@@ -369,7 +385,7 @@ pub(super) fn answer(
             this,
             index,
             asking.sql.as_deref().unwrap_or_default(),
-            (asking.sql_open, dialect),
+            (asking.whole == Some(Face::Sql), dialect),
             palette,
         )),
     };
@@ -400,13 +416,36 @@ pub(super) fn answer(
 }
 
 /// The rows drawn: one figure large, or the chart that suits them.
-fn drawing(index: usize, ran: &Ran, palette: &Palette) -> Option<AnyElement> {
+fn drawing(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (asking, ran): (&Asking, &Ran),
+    palette: &Palette,
+) -> Option<AnyElement> {
     if let Shape::Figures(shown) = &ran.shape {
         return Some(figures(shown, (ran, palette)).into_any_element());
     }
-    ran.drawn
-        .as_ref()?
-        .view(&format!("ask-drawn-{index}"), DRAWN, None, palette)
+    let drawn = ran.drawn.as_ref()?;
+    let id = format!("ask-drawn-{index}");
+    let Some(all) = drawn.ranked().filter(|all| *all > BARS_WHOLE) else {
+        return drawn.view(&id, DRAWN, None, palette);
+    };
+    let (shown, label) = if asking.whole == Some(Face::Chart) {
+        (all, "Show less".to_owned())
+    } else {
+        (BARS, format!("Show all {all}"))
+    };
+    let more = WeakEntity::clone(this);
+    let bars = div().children(drawn.leading(&id, shown, palette)).child(
+        show_more(("ask-bars-more", index), label, palette).on_click(move |_, _, cx| {
+            more.update(cx, |assistant, cx| {
+                assistant.toggle_whole(index, Face::Chart, cx);
+            })
+            // The window closed meanwhile.
+            .ok();
+        }),
+    );
+    Some(bars.into_any_element())
 }
 
 /// Copies what the card shows.

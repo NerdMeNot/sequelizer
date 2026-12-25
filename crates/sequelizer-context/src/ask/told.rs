@@ -102,6 +102,22 @@ const OPENS: &[&str] = &[
     "is", "are", "do", "does", "did", "can", "could", "would", "should", "will", "explain",
     "write", "tell",
 ];
+/// Words that ask for something wherever they stand.
+const WANTS: &[&str] = &[
+    "i need",
+    "i want",
+    "i'd like",
+    "i would like",
+    "i'm looking for",
+    "please give",
+    "please show",
+    "please return",
+    "please include",
+    "tell me",
+    "give me",
+    "show me",
+    "let me know",
+];
 /// Longer than this it is a story, not a fact.
 const FACT: usize = 300;
 
@@ -109,10 +125,16 @@ const FACT: usize = 300;
 #[must_use]
 pub fn tells(message: &str) -> bool {
     let lower = message.trim().to_lowercase().replace('’', "'");
-    let first = split(&lower).next().unwrap_or_default();
+    // A question may explain its own words: "… How many are positive?
+    // Positive means above 0." One sentence that asks makes it one.
+    let asks = |sentence: &str| {
+        let first = split(sentence).find(|word| !["please", "now", "then", "and"].contains(word));
+        first.is_some_and(|word| OPENS.contains(&word))
+    };
     !lower.contains('?')
         && lower.chars().count() <= FACT
-        && !OPENS.contains(&first)
+        && !lower.split(['.', ';', '\n']).any(asks)
+        && !WANTS.iter().any(|wants| lower.contains(wants))
         && SAYS.iter().any(|says| lower.contains(says))
 }
 
@@ -237,6 +259,9 @@ mod tests {
             "Now by month",
             "Leave out Germany",
             "",
+            // Kept as a fact, and never answered.
+            "I'd like to know how many patients have a positive RNP. A positive RNP means it is above 0.",
+            "Positive means above 0. Count the positive ones.",
         ] {
             assert!(!tells(other), "{other}");
         }

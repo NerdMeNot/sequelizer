@@ -70,7 +70,7 @@ pub fn shape<R: AsRef<[Option<Box<str>>]>>(columns: &[Box<str>], rows: &[R]) -> 
         .iter()
         .map(|row| {
             (
-                cell(row, 0).unwrap_or("(empty)").into(),
+                called(cell(row, 0)).into(),
                 cell(row, measure).and_then(number).unwrap_or(0.),
             )
         })
@@ -104,6 +104,15 @@ pub fn shape<R: AsRef<[Option<Box<str>>]>>(columns: &[Box<str>], rows: &[R]) -> 
 /// Row `row`'s value in column `at`.
 fn cell<R: AsRef<[Option<Box<str>>]>>(row: &R, at: usize) -> Option<&str> {
     row.as_ref().get(at).and_then(Option::as_deref)
+}
+
+/// A row's name as the chart has it, so its words and its bars agree.
+fn called(name: Option<&str>) -> &str {
+    match name {
+        None => "(empty)",
+        Some(name) if name.trim().is_empty() => "(blank)",
+        Some(name) => name,
+    }
 }
 
 /// A number as the server writes one.

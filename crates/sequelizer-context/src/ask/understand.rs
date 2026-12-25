@@ -70,7 +70,12 @@ There are no other names: dates, numbers and anything else are written out as li
 - Show what people read: a name rather than its code or id where a table given has it, a month as its first day rather than its number, unless they ask otherwise.
 - A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT.
 - Group by what they asked for and nothing more: a column put beside a name must never split its row in two.
-- Which is the most, the best or the worst is answered with the first five, that one on top: it says more beside the next ones.
+- Which is the most, the best or the worst is answered with the first ten, that one on top: it says more beside the next ones.
+- An average, a ratio, a smallest or a largest is of what was really recorded. Some columns write \"not known\" as 0, -1 or a blank (a weight of 0, a price of -1): \
+where that value can't be a real one, leave it out, and say so in the note.
+- Beside an average for each of several groups, show how many it is of: one of a single row says little.
+- Counting for each name there is, rows that have none are a group of their own, said as such (No publisher): don't let a join drop them without a word. \
+Which one is the most is asked of those that have a name.
 - Figures over time are in time's order. Name each result column plainly, in a few words.
 Before you answer, hold the query against the question once more: would its rows answer exactly what was asked?";
 
@@ -552,22 +557,83 @@ fn cut(text: &str, most: usize) -> &str {
         .map_or(text, |(at, _)| text.get(..at).unwrap_or(text))
 }
 
-/// The texts `sql` writes out, as they are quoted there.
-fn literals(sql: &str) -> impl Iterator<Item = &str> {
+/// The texts `sql` holds `column` against (`forename = 'Lewis'`), as they
+/// are quoted there.
+fn asked_of<'s>(sql: &'s str, column: &str) -> impl Iterator<Item = &'s str> {
     // Between quotes is every second piece; a doubled quote only splits one
     // that then matches nothing, which is safe here.
-    sql.split('\'').skip(1).step_by(2)
+    let mut held = None;
+    sql.split('\'').enumerate().filter_map(move |(at, piece)| {
+        if at % 2 == 0 {
+            // The next of a list is held against the same column.
+            if piece.trim() != "," {
+                held = compared(piece);
+            }
+            return None;
+        }
+        held.is_some_and(|name| name.eq_ignore_ascii_case(column))
+            .then_some(piece)
+    })
+}
+
+/// The column named last in `before`, where a comparison follows it.
+fn compared(before: &str) -> Option<&str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = before.trim_end();
+    // `lower('…')`: what is compared stands before the function's name.
+    let before = match before.strip_suffix('(').map(str::trim_end) {
+        Some(called) => {
+            let outside = called.trim_end_matches(word);
+            let name = called.get(outside.len()..).unwrap_or_default();
+            if name.eq_ignore_ascii_case("in") {
+                called
+            } else {
+                outside.trim_end()
+            }
+        }
+        None => before,
+    };
+    let left = before.trim_end_matches(['=', '<', '>', '!', '~', '*']);
+    let left = if left.len() < before.len() {
+        left
+    } else {
+        // `like`, `ilike`, `in`, with `not` before them or without.
+        let (left, last) = before.rsplit_once(char::is_whitespace)?;
+        if !["like", "ilike", "in"].contains(&&*last.to_ascii_lowercase()) {
+            return None;
+        }
+        let left = left.trim_end();
+        left.rsplit_once(char::is_whitespace)
+            .filter(|(_, last)| last.eq_ignore_ascii_case("not"))
+            .map_or(left, |(left, _)| left)
+    };
+    let left = left.trim_end().trim_end_matches([')', '"']);
+    let name = left.rsplit(|c: char| !word(c)).next()?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// Whether `sql` holds `column` against `value` itself: only then does it
+/// say anything that no row has it. "Lewis Hamilton" is two columns.
+#[must_use]
+pub fn holds_against(sql: &str, column: &str, value: &str) -> bool {
+    let value = value.replace('\'', "''");
+    asked_of(sql, column).any(|text| text == value) || {
+        // One with a quote of its own is in pieces above.
+        value.contains('\'') && sql.contains(&format!("'{value}'"))
+    }
 }
 
 /// Each value a line says as the query writes it: a line may explain it
 /// (`carrier = AA (American Airlines)`) where only `'AA'` is asked of the
-/// data, and the next question goes on from what was asked.
+/// data, and the next question goes on from what was asked. One the query
+/// asks for some other way is only words.
 fn as_written(reading: &mut Reading, sql: &str) {
     for part in &mut reading.parts {
         let (Outcome::One(meaning) | Outcome::Assumed { meaning, .. }) = &mut part.outcome else {
             continue;
         };
         let Source::Value {
+            column,
             value,
             how: How::Proposed,
             ..
@@ -583,16 +649,20 @@ fn as_written(reading: &mut Reading, sql: &str) {
                     && edge(rest.get(literal.len()..).and_then(|r| r.chars().next()))
             })
         };
-        if literals(sql).any(|literal| literal == &**value) {
+        if holds_against(sql, column, value) {
             continue;
         }
-        let asked = literals(sql)
+        let asked = asked_of(sql, column)
             .filter(|literal| !literal.trim().is_empty())
             .filter(explained)
             .max_by_key(|literal| literal.len());
         if let Some(asked) = asked {
             meaning.chip = meaning.chip.replace(&**value, asked).into();
             *value = asked.into();
+        } else {
+            // The query asks for it some other way: what the line says is
+            // the model's words, never a value the next question goes on from.
+            meaning.source = Source::Words;
         }
     }
 }
@@ -764,16 +834,40 @@ mod tests {
                     panic!("a query");
                 };
                 let known = with_named(reading, &sql, &[]).known();
-                known.first().unwrap().value.to_string()
+                known
+                    .first()
+                    .map_or_else(String::new, |k| k.value.to_string())
             };
             let line = "filter: american | public.flights.carrier = AA (American Airlines Inc.)";
             let asks = |of: &str| format!("SELECT 1 FROM flights WHERE carrier = '{of}'");
             assert_eq!(value(line, &asks("AA")), "AA");
-            // Not a piece of a word, nor something else the query says.
-            assert_eq!(value(line, &asks("Ameri")), "AA (American Airlines Inc.)");
+            // Not a piece of a word, nor something else the query says; and
+            // what the line explains is no value to go on from either.
+            assert_eq!(value(line, &asks("Ameri")), "");
+            // "None: nothing has forename Lewis Hamilton", as the query
+            // held his two names against two columns.
+            let both =
+                "SELECT 1 FROM a WHERE lower(a.carrier) = 'virgin' AND a.\"name\" ILIKE 'America'";
+            let line_of = "filter: him | public.flights.carrier = Virgin America";
+            assert_eq!(value(line_of, both), "", "never carried on");
+            assert!(!holds_against(both, "carrier", "Virgin America"));
+            let split = "SELECT 1 FROM a WHERE carrier = 'Virgin' AND name NOT IN ('America')";
+            assert_eq!(value(line_of, split), "Virgin");
+            assert!(holds_against(split, "name", "America"));
+            assert!(!holds_against(split, "carrier", "America"));
+            assert!(holds_against("where name = 'O''Neil'", "name", "O'Neil"));
+            assert!(holds_against(
+                "where lower(name) = lower('Al')",
+                "name",
+                "Al"
+            ));
+            assert!(holds_against("where name in ('Al', 'Bo')", "name", "Bo"));
             let whole = "filter: american | public.airlines.name = American Airlines Inc.";
             assert_eq!(
-                value(whole, &asks("American Airlines Inc.")),
+                value(
+                    whole,
+                    "SELECT 1 FROM airlines WHERE name = 'American Airlines Inc.'"
+                ),
                 "American Airlines Inc."
             );
         });

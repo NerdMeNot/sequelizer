@@ -79,6 +79,8 @@ pub(in crate::shell::assistant) fn asking_view(
     let shown = newest && !asking.working();
     // Words that may yet say the query is wrong wait until that is known.
     let held = asking.working() && ask::may_be_wrong(&asking.summary);
+    // What to ask next is drawn under the card, once it is all there.
+    let (said, _) = ask::split_next(&asking.summary);
     let body = div()
         .flex()
         .flex_col()
@@ -97,8 +99,8 @@ pub(in crate::shell::assistant) fn asking_view(
             ))
         })
         .children(waiting_words(assistant, asking, newest))
-        .when(!asking.summary.is_empty() && !held, |d| {
-            d.child(markdown::view(&asking.summary, 0, palette))
+        .when(!said.is_empty() && !held, |d| {
+            d.child(markdown::view(said, 0, palette))
         })
         .children(asking.note.as_ref().map(|note| {
             div()
@@ -161,6 +163,9 @@ pub(in crate::shell::assistant) fn asking_view(
             })
             .map(|ran| card::only_you(this, index, ran, palette)),
     )
+    .when(shown && !asking.next.is_empty(), |d| {
+        d.child(nexts(this, key, &asking.next, palette))
+    })
     .children(asking.why.as_ref().map(|why| {
         let ways = newest && assistant.may_retry();
         stopped(this, index, (why, asking.tried.as_ref()), ways, palette)
@@ -245,16 +250,9 @@ fn stopped(
         })
 }
 
-/// Why nothing was found, what is there instead, and what to ask next.
-fn none(
-    this: &WeakEntity<Assistant>,
-    key: usize,
-    (nothing, newest): (&Nothing, bool),
-    palette: &Palette,
-) -> Div {
-    let said = [Some(nothing.why.said()), nothing.why.beside()];
-    let said: Vec<String> = said.into_iter().flatten().collect();
-    let next = nothing.next.iter().enumerate().map(|(at, question)| {
+/// Questions to ask next, each asked when pressed.
+fn nexts(this: &WeakEntity<Assistant>, key: usize, next: &[Box<str>], palette: &Palette) -> Div {
+    let ask = |(at, question): (usize, &str)| {
         let this = WeakEntity::clone(this);
         // Owned by the handler, which outlives this frame.
         let asked: SharedString = question.to_string().into();
@@ -268,7 +266,24 @@ fn none(
                     // The window closed meanwhile.
                     .ok();
             })
-    });
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(S2))
+        .children(next.iter().map(|question| &**question).enumerate().map(ask))
+}
+
+/// Why nothing was found, what is there instead, and what to ask next.
+fn none(
+    this: &WeakEntity<Assistant>,
+    key: usize,
+    (nothing, newest): (&Nothing, bool),
+    palette: &Palette,
+) -> Div {
+    let said = [Some(nothing.why.said()), nothing.why.beside()];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    let next = if newest { &*nothing.next } else { &[] };
     let other = WeakEntity::clone(this);
     let other = (newest && nothing.part.is_some()).then(|| {
         Button::new(("ask-mean-other", key), "I mean something else")
@@ -288,14 +303,7 @@ fn none(
         .flex_col()
         .gap(px(S3))
         .child(markdown::view(&said.join(" "), 0, palette))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(S2))
-                .children(newest.then_some(next).into_iter().flatten())
-                .children(other),
-        )
+        .child(nexts(this, key, next, palette).children(other))
 }
 
 /// Over a query that waits: who runs it.

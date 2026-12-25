@@ -252,8 +252,8 @@ impl Period {
 
     /// `sql` asked about `other` instead: this period's dates, where the
     /// query has them quoted, moved to `other`'s. `None` unless both are
-    /// there, so a query that says its dates some other way is never
-    /// half moved.
+    /// there and no other date is, so a query that says its dates some
+    /// other way, or asks about two times, is never half moved.
     #[must_use]
     pub fn moved_to(&self, other: &Self, sql: &str) -> Option<String> {
         let (from, until) = (
@@ -261,6 +261,17 @@ impl Period {
             format!("'{}'", self.until.iso()),
         );
         if !sql.contains(&from) || !sql.contains(&until) {
+            return None;
+        }
+        // A query about another time too ("2010 against 2011") would be
+        // moved by halves, and its figure compared with nonsense.
+        let other_day = sql
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .filter(|text| text.len() == 10 && Day::said(text, self.from).is_some())
+            .any(|text| text != self.from.iso() && text != self.until.iso());
+        if other_day {
             return None;
         }
         // Through markers, as the new start may be the old end.
@@ -532,6 +543,14 @@ mod tests {
         assert_eq!(
             november.moved_to(&november.before(), sql).as_deref(),
             Some("where at >= '2026-10-01' and at < '2026-11-01'")
+        );
+        assert_eq!(
+            november.moved_to(
+                &november.before(),
+                "count(*) filter (where at >= '2026-11-01' and at < '2026-12-01') \
+                 - count(*) filter (where at < '2025-12-01')"
+            ),
+            None
         );
         assert_eq!(
             november.moved_to(&november.before(), "where at >= now()"),

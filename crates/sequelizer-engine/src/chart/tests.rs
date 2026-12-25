@@ -276,3 +276,63 @@ fn a_mark_says_which_rows_it_is_made_of() {
     );
     assert_eq!(newest, Some(vec![at(0, "2026-11-01")]));
 }
+
+#[test]
+fn a_year_or_a_month_names_rows_and_is_never_what_is_drawn() {
+    let along = |names: &[&str], cells: &[&[&str]]| {
+        let (names, read) = (columns(names), rows(cells));
+        let shown = Rows::new(&names, &read);
+        let chart = shown.pick();
+        let Plot::Along { marks, series } = shown.plot(chart) else {
+            return (chart, Vec::new(), Vec::new());
+        };
+        let marks = marks.iter().map(ToString::to_string).collect();
+        (chart, marks, series[0].values.clone())
+    };
+    // One year's months by name: bars by month, as they came.
+    let named: &[&[&str]] = &[&["2013", "Jan", "521"], &["2013", "Feb", "1261"]];
+    assert_eq!(
+        along(&["year", "month_name", "cancelled"], named),
+        (
+            Chart::Bars,
+            vec!["Jan".to_owned(), "Feb".to_owned()],
+            vec![Some(521.), Some(1261.)]
+        )
+    );
+    // By number, in their own order.
+    let numbered: &[&[&str]] = &[&["2013", "10", "236"], &["2013", "9", "452"]];
+    assert_eq!(
+        along(&["year", "month", "cancelled"], numbered).1,
+        ["9", "10"]
+    );
+    // Years are a time, oldest first.
+    let years: &[&[&str]] = &[&["2014", "5"], &["2013", "9"], &["2012", "7"]];
+    let (chart, marks, _) = along(&["year", "flights"], years);
+    assert_eq!(chart, Chart::Columns);
+    assert_eq!(marks, ["2012", "2013", "2014"]);
+    // Months of two years are crossed, never two bars called "1".
+    let two: &[&[&str]] = &[
+        &["2013", "1", "5"],
+        &["2013", "2", "6"],
+        &["2014", "1", "7"],
+        &["2014", "2", "8"],
+    ];
+    assert_eq!(along(&["year", "month", "n"], two).0, Chart::Heatmap);
+}
+
+#[test]
+fn a_year_that_is_the_answer_or_repeats_is_left_as_it_was() {
+    let (names, one) = (columns(&["latest_year"]), rows(&[&["2013"]]));
+    assert_eq!(Rows::new(&names, &one).pick(), Chart::Figure);
+    // A list of records: adding its rows up by year would say nothing.
+    let names = columns(&["year", "seats"]);
+    let planes = rows(&[&["2004", "55"], &["2004", "182"], &["1998", "182"]]);
+    assert_eq!(Rows::new(&names, &planes).pick(), Chart::Table);
+    // So many a year is a figure, whatever its size.
+    let names = columns(&["carrier", "flights_per_year"]);
+    let read = rows(&[&["UA", "2013"], &["AA", "1998"]]);
+    assert_eq!(
+        Rows::new(&names, &read).measure().as_deref(),
+        Some("flights_per_year")
+    );
+}

@@ -13,7 +13,7 @@ use crate::theme::Palette;
 use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::{LH_SMALL, Type as _};
 use crate::ui::{dot, tip};
-use crate::units::{figure, fraction_of, index_of, px_of};
+use crate::units::{figure, figure_of, fraction_of, index_of, px_of};
 
 /// A bar's thickness.
 const BAR: f32 = 14.;
@@ -353,7 +353,7 @@ pub(super) fn figure_view(
         .flex()
         .flex_col()
         .gap(px(S1))
-        .child(div().figure().child(figure(now)))
+        .child(div().figure().child(figure_of(name, now)))
         .child(
             div()
                 .small()
@@ -452,7 +452,7 @@ pub(super) fn goal(name: &str, now: f64, goal: Option<&(f64, Box<str>)>, palette
                 .flex()
                 .items_baseline()
                 .gap(px(S2))
-                .child(div().figure().child(figure(now)))
+                .child(div().figure().child(figure_of(name, now)))
                 .child(
                     div()
                         .small()

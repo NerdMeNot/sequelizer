@@ -178,6 +178,16 @@ pub fn figure(value: f64) -> String {
     )
 }
 
+/// `value` of a column called `name`: a figure, but a year, a key or a
+/// code as it is written (`2013`).
+pub fn figure_of(name: &str, value: f64) -> String {
+    if sequelizer_engine::chart::written_plain(name, value) {
+        format!("{value:.0}")
+    } else {
+        figure(value)
+    }
+}
+
 /// A round figure on a chart's scale, short: "800", "50K", "2.5M".
 pub fn scaled(value: f64) -> String {
     let (by, unit) = match value.abs() {
@@ -329,6 +339,11 @@ mod tests {
         assert_eq!(figure(400_000.), "400,000");
         assert_eq!(figure(-1_234.25), "-1,234.25");
         assert_eq!(figure(7.), "7");
+        assert_eq!(figure_of("year", 2013.), "2013");
+        assert_eq!(figure_of("customer_id", 10_432.), "10432");
+        assert_eq!(figure_of("flights", 2013.), "2,013");
+        assert_eq!(figure_of("flights_per_year", 2013.), "2,013");
+        assert_eq!(figure_of("year", 336_776.), "336,776");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::theme::Palette;
 use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::tip;
-use crate::units::{figure, fraction_of, px_of, scaled};
+use crate::units::{figure, figure_of, fraction_of, px_of, scaled};
 
 /// The room under the marks for their names.
 const LABELS: f32 = 26.;
@@ -557,9 +557,9 @@ impl Drawn {
                 "{}{} {}, {} {}",
                 name.as_ref().map_or_else(String::new, |n| format!("{n}: ")),
                 said(across),
-                figure(*x),
+                figure_of(across, *x),
                 said(up),
-                figure(*y)
+                figure_of(up, *y)
             );
             let dot = div().id(SharedString::from(format!("{id}-{at}")));
             // A point with no name is no row that can be found again.

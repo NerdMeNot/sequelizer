@@ -188,10 +188,73 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     /// What column `at` holds; words where every value is NULL.
     #[must_use]
     pub fn holds(&self, at: usize) -> Holds {
+        if let Some(dated) = self.dated(at) {
+            return dated;
+        }
         if at == 0 && self.is_by_code() {
             return Holds::Words;
         }
         self.kind(at)
+    }
+
+    /// What a year, a month or a day kept as a number is, beside a figure:
+    /// a name, nothing to add up. A year alone is a time; with its months
+    /// beside it the two are names, crossed. `None` for any other column,
+    /// and where rows repeat, as a list of records does.
+    fn dated(&self, at: usize) -> Option<Holds> {
+        let is_part = |at: usize| {
+            let name = self.columns.get(at)?;
+            let part = Part::called(name)?;
+            let any = self.values(at).next().is_some();
+            let all = || {
+                self.values(at)
+                    .all(|v| number(v).is_some_and(|v| part.has(v)))
+            };
+            (any && all()).then_some(part)
+        };
+        let part = is_part(at)?;
+        let (figures, names): (Vec<usize>, Vec<usize>) = (0..self.columns.len())
+            .partition(|&at| is_part(at).is_none() && self.kind(at) == Holds::Number);
+        if figures.is_empty() {
+            return None;
+        }
+        let mut told: Vec<Vec<Option<&str>>> = (0..self.rows.len())
+            .map(|row| names.iter().map(|&at| self.cell(row, at)).collect())
+            .collect();
+        told.sort_unstable();
+        if !told.is_sorted_by(|one, next| one < next) {
+            return None;
+        }
+        let alone = names.iter().filter(|&&other| other != at).all(|&other| {
+            self.kind(other) == Holds::Words
+                && self
+                    .columns
+                    .get(other)
+                    .is_none_or(|name| Part::called(name).is_none())
+        });
+        Some(if part == Part::Year && alone && self.varies(at) {
+            Holds::Time
+        } else {
+            Holds::Words
+        })
+    }
+
+    /// Whether column `at` says more than one thing.
+    fn varies(&self, at: usize) -> bool {
+        let first = self.cell(0, at);
+        (1..self.rows.len()).any(|row| self.cell(row, at) != first)
+    }
+
+    /// The columns that name the rows, without those that say the same of
+    /// every row, unless they all do.
+    fn naming(&self) -> Vec<usize> {
+        let words = self.of(Holds::Words);
+        let telling: Vec<usize> = words
+            .iter()
+            .copied()
+            .filter(|&at| self.varies(at))
+            .collect();
+        if telling.is_empty() { words } else { telling }
     }
 
     /// A few whole numbers, each once, with one figure beside them: a
@@ -380,6 +443,8 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         .find(|chart| match chart {
             // Several measures side by side aren't parts of one total.
             Chart::Stacked => numbers == 1 && self.fits(Chart::Stacked),
+            // Months of several years, each bar called only "Jan".
+            Chart::Bars => self.fits(Chart::Bars) && !self.names_repeat(),
             chart => self.fits(*chart),
         })
         .unwrap_or_default()
@@ -408,7 +473,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     /// a name.
     #[must_use]
     pub fn held(&self, plot: &Plot, mark: usize, part: Option<usize>) -> Option<Held> {
-        let (times, words) = (self.of(Holds::Time), self.of(Holds::Words));
+        let (times, words) = (self.of(Holds::Time), self.naming());
         if times.len() > 1 || words.len() > 1 {
             return None;
         }
@@ -455,6 +520,17 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         }
     }
 
+    /// Whether bars named by a part of a date would share their names.
+    fn names_repeat(&self) -> bool {
+        let called = |at: &usize| self.columns.get(*at).and_then(|name| Part::called(name));
+        let words = self.of(Holds::Words);
+        words.iter().any(|at| called(at).is_some())
+            && self
+                .naming()
+                .first()
+                .is_some_and(|&at| self.distinct(at).len() < self.rows.len())
+    }
+
     /// Whether the first number falls, or holds, from row to row.
     fn falls(&self) -> bool {
         let Some(&at) = self.of(Holds::Number).first() else {
@@ -499,13 +575,13 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             seen
         });
         let sorted = match self.holds(at) {
-            Holds::Words => found,
+            Holds::Words if self.dated(at).is_none() => found,
             Holds::Time => {
                 let mut times = found;
                 times.sort_unstable();
                 times
             }
-            Holds::Number => {
+            Holds::Number | Holds::Words => {
                 let mut numbers = found;
                 numbers.sort_by(|a, b| {
                     number(a)
@@ -644,14 +720,13 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     }
 
     /// The first number of each named row: the largest first, but for a
-    /// funnel, whose steps keep their order.
+    /// funnel, whose steps keep their order, and parts of a date.
     fn by_name(&self, chart: Chart) -> Plot {
-        let (Some(&name), Some(&value)) = (
-            self.of(Holds::Words).first(),
-            self.of(Holds::Number).first(),
-        ) else {
+        let (Some(&name), Some(&value)) = (self.naming().first(), self.of(Holds::Number).first())
+        else {
             return Plot::Table;
         };
+        let part = self.columns.get(name).and_then(|name| Part::called(name));
         let read: Vec<(Box<str>, f64)> = (0..self.rows.len())
             .map(|row| {
                 (
@@ -662,6 +737,14 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             .collect();
         let ordered = if chart == Chart::Funnel {
             read
+        } else if chart == Chart::Bars && part.is_some() {
+            // Months go in their own order: by number, or as they came.
+            let mut dated = read;
+            dated.sort_by(|(a, _), (b, _)| {
+                let place = |name| number(name).unwrap_or_default();
+                place(a).total_cmp(&place(b))
+            });
+            dated
         } else {
             let mut sorted = read;
             sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -841,6 +924,67 @@ fn median(values: &[f64]) -> f64 {
     } else {
         high
     }
+}
+
+/// A part of a date, kept as a number of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Year,
+    Quarter,
+    Month,
+    Week,
+    Day,
+    Hour,
+}
+
+impl Part {
+    /// The part a column's name says it is: `year`, `order_month`. Never
+    /// `flights_per_year` or `sold_this_month`, which count something.
+    fn called(name: &str) -> Option<Self> {
+        const COUNTED: &[&str] = &["per", "this", "last", "each", "every", "in", "by", "a"];
+        let lower = name.to_ascii_lowercase();
+        let mut words = lower.split(|c: char| !c.is_alphanumeric()).rev();
+        let last = match words.next()? {
+            "name" | "number" | "num" | "no" => words.next()?,
+            last => last,
+        };
+        let part = match last {
+            "year" | "yr" => Self::Year,
+            "quarter" | "qtr" => Self::Quarter,
+            "month" => Self::Month,
+            "week" => Self::Week,
+            "day" | "weekday" | "dow" => Self::Day,
+            "hour" => Self::Hour,
+            _ => return None,
+        };
+        (!words.any(|word| COUNTED.contains(&word))).then_some(part)
+    }
+
+    /// Whether `value` can be this part of a date.
+    fn has(self, value: f64) -> bool {
+        let within = match self {
+            Self::Year => 1000. ..=2999.,
+            Self::Quarter => 1. ..=4.,
+            Self::Month => 1. ..=12.,
+            Self::Week => 1. ..=53.,
+            Self::Day => 0. ..=31.,
+            Self::Hour => 0. ..=24.,
+        };
+        value.fract() == 0. && within.contains(&value)
+    }
+}
+
+/// Whether `value`, of a column called `name`, is written without commas:
+/// a year, a key or a code is read as it is, and never as an amount.
+#[must_use]
+pub fn written_plain(name: &str, value: f64) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let last = lower.rsplit(|c: char| !c.is_alphanumeric()).next();
+    value.fract() == 0.
+        && (Part::called(name).is_some_and(|part| part.has(value))
+            || last.is_some_and(|last| {
+                matches!(last, "id" | "code" | "zip" | "zipcode" | "postcode" | "pin")
+            }))
 }
 
 /// A number as the server writes one.

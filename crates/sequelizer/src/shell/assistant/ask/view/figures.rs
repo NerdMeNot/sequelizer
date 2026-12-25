@@ -7,7 +7,7 @@ use crate::shell::assistant::ask::Ran;
 use crate::theme::Palette;
 use crate::theme::size::S4;
 use crate::theme::ty::Type as _;
-use crate::units::figure;
+use crate::units::figure_of;
 
 /// One to three figures, large, each with its change since the period
 /// before when that was read.
@@ -27,7 +27,7 @@ pub(super) fn figures(figures: &[(Box<str>, Box<str>)], (ran, palette): (&Ran, &
             let shown = value
                 .trim()
                 .parse::<f64>()
-                .map_or_else(|_| value.to_string(), figure);
+                .map_or_else(|_| value.to_string(), |value| figure_of(name, value));
             div()
                 .flex()
                 .flex_col()

@@ -100,7 +100,7 @@ impl Drawn {
         };
         let marked = one.map_or_else(Vec::new, |one| match chart {
             // What leads a ranking is what is looked for.
-            Chart::Bars if look.stands_above.is_none() => vec![0],
+            Chart::Bars if look.stands_above.is_none() => largest(&one.values),
             _ => look.standing_out(&one.values),
         });
         let labels = match &plot {
@@ -274,6 +274,14 @@ fn heights(plot: &Plot, chart: Chart) -> Vec<f64> {
     }
 }
 
+/// The place of the largest value, the first of equals: months go in their
+/// own order, so it isn't always the bar on top.
+fn largest(values: &[Option<f64>]) -> Vec<usize> {
+    let most = values.iter().flatten().copied().fold(f64::MIN, f64::max);
+    let at = values.iter().position(|v| v.is_some_and(|v| v >= most));
+    at.into_iter().collect()
+}
+
 fn value_at(series: &Series, at: usize) -> Option<f64> {
     series.values.get(at).copied().flatten()
 }
@@ -383,6 +391,20 @@ mod tests {
             .map(|row| row.iter().map(|c| Some(Box::from(*c))).collect())
             .collect();
         Drawn::of(&columns, &rows, look, None)
+    }
+
+    #[test]
+    fn the_largest_bar_stands_out_wherever_it_is() {
+        let bars = Look::of(Chart::Bars);
+        let months: &[&[&str]] = &[
+            &["2013", "Jan", "521"],
+            &["2013", "Feb", "1261"],
+            &["2013", "Mar", "861"],
+        ];
+        let by_month = drawn(&["year", "month", "cancelled"], months, &bars);
+        assert_eq!(by_month.marked, [1]);
+        let reasons: &[&[&str]] = &[&["late", "2"], &["damaged", "9"]];
+        assert_eq!(drawn(&["reason", "refunds"], reasons, &bars).marked, [0]);
     }
 
     #[test]

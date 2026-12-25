@@ -2012,9 +2012,9 @@ fn tables_on_another_environment_are_found_by_name_from_its_cached_catalog() {
 }
 
 #[test]
-fn the_atlas_keeps_marks_and_checks_per_database() {
+fn marks_and_checks_are_kept_per_database() {
     use sequelizer_context::Name;
-    use sequelizer_context::atlas::{Check, Ledger, Level, Mark, Source};
+    use sequelizer_context::atlas::{Check, Ledger, Mark, Source};
 
     let mut store = Store::open_in_memory().unwrap();
     let here = Scope {
@@ -2071,7 +2071,6 @@ fn the_atlas_keeps_marks_and_checks_per_database() {
         &[check("staging", true)],
         "a check replaces the last on the same environment"
     );
-    assert_eq!(ledger.level(&invoices, "code:status:4"), Level::Well);
     assert_eq!(
         ledger
             .mark(&Ledger::database(), "term:Revenue")
@@ -2086,86 +2085,6 @@ fn the_atlas_keeps_marks_and_checks_per_database() {
     let ledger = store.ledger(here).unwrap();
     assert!(ledger.mark(&invoices, "code:status:4").is_none());
     assert_eq!(ledger.checks(&invoices, "code:status:4"), []);
-}
-
-#[test]
-fn the_atlas_counts_guesses_and_keeps_a_reading_a_day() {
-    use sequelizer_context::Name;
-    use sequelizer_store::Understood;
-
-    let mut store = Store::open_in_memory().unwrap();
-    let here = Scope {
-        connection: "group-1",
-        database: "orders",
-    };
-    let at = UNIX_EPOCH + Duration::from_secs(1_000);
-    for _ in 0..3 {
-        store
-            .note_guess(
-                here,
-                "orders.status codes 5–7",
-                Some(&Name::new("public", "orders")),
-                at,
-            )
-            .unwrap();
-    }
-    store
-        .note_guess(here, "What “active customer” means", None, at)
-        .unwrap();
-    let guesses = store.guesses(here).unwrap();
-    assert_eq!(
-        guesses
-            .iter()
-            .map(|g| (&*g.subject, g.times))
-            .collect::<Vec<_>>(),
-        vec![
-            ("orders.status codes 5–7", 3),
-            ("What “active customer” means", 1)
-        ]
-    );
-    assert!(store.forget_guess(here, "orders.status codes 5–7").unwrap());
-    assert_eq!(store.guesses(here).unwrap().len(), 1);
-
-    store
-        .note_reading(
-            here,
-            Understood {
-                day: 20_000,
-                percent: 41,
-            },
-        )
-        .unwrap();
-    store
-        .note_reading(
-            here,
-            Understood {
-                day: 20_002,
-                percent: 50,
-            },
-        )
-        .unwrap();
-    store
-        .note_reading(
-            here,
-            Understood {
-                day: 20_002,
-                percent: 64,
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        store.readings(here).unwrap(),
-        vec![
-            Understood {
-                day: 20_000,
-                percent: 41
-            },
-            Understood {
-                day: 20_002,
-                percent: 64
-            }
-        ]
-    );
 }
 
 #[test]

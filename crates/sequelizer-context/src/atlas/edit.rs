@@ -1,5 +1,4 @@
-//! One fact added to a table's facts, or taken away: what keeping or
-//! dropping one item of the Atlas's review does.
+//! One fact added to a table's facts, or taken away.
 
 use crate::facts::{Facts, Field, fields};
 

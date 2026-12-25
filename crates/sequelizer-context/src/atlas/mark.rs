@@ -99,67 +99,6 @@ pub struct Check {
     pub note: Box<str>,
 }
 
-/// How well a fact (or a table, or an area) is understood.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Level {
-    Unknown,
-    /// Only worked out from names, or a check failed.
-    Guessed,
-    /// Drafted or learned, not yet checked.
-    Partly,
-    /// Said by a person, or checked against the data.
-    Well,
-}
-
-impl Level {
-    /// Out of 3, for weighing.
-    #[must_use]
-    pub const fn points(self) -> u64 {
-        match self {
-            Self::Unknown => 0,
-            Self::Guessed => 1,
-            Self::Partly => 2,
-            Self::Well => 3,
-        }
-    }
-
-    /// The level a share (0 to 100) of the points stands for.
-    #[must_use]
-    pub const fn of_percent(percent: u8) -> Self {
-        match percent {
-            0 => Self::Unknown,
-            1..50 => Self::Guessed,
-            50..80 => Self::Partly,
-            _ => Self::Well,
-        }
-    }
-
-    #[must_use]
-    pub const fn words(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Guessed => "guessed",
-            Self::Partly => "partly",
-            Self::Well => "well understood",
-        }
-    }
-}
-
-/// How well a fact that is said is understood: told by a person, or any
-/// fact whose newest check passed, is well understood; one whose newest
-/// check failed is a guess. A fact with no mark was kept before marks
-/// were, by a person: told.
-#[must_use]
-pub fn level(mark: Option<&Mark>, checks: &[Check]) -> Level {
-    let newest = checks.iter().max_by_key(|check| check.at);
-    match (mark.map(|m| m.source), newest) {
-        (_, Some(check)) if !check.ok => Level::Guessed,
-        (None | Some(Source::Told), _) | (_, Some(_)) => Level::Well,
-        (Some(Source::Drafted | Source::Learned), None) => Level::Partly,
-        (Some(Source::Inferred), None) => Level::Guessed,
-    }
-}
-
 /// What is kept about the facts of one database: each fact's mark and
 /// its checks, by table and field key. The database's own facts are under
 /// [`Ledger::DATABASE`].
@@ -200,12 +139,6 @@ impl Ledger {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// How well the fact `key` of `table`, which is said, is understood.
-    #[must_use]
-    pub fn level(&self, table: &Name, key: &str) -> Level {
-        level(self.mark(table, key), self.checks(table, key))
-    }
-
     /// The same marks and checks, each under the key `to` gives it.
     #[must_use]
     pub fn rekeyed(&self, to: impl Fn(&Name, &str) -> String) -> Self {
@@ -229,53 +162,5 @@ impl Ledger {
         self.marks
             .iter()
             .map(|((table, key), mark)| (table, &**key, mark))
-    }
-
-    /// Every fact checked, with its checks.
-    pub fn all_checks(&self) -> impl Iterator<Item = (&Name, &str, &[Check])> {
-        self.checks
-            .iter()
-            .map(|((table, key), checks)| (table, &**key, checks.as_slice()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn a_fact_is_understood_by_where_it_came_from_and_its_newest_check() {
-        let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let later = then + Duration::from_secs(60);
-        let check = |ok, at| Check {
-            environment: "staging".into(),
-            at,
-            ok,
-            note: "".into(),
-        };
-        let drafted = Mark::new(Source::Drafted, then);
-        assert_eq!(level(Some(&drafted), &[]), Level::Partly);
-        assert_eq!(level(Some(&drafted), &[check(true, then)]), Level::Well);
-        assert_eq!(
-            level(Some(&drafted), &[check(true, then), check(false, later)]),
-            Level::Guessed,
-            "the newest check counts"
-        );
-        let told = Mark::new(Source::Told, then);
-        assert_eq!(level(Some(&told), &[]), Level::Well);
-        assert_eq!(
-            level(None, &[]),
-            Level::Well,
-            "kept before marks: a person's"
-        );
-        assert_eq!(
-            level(Some(&Mark::new(Source::Inferred, then)), &[]),
-            Level::Guessed
-        );
-        assert_eq!(Source::from_key("learned"), Some(Source::Learned));
-        assert_eq!(Level::of_percent(64), Level::Partly);
-        assert_eq!(Level::of_percent(0), Level::Unknown);
     }
 }

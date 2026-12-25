@@ -1,40 +1,11 @@
-//! The Atlas's own records, beside each database's facts: where each fact
-//! came from and where it was checked (`sequelizer_context::atlas`'s
-//! `Ledger`), what answers keep guessing, and how well the database was
-//! understood each day. Only on this Mac.
-
-use std::time::SystemTime;
+//! Beside each database's facts, where each came from and where it was
+//! checked (`sequelizer_context::atlas`'s `Ledger`). Only on this Mac.
 
 use rusqlite::params;
 use sequelizer_context::Name;
 use sequelizer_context::atlas::{Check, Ledger, Mark, Source};
 
 use crate::{Result, Scope, Store, seconds, time};
-
-/// Guesses kept per database, the most frequent.
-const GUESSES: u32 = 50;
-/// Days of readings kept per database.
-const READINGS: u32 = 120;
-
-/// Something answers keep guessing about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Guess {
-    /// As the person reads it: "orders.status codes 5–7".
-    pub subject: Box<str>,
-    /// The table it is about, if one.
-    pub table: Option<Name>,
-    /// In how many answers.
-    pub times: u32,
-    pub last: SystemTime,
-}
-
-/// How well the database was understood on one day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Understood {
-    /// Days since 1970.
-    pub day: u32,
-    pub percent: u8,
-}
 
 fn name(schema: &str, table: &str) -> Name {
     if schema.is_empty() && table.is_empty() {
@@ -205,103 +176,5 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    /// One more answer guessed about `subject`.
-    pub fn note_guess(
-        &mut self,
-        scope: Scope<'_>,
-        subject: &str,
-        table: Option<&Name>,
-        at: SystemTime,
-    ) -> Result<()> {
-        let (schema, tbl) = table.map_or(("", ""), |n| (&*n.schema, &*n.table));
-        self.db.execute(
-            "INSERT INTO atlas_guess (connection, database, subject, schema, tbl, times, last_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
-             ON CONFLICT (connection, database, subject)
-             DO UPDATE SET times = times + 1, last_at = excluded.last_at",
-            params![
-                scope.connection,
-                scope.database,
-                subject,
-                schema,
-                tbl,
-                seconds(at)
-            ],
-        )?;
-        self.db.execute(
-            "DELETE FROM atlas_guess WHERE connection = ?1 AND database = ?2 AND subject NOT IN
-               (SELECT subject FROM atlas_guess WHERE connection = ?1 AND database = ?2
-                ORDER BY times DESC, last_at DESC LIMIT ?3)",
-            params![scope.connection, scope.database, GUESSES],
-        )?;
-        Ok(())
-    }
-
-    /// What answers keep guessing, the most often first.
-    pub fn guesses(&self, scope: Scope<'_>) -> Result<Vec<Guess>> {
-        let mut statement = self.db.prepare(
-            "SELECT subject, schema, tbl, times, last_at FROM atlas_guess
-             WHERE connection = ?1 AND database = ?2 ORDER BY times DESC, last_at DESC",
-        )?;
-        let rows = statement.query_map(params![scope.connection, scope.database], |r| {
-            let schema: String = r.get(1)?;
-            let tbl: String = r.get(2)?;
-            Ok(Guess {
-                subject: r.get::<_, String>(0)?.into(),
-                table: (!tbl.is_empty()).then(|| Name::new(&schema, &tbl)),
-                times: r.get(3)?,
-                last: time(r.get(4)?),
-            })
-        })?;
-        rows.map(|row| row.map_err(Into::into)).collect()
-    }
-
-    /// Lets go of a guess: the person answered it.
-    pub fn forget_guess(&mut self, scope: Scope<'_>, subject: &str) -> Result<bool> {
-        Ok(self.db.execute(
-            "DELETE FROM atlas_guess WHERE connection = ?1 AND database = ?2 AND subject = ?3",
-            params![scope.connection, scope.database, subject],
-        )? > 0)
-    }
-
-    /// Keeps how well the database is understood today, in place of an
-    /// earlier reading the same day.
-    pub fn note_reading(&mut self, scope: Scope<'_>, reading: Understood) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO atlas_reading (connection, database, day, percent)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                scope.connection,
-                scope.database,
-                reading.day,
-                reading.percent
-            ],
-        )?;
-        self.db.execute(
-            "DELETE FROM atlas_reading WHERE connection = ?1 AND database = ?2 AND day < ?3",
-            params![
-                scope.connection,
-                scope.database,
-                reading.day.saturating_sub(READINGS)
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Every reading kept, the oldest first.
-    pub fn readings(&self, scope: Scope<'_>) -> Result<Vec<Understood>> {
-        let mut statement = self.db.prepare(
-            "SELECT day, percent FROM atlas_reading
-             WHERE connection = ?1 AND database = ?2 ORDER BY day",
-        )?;
-        let rows = statement.query_map(params![scope.connection, scope.database], |r| {
-            Ok(Understood {
-                day: r.get(0)?,
-                percent: r.get(1)?,
-            })
-        })?;
-        rows.map(|row| row.map_err(Into::into)).collect()
     }
 }

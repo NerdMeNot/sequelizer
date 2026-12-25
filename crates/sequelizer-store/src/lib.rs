@@ -33,7 +33,6 @@ mod values;
 mod verified;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
-pub use atlas::{Guess, Understood};
 pub use connection_ai::ConnectionAi;
 pub use dashboards::Dashboard;
 pub use environment::{Environment, EnvironmentProblem};

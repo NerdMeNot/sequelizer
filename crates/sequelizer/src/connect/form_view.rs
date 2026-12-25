@@ -67,15 +67,19 @@ impl Render for Form {
             .child(self.card(palette, cx))
             .when(usable && (self.filled(cx) || self.heading.is_some()), |d| {
                 d.child(self.save_as(palette, cx))
-            })
-            .children(self.steps(palette));
-        // Under the fields, and always in view however many there are.
+            });
+        // Under the fields, and always in view however many there are: how a
+        // try went is said where it was pressed.
         let foot = usable.then(|| {
             div()
                 .w(px(COLUMN))
                 .flex_none()
                 .pt(px(S4))
                 .pb(px(S6))
+                .flex()
+                .flex_col()
+                .gap(px(S4))
+                .children(self.steps(palette))
                 .child(self.foot(palette, cx))
         });
         div()
@@ -101,7 +105,6 @@ impl Render for Form {
                     .flex_initial()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .justify_center()
                     .child(column),

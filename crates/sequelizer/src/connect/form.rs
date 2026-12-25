@@ -235,8 +235,6 @@ pub struct Form {
     pub(super) env_problem: Option<SharedString>,
     pub(super) state: State,
     reading: Reading,
-    /// The form's scroll, brought to the steps when a try fails.
-    pub(super) scroll: gpui::ScrollHandle,
     /// The fields' events, kept to stay subscribed.
     _fields: Vec<Subscription>,
 }
@@ -469,7 +467,6 @@ impl Form {
                 files: reading,
                 then_connect: false,
             },
-            scroll: gpui::ScrollHandle::new(),
             _fields: subscriptions,
         };
         form.name_follows(cx);
@@ -1123,7 +1120,6 @@ impl Form {
         let task = cx.spawn(async move |form, cx| attempt.run(form, cx).await);
         self.state = State::Connecting { who, _task: task };
         self.menu = None;
-        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1198,8 +1194,7 @@ impl Form {
                 form.connect(cx);
             }
         });
-        let follow = cx.observe(&check, |form, _, cx| {
-            form.scroll.scroll_to_bottom();
+        let follow = cx.observe(&check, |_, _, cx| {
             cx.notify();
         });
         self.state = State::Checked {
@@ -1209,8 +1204,6 @@ impl Form {
             _follow: follow,
         };
         self.menu = None;
-        // The steps are under the fields: brought into view.
-        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 

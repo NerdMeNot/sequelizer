@@ -42,7 +42,8 @@ So Relations, Indexes, Grants, Optimise and Monitor aren't drawn for one
 
 - An SSH tunnel to a catalog in PostgreSQL.
 - Azure storage.
-- Plain DuckDB files as an engine: the crate could open them; not decided.
+- Plain DuckDB files. They are to be an engine of their own, apart from this
+  one (the person decided, 2026-12-25).
 - Setting partitions and sorting from a page: SQL in Query for now.
 
 ## Not tried

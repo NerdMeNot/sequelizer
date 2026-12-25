@@ -93,7 +93,7 @@ pub fn trial(dialect: Dialect, word: &str, catalog: &Catalog) -> Option<Trial> {
     })
 }
 
-fn is_aggregate(sigs: &[Sig<'_>], at: usize) -> bool {
+pub(crate) fn is_aggregate(sigs: &[Sig<'_>], at: usize) -> bool {
     let called = sigs.get(at + 1).is_some_and(|next| next.is("("));
     called
         && sigs.get(at).is_some_and(|sig| {

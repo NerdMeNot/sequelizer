@@ -142,6 +142,16 @@ impl Shell {
                 // The conversation's own: the menu may be pressed again.
                 self.ask_about_this(about.as_deref().cloned(), window, cx);
             }
+            DashboardsEvent::Look(looked) => {
+                self.open_questions(window, cx);
+                // The page's own copies: the event goes once all heard it.
+                let (closer, board) = (looked.closer.clone(), looked.board.clone());
+                let within = looked.within.clone();
+                self.questions.view.update(cx, |view, cx| match within {
+                    Some(within) => view.break_tile(closer, within, board, window, cx),
+                    None => view.look_into(closer, Some(board), cx),
+                });
+            }
             DashboardsEvent::Question(id, edit) => {
                 self.show_question(*id, window, cx);
                 if *edit {

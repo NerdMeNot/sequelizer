@@ -367,3 +367,51 @@ fn a_question_whose_column_isnt_here_says_where_it_is(cx: &mut TestAppContext) {
     });
     assert!(cx.debug_bounds("question-absent").is_none());
 }
+
+/// A bar pressed is looked into: its rows, told apart by another column,
+/// and back each time to the answer it was pressed on.
+#[gpui::test]
+fn an_answer_is_looked_into_and_gone_back_from(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_closer", cx);
+    click("rail-questions", cx);
+    let view = questions(&shell, cx);
+    let by_status = "SELECT status, count(*) AS refunds FROM sales.refunds \
+                     GROUP BY 1 ORDER BY 1";
+    super::dashboards::keep_drawn(&view, by_status, "By status", cx);
+    let whole = answer(&shell, cx);
+    let looking = |cx: &VisualTestContext| view.read_with(cx, |view, _| view.is_looking_into());
+
+    // The first bar's rows are as many as it said.
+    click("mark-0-0", cx);
+    click("offer-0-0", cx);
+    assert!(looking(cx));
+    let rows = answer(&shell, cx);
+    let (status, count) = (&whole[0][0], &whole[0][1]);
+    assert_eq!(rows.len().to_string(), *count);
+    assert!(rows.iter().any(|row| row.contains(status)));
+
+    // A column of theirs in another order, on the server.
+    click("head-0", cx);
+    click("offer-0-1", cx);
+    let sorted = answer(&shell, cx);
+    let mut ids: Vec<i64> = rows.iter().map(|row| row[0].parse().unwrap()).collect();
+    ids.sort_unstable();
+    ids.reverse();
+    let now: Vec<i64> = sorted.iter().map(|row| row[0].parse().unwrap()).collect();
+    assert_eq!(now, ids);
+
+    // Then how many of each, and all the way back.
+    click("head-0", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(looking(cx), "esc closes the menu first");
+    click("closer-back", cx);
+    assert!(!looking(cx));
+    assert_eq!(answer(&shell, cx), whole, "as it was left");
+
+    // Only one value, for now: a filter like any other.
+    click("mark-0-0", cx);
+    click("offer-1-2", cx);
+    assert_eq!(answer(&shell, cx).len(), 1);
+    assert!(!looking(cx));
+}

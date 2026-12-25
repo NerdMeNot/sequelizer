@@ -8,7 +8,7 @@ use gpui::{
 use sequelizer_engine::chart::axis::{Axis, fitting};
 use sequelizer_engine::chart::{Chart, Series};
 
-use super::{Drawn, ink, legend, said, value_at};
+use super::{Drawn, Press, Pressed, ink, legend, pressable, said, value_at};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
@@ -203,7 +203,14 @@ pub(super) const fn faint(color: u32, alpha: u32) -> u32 {
 
 impl Drawn {
     /// Series over marks along the bottom.
-    pub(super) fn along(&self, id: &str, series: &[Series], height: f32, palette: &Palette) -> Div {
+    pub(super) fn along(
+        &self,
+        id: &str,
+        series: &[Series],
+        height: f32,
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Div {
         let left = scale_width(&self.up);
         let drawn_as_line = matches!(self.chart, Chart::Line | Chart::Area);
         let behind = self.before.as_ref().map(|values| Stroke {
@@ -228,11 +235,15 @@ impl Drawn {
             });
         let strokes: Vec<Stroke> = behind.into_iter().chain(lines).collect();
         let slots = (0..self.labels.len()).map(|at| {
-            let slot = self.slot(id, at, series, palette);
+            // One series is what is pressed wherever its mark is; of several,
+            // the part under the pointer, or all of them beside it.
+            let part = (series.len() == 1).then_some(0);
+            let mark = Pressed::Mark { at, part };
+            let slot = pressable(self.slot(id, at, series, palette), mark, press);
             match self.chart {
-                Chart::Stacked => slot.children(self.stack(at, series, palette)),
+                Chart::Stacked => slot.children(self.stack(id, at, series, press, palette)),
                 Chart::Line | Chart::Area => slot.children(self.dots(at, series, palette)),
-                _ => slot.child(self.columns(at, series, palette)),
+                _ => slot.child(self.columns(id, at, series, press, palette)),
             }
         });
         div()
@@ -302,7 +313,14 @@ impl Drawn {
     }
 
     /// One mark's columns, side by side where there are several measures.
-    fn columns(&self, at: usize, series: &[Series], palette: &Palette) -> Div {
+    fn columns(
+        &self,
+        id: &str,
+        at: usize,
+        series: &[Series],
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Div {
         let zero = share(self.up.place(0.));
         let many = series.len() > 1;
         let crowded = self.labels.len() > WRITTEN;
@@ -319,7 +337,12 @@ impl Drawn {
             let end = share(self.up.place(value.unwrap_or(0.)));
             let (low, high) = (zero.min(end), zero.max(end));
             let up = value.is_none_or(|v| v >= 0.);
-            div()
+            let mark = Pressed::Mark {
+                at,
+                part: Some(nth),
+            };
+            let one = div().id(SharedString::from(format!("{id}-{at}-{nth}")));
+            pressable(one, mark, press)
                 .flex_1()
                 .max_w(px(COLUMN))
                 .h_full()
@@ -365,14 +388,21 @@ impl Drawn {
     }
 
     /// One mark's parts, the first at the bottom, a gap between them.
-    fn stack(&self, at: usize, series: &[Series], palette: &Palette) -> Option<Div> {
+    fn stack(
+        &self,
+        id: &str,
+        at: usize,
+        series: &[Series],
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Option<Div> {
         let total: f64 = series.iter().filter_map(|s| value_at(s, at)).sum();
-        let parts: Vec<(f64, u32)> = series
+        let parts: Vec<(usize, f64, u32)> = series
             .iter()
             .enumerate()
             .filter_map(|(nth, one)| {
                 let value = value_at(one, at).filter(|v| *v > 0.)?;
-                Some((value, ink(nth, &one.name, palette)))
+                Some((nth, value, ink(nth, &one.name, palette)))
             })
             .collect();
         let top = parts.len().checked_sub(1)?;
@@ -386,15 +416,25 @@ impl Drawn {
                 .flex()
                 .flex_col_reverse()
                 .gap(px(HAIR))
-                .children(parts.into_iter().enumerate().map(|(nth, (value, color))| {
-                    div()
-                        .w_full()
-                        .h(relative(fraction_of(value, total)))
-                        .flex_shrink(1.)
-                        .min_h(px(1.))
-                        .bg(rgb(color))
-                        .when(nth == top, |d| d.rounded_t(px(RADIUS_SMALL)))
-                })),
+                .children(
+                    parts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(up, (nth, value, color))| {
+                            let mark = Pressed::Mark {
+                                at,
+                                part: Some(nth),
+                            };
+                            let one = div().id(SharedString::from(format!("{id}-{at}-{nth}")));
+                            pressable(one, mark, press)
+                                .w_full()
+                                .h(relative(fraction_of(value, total)))
+                                .flex_shrink(1.)
+                                .min_h(px(1.))
+                                .bg(rgb(color))
+                                .when(up == top, |d| d.rounded_t(px(RADIUS_SMALL)))
+                        }),
+                ),
         )
     }
 
@@ -505,6 +545,7 @@ impl Drawn {
         (across, up): (&str, &str),
         points: &[(f64, f64, Option<Box<str>>)],
         height: f32,
+        press: Option<&Press>,
         palette: &Palette,
     ) -> Div {
         let Some(axis) = self.across else {
@@ -520,8 +561,10 @@ impl Drawn {
                 said(up),
                 figure(*y)
             );
-            div()
-                .id(SharedString::from(format!("{id}-{at}")))
+            let dot = div().id(SharedString::from(format!("{id}-{at}")));
+            // A point with no name is no row that can be found again.
+            let press = press.filter(|_| name.is_some());
+            pressable(dot, Pressed::Mark { at, part: None }, press)
                 .absolute()
                 .left(relative(share(axis.place(*x))))
                 .bottom(relative(share(self.up.place(*y))))

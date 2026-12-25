@@ -8,8 +8,10 @@
 pub(super) mod absent;
 mod blank;
 mod build;
+pub(super) mod closer;
 pub(super) mod column;
 mod dev;
+pub(super) mod drill;
 pub(super) mod list;
 pub(super) mod look;
 mod page;
@@ -31,13 +33,14 @@ use gpui::{
     div, prelude::*, px, rgb,
 };
 use sequelizer_context::ask::period::Day;
-use sequelizer_engine::chart::{Look, Rows};
-use sequelizer_engine::question::{Asks, Built, CameFrom};
+use sequelizer_engine::chart::{Chart, Look, Rows};
+use sequelizer_engine::question::{Asks, Built, CameFrom, Step};
 use sequelizer_pg::Cell;
 use sequelizer_sql::put_back;
 use sequelizer_store::{KeptAs, NewQuestion, Question, SavedConnection, Scope, Version};
 
 use self::absent::Absent;
+use self::drill::{Asking, Looked};
 use self::reader::{MOST, OFFLINE, Reader};
 use self::sheet::{Missing, Sheet};
 use super::assistant::about::{About, Origin};
@@ -132,6 +135,17 @@ struct Read {
     /// The period before's values, where they were asked for.
     before: Option<Vec<Option<f64>>>,
     drawn: Drawn,
+    /// The stretch of time its rows are gathered by, and whether it could
+    /// be by the hour too.
+    gathered: Option<(Step, bool)>,
+}
+
+/// Where an answer looked into goes back to.
+enum Back {
+    /// The question, or the answer before, it was looked into on.
+    Answer(Box<Open>),
+    /// The dashboard, by its name.
+    Board(i64, SharedString),
 }
 
 /// What stands where the answer goes.
@@ -174,7 +188,11 @@ enum Side {
 struct Open {
     /// As it is kept; none for one being made.
     kept: Option<Question>,
+    /// What an answer looked into is called, and the way back from it.
+    closer: Option<(SharedString, Back)>,
     sheet: Sheet,
+    /// The most rows its answer keeps.
+    most: u32,
     /// What it asked before it was being changed.
     was: Option<Asks>,
     /// To be changed as soon as what it asks is read.
@@ -436,7 +454,7 @@ impl Questions {
     /// How the answer on its page is drawn, and its rows, once nothing more
     /// is being read.
     #[cfg(all(test, feature = "server-tests"))]
-    pub(super) fn reads(&self) -> Option<(sequelizer_engine::chart::Chart, Vec<Vec<String>>)> {
+    pub(super) fn reads(&self) -> Option<(Chart, Vec<Vec<String>>)> {
         let open = self.open.as_ref().filter(|open| open.reading.is_none())?;
         let Answer::Read(read) = &open.answer else {
             return None;
@@ -765,7 +783,9 @@ impl Questions {
         }
         if matches!(open.side, Side::Facts) {
             // Leaving a question being changed takes its Cancel.
-            if !open.changing() {
+            if open.closer.is_some() {
+                self.back(cx);
+            } else if !open.changing() {
                 self.open = None;
             }
         } else {
@@ -808,9 +828,10 @@ impl Questions {
             .flatten();
         let reader = self.reader.downgrade();
         let kept = open.kept.as_ref().map(|q| q.id);
+        let most = open.most;
         let connection = self.connection;
         open.reading = Some(cx.spawn(async move |view, cx| {
-            let answer = match answer_of(&reader, &sql, before.as_deref(), cx).await {
+            let answer = match answer_of(&reader, &sql, before.as_deref(), most, cx).await {
                 Ok(read) => Ok(read),
                 Err(reason) => {
                     let absent = absent::look(connection, source, &sql, &reason, cx).await;
@@ -834,6 +855,7 @@ impl Questions {
         read: Result<Answered, Answer>,
         cx: &mut Context<Self>,
     ) {
+        let source = &self.source;
         let Some(open) = &mut self.open else {
             return;
         };
@@ -855,7 +877,18 @@ impl Questions {
                     &open.sheet.look,
                     before.clone(), // drawn again when the look changes
                 );
+                let gathered = Looked {
+                    to: Asking {
+                        name: "",
+                        sheet: &open.sheet,
+                        source,
+                    },
+                    listed: &listed,
+                    drawn: &drawn,
+                }
+                .gathered();
                 Answer::Read(Box::new(Read {
+                    gathered,
                     listed: Rc::new(listed),
                     more,
                     took,
@@ -1019,7 +1052,9 @@ impl Open {
     fn new(sheet: Sheet, mode: Mode) -> Self {
         Self {
             kept: None,
+            closer: None,
             sheet,
+            most: MOST,
             was: None,
             edit_next: false,
             to_versions: false,
@@ -1035,6 +1070,13 @@ impl Open {
         }
     }
 
+    /// What it is called: its own name, or what an answer looked into is.
+    fn name(&self) -> &str {
+        let closer = || self.closer.as_ref().map(|(name, _)| &**name);
+        let kept = self.kept.as_ref().map(|kept| &*kept.name);
+        kept.or_else(closer).unwrap_or("Question")
+    }
+
     fn is(&self, id: i64) -> bool {
         self.kept.as_ref().is_some_and(|kept| kept.id == id)
     }
@@ -1048,6 +1090,13 @@ impl Open {
     /// Being made or changed: leaving it takes Save or Cancel.
     const fn changing(&self) -> bool {
         !matches!(self.mode, Mode::Asked)
+    }
+
+    /// Its answer is a table on its own page, which fills it.
+    fn lists_rows(&self) -> bool {
+        matches!(self.mode, Mode::Asked)
+            && matches!(&self.answer, Answer::Read(read)
+                if read.drawn.chart() == Chart::Table && !read.listed.rows.is_empty())
     }
 
     /// What is open as a question to keep.
@@ -1080,17 +1129,18 @@ pub(super) async fn answer_of(
     reader: &WeakEntity<Reader>,
     sql: &str,
     before: Option<&str>,
+    most: u32,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Answered, SharedString> {
     let started = Instant::now();
-    let read = Reader::read(reader, sql, cx).await?;
+    let read = Reader::read(reader, sql, most, cx).await?;
     let took = started.elapsed();
     let before = match before {
-        Some(sql) => Reader::read(reader, sql, cx).await.ok(),
+        Some(sql) => Reader::read(reader, sql, most, cx).await.ok(),
         None => None,
     };
     let mut listed = listed(&read);
-    let most = usize::try_from(MOST).unwrap_or(usize::MAX);
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
     let more = listed.rows.len() > most;
     listed.rows.truncate(most);
     Ok(Answered {
@@ -1119,7 +1169,7 @@ fn listed((columns, page): &(Box<[sequelizer_pg::ResultColumn]>, sequelizer_pg::
 
 /// The first measure of the period before, in its order.
 fn values_of(listed: &Listed) -> Vec<Option<f64>> {
-    use sequelizer_engine::chart::{Chart, Plot};
+    use sequelizer_engine::chart::Plot;
     match Rows::new(&listed.columns, &listed.rows).plot(Chart::Columns) {
         Plot::Along { series, .. } => series.into_iter().next().map(|s| s.values),
         _ => None,

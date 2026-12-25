@@ -24,6 +24,7 @@ use crate::shell::assistant::{
     Asked, Assistant, State, Tables, Trace, fail, open_reader, record_spend, settings_for, withheld,
 };
 use crate::shell::questions::answer_of;
+use crate::shell::questions::reader::MOST;
 use crate::units;
 
 mod compare;
@@ -555,7 +556,7 @@ pub(super) async fn run_as_person(
     let Some((sql, reader)) = ready else {
         return State::Stopped("Closed".into());
     };
-    let read = answer_of(&reader, &sql, None, cx).await;
+    let read = answer_of(&reader, &sql, None, MOST, cx).await;
     let outcome = match &read {
         Ok(read) => format!(
             "ok, {}, run by the person",

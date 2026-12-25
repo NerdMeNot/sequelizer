@@ -6,7 +6,9 @@
 //! value), `apply`, `ask`, `step:<span>`, `sum:<key>`, `value:<name>`,
 //! `set:<name>=<value>`, `blank:<name>`, `done`, `look`, `chart:<key>`,
 //! `home`, `keep-extras`, `versions`, `edit`, `sql`, `save`, `boards`
-//! (Add to dashboard) and `keep:<name>[/<folder>]`, which
+//! (Add to dashboard), `mark:<n>[,<part>]`, `cell:<row>,<column>` and
+//! `head:<column>` (a press on the answer), `offer:<group>,<nth>` (what it
+//! offers), `by:<span>`, `back`, `further` (more rows) and `keep:<name>[/<folder>]`, which
 //! keeps what is open without the box (it writes the store).
 
 use gpui::{Context, Window};
@@ -19,6 +21,7 @@ use super::column::Role;
 use super::pick::Pop;
 use super::sheet::Value;
 use super::{Choosing, Questions};
+use crate::charts::Pressed;
 
 pub(super) fn steps() -> Vec<String> {
     let Ok(steps) = std::env::var("SEQUELIZER_DEV_QUESTION") else {
@@ -117,8 +120,38 @@ impl Questions {
             "sql" => self.start_writing(window, cx),
             "save" => self.save(cx),
             "keep" => self.dev_keep(of, cx),
+            "mark" | "cell" | "head" | "offer" => self.dev_press(what, of, window, cx),
+            "by" => {
+                if let Some(step) = Step::of_word(of) {
+                    self.gather_by(step, cx);
+                }
+            }
+            "back" => self.back(cx),
+            "further" => self.read_on(cx),
             _ => {}
         }
+    }
+
+    fn dev_press(&mut self, what: &str, of: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let numbers: Vec<usize> = of.split(',').filter_map(|n| n.parse().ok()).collect();
+        let pressed = match (what, numbers.as_slice()) {
+            ("mark", [at]) => Pressed::Mark {
+                at: *at,
+                part: None,
+            },
+            ("mark", [at, part]) => Pressed::Mark {
+                at: *at,
+                part: Some(*part),
+            },
+            ("cell", [row, column]) => Pressed::Cell {
+                row: *row,
+                column: *column,
+            },
+            ("head", [column]) => Pressed::Head(*column),
+            ("offer", [group, nth]) => return self.take_offer((*group, *nth), window, cx),
+            _ => return,
+        };
+        self.pressed(pressed, gpui::point(gpui::px(620.), gpui::px(420.)), cx);
     }
 
     fn dev_keep(&self, of: &str, cx: &Context<Self>) {

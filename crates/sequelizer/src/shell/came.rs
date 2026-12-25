@@ -156,7 +156,10 @@ impl Shell {
     pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let palette = theme::palette(cx);
         if self.questions_shown() {
-            if self.question_came_bar(palette, cx).is_some() {
+            let view = &self.questions.view;
+            if view.read(cx).is_looking_into() {
+                view.update(cx, super::questions::Questions::back);
+            } else if self.question_came_bar(palette, cx).is_some() {
                 self.leave_question(window, cx);
             }
         } else if self.dashboards_shown() {

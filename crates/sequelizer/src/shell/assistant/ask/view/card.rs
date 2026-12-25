@@ -405,7 +405,7 @@ fn drawing(index: usize, ran: &Ran, palette: &Palette) -> Option<AnyElement> {
     }
     ran.drawn
         .as_ref()?
-        .view(&format!("ask-drawn-{index}"), DRAWN, palette)
+        .view(&format!("ask-drawn-{index}"), DRAWN, None, palette)
 }
 
 /// Copies what the card shows.

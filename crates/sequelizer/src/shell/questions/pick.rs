@@ -3,11 +3,13 @@
 //! Flat rows of one height, no boxes.
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Subscription, Window,
-    anchored, deferred, div, prelude::*, px,
+    AnyElement, Context, Entity, IntoElement, ParentElement, Pixels, Point, Styled, Subscription,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
+use super::closer::offers_panel;
 use super::column::ColumnPick;
+use super::drill::Offers;
 use super::sheet::Value;
 use super::{Questions, QuestionsEvent};
 use crate::shell::value::{ValuePicked, ValuePicker};
@@ -27,6 +29,8 @@ pub(super) enum Pop {
     More,
     /// The dashboards it can go on.
     Boards,
+    /// What can be done with what was pressed on the answer, where it was.
+    Offers(Point<Pixels>, Offers),
 }
 
 pub(super) struct ValuePick {
@@ -151,6 +155,7 @@ impl Questions {
         let open = self.open.as_ref()?;
         let shown = open.pop.as_ref().filter(|pop| wanted(pop))?;
         let panel = match shown {
+            Pop::Offers(_, offers) => offers_panel(offers, palette, cx, Self::take_offer),
             Pop::Column(pick) => Self::column_panel(pick, window, palette, cx),
             // An entity handle is a cheap reference.
             Pop::Value(pick) => pick.picker.clone().into_any_element(),
@@ -158,13 +163,20 @@ impl Questions {
             Pop::More => self.more_menu(palette, cx),
             Pop::Boards => self.boards_panel(palette, cx)?,
         };
+        let at = match shown {
+            Pop::Offers(at, _) => Some(*at),
+            Pop::Column(pick) => pick.at(),
+            _ => None,
+        };
+        let anchor = anchored().snap_to_window();
+        let anchor = at.into_iter().fold(anchor, gpui::Anchored::position);
         Some(
             div()
                 .absolute()
                 .top_full()
                 .left_0()
                 .child(crate::ui::backdrop(window, cx, Self::close_pop))
-                .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
+                .child(deferred(anchor.child(panel)).with_priority(1))
                 .into_any_element(),
         )
     }

@@ -17,7 +17,7 @@ use sequelizer_sql::{Trial, trial};
 use super::{Meaning, data};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
-use crate::shell::questions::reader::Reader;
+use crate::shell::questions::reader::{self as rows, Reader};
 use crate::theme::size::{ICON_SMALL, PAGE, RADIUS_LARGE, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -192,7 +192,7 @@ impl Word {
         };
         self.tried = Tried::Trying;
         self.trying = Some(cx.spawn(async move |view, cx| {
-            let read = Reader::read(&reader, asked.sql(), cx).await;
+            let read = Reader::read(&reader, asked.sql(), rows::MOST, cx).await;
             view.update(cx, |view, cx| {
                 view.tried = match read {
                     Ok((_, page)) => {

@@ -115,7 +115,7 @@ impl Dashboards {
         let card = match &tile.shows {
             Shows::Question(shown) => {
                 let room = tall(spot.h) - NAME - AROUND - chipped;
-                card.child(self.answer(open, id, shown, &self.name_of(shown, cx), room, palette))
+                card.child(self.answer(open, id, shown, room, palette, cx))
             }
             Shows::Heading(_) | Shows::Text(_) => card,
         };
@@ -274,9 +274,9 @@ impl Dashboards {
         open: &Open,
         id: u32,
         shown: &Shown,
-        called: &str,
         room: f32,
         palette: &Palette,
+        cx: &Context<Self>,
     ) -> Div {
         let ground = || div().flex_1().min_h_0().overflow_hidden();
         let said = |words: String| {
@@ -302,16 +302,27 @@ impl Dashboards {
             ),
             Some(Answer::Read(read)) if read.listed.rows.is_empty() => said("No rows".to_owned()),
             Some(Answer::Read(read)) => {
-                ground().child(Self::drawn(id, read, called, room, palette))
+                let called = self.name_of(shown, cx);
+                let press = Self::press(open, id, cx);
+                ground().child(Self::drawn(id, read, (&called, room), press, palette))
             }
         }
     }
 
-    fn drawn(id: u32, read: &Read, called: &str, room: f32, palette: &Palette) -> AnyElement {
+    fn drawn(
+        id: u32,
+        read: &Read,
+        (called, room): (&str, f32),
+        press: Option<charts::Press>,
+        palette: &Palette,
+    ) -> AnyElement {
         let name = format!("tile-{id}");
         let legend = if read.drawn.series() > 1 { LEGEND } else { 0. };
         let height = (room - UNDER - legend).max(40.);
-        match read.drawn.on_tile(&name, called, height, palette) {
+        match read
+            .drawn
+            .on_tile(&name, called, height, press.as_ref(), palette)
+        {
             Some(drawn) => {
                 // What has no height of its own stands in the middle.
                 let middle = matches!(
@@ -327,7 +338,15 @@ impl Dashboards {
                     .into_any_element()
             }
             // The rows are shared with the list that draws them.
-            None => charts::table(&name, &Rc::clone(&read.listed), palette),
+            None => charts::table(
+                &name,
+                &Rc::clone(&read.listed),
+                &charts::Ways {
+                    press,
+                    sorted: None,
+                },
+                palette,
+            ),
         }
     }
 

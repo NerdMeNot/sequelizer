@@ -10,7 +10,7 @@ use gpui::{
 };
 use sequelizer_engine::chart::{Chart, Look, Rows};
 
-use crate::charts::{self, Drawn, Listed};
+use crate::charts::{self, Drawn, Listed, Ways};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::theme;
 use crate::theme::size::{PAGE, S2, S3, S6};
@@ -130,7 +130,7 @@ impl Render for QueryChart {
             .map(|chart| (chart, chart.name(), None));
         // Shared words: a cheap reference.
         let headline = shown.drawn.headline.clone().unwrap_or_default();
-        let drawn = shown.drawn.view("query-chart", CHART, palette);
+        let drawn = shown.drawn.view("query-chart", CHART, None, palette);
         page.overflow_y_scroll().child(
             div()
                 .px(px(PAGE))
@@ -164,7 +164,12 @@ impl Render for QueryChart {
                 .child(drawn.unwrap_or_else(|| {
                     div()
                         .h(px(CHART + S6 * 2.))
-                        .child(charts::table("query-chart", &shown.listed, palette))
+                        .child(charts::table(
+                            "query-chart",
+                            &shown.listed,
+                            &Ways::default(),
+                            palette,
+                        ))
                         .into_any_element()
                 }))
                 .children(shown.more.then(|| {

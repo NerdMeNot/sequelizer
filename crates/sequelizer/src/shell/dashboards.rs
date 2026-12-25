@@ -7,6 +7,7 @@
 //! isn't answered yet, through the session Questions reads with.
 
 mod dev;
+mod drill;
 mod edit;
 mod grid;
 mod list;
@@ -22,8 +23,8 @@ use std::time::Instant;
 use super::uses::opened;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, actions,
-    div, prelude::*, px, rgb,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
+    Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::chart::Look;
 use sequelizer_engine::dashboard::{Board, Shown};
@@ -32,7 +33,9 @@ use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
 use self::edit::Edit;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
-use super::questions::reader::{OFFLINE, Reader};
+use super::questions::column::Within;
+use super::questions::drill::{Closer, Offers};
+use super::questions::reader::{MOST, OFFLINE, Reader};
 use super::questions::sheet::{Missing, Sheet, Value, Values, value_said};
 use super::questions::{Answered, Questions, absent, answer_of, today};
 use super::value::ValuePicker;
@@ -91,6 +94,17 @@ pub(super) enum DashboardsEvent {
     Question(i64, bool),
     /// An empty query tab, to write one in.
     Write,
+    /// A tile's answer looked into, in Questions, with the way back here.
+    Look(Box<LookedInto>),
+}
+
+/// A tile's answer looked into.
+pub(super) struct LookedInto {
+    closer: Closer,
+    /// What was pressed, to be told apart by a column picked next.
+    within: Option<Within>,
+    /// The dashboard to go back to, and its name.
+    board: (i64, SharedString),
 }
 
 /// A tile's answer, as it was read.
@@ -143,6 +157,8 @@ enum Pop {
     Add,
     /// What the filter shown fills in on this tile.
     Fills(u32),
+    /// What can be done with what was pressed on this tile, where it was.
+    Offers(u32, Point<Pixels>, Offers),
 }
 
 /// What a filter holds, being picked.
@@ -537,7 +553,7 @@ impl Dashboards {
             let more = self.seen.len().saturating_sub(SEEN);
             self.seen.drain(..more);
         }
-        self.scroll.set_offset(gpui::Point::default());
+        self.scroll.set_offset(Point::default());
         self.redraw(cx);
         self.read(cx);
         cx.notify();
@@ -755,7 +771,7 @@ impl Dashboards {
         let (connection, source) = (self.connection, self.source.clone());
         open.reading = Some(cx.spawn(async move |view, cx| {
             for (asked, tiles) in wanted {
-                let read = match answer_of(&reader, &asked.0, asked.1.as_deref(), cx).await {
+                let read = match answer_of(&reader, &asked.0, asked.1.as_deref(), MOST, cx).await {
                     Ok(read) => Ok(read),
                     Err(reason) => {
                         // Each look is the store's own; the catalog is shared.

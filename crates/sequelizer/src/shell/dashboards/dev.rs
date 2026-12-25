@@ -3,7 +3,8 @@
 //! never in normal use. The steps: `open:<name>`, `new`, `name:<name>`,
 //! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
-//! `menu:<tile>`, `value:<filter>`, `undo` and `done`, which writes the store.
+//! `menu:<tile>`, `mark:<tile>=<n>[,<part>]` (a press on its answer),
+//! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `undo` and `done`, which writes the store.
 
 use gpui::{Context, Window};
 use sequelizer_engine::dashboard::Board;
@@ -117,6 +118,25 @@ impl Dashboards {
                 }
             }
             "value" => self.pick_value(None, of, window, cx),
+            "mark" => {
+                if let Some((id, at)) = numbers(of)
+                    && let Some(at) = at.first()
+                {
+                    let part = of.split(',').nth(1).and_then(|part| part.parse().ok());
+                    let mark = crate::charts::Pressed::Mark {
+                        at: usize::from(*at),
+                        part,
+                    };
+                    self.pressed(id, mark, gpui::point(gpui::px(620.), gpui::px(300.)), cx);
+                }
+            }
+            "offer" => {
+                if let Some((group, nth)) = of.split_once(',')
+                    && let (Ok(group), Ok(nth)) = (group.parse(), nth.parse())
+                {
+                    self.take_offer((group, nth), window, cx);
+                }
+            }
             "undo" => self.undo(window, cx),
             "done" => self.done(cx),
             _ => {}

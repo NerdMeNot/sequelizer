@@ -1,12 +1,14 @@
 //! Charts without a ruled scale: bars, a share, a funnel, a heatmap, a
 //! figure and a goal.
 
-use gpui::{Div, ParentElement, SharedString, Styled, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{
+    Div, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative, rgb, rgba,
+};
 use sequelizer_engine::chart::Series;
 use sequelizer_engine::chart::axis::{Axis, moments};
 
 use super::marks::{Stroke, faint, named, painted, share as height_of};
-use super::{ink, said};
+use super::{Press, Pressed, ink, pressable, said};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::{LH_SMALL, Type as _};
@@ -56,8 +58,23 @@ fn holding<'a>(texts: impl Iterator<Item = &'a str>) -> f32 {
     texts.map(|text| wide(text, LETTER)).fold(LETTER, f32::max) + S1
 }
 
+/// A named row that answers a press as its mark, tinted under the pointer.
+fn row(id: &str, at: usize, press: Option<&Press>, palette: &Palette) -> Stateful<Div> {
+    let hover = palette.hover;
+    let row = div().id(SharedString::from(format!("{id}-{at}")));
+    pressable(row, Pressed::Mark { at, part: Some(0) }, press).when(press.is_some(), |d| {
+        d.rounded(px(RADIUS_SMALL)).hover(move |s| s.bg(rgb(hover)))
+    })
+}
+
 /// A ranking: each against the largest.
-pub(super) fn bars(along: Along<'_>, marked: &[usize], palette: &Palette) -> Div {
+pub(super) fn bars(
+    id: &str,
+    along: Along<'_>,
+    marked: &[usize],
+    press: Option<&Press>,
+    palette: &Palette,
+) -> Div {
     let most = values(along).map(|(_, v)| v.abs()).fold(0., f64::max);
     let names = holding(values(along).map(|(name, _)| name));
     let said: Vec<String> = values(along).map(|(_, v)| figure(v)).collect();
@@ -72,7 +89,7 @@ pub(super) fn bars(along: Along<'_>, marked: &[usize], palette: &Palette) -> Div
             } else {
                 palette.bar
             };
-            div()
+            row(id, at, press, palette)
                 .flex()
                 .items_center()
                 .gap(px(S3))
@@ -119,7 +136,7 @@ fn percent(part: f64, whole: f64) -> String {
 }
 
 /// A whole split into its parts, one bar, with each part's share said.
-pub(super) fn share(along: Along<'_>, palette: &Palette) -> Div {
+pub(super) fn share(id: &str, along: Along<'_>, press: Option<&Press>, palette: &Palette) -> Div {
     let whole: f64 = values(along).map(|(_, v)| v).sum();
     let said: Vec<String> = values(along).map(|(_, v)| figure(v)).collect();
     let figures = holding(said.iter().map(String::as_str));
@@ -154,7 +171,7 @@ pub(super) fn share(along: Along<'_>, palette: &Palette) -> Div {
                 .flex_col()
                 .gap(px(S2))
                 .children(values(along).enumerate().map(|(at, (name, value))| {
-                    div()
+                    row(id, at, press, palette)
                         .flex()
                         .items_center()
                         .gap(px(S2))
@@ -176,7 +193,13 @@ pub(super) fn share(along: Along<'_>, palette: &Palette) -> Div {
 }
 
 /// Steps in their order, each against the first: how many are left.
-pub(super) fn funnel(along: Along<'_>, height: f32, palette: &Palette) -> Div {
+pub(super) fn funnel(
+    id: &str,
+    along: Along<'_>,
+    height: f32,
+    press: Option<&Press>,
+    palette: &Palette,
+) -> Div {
     let steps: Vec<(&str, f64)> = values(along).collect();
     let bar = share_of(height, steps.len(), LH_SMALL + S1 + S2).clamp(BAR / 3., BAR);
     let first = steps.first().map_or(0., |(_, v)| *v);
@@ -184,8 +207,8 @@ pub(super) fn funnel(along: Along<'_>, height: f32, palette: &Palette) -> Div {
         .flex()
         .flex_col()
         .gap(px(S2))
-        .children(steps.iter().map(|(name, value)| {
-            div()
+        .children(steps.iter().enumerate().map(|(at, (name, value))| {
+            row(id, at, press, palette)
                 .flex()
                 .flex_col()
                 .gap(px(S1))
@@ -237,6 +260,7 @@ pub(super) fn heatmap(
     (across, down): (&[Box<str>], &[Box<str>]),
     cells: &[Vec<Option<f64>>],
     height: f32,
+    press: Option<&Press>,
     palette: &Palette,
 ) -> Div {
     let known = || cells.iter().flatten().flatten().copied();
@@ -245,7 +269,7 @@ pub(super) fn heatmap(
     let names = moments(across.iter().map(|a| &**a));
     let room = holding(down.iter().map(|name| &**name)).min(NAME) + S2;
     let tall = share_of(height, down.len(), 2.).clamp(CELL / 3., CELL);
-    let row = |name: String| {
+    let line = |name: String| {
         div().flex().items_center().gap(px(HAIR)).child(
             div()
                 .w(px(room))
@@ -257,33 +281,41 @@ pub(super) fn heatmap(
                 .child(name),
         )
     };
-    let body = down.iter().zip(cells).enumerate().map(|(y, (name, line))| {
-        let names = &names;
-        row(name.to_string()).children(line.iter().enumerate().map(move |(x, value)| {
-            let strength = value.map_or(0., |v| fraction_of(v - least, most - least));
-            // Never so pale that a small number looks like none.
-            let alpha = strength.mul_add(220., 28.).round();
-            let said = value.map(|value| {
-                let across = names.get(x).map_or("", String::as_str);
-                format!("{name}, {across}: {}", figure(value))
-            });
-            div()
-                .id(SharedString::from(format!("{id}-{y}-{x}")))
-                .flex_1()
-                .h(px(tall))
-                .rounded(px(RADIUS_SMALL))
-                .map(|d| match value {
-                    Some(_) => d.bg(rgba(faint(palette.accent, whole(alpha)))),
-                    None => d.bg(rgb(palette.stripe)),
-                })
-                .when_some(said, |d, said| {
-                    d.tooltip(tip(SharedString::from(said), None))
-                })
-        }))
-    });
+    let body = down
+        .iter()
+        .zip(cells)
+        .enumerate()
+        .map(|(y, (name, cells))| {
+            let names = &names;
+            line(name.to_string()).children(cells.iter().enumerate().map(move |(x, value)| {
+                let strength = value.map_or(0., |v| fraction_of(v - least, most - least));
+                // Never so pale that a small number looks like none.
+                let alpha = strength.mul_add(220., 28.).round();
+                let said = value.map(|value| {
+                    let across = names.get(x).map_or("", String::as_str);
+                    format!("{name}, {across}: {}", figure(value))
+                });
+                let cell = div().id(SharedString::from(format!("{id}-{y}-{x}")));
+                let mark = Pressed::Mark {
+                    at: x,
+                    part: Some(y),
+                };
+                pressable(cell, mark, press.filter(|_| value.is_some()))
+                    .flex_1()
+                    .h(px(tall))
+                    .rounded(px(RADIUS_SMALL))
+                    .map(|d| match value {
+                        Some(_) => d.bg(rgba(faint(palette.accent, whole(alpha)))),
+                        None => d.bg(rgb(palette.stripe)),
+                    })
+                    .when_some(said, |d, said| {
+                        d.tooltip(tip(SharedString::from(said), None))
+                    })
+            }))
+        });
     let under = names.iter().map(SharedString::from).collect();
     div().flex().flex_col().gap(px(HAIR)).children(body).child(
-        row(String::new()).pt(px(S1)).child(
+        line(String::new()).pt(px(S1)).child(
             div()
                 .flex_1()
                 .h(px(18.))

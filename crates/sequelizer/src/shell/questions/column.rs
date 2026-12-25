@@ -5,10 +5,11 @@
 //! the one picked its test and commonest values, its sums, or its spans.
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, SharedString,
-    Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Point,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::{Name, Table};
+use sequelizer_engine::chart::Held;
 use sequelizer_engine::filter::{Family, TestKind, Unit};
 use sequelizer_engine::question::{
     Against, Built, Col, Each, Holds, Joined, Measure, Only, Step, Sum,
@@ -37,6 +38,8 @@ pub(super) enum Role {
     Each,
     /// A filter for now, on a question being asked.
     Extra,
+    /// What a figure pressed is told apart by.
+    Broken,
 }
 
 /// Where a column is reached from.
@@ -86,10 +89,26 @@ pub(super) struct ColumnPick {
     groups: Vec<Group>,
     find: Entity<TextField>,
     picked: Option<Picked>,
+    /// What was pressed on the answer, and where, for [`Role::Broken`].
+    within: Option<Within>,
     _events: Subscription,
 }
 
+/// The rows a figure pressed was made of: the values they share, what
+/// those are called, and where the press was.
+#[derive(Clone)]
+pub(in crate::shell) struct Within {
+    pub held: Held,
+    pub said: String,
+    pub at: Point<Pixels>,
+}
+
 impl ColumnPick {
+    /// Where it opens, if not under a button.
+    pub(super) fn at(&self) -> Option<Point<Pixels>> {
+        self.within.as_ref().map(|within| within.at)
+    }
+
     pub(super) const fn role(&self) -> Role {
         self.role
     }
@@ -98,6 +117,17 @@ impl ColumnPick {
 impl Questions {
     /// Opens the picker for `role` on the question open.
     pub(super) fn pick_column(&mut self, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_column_within(role, None, window, cx);
+    }
+
+    /// The same, for the rows `within` a figure that was pressed.
+    pub(super) fn pick_column_within(
+        &mut self,
+        role: Role,
+        within: Option<Within>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let groups = self.groups(role, cx);
         let find = cx.new(|cx| {
             TextField::new("", cx)
@@ -116,6 +146,7 @@ impl Questions {
                 role,
                 groups,
                 find,
+                within,
                 picked: None,
                 _events: events,
             }));
@@ -151,7 +182,10 @@ impl Questions {
             }
             return groups;
         }
-        debug_assert!(role == Role::Extra, "only a filter is added to SQL");
+        debug_assert!(
+            matches!(role, Role::Extra | Role::Broken),
+            "only a filter is added to SQL"
+        );
         let path: Vec<&str> = self.source.search_path.iter().map(|s| &**s).collect();
         let reads = sequelizer_sql::blanks::reads(
             self.source.dialect,
@@ -167,7 +201,21 @@ impl Questions {
                 self.group(read.table.name.to_string(), read.table, &place, cx)
             })
             .collect();
-        for read in &reads {
+        if role == Role::Broken {
+            // Names tell rows apart; a number seldom does.
+            for group in &mut groups {
+                group
+                    .choices
+                    .sort_by_key(|choice| match Family::of(&choice.type_name) {
+                        Family::Text | Family::Boolean | Family::Other => 0,
+                        Family::Time => 1,
+                        Family::Number | Family::Json => 2,
+                    });
+            }
+        }
+        // A figure is told apart by what its own rows have.
+        let onwards = reads.iter().filter(|_| role != Role::Broken);
+        for read in onwards {
             for (table, join) in self.references(read.table) {
                 // Already in the query, it is picked there.
                 if reads.iter().any(|other| other.table.name == table.name) {
@@ -286,9 +334,12 @@ impl Questions {
             return;
         }
         let family = Family::of(&choice.type_name);
-        if role == Role::Each && family != Family::Time {
-            self.gather(group, at, None, cx);
-            return;
+        if family != Family::Time {
+            match role {
+                Role::Each => return self.gather(group, at, None, cx),
+                Role::Broken => return self.break_by(group, at, None, cx),
+                Role::Only | Role::Show | Role::Extra => {}
+            }
         }
         let kind = first_test(family);
         let start = if kind == TestKind::InLast { "30" } else { "" };
@@ -454,8 +505,27 @@ impl Questions {
                 cx,
             ),
             Role::Extra => self.add_extra(place, held, cx),
-            Role::Show | Role::Each => {}
+            Role::Show | Role::Each | Role::Broken => {}
         }
+    }
+
+    /// The figure pressed, told apart by the column picked.
+    fn break_by(&mut self, group: usize, at: usize, step: Option<Step>, cx: &mut Context<Self>) {
+        let Some(choice) = self.choice(group, at) else {
+            return;
+        };
+        let Place::Handle(handle) = &choice.place else {
+            return;
+        };
+        // The picker closes: its own copies.
+        let column = (handle.clone(), choice.name.clone());
+        let taken = self.open.as_mut().and_then(|open| open.pop.take());
+        if let Some(Pop::Column(pick)) = taken
+            && let Some(within) = pick.within
+        {
+            self.broken_by((&column.0, &column.1), step, &within, cx);
+        }
+        cx.notify();
     }
 
     fn add_extra(&mut self, (group, at): (usize, usize), held: Holds, cx: &mut Context<Self>) {
@@ -542,7 +612,13 @@ impl Questions {
             ("common", Some(_)) => self.take_common(of, cx),
             ("apply", Some(_)) => self.apply_column(cx),
             ("ask", Some(_)) => self.ask_each_time(cx),
-            ("step", Some((group, at))) => self.gather(group, at, step, cx),
+            ("step", Some((group, at))) => {
+                if self.column_pick().is_some_and(|p| p.role == Role::Broken) {
+                    self.break_by(group, at, step, cx);
+                } else {
+                    self.gather(group, at, step, cx);
+                }
+            }
             ("sum", place) => {
                 if let Some(sum) = sum {
                     self.sum_up(place, sum, cx);
@@ -708,7 +784,7 @@ impl Questions {
                     )
                 }))
                 .into_any_element(),
-            Role::Each => {
+            Role::Each | Role::Broken => {
                 // A date has no hours to gather by.
                 let whole_days = &*choice.type_name == "date";
                 div()
@@ -720,7 +796,11 @@ impl Questions {
                                 let words = format!("By {}", step.word());
                                 value_row(step.word(), words, false, palette).on_click(cx.listener(
                                     move |view, _, _, cx| {
-                                        view.gather(place.0, place.1, Some(step), cx);
+                                        if role == Role::Broken {
+                                            view.break_by(place.0, place.1, Some(step), cx);
+                                        } else {
+                                            view.gather(place.0, place.1, Some(step), cx);
+                                        }
                                     },
                                 ))
                             }),
@@ -868,7 +948,7 @@ fn suits(role: Role, choice: &Choice) -> bool {
     let family = Family::of(&choice.type_name);
     match role {
         Role::Show => !Sum::of(family).is_empty(),
-        Role::Each => family != Family::Json,
+        Role::Each | Role::Broken => family != Family::Json,
         Role::Only | Role::Extra => true,
     }
 }

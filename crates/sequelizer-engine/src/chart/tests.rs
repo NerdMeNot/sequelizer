@@ -225,3 +225,54 @@ fn every_charts_key_finds_it_again() {
         assert_eq!(Chart::of_key(chart.key()), Some(chart));
     }
 }
+
+#[test]
+fn a_mark_says_which_rows_it_is_made_of() {
+    let held = |names: &[&str], cells: &[&[&str]], chart, mark, part| {
+        let (names, cells) = (columns(names), rows(cells));
+        let read = Rows::new(&names, &cells);
+        read.held(&read.plot(chart), mark, part)
+    };
+    let at = |at: usize, value: &str| (at, Some(Box::from(value)));
+    let parts: &[&[&str]] = &[
+        &["2026-10-01", "late", "2"],
+        &["2026-10-01", "damaged", "40"],
+        &["2026-11-01", "late", "8"],
+    ];
+    let stacked = |mark, part| {
+        let names = ["month", "reason", "refunds"];
+        held(&names, parts, Chart::Stacked, mark, part)
+    };
+    // The largest series is the first.
+    assert_eq!(
+        stacked(0, Some(0)),
+        Some(vec![at(0, "2026-10-01"), at(1, "damaged")])
+    );
+    assert_eq!(stacked(1, None), Some(vec![at(0, "2026-11-01")]));
+    assert_eq!(stacked(9, None), None);
+
+    let reasons: &[&[&str]] = &[
+        &["late", "20"],
+        &["∅", "9"],
+        &["a", "5"],
+        &["b", "4"],
+        &["c", "3"],
+        &["d", "2"],
+    ];
+    let named = |chart, mark| held(&["reason", "refunds"], reasons, chart, mark, None);
+    assert_eq!(named(Chart::Bars, 0), Some(vec![at(0, "late")]));
+    assert_eq!(named(Chart::Bars, 1), Some(vec![(0, None)]));
+    // Several reasons at once are no one value.
+    assert_eq!(named(Chart::Share, 4), None);
+
+    let whole = held(&["refunds"], &[&["519"]], Chart::Figure, 0, None);
+    assert_eq!(whole, Some(Vec::new()));
+    let newest = held(
+        &["month", "n"],
+        &[&["2026-11-01", "4"], &["2026-10-01", "3"]],
+        Chart::Figure,
+        0,
+        None,
+    );
+    assert_eq!(newest, Some(vec![at(0, "2026-11-01")]));
+}

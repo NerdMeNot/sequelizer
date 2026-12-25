@@ -28,6 +28,29 @@ pub(super) fn keep(view: &Entity<Questions>, sql: &str, name: &str, cx: &mut Vis
     cx.run_until_parked();
 }
 
+/// The same, once its answer has said how it is drawn.
+pub(super) fn keep_drawn(
+    view: &Entity<Questions>,
+    sql: &str,
+    name: &str,
+    cx: &mut VisualTestContext,
+) {
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("write", sql, window, cx);
+    });
+    until(cx, "its answer", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+    let had = view.read_with(cx, |view, _| view.all().len());
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("keep", name, window, cx);
+    });
+    until(cx, "the question", |cx| {
+        view.read_with(cx, |view, _| view.all().len() > had)
+    });
+    cx.run_until_parked();
+}
+
 fn read(view: &Entity<Dashboards>, tiles: usize, cx: &mut VisualTestContext) -> Vec<(u32, usize)> {
     until(cx, "the tiles", |cx| {
         view.read_with(cx, |view, _| {
@@ -310,4 +333,57 @@ fn an_answer_about_a_tile_takes_its_place(cx: &mut TestAppContext) {
     });
     let spots = view.read_with(cx, |view, _| view.all()[0].board.placed());
     assert_eq!(spots[0].1.y, spots[1].1.y);
+}
+
+/// A mark pressed on a tile filters them all by it, and is looked into in
+/// Questions, with the way back.
+#[gpui::test]
+fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
+    const ONE: &str = "SELECT id, amount FROM sales.refunds WHERE status = :status ORDER BY id";
+    const EACH: &str = "SELECT status, count(*) AS refunds FROM sales.refunds \
+                        GROUP BY 1 ORDER BY 1";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_press", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep_drawn(&questions, EACH, "By status", cx);
+    keep(&questions, ONE, "One status", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("put-2", cx);
+    click("dashboard-filters", cx);
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("filter", "status", window, cx);
+    });
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
+    let before = read(&view, 2, cx);
+
+    click("mark-0-0", cx);
+    click("offer-0-0", cx);
+    let after = read(&view, 2, cx);
+    assert!(
+        rows(&after, 2) > 0 && rows(&after, 2) < rows(&before, 2),
+        "{before:?} {after:?}"
+    );
+    assert_eq!(rows(&after, 1), rows(&before, 1));
+
+    // Pressed again it lets go; its rows are a page of their own.
+    click("mark-0-0", cx);
+    click("offer-0-0", cx);
+    assert_eq!(read(&view, 2, cx), before);
+    click("mark-0-0", cx);
+    click("offer-1-0", cx);
+    assert!(shell.read_with(cx, |s, _| s.questions_shown()));
+    until(cx, "its rows", |cx| {
+        questions.read_with(cx, |view, _| view.reads().is_some())
+    });
+    cx.run_until_parked();
+    click("closer-back", cx);
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
+    assert_eq!(read(&view, 2, cx), before, "nothing read again");
 }

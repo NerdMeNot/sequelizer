@@ -401,6 +401,60 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         }
     }
 
+    /// What tells the rows drawn as one mark of `plot` from the others: a
+    /// column's place and its value there, for each. `part` is the series
+    /// of a mark drawn in several, or how far down a crossing is. `None`
+    /// where a mark isn't rows that can be told: "Other", a point without
+    /// a name.
+    #[must_use]
+    pub fn held(&self, plot: &Plot, mark: usize, part: Option<usize>) -> Option<Held> {
+        let (times, words) = (self.of(Holds::Time), self.of(Holds::Words));
+        if times.len() > 1 || words.len() > 1 {
+            return None;
+        }
+        let (time, word) = (times.first().copied(), words.first().copied());
+        let named = |at: usize, name: &str| {
+            if self.values(at).any(|value| value == name) {
+                return Some((at, Some(name.into())));
+            }
+            (name == EMPTY).then_some((at, None))
+        };
+        match plot {
+            Plot::Along { marks, series } => {
+                let mark = marks.get(mark)?;
+                let Some(time) = time else {
+                    return Some(vec![named(word?, mark)?]);
+                };
+                let part = word.zip(part).map(|(at, part)| {
+                    let one = series.get(part)?;
+                    named(at, &one.name)
+                });
+                std::iter::once(Some(named(time, mark)?))
+                    .chain(part)
+                    .collect()
+            }
+            Plot::Crossed { across, down, .. } => {
+                let (across_at, down_at, _) = self.crossing()?;
+                Some(vec![
+                    named(across_at, across.get(mark)?)?,
+                    named(down_at, down.get(part?)?)?,
+                ])
+            }
+            Plot::Pairs { points, .. } => {
+                let (.., name) = points.get(mark)?;
+                Some(vec![named(word?, name.as_deref()?)?])
+            }
+            Plot::Figure { .. } => match time {
+                Some(at) => {
+                    let newest = *self.in_time(time).last()?;
+                    Some(vec![(at, self.cell(newest, at).map(Box::from))])
+                }
+                None => Some(Vec::new()),
+            },
+            Plot::Table => None,
+        }
+    }
+
     /// Whether the first number falls, or holds, from row to row.
     fn falls(&self) -> bool {
         let Some(&at) = self.of(Holds::Number).first() else {
@@ -601,7 +655,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         let read: Vec<(Box<str>, f64)> = (0..self.rows.len())
             .map(|row| {
                 (
-                    self.cell(row, name).unwrap_or("(empty)").into(),
+                    self.cell(row, name).unwrap_or(EMPTY).into(),
                     self.cell(row, value).and_then(number).unwrap_or(0.),
                 )
             })
@@ -634,6 +688,12 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     }
 }
 
+/// What tells some rows from the rest: a column's place, and the value
+/// there (`None` for NULL), for each that does.
+pub type Held = Vec<(usize, Option<Box<str>>)>;
+
+/// What a row whose name is NULL is called.
+const EMPTY: &str = "(empty)";
 /// What the parts past the first few are called together.
 pub const OTHER: &str = "Other";
 

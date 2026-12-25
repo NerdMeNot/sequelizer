@@ -11,10 +11,13 @@ use gpui::{
 use sequelizer_engine::chart::{Holds, Row, Rows, adds_up};
 
 use super::parts::wide;
+use super::{Press, Pressed, pressable};
+use crate::assets::Icon;
 use crate::sideways::across;
-use crate::theme::size::{FLAT_ROW, RADIUS_SMALL, S2};
+use crate::theme::size::{FLAT_ROW, ICON_SMALL, RADIUS_SMALL, S1, S2};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
+use crate::ui::icon;
 use crate::units::{fraction_of, px_of};
 
 /// The least and the most a column asks for, and the space inside a cell.
@@ -28,6 +31,15 @@ const ALONG: f32 = 40.;
 const BAR: f32 = 10.;
 /// The rows looked at for how wide their columns are.
 const LOOKED_AT: usize = 200;
+
+/// What the rows answer, and how they stand.
+#[derive(Clone, Default)]
+pub struct Ways {
+    /// What a press on a cell or a name does.
+    pub press: Option<Press>,
+    /// The column they are in the order of, and whether from the largest.
+    pub sorted: Option<(usize, bool)>,
+}
 
 /// How one column is drawn.
 #[derive(Debug, Clone, Copy)]
@@ -147,7 +159,8 @@ fn cell(column: &Column, last: bool, palette: &Palette) -> Div {
 }
 
 /// The columns' names, over the rows.
-fn head(listed: &Listed, palette: &Palette) -> Div {
+fn head(id: &str, listed: &Listed, ways: &Ways, palette: &Palette) -> Div {
+    let hover = palette.hover;
     line(palette)
         .flex_none()
         .bg(rgb(palette.stripe))
@@ -155,8 +168,17 @@ fn head(listed: &Listed, palette: &Palette) -> Div {
         .medium()
         .children(listed.columns.iter().zip(&listed.drawn).enumerate().map(
             |(at, (name, column))| {
-                cell(column, at + 1 == listed.columns.len(), palette)
+                let sorted = ways.sorted.filter(|(by, _)| *by == at);
+                let one = cell(column, at + 1 == listed.columns.len(), palette)
+                    .id(SharedString::from(format!("{id}-head-{at}")));
+                pressable(one, Pressed::Head(at), ways.press.as_ref())
+                    .when(ways.press.is_some(), |d| d.hover(move |s| s.bg(rgb(hover))))
+                    .gap(px(S1))
                     .child(div().truncate().child(name.to_string()))
+                    .children(sorted.map(|(_, down)| {
+                        let way = if down { Icon::ArrowDown } else { Icon::ArrowUp };
+                        icon(way, ICON_SMALL, palette.muted)
+                    }))
             },
         ))
 }
@@ -175,16 +197,21 @@ pub fn first_rows(id: &str, listed: &Listed, most: usize, palette: &Palette) -> 
         div().child(
             div()
                 .min_w(px(least(listed)))
-                .child(head(listed, palette))
-                .children(rows.map(|row| drawn(row, &listed.drawn, palette))),
+                .child(head(id, listed, &Ways::default(), palette))
+                .children(
+                    rows.enumerate()
+                        .map(|(at, row)| drawn(id, (at, row), &listed.drawn, None, palette)),
+                ),
         ),
     )
     .into_any_element()
 }
 
 /// The rows, filling what holds them.
-pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
+pub fn table(id: &str, listed: &Rc<Listed>, ways: &Ways, palette: &Palette) -> AnyElement {
     let rows = Rc::clone(listed);
+    let press = ways.press.as_ref().map(Rc::clone);
+    let named = SharedString::from(id.to_owned());
     across(
         SharedString::from(format!("{id}-across")),
         div().size_full().child(
@@ -193,18 +220,23 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
                 .min_w(px(least(listed)))
                 .flex()
                 .flex_col()
-                .child(head(listed, palette))
+                .child(head(id, listed, ways, palette))
                 .child(
                     uniform_list(
                         SharedString::from(format!("{id}-rows")),
                         listed.rows.len(),
                         move |range, _, cx| {
                             let palette = theme::palette(cx);
+                            let first = range.start;
                             rows.rows
                                 .get(range)
                                 .unwrap_or_default()
                                 .iter()
-                                .map(|row| drawn(row, &rows.drawn, palette))
+                                .enumerate()
+                                .map(|(at, row)| {
+                                    let row = (first + at, row);
+                                    drawn(&named, row, &rows.drawn, press.as_ref(), palette)
+                                })
                                 .collect::<Vec<_>>()
                         },
                     )
@@ -215,8 +247,15 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
     .into_any_element()
 }
 
-fn drawn(row: &Row, columns: &[Column], palette: &Palette) -> Div {
+fn drawn(
+    id: &str,
+    (nth, row): (usize, &Row),
+    columns: &[Column],
+    press: Option<&Press>,
+    palette: &Palette,
+) -> Div {
     let faint: Hsla = rgb(palette.muted).into();
+    let hover = palette.hover;
     let cells = row.iter().zip(columns).enumerate();
     line(palette).children(cells.map(|(at, (said, column))| {
         let text = div().truncate().when(column.figure, Type::mono);
@@ -224,7 +263,14 @@ fn drawn(row: &Row, columns: &[Column], palette: &Palette) -> Div {
             Some(said) => text.child(said.to_string()),
             None => text.text_color(faint).child("NULL"),
         };
-        let cell = cell(column, at + 1 == row.len(), palette);
+        let cell = cell(column, at + 1 == row.len(), palette)
+            .id(SharedString::from(format!("{id}-cell-{nth}-{at}")));
+        let pressed = Pressed::Cell {
+            row: nth,
+            column: at,
+        };
+        let cell = pressable(cell, pressed, press)
+            .when(press.is_some(), |d| d.hover(move |s| s.bg(rgb(hover))));
         let Some(bars) = column.bars else {
             return cell.child(text);
         };

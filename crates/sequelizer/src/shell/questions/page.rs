@@ -4,19 +4,20 @@
 //! what stands where the answer goes.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, Window,
-    div, prelude::*, px, rgb,
+    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{Blank, CameFrom};
 
 use super::column::Role;
+use super::drill::first_said;
 use super::pick::Pop;
-use super::reader::OFFLINE;
+use super::reader::{MOST_ASKED, OFFLINE};
 use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
-use crate::charts;
+use crate::charts::{self, Ways};
 use crate::motion::{Refresh, soon};
 use crate::shell::assistant::about::{About, Origin};
 use crate::shell::dashboards::put::{board_row, new_row, tiles};
@@ -65,6 +66,16 @@ impl Questions {
         match &open.mode {
             Mode::Asked => page
                 .child(self.asked_head(open, window, palette, cx))
+                .children(self.pop(
+                    |pop| match pop {
+                        Pop::Offers(..) => true,
+                        Pop::Column(pick) => pick.role() == Role::Broken,
+                        _ => false,
+                    },
+                    window,
+                    palette,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -76,14 +87,18 @@ impl Questions {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .overflow_y_scroll()
+                                // Rows scroll themselves, under their names.
+                                .when(
+                                    !open.lists_rows(),
+                                    StatefulInteractiveElement::overflow_y_scroll,
+                                )
                                 .px(px(PAGE))
                                 .pt(px(S4))
                                 .flex()
                                 .flex_col()
                                 .child(self.answer(open, true, palette, cx)),
                         )
-                        .child(self.side(open, palette, cx)),
+                        .children(self.side(open, palette, cx)),
                 ),
             Mode::Building => page.child(self.build_page(open, window, palette, cx)),
             Mode::Writing { editor, .. } => page.child(self.write_page(open, editor, palette, cx)),
@@ -99,9 +114,9 @@ impl Questions {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (name, answers) = open.kept.as_ref().map_or_else(Default::default, |kept| {
-            (kept.name.to_string(), kept.answers.to_string())
-        });
+        let answers = open.kept.as_ref().map(|kept| kept.answers.to_string());
+        let answers = answers.unwrap_or_default();
+        let name = open.name().to_owned();
         let pills = open
             .sheet
             .asks
@@ -114,6 +129,7 @@ impl Questions {
             .flex_none()
             .border_b_1()
             .border_color(rgb(palette.border))
+            .children(Self::way_back(open, palette, cx))
             .child(self.asked_buttons(head(name, answers, palette), looks, window, palette, cx))
             .child(
                 div()
@@ -160,6 +176,9 @@ impl Questions {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
+        // An answer looked into isn't a question yet: there is nothing to
+        // edit, or to put on a dashboard.
+        let kept = self.shown().is_some();
         head.when(self.ai_on(cx) && !looks, |d| {
             d.child(
                 button("question-ask", "Ask about it", Icon::Chat, palette)
@@ -171,7 +190,18 @@ impl Questions {
                 button("question-query", "Open in Query", Icon::Code, palette)
                     .on_click(cx.listener(|view, _, _, cx| view.open_in_query(cx))),
             )
-            .child(
+        })
+        .when(!looks && !kept, |d| {
+            d.child(
+                Button::new("closer-save", "Save as question")
+                    .kind(Kind::Primary)
+                    .render(palette)
+                    .debug_selector(|| "closer-save".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| view.save_as_new(cx))),
+            )
+        })
+        .when(!looks && kept, |d| {
+            d.child(
                 div()
                     .relative()
                     .child(
@@ -327,12 +357,25 @@ impl Questions {
 
     /// Said while a filter was added only for now.
     fn for_now(open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let first = open.sheet.extras.first()?;
-        let said = if open.sheet.extras.len() == 1 {
+        // An answer looked into is for now already.
+        open.kept.as_ref()?;
+        let extras = &open.sheet.extras;
+        let said = if let Some(step) = open.sheet.by {
+            if extras.is_empty() {
+                format!(
+                    "By {} for now. The question itself hasn\u{2019}t changed.",
+                    step.word()
+                )
+            } else {
+                "This is for now. The question itself hasn\u{2019}t changed.".to_owned()
+            }
+        } else if let [first] = extras.as_slice() {
             format!(
                 "{} is a filter for now. The question itself hasn\u{2019}t changed.",
                 first.said().0
             )
+        } else if extras.is_empty() {
+            return None;
         } else {
             "These filters are for now. The question itself hasn\u{2019}t changed.".to_owned()
         };
@@ -353,6 +396,7 @@ impl Questions {
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(open) = &mut view.open {
                                 open.sheet.extras.clear();
+                                open.sheet.by = None;
                             }
                             view.run(cx);
                         })),
@@ -518,7 +562,15 @@ impl Questions {
             .drawn
             .headline
             .clone() // a cheap shared string
-            .unwrap_or_else(|| units::count(rows, "row", "rows").into());
+            .unwrap_or_else(|| {
+                if read.more {
+                    first_said(read.listed.rows.len()).into()
+                } else {
+                    units::count(rows, "row", "rows").into()
+                }
+            });
+        let fills = open.lists_rows();
+        let press = matches!(open.mode, Mode::Asked).then(|| Self::press(cx));
         let drawn = if rows == 0 {
             div()
                 .py(px(S6))
@@ -527,11 +579,21 @@ impl Questions {
                 .into_any_element()
         } else {
             read.drawn
-                .view("answer", CHART, palette)
+                .view("answer", CHART, press.as_ref(), palette)
                 .unwrap_or_else(|| {
+                    let ways = Ways {
+                        press,
+                        sorted: open.sheet.sorted,
+                    };
                     div()
-                        .h(px(CHART + S6 * 2.))
-                        .child(charts::table("answer", &read.listed, palette))
+                        .map(|d| {
+                            if fills {
+                                d.flex_1().min_h_0()
+                            } else {
+                                d.h(px(CHART + S6 * 2.))
+                            }
+                        })
+                        .child(charts::table("answer", &read.listed, &ways, palette))
                         .into_any_element()
                 })
         };
@@ -539,9 +601,16 @@ impl Questions {
             .flex()
             .flex_col()
             .gap(px(S3))
-            .pb(px(S6))
+            .map(|d| {
+                if fills {
+                    d.size_full().pb(px(S3))
+                } else {
+                    d.pb(px(S6))
+                }
+            })
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(S2))
@@ -549,8 +618,13 @@ impl Questions {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .when(whole, |d| d.child(div().figure().child(headline))),
+                            .flex()
+                            .items_center()
+                            .gap(px(S3))
+                            .when(whole, |d| {
+                                d.child(div().min_w_0().truncate().figure().child(headline))
+                            })
+                            .children(Self::read_further(open, read, palette, cx)),
                     )
                     .when(!matches!(open.side, Side::Look(_)), |d| {
                         d.child(Self::switch(read, palette, cx))
@@ -559,10 +633,21 @@ impl Questions {
             .child(drawn)
             .child(
                 div()
-                    .small()
-                    .tabular()
-                    .text_color(rgb(palette.muted))
-                    .child(read_said(open, read)),
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .small()
+                            .tabular()
+                            .text_color(rgb(palette.muted))
+                            .child(read_said(open, read)),
+                    )
+                    .children(Self::step_switch(open, read, palette, cx)),
             )
             .into_any_element()
     }
@@ -597,13 +682,17 @@ impl Questions {
 
     // ---- Beside the answer ----
 
-    fn side(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    /// An answer looked into has nothing of its own to say there.
+    fn side(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        if open.closer.is_some() && matches!(open.side, Side::Facts) {
+            return None;
+        }
         let inside = match &open.side {
             Side::Facts => self.facts_panel(open, palette, cx),
             Side::Look(form) => Self::look_panel(open, form, palette, cx),
             Side::Blank(form) => Self::blank_panel(form, palette, cx),
         };
-        side_ground(palette).child(inside).into_any_element()
+        Some(side_ground(palette).child(inside).into_any_element())
     }
 
     fn facts_panel(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
@@ -739,7 +828,7 @@ impl Questions {
     /// Its SQL as it was run: every filter filled in.
     fn filled(&self) -> Option<(SharedString, String)> {
         let open = self.open.as_ref()?;
-        let title = open.kept.as_ref().map_or("Question", |kept| &*kept.name);
+        let title = open.name();
         // A filter that still needs a value leaves its name in the SQL.
         let sql = open
             .sheet
@@ -809,7 +898,7 @@ impl Questions {
             .collect();
         sheet.asks.blanks = starts;
         let kept = open.kept.as_ref();
-        let name = kept.map_or_else(String::new, |kept| format!("{} 2", kept.name));
+        let name = kept.map_or_else(|| open.name().to_owned(), |kept| format!("{} 2", kept.name));
         let new = sequelizer_store::NewQuestion {
             name: name.into(),
             folder: kept.map_or_default(|kept| kept.folder.clone()),
@@ -849,7 +938,12 @@ fn read_said(open: &Open, read: &Read) -> String {
     let ago = units::ago(read.at.elapsed().as_secs(), 0);
     let took = units::duration(read.took);
     if read.more {
-        format!("Read {ago}, {took}. The first 2,000 rows; there are more.")
+        let first = first_said(read.listed.rows.len());
+        if open.most < MOST_ASKED {
+            format!("Read {ago}, {took}. {first}; there are more.")
+        } else {
+            format!("Read {ago}, {took}. {first}; Open in Query goes through them all.")
+        }
     } else {
         format!("Read {ago}, {took}")
     }

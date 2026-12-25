@@ -220,7 +220,9 @@ pub fn condition(dialect: Dialect, column: &str, only: &Only) -> Option<String> 
         Holds::Asked(Against::From, name) => format!("{column} >= :{name}"),
         Holds::Fixed(test) => match test {
             Test::Equals(v) => format!("{column} = {}", value(v)),
-            Test::NotEquals(v) => format!("{column} <> {}", value(v)),
+            // An empty one isn't it either: `<>` would lose those rows
+            // without a word.
+            Test::NotEquals(v) => format!("{column} IS DISTINCT FROM {}", value(v)),
             Test::Above(v) => format!("{column} > {}", value(v)),
             Test::Below(v) => format!("{column} < {}", value(v)),
             Test::OneOf(values) if values.is_empty() => return None,
@@ -323,6 +325,18 @@ mod tests {
             }],
             ..Built::from("sales", "refunds")
         }
+    }
+
+    #[test]
+    fn a_value_left_out_leaves_the_empty_ones_in() {
+        let only = Only {
+            col: col(0, "reason", "text"),
+            holds: Holds::Fixed(Test::NotEquals("late".into())),
+        };
+        assert_eq!(
+            condition(PG, "reason", &only).unwrap(),
+            "reason IS DISTINCT FROM 'late'"
+        );
     }
 
     #[test]

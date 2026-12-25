@@ -17,7 +17,7 @@ use crate::assets::Icon;
 use crate::charts::Listed;
 use crate::local::Local;
 use crate::shell::assistant::Assistant;
-use crate::shell::questions::reader::Reader;
+use crate::shell::questions::reader::{self as rows, Reader};
 use crate::shell::questions::versions::changed_lines;
 use crate::shell::questions::{Answered, answer_of};
 use crate::sideways::across;
@@ -171,7 +171,7 @@ async fn run(
     (question, sql): (&str, &str),
     cx: &mut gpui::AsyncApp,
 ) -> Came {
-    let read = answer_of(reader, sql, None, cx).await;
+    let read = answer_of(reader, sql, None, rows::MOST, cx).await;
     let outcome: Box<str> = match &read {
         Ok(_) => "ok, asked again by the person".into(),
         Err(why) => format!("failed: {why}").into(),

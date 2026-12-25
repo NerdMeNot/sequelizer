@@ -8,8 +8,9 @@ use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::chart::Look;
 use sequelizer_engine::filter::{Family, Test};
 use sequelizer_engine::question::{
-    Accepts, Against, Asks, Blank, Built, Col, Holds, Joined, Only, called,
+    Accepts, Against, Asks, Blank, Built, Col, Holds, Joined, Only, Step, called,
 };
+use sequelizer_sql::behind::{self, Behind};
 use sequelizer_sql::blanks::{self, Given, Unfilled};
 use sequelizer_sql::{Dialect, build, quote_name_in};
 
@@ -141,6 +142,11 @@ pub(in crate::shell) struct Sheet {
     pub look: Look,
     values: Values,
     pub extras: Vec<Extra>,
+    /// The stretch of time its rows are gathered by, for now.
+    pub by: Option<Step>,
+    /// The column its rows are in the order of, for now, and whether from
+    /// the largest.
+    pub sorted: Option<(usize, bool)>,
 }
 
 /// A value ready to be written.
@@ -179,13 +185,14 @@ impl Sheet {
         self.values.restart(name);
     }
 
-    /// The question's SQL with the filters added for now, its blanks still
+    /// The question's SQL with what was added for now, its blanks still
     /// blank.
-    fn narrowed(&self, dialect: Dialect) -> Result<String, Missing> {
+    pub(in crate::shell) fn narrowed(&self, dialect: Dialect) -> Result<String, Missing> {
         if self.asks.sql.trim().is_empty() {
             return Err(Missing::Nothing);
         }
-        self.extras
+        let sql = self
+            .extras
             .iter()
             .try_fold(self.asks.sql.to_string(), |sql, extra| {
                 extra
@@ -197,12 +204,48 @@ impl Sheet {
                                 .into(),
                         )
                     })
-            })
+            })?;
+        let Some(step) = self.by else {
+            return Ok(sql);
+        };
+        stepped(dialect, &sql, step).ok_or_else(|| {
+            Missing::Wrong(format!("This query can\u{2019}t be read by {}.", step.word()).into())
+        })
     }
 
     /// The SQL that answers it, every value in its place.
     pub(in crate::shell) fn sql(&self, dialect: Dialect, today: Day) -> Result<String, Missing> {
-        self.fill(dialect, &self.narrowed(dialect)?, today, None)
+        let sql = self.narrowed(dialect)?;
+        let sql = match self.sorted {
+            Some((at, down)) => behind::sorted(dialect, &sql, at, down),
+            None => sql,
+        };
+        self.fill(dialect, &sql, today, None)
+    }
+
+    /// Another statement over what this one reads, with the same filters
+    /// holding the same values.
+    pub(in crate::shell) fn over(
+        &self,
+        sql: String,
+        look: Look,
+        dialect: Dialect,
+        catalog: &Catalog,
+        search_path: &[&str],
+    ) -> Self {
+        let mut sheet = Self {
+            asks: Asks {
+                sql: sql.into(),
+                // The new sheet's own: this one is gone back to.
+                blanks: self.asks.blanks.clone(),
+                built: None,
+            },
+            look,
+            values: self.values.clone(),
+            ..Self::default()
+        };
+        sheet.read_blanks(dialect, catalog, search_path);
+        sheet
     }
 
     /// `sql` with the filters' values; `shifted` moves one day by so many.
@@ -331,9 +374,30 @@ impl Sheet {
     /// Keeps the filters added for now as the question's own: each asks
     /// for the value it holds.
     pub(in crate::shell) fn keep_extras(&mut self, dialect: Dialect) -> Result<(), Missing> {
+        if let Some(step) = self.by.take() {
+            self.keep_step(dialect, step)?;
+        }
         for extra in std::mem::take(&mut self.extras) {
             self.keep_extra(dialect, &extra)?;
         }
+        Ok(())
+    }
+
+    /// Has the question gather its rows by `step` from here on.
+    fn keep_step(&mut self, dialect: Dialect, step: Step) -> Result<(), Missing> {
+        let built = self.asks.built.as_ref().and_then(|built| {
+            let mut built = built.clone(); // kept as it was, should it not do
+            built.each.iter_mut().find(|each| each.by.is_some())?.by = Some(step);
+            Some(built)
+        });
+        let sql = match &built {
+            Some(built) => build::write(dialect, built),
+            None => stepped(dialect, &self.asks.sql, step),
+        };
+        let cannot =
+            || Missing::Wrong(format!("It can\u{2019}t be kept by {}.", step.word()).into());
+        self.asks.sql = sql.ok_or_else(cannot)?.into();
+        self.asks.built = built;
         Ok(())
     }
 
@@ -399,6 +463,13 @@ impl Sheet {
         };
         blanks::numbered(&base, |tried| self.blank(tried).is_some())
     }
+}
+
+/// `sql` with the time its rows are gathered by cut to `step` instead.
+fn stepped(dialect: Dialect, sql: &str, step: Step) -> Option<String> {
+    let behind = Behind::of(dialect, sql)?;
+    let at = (0..behind.shown.len()).find(|at| behind.step(*at).is_some())?;
+    behind.stepped(at, step, &[])
 }
 
 /// The value a fixed condition would ask for, and how it is held.

@@ -12,6 +12,7 @@ use super::{Dashboards, DashboardsEvent, Open, Pop};
 use crate::assets::Icon;
 use crate::motion::Refresh;
 use crate::shell::flat::nothing;
+use crate::shell::questions::closer::offers_panel;
 use crate::shell::questions::sheet::value_said;
 use crate::shell::questions::today;
 use crate::theme::Palette;
@@ -43,6 +44,7 @@ impl Dashboards {
                     .flex()
                     .flex_col()
                     .child(head)
+                    .children(self.pop(|pop| matches!(pop, Pop::Offers(..)), window, palette, cx))
                     .children(open.trouble.as_ref().map(|why| {
                         div()
                             .px(px(PAGE))
@@ -328,14 +330,21 @@ impl Dashboards {
             Pop::Menu(tile) => self.tile_menu(open, *tile, palette, cx)?,
             Pop::Add => self.add_menu(open, palette, cx),
             Pop::Fills(tile) => self.fills_menu(open, *tile, palette, cx)?,
+            Pop::Offers(_, _, offers) => offers_panel(offers, palette, cx, Self::take_offer),
         };
+        let at = match &open.pop {
+            Some(Pop::Offers(_, at, _)) => Some(*at),
+            _ => None,
+        };
+        let anchor = anchored().snap_to_window();
+        let anchor = at.into_iter().fold(anchor, gpui::Anchored::position);
         Some(
             div()
                 .absolute()
                 .top_full()
                 .left_0()
                 .child(crate::ui::backdrop(window, cx, Self::close_pop))
-                .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
+                .child(deferred(anchor.child(panel)).with_priority(1))
                 .into_any_element(),
         )
     }

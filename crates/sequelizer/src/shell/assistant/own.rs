@@ -16,6 +16,7 @@ use super::ask::{Asking, Phase, Ran};
 use super::{Assistant, AssistantEvent, Queued, State, Turn};
 use crate::local::Local;
 use crate::shell::questions::answer_of;
+use crate::shell::questions::reader::MOST;
 
 /// The person's SQL, as they sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,7 +329,7 @@ async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncApp) {
     let Some(((label, database), reader, question, sql)) = ready else {
         return;
     };
-    let read = answer_of(&reader, &sql, None, cx).await;
+    let read = answer_of(&reader, &sql, None, MOST, cx).await;
     let outcome = match &read {
         Ok(read) => format!("ok, {} rows, read again", read.listed.rows.len()),
         Err(why) => format!("failed: {why}"),

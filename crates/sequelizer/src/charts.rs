@@ -8,18 +8,53 @@ mod parts;
 mod table;
 mod times;
 
-pub use table::{Listed, first_rows, table};
+pub use table::{Listed, Ways, first_rows, table};
 pub use times::over_time;
 
-use gpui::{AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div, px, rgb,
+};
 use sequelizer_engine::chart::axis::{Axis, moments};
-use sequelizer_engine::chart::{Chart, Look, OTHER, Plot, Row, Rows, Series, adds_up};
+use sequelizer_engine::chart::{Chart, Held, Look, OTHER, Plot, Row, Rows, Series, adds_up};
 
 use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::dot;
 use crate::units::figure;
+
+/// What was pressed on an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    /// A mark, and which of its series where it has several.
+    Mark { at: usize, part: Option<usize> },
+    /// A cell of the rows, both from 0.
+    Cell { row: usize, column: usize },
+    /// A column's name.
+    Head(usize),
+}
+
+/// What a press on an answer does, told where it was.
+pub type Press = Rc<dyn Fn(Pressed, Point<Pixels>, &mut Window, &mut App)>;
+
+/// Has `of` answer a press as `pressed`, where anything does.
+fn pressable(of: Stateful<Div>, pressed: Pressed, press: Option<&Press>) -> Stateful<Div> {
+    let Some(press) = press.map(Rc::clone) else {
+        return of;
+    };
+    let named = of.debug_selector(move || match pressed {
+        Pressed::Mark { at, part } => format!("mark-{at}-{}", part.unwrap_or_default()),
+        Pressed::Cell { row, column } => format!("cell-{row}-{column}"),
+        Pressed::Head(column) => format!("head-{column}"),
+    });
+    named.cursor_pointer().on_click(move |event, window, cx| {
+        cx.stop_propagation();
+        press(pressed, event.position(), window, cx);
+    })
+}
 
 /// A chart ready to paint.
 #[derive(Debug, Clone)]
@@ -106,19 +141,50 @@ impl Drawn {
         }
     }
 
+    /// What tells the rows a mark is made of from the others, and the
+    /// mark's figure.
+    pub fn held(
+        &self,
+        listed: &Listed,
+        at: usize,
+        part: Option<usize>,
+    ) -> Option<(Held, Option<f64>)> {
+        let held = Rows::new(&listed.columns, &listed.rows).held(&self.plot, at, part)?;
+        let value = match &self.plot {
+            Plot::Along { series, .. } => match (part, series.as_slice()) {
+                (Some(part), series) => value_at(series.get(part)?, at),
+                (None, [one]) => value_at(one, at),
+                _ => None,
+            },
+            Plot::Crossed { values, .. } => *values.get(part?)?.get(at)?,
+            Plot::Figure { now, .. } => Some(*now),
+            Plot::Pairs { .. } | Plot::Table => None,
+        };
+        Some((held, value))
+    }
+
     /// The chart, `height` tall where it has a height of its own; `None`
-    /// for a table, whose rows are listed by whoever holds them.
-    pub fn view(&self, id: &str, height: f32, palette: &Palette) -> Option<AnyElement> {
+    /// for a table, whose rows are listed by whoever holds them. A mark
+    /// answers a press where `press` is given.
+    pub fn view(
+        &self,
+        id: &str,
+        height: f32,
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Option<AnyElement> {
         let drawn = match (&self.plot, self.chart) {
             (Plot::Table, _) => return None,
             (Plot::Along { marks, series }, Chart::Bars) => {
-                parts::bars((marks, series), &self.marked, palette)
+                parts::bars(id, (marks, series), &self.marked, press, palette)
             }
-            (Plot::Along { marks, series }, Chart::Share) => parts::share((marks, series), palette),
+            (Plot::Along { marks, series }, Chart::Share) => {
+                parts::share(id, (marks, series), press, palette)
+            }
             (Plot::Along { marks, series }, Chart::Funnel) => {
-                parts::funnel((marks, series), height, palette)
+                parts::funnel(id, (marks, series), height, press, palette)
             }
-            (Plot::Along { series, .. }, _) => self.along(id, series, height, palette),
+            (Plot::Along { series, .. }, _) => self.along(id, series, height, press, palette),
             (Plot::Figure { name, now, .. }, Chart::Goal) => {
                 parts::goal(name, *now, self.line.as_ref(), palette)
             }
@@ -130,7 +196,10 @@ impl Drawn {
                     way,
                 },
                 _,
-            ) => parts::figure_view((name, *now), before.as_ref(), way, palette),
+            ) => {
+                let figure = parts::figure_view((name, *now), before.as_ref(), way, palette);
+                return Some(whole(id, figure, press).into_any_element());
+            }
             (
                 Plot::Crossed {
                     across,
@@ -138,9 +207,9 @@ impl Drawn {
                     values,
                 },
                 _,
-            ) => parts::heatmap(id, (across, down), values, height, palette),
+            ) => parts::heatmap(id, (across, down), values, height, press, palette),
             (Plot::Pairs { across, up, points }, _) => {
-                self.scatter(id, (across, up), points, height, palette)
+                self.scatter(id, (across, up), points, height, press, palette)
             }
         };
         Some(drawn.into_any_element())
@@ -154,10 +223,11 @@ impl Drawn {
         id: &str,
         called: &str,
         height: f32,
+        press: Option<&Press>,
         palette: &Palette,
     ) -> Option<AnyElement> {
         match (&self.plot, self.chart) {
-            (_, Chart::Goal) => self.view(id, height, palette),
+            (_, Chart::Goal) => self.view(id, height, press, palette),
             (
                 Plot::Figure {
                     name,
@@ -166,19 +236,27 @@ impl Drawn {
                     way,
                 },
                 _,
-            ) => Some(
-                parts::figure_tile((name, *now), called, before.as_ref(), way, palette)
-                    .into_any_element(),
-            ),
+            ) => {
+                let figure =
+                    parts::figure_tile((name, *now), called, before.as_ref(), way, palette);
+                Some(whole(id, figure, press).size_full().into_any_element())
+            }
             (Plot::Along { marks, series }, Chart::Bars) => Some(
-                parts::bars((marks, series), &self.marked, palette)
+                parts::bars(id, (marks, series), &self.marked, press, palette)
                     .size_full()
                     .justify_around()
                     .into_any_element(),
             ),
-            _ => self.view(id, height, palette),
+            _ => self.view(id, height, press, palette),
         }
     }
+}
+
+/// A figure, pressed anywhere on it.
+fn whole(id: &str, figure: Div, press: Option<&Press>) -> Stateful<Div> {
+    let mark = Pressed::Mark { at: 0, part: None };
+    let id = SharedString::from(format!("{id}-figure"));
+    pressable(div().id(id).child(figure), mark, press)
 }
 
 /// Every value the scale must hold: a stack's are its totals.
@@ -231,9 +309,11 @@ fn headline(plot: &Plot, chart: Chart, measure: Option<&str>) -> Option<SharedSt
     let Plot::Along { series, .. } = plot else {
         return None;
     };
-    let name = match series.as_slice() {
-        [one] => &*one.name,
-        _ => measure?,
+    // A series may be called by what it is of: "JFK", not "flights".
+    let name = match (measure, series.as_slice()) {
+        (Some(measure), _) => measure,
+        (None, [one]) => &*one.name,
+        (None, _) => return None,
     };
     if !adds_up(name) {
         return None;
@@ -322,6 +402,13 @@ mod tests {
             drawn(&["step", "people"], steps, &Look::of(Chart::Funnel)).headline,
             Some("1,204 of 3,410 people".into())
         );
+        // Of one reason alone, they are still refunds.
+        let late: &[&[&str]] = &[&["2026-10-05", "late", "40"], &["2026-10-12", "late", "2"]];
+        let names = ["week", "reason", "refunds"];
+        assert_eq!(
+            drawn(&names, late, &columns).headline,
+            Some("42 refunds".into())
+        );
         // Told apart by reason, the parts make the same whole.
         let parts: &[&[&str]] = &[
             &["2026-10-05", "late", "40"],
@@ -346,7 +433,7 @@ mod tests {
         assert_eq!(shown.chart(), Chart::Table);
         assert!(
             shown
-                .view("x", 100., crate::theme::Appearance::Light.palette())
+                .view("x", 100., None, crate::theme::Appearance::Light.palette())
                 .is_none()
         );
     }

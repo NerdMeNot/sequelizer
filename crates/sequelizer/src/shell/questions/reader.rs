@@ -14,6 +14,9 @@ use crate::windows;
 
 /// The most rows an answer keeps: more than any chart draws.
 pub(in crate::shell) const MOST: u32 = 2_000;
+/// The most a person can ask an answer to keep; past it, Query goes
+/// through the rows without holding them.
+pub(in crate::shell) const MOST_ASKED: u32 = 10_000;
 
 type Opened = Result<Connection, SharedString>;
 
@@ -144,15 +147,16 @@ impl Reader {
         }
     }
 
-    /// `sql`'s first rows, one past [`MOST`] so a cut answer is known for
+    /// `sql`'s first rows, one past `most` so a cut answer is known for
     /// one. A session found closed is opened again, once.
     pub(in crate::shell) async fn read(
         reader: &WeakEntity<Self>,
         sql: &str,
+        most: u32,
         cx: &mut AsyncApp,
     ) -> Result<(Box<[ResultColumn]>, Page), SharedString> {
         let session = Self::open(reader, cx).await?;
-        let read = session.read_only_rows(sql, MOST + 1).await;
+        let read = session.read_only_rows(sql, most + 1).await;
         if read.is_err() && session.has_ended() {
             reader
                 .update(cx, |reader, _| reader.state = State::Closed)

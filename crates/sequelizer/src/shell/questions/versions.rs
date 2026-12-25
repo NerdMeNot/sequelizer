@@ -2,8 +2,8 @@
 //! today's.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
-    prelude::*, px, rgb,
+    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
+    px, rgb,
 };
 use sequelizer_context::knowledge::{Line, diff};
 use sequelizer_sql::Dialect;
@@ -13,6 +13,7 @@ use super::list::seconds;
 use super::page::head;
 use super::{Open, Questions};
 use crate::assets::Icon;
+use crate::sideways::{Across, across};
 use crate::sql_text;
 use crate::theme::Palette;
 use crate::theme::size::{PAGE, RADIUS_LARGE, S2, S3, S4};
@@ -238,20 +239,21 @@ fn side(
     (marked, ground): (&[bool], u32),
     dialect: Dialect,
     palette: &Palette,
-) -> Stateful<Div> {
+) -> Across {
     let lines = sql_text::lines(sql, dialect, LINES, palette);
-    card(palette)
-        .id(SharedString::from(format!("sql-{title}")))
-        .flex_1()
-        .min_w_0()
-        .min_h(px(SIDE_LEAST))
-        .overflow_x_scroll()
-        .py(px(S3))
-        .child(div().px(px(S4)).pb(px(S3)).semibold().child(title))
-        .children(lines.into_iter().enumerate().map(|(at, line)| {
-            let changed = marked.get(at).copied().unwrap_or(false);
-            line.px(px(S4)).when(changed, |d| d.bg(rgb(ground)))
-        }))
+    across(
+        SharedString::from(format!("sql-{title}")),
+        card(palette)
+            .flex_1()
+            .min_w_0()
+            .min_h(px(SIDE_LEAST))
+            .py(px(S3))
+            .child(div().px(px(S4)).pb(px(S3)).semibold().child(title))
+            .children(lines.into_iter().enumerate().map(|(at, line)| {
+                let changed = marked.get(at).copied().unwrap_or(false);
+                line.px(px(S4)).when(changed, |d| d.bg(rgb(ground)))
+            })),
+    )
 }
 
 #[cfg(test)]

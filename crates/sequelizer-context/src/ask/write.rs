@@ -21,7 +21,7 @@ Write one read-only query that answers the person's question as it was read. \
 Use only the tables and columns given. Use the team's terms' SQL as written. \
 Write each value as its name, :v1, :v2 and so on, never as a literal: they are filled in afterwards. \
 Leave out the rows the facts say to leave out. \
-A list of rows ends in LIMIT 100; a total or a summary has no LIMIT. \
+A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT. \
 Name each result column plainly, in a few words. \
 Answer with the query alone, in one ```sql block.";
 
@@ -278,6 +278,12 @@ No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "The 20 newest flights" came back as a hundred.
+    #[test]
+    fn a_list_is_as_long_as_the_person_asked() {
+        assert!(WRITE_RULES.contains("LIMIT 100, or in the number the person names"));
+    }
 
     #[test]
     fn a_value_the_question_names_is_named_in_the_query_it_is_about() {

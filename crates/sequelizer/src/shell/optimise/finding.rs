@@ -13,6 +13,7 @@ use super::{ForQuery, Optimise, OptimiseEvent};
 use crate::assets::Icon;
 use crate::shell::flat::{card, nothing};
 use crate::shell::plan::whole;
+use crate::sideways::across;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS_SMALL, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -339,20 +340,21 @@ fn query_card(finding: &Finding, facts: &Facts, sql: &str, palette: &Palette) ->
 pub(super) fn sql_block(sql: &str, palette: &Palette) -> AnyElement {
     let dialect = sequelizer_sql::Dialect::Postgres;
     let more = sql.lines().count().saturating_sub(LINES);
-    div()
-        .id("optimise-sql")
-        .p(px(S4))
-        .overflow_x_scroll()
-        .children(sql_text::lines(sql, dialect, LINES, palette))
-        .when(more > 0, |d| {
-            d.child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(format!("{more} more lines")),
-            )
-        })
-        .into_any_element()
+    across(
+        "optimise-sql",
+        div()
+            .p(px(S4))
+            .children(sql_text::lines(sql, dialect, LINES, palette))
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .small()
+                        .text_color(rgb(palette.muted))
+                        .child(format!("{more} more lines")),
+                )
+            }),
+    )
+    .into_any_element()
 }
 
 /// `n` rows of `most`, drawn to scale.

@@ -18,6 +18,7 @@ use super::{
 };
 use crate::assets::Icon;
 use crate::settings::Page;
+use crate::sideways::across;
 use crate::theme::size::{
     HAIR, ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TABS, TIGHT,
 };
@@ -1274,16 +1275,15 @@ fn sql_block(
                         }),
                 ),
         )
-        .child(
+        .child(across(
+            ("sql-lines", ids.0),
             div()
-                .id(("sql-lines", ids.0))
-                .overflow_x_scroll()
                 .px(px(S3))
                 .py(px(S2))
                 .small()
                 .bg(rgb(palette.input))
                 .children(crate::sql_text::lines(sql, dialect, usize::MAX, palette)),
-        )
+        ))
 }
 
 /// The model wants to run a query, to read it or to time it: the person

@@ -657,7 +657,7 @@ impl SqlEditor {
         let Some(layout) = self.layout.as_ref() else {
             return;
         };
-        let delta = event.delta.pixel_delta(layout.line_height);
+        let delta = crate::sideways::one_way(event, layout.line_height, cx);
         let lines = crate::units::px_of(self.editor.buffer().line_count() + self.rows.ghosts());
         let max_y = (layout.line_height * lines - layout.bounds.size.height
             + layout.line_height * 3.)

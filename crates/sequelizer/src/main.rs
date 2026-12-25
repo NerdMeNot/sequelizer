@@ -21,6 +21,7 @@ mod secrets;
 mod settings;
 mod shell;
 mod shortcuts;
+mod sideways;
 mod sql_text;
 mod textarea;
 mod theme;

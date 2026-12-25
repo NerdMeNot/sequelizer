@@ -11,6 +11,7 @@ use gpui::{
 use sequelizer_engine::chart::{Holds, Row, Rows, adds_up};
 
 use super::parts::wide;
+use crate::sideways::across;
 use crate::theme::size::{FLAT_ROW, RADIUS_SMALL, S2};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
@@ -169,26 +170,24 @@ fn least(listed: &Listed) -> f32 {
 /// are a press away.
 pub fn first_rows(id: &str, listed: &Listed, most: usize, palette: &Palette) -> AnyElement {
     let rows = listed.rows.iter().take(most);
-    div()
-        .id(SharedString::from(format!("{id}-across")))
-        .overflow_x_scroll()
-        .child(
+    across(
+        SharedString::from(format!("{id}-across")),
+        div().child(
             div()
                 .min_w(px(least(listed)))
                 .child(head(listed, palette))
                 .children(rows.map(|row| drawn(row, &listed.drawn, palette))),
-        )
-        .into_any_element()
+        ),
+    )
+    .into_any_element()
 }
 
 /// The rows, filling what holds them.
 pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
     let rows = Rc::clone(listed);
-    div()
-        .id(SharedString::from(format!("{id}-across")))
-        .size_full()
-        .overflow_x_scroll()
-        .child(
+    across(
+        SharedString::from(format!("{id}-across")),
+        div().size_full().child(
             div()
                 .h_full()
                 .min_w(px(least(listed)))
@@ -211,8 +210,9 @@ pub fn table(id: &str, listed: &Rc<Listed>, palette: &Palette) -> AnyElement {
                     )
                     .flex_1(),
                 ),
-        )
-        .into_any_element()
+        ),
+    )
+    .into_any_element()
 }
 
 fn drawn(row: &Row, columns: &[Column], palette: &Palette) -> Div {

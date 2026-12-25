@@ -1487,7 +1487,7 @@ impl ResultGrid {
         let Some(metrics) = rows.metrics else {
             return;
         };
-        let delta = event.delta.pixel_delta(metrics.row_height);
+        let delta = crate::sideways::one_way(event, metrics.row_height, cx);
         rows.scroll = metrics.clamp(
             point(rows.scroll.x - delta.x, rows.scroll.y - delta.y),
             rows.span(),

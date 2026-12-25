@@ -20,6 +20,7 @@ use crate::shell::assistant::own::slow;
 use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
 use crate::shell::run_bar::save_button;
+use crate::sideways::across;
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
@@ -256,12 +257,10 @@ fn sql_lines(
         .border_1()
         .border_color(rgb(palette.line))
         .bg(rgb(palette.page))
-        .child(
-            div()
-                .id(("ask-sql-lines", index))
-                .overflow_x_scroll()
-                .children(crate::sql_text::lines(sql, dialect, shown, palette)),
-        )
+        .child(across(
+            ("ask-sql-lines", index),
+            div().children(crate::sql_text::lines(sql, dialect, shown, palette)),
+        ))
         .when(lines > SQL_LINES, |d| {
             d.child(
                 div()

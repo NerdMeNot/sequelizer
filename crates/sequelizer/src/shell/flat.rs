@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::field::TextField;
+use crate::sideways::across;
 use crate::theme::Palette;
 use crate::theme::size::{FLAT_ROW, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
@@ -128,8 +129,9 @@ pub(in crate::shell) fn flat_table_lit(
     let id = SharedString::from(format!("flat-{}", labels.join("|")));
     div()
         .flex_none()
-        .child(
-            div().id(id).overflow_x_scroll().child(
+        .child(across(
+            id,
+            div().child(
                 div()
                     .min_w(px(least))
                     .flex()
@@ -137,7 +139,7 @@ pub(in crate::shell) fn flat_table_lit(
                     .child(head)
                     .children(rows),
             ),
-        )
+        ))
         .children(note.map(|note| {
             div()
                 .px(px(CELL))

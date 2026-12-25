@@ -21,6 +21,7 @@ use crate::shell::assistant::edit;
 use crate::shell::flat::card;
 use crate::shell::plan::whole;
 use crate::shell::questions::Faster;
+use crate::sideways::across;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -545,12 +546,7 @@ fn version(
                 let new = !theirs.contains(&line.trim());
                 drawn.px(px(S4)).when(new, |d| d.bg(rgb(tint)))
             });
-            div()
-                .id(name)
-                .py(px(S3))
-                .overflow_x_scroll()
-                .children(lines)
-                .into_any_element()
+            across(name, div().py(px(S3)).children(lines)).into_any_element()
         }
     };
     card(palette)

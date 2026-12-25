@@ -12,6 +12,7 @@ use sequelizer_engine::plan::Explain;
 use super::{Link, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
+use crate::sideways::across;
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON, RADIUS_SMALL, RESULTS_BAR, RUN_BAR, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
@@ -386,20 +387,17 @@ impl Shell {
             return None;
         }
         // Many statements run at once scroll sideways, the bar never grows.
-        Some(
-            div()
-                .id("panels")
-                .min_w_0()
-                .overflow_x_scroll()
-                .child(segmented(
-                    palette,
-                    "panel",
-                    choices,
-                    tab.panel,
-                    cx,
-                    |shell, panel, _, cx| shell.show_panel(panel, cx),
-                )),
-        )
+        Some(across(
+            "panels",
+            div().min_w_0().child(segmented(
+                palette,
+                "panel",
+                choices,
+                tab.panel,
+                cx,
+                |shell, panel, _, cx| shell.show_panel(panel, cx),
+            )),
+        ))
     }
 }
 

@@ -20,6 +20,7 @@ use crate::shell::assistant::Assistant;
 use crate::shell::questions::reader::Reader;
 use crate::shell::questions::versions::changed_lines;
 use crate::shell::questions::{Answered, answer_of};
+use crate::sideways::across;
 use crate::sql_text;
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, PAGE, RADIUS, S2, S3, S4};
@@ -399,10 +400,9 @@ impl Meaning {
                         .child(came.map_or_else(|| "Asking…".into(), Came::said)),
                 )
                 .when(!sql.is_empty(), |d| {
-                    d.child(
+                    d.child(across(
+                        title,
                         div()
-                            .id(title)
-                            .overflow_x_scroll()
                             .py(px(S2))
                             .rounded(px(RADIUS))
                             .bg(rgb(palette.page))
@@ -410,7 +410,7 @@ impl Meaning {
                                 let changed = marks.0.get(at).copied().unwrap_or(false);
                                 line.px(px(S3)).when(changed, |d| d.bg(rgb(marks.1)))
                             })),
-                    )
+                    ))
                 })
                 .children(
                     came.and_then(Came::why)

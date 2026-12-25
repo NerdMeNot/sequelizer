@@ -16,6 +16,7 @@ use crate::assets::Icon;
 use crate::editor::Source;
 use crate::local::Local;
 use crate::shell::meaning::renamed::others;
+use crate::sideways::across;
 use crate::sql_text;
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS_LARGE, S1, S2, S4, S6};
@@ -173,21 +174,20 @@ impl Questions {
             .gap(px(S4))
             .child(div().title().child(absent.title()))
             .child(sentence(absent, palette))
-            .child(
+            .child(across(
+                "absent-sql",
                 div()
-                    .id("absent-sql")
                     .p(px(S4))
                     .rounded(px(RADIUS_LARGE))
                     .border_1()
                     .border_color(rgb(palette.line))
-                    .overflow_x_scroll()
                     .children(sql_text::lines(
                         &open.sheet.asks.sql,
                         dialect,
                         LINES,
                         palette,
                     )),
-            )
+            ))
             .child(
                 div()
                     .flex()

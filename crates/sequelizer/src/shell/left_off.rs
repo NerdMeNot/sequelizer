@@ -82,6 +82,13 @@ impl Shell {
         for (position, kept) in left.tabs.into_iter().enumerate() {
             let number = match kept {
                 KeptTab::Page => page.and_then(|i| self.tabs.get(i)).map(|tab| tab.number),
+                // One tab an object, also where two were kept, or it was
+                // opened before these came.
+                KeptTab::Object { schema, name, kind }
+                    if let Some(index) = self.object_tab((&schema, &name, kind), cx) =>
+                {
+                    self.tabs.get(index).map(|tab| tab.number)
+                }
                 KeptTab::Object { schema, name, kind } => {
                     self.new_tab("", window, cx);
                     self.tabs.last_mut().map(|tab| {
@@ -99,7 +106,9 @@ impl Shell {
             if position == left.active && in_front.is_none() {
                 in_front = Some(number);
             }
-            order.push(number);
+            if !order.contains(&number) {
+                order.push(number);
+            }
         }
         // The page goes unless it was open when the window was left.
         self.tabs
@@ -247,6 +256,28 @@ impl QueryTab {
         self.object
             .as_ref()
             .is_some_and(super::ObjectTab::is_arrived)
+    }
+
+    /// The object it shows, or waits to: schema, name and kind.
+    pub(super) fn shows_object<'a>(
+        &'a self,
+        cx: &'a gpui::App,
+    ) -> Option<(&'a str, &'a str, ObjectKind)> {
+        if let Some(waiting) = &self.waiting {
+            return Some((&waiting.schema, &waiting.name, waiting.kind));
+        }
+        match &self.object.as_ref()?.view {
+            Shown::Table(view) => {
+                let (schema, name) = view.read(cx).names();
+                Some((schema, name, ObjectKind::Table))
+            }
+            Shown::Other(view) => {
+                let view = view.read(cx);
+                let (schema, name) = view.names();
+                Some((schema, name, view.kind()))
+            }
+            _ => None,
+        }
     }
 
     /// The tab as it is kept; `None` for one that isn't.

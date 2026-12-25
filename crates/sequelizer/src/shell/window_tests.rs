@@ -1223,6 +1223,62 @@ fn close(shell: Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// The same table stood in two tabs: opened again beside itself, and then
+/// brought back twice by the next window.
+#[gpui::test]
+fn a_table_has_one_tab(cx: &mut TestAppContext) {
+    use sequelizer_store::{KeptTab, LeftOff};
+    cx.executor().allow_parking();
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, "postgres");
+    let table = sequelizer_engine::ObjectKind::Table;
+    let kept = |name: &str| KeptTab::Object {
+        schema: "pg_catalog".into(),
+        name: name.into(),
+        kind: table,
+    };
+    let left = LeftOff {
+        tabs: vec![kept("pg_class"), kept("pg_type"), kept("pg_class")],
+        active: 2,
+    };
+    let id = saved.id;
+    wait(local.ask(move |store| store.keep_tabs(id, &left)))
+        .unwrap()
+        .unwrap();
+    cx.update(|cx| {
+        cx.set_global(Io::start().unwrap());
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    let (shell, cx) = reopen(&saved, cx);
+    let titles = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let titles = s.tabs.iter().filter_map(|tab| tab.title.clone());
+            (titles.collect::<Vec<_>>(), s.active)
+        })
+    };
+    let two = vec!["pg_class".into(), "pg_type".into()];
+    assert_eq!(
+        titles(cx),
+        (two.clone(), 0),
+        "and the one in front stays so"
+    );
+    // One waiting to be read is found too, and by every way in.
+    for (keep, beside) in [(true, true), (true, false), (false, false)] {
+        shell.update_in(cx, |s, window, cx| {
+            s.open_object("pg_catalog", "pg_type", table, keep, beside, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(titles(cx), (two.clone(), 1));
+        shell.update_in(cx, |s, window, cx| {
+            s.open_object("pg_catalog", "pg_class", table, keep, beside, window, cx);
+        });
+        assert_eq!(titles(cx), (two.clone(), 0));
+    }
+    close(shell, cx);
+}
+
 /// Which section the window is in follows the tab in front: pressing one
 /// goes back to its tab seen last, its strip and ⌃⇥ keep to its own tabs,
 /// and closing a table stays among tables.

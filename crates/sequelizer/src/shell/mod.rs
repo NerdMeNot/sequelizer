@@ -1535,6 +1535,14 @@ impl Shell {
         if !has_screen(kind) && connection.open_sql(schema, name, kind).is_none() {
             return;
         }
+        // One tab an object: opened again, it is gone back to as it is.
+        if let Some(index) = self.object_tab((schema, name, kind), cx) {
+            self.show_tab(index, window, cx);
+            if let Some(tab) = self.tabs.get_mut(index) {
+                tab.preview &= !keep && !beside;
+            }
+            return;
+        }
         let reused = (!beside)
             .then(|| self.tabs.iter().position(|tab| tab.preview))
             .flatten();
@@ -1549,6 +1557,14 @@ impl Shell {
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.preview = !keep && !beside;
         }
+    }
+
+    /// The tab that shows this object, or will once it is
+    /// looked at.
+    fn object_tab(&self, object: (&str, &str, ObjectKind), cx: &App) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.shows_object(cx).is_some_and(|shown| shown == object))
     }
 
     /// Shows object `schema.name` in the tab at `index`, reading it now.

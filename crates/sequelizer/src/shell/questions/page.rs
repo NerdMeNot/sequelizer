@@ -20,6 +20,7 @@ use crate::assets::Icon;
 use crate::charts::{self, Ways};
 use crate::motion::{Refresh, soon};
 use crate::shell::assistant::about::{About, Origin};
+use crate::shell::dashboards::hears::{self, Heard};
 use crate::shell::dashboards::put::{board_row, new_row, tiles};
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6};
@@ -294,7 +295,7 @@ impl Questions {
     /// The dashboards it is on, each with the filters it hears there.
     fn on_dashboards(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let question = open.kept.as_ref()?.id;
-        let blanks = &open.sheet.asks.blanks;
+        let asks = &open.sheet.asks;
         let dashboards = self.dashboards.as_ref()?.upgrade()?;
         let mut rows = dashboards
             .read(cx)
@@ -303,18 +304,21 @@ impl Questions {
                 let board = &dashboard.board;
                 let shown = board.tiles.iter().filter_map(|tile| tile.shown());
                 let shown = shown.filter(|shown| shown.question == question);
-                let mut heard: Vec<&str> = shown
+                let mut heard: Vec<String> = shown
                     .flat_map(|shown| {
                         let filters = board.filters.iter();
-                        filters.filter_map(|filter| shown.filled(filter, blanks))
+                        filters.filter_map(|filter| hears::heard(filter, shown, asks, &self.source))
                     })
-                    .map(|blank| &*blank.called)
+                    .map(|heard| match heard {
+                        Heard::Blank(blank) => blank.called.to_string(),
+                        Heard::Column(_) => heard.said(),
+                    })
                     .collect();
                 heard.dedup();
                 let said = if heard.is_empty() {
                     String::new()
                 } else {
-                    format!("fills in {}", heard.join(", "))
+                    format!("filtered by {}", heard.join(", "))
                 };
                 let id = dashboard.id;
                 board_row(dashboard, said, palette)

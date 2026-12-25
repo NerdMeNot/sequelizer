@@ -137,8 +137,12 @@ fn a_filter_fills_the_blank_of_its_name_unless_told_otherwise() {
     let name =
         |shown: &Shown, filter: &Blank| shown.filled(filter, &blanks).map(|b| b.name.to_string());
     assert_eq!(name(&shown, &since).as_deref(), Some("since"));
-    let picked = shown.filling("since", Some("paid_from"));
+    let picked = shown.filling("since", Some(Fed::Blank("paid_from".into())));
     assert_eq!(name(&picked, &since).as_deref(), Some("paid_from"));
+    let column = picked
+        .clone()
+        .filling("since", Some(Fed::Column("sales.orders.at".into())));
+    assert_eq!(name(&column, &since), None, "a column, not a blank");
     let none = picked.filling("since", None);
     assert_eq!(none.fills.len(), 1, "said again, not twice");
     assert_eq!(name(&none, &since), None);
@@ -146,7 +150,10 @@ fn a_filter_fills_the_blank_of_its_name_unless_told_otherwise() {
     assert_eq!(name(&Shown::of(7), &date("reason")), None);
     // Nor one the question no longer has.
     assert_eq!(
-        name(&Shown::of(7).filling("since", Some("gone")), &since),
+        name(
+            &Shown::of(7).filling("since", Some(Fed::Blank("gone".into()))),
+            &since
+        ),
         None
     );
 }
@@ -242,7 +249,7 @@ fn a_question_takes_a_tiles_place_with_its_filters() {
     let mut one = board(&[Spot::new(3, 0, 6, 5)]);
     one = one.changing(1, |shown| Shown {
         name: Some("Its own name".into()),
-        ..shown.filling("since", Some("from_day"))
+        ..shown.filling("since", Some(Fed::Blank("from_day".into())))
     });
     let fills = one.tile(1).unwrap().shown().unwrap().fills.clone();
     let next = one.instead(1, 9, Chart::Bars);

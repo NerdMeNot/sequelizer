@@ -387,3 +387,108 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
     assert_eq!(read(&view, 2, cx), before, "nothing read again");
 }
+
+/// A filter on a column reaches the questions whose rows have it, though
+/// none has a filter of its own, and the picked tile can be left out.
+#[gpui::test]
+fn a_filter_on_a_column_reaches_every_tile_that_has_it(cx: &mut TestAppContext) {
+    const EACH: &str = "SELECT status, count(*) AS refunds FROM sales.refunds \
+                        GROUP BY 1 ORDER BY 1";
+    const NOTES: &str = "SELECT id, note FROM sales.orders ORDER BY id";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_column", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    for (sql, name) in [(EACH, "By status"), (ALL, "All of them"), (NOTES, "Notes")] {
+        keep(&questions, sql, name, cx);
+    }
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Returns");
+    for put in ["put-1", "put-2", "put-3"] {
+        click(put, cx);
+    }
+    let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
+    let before = read(&view, 3, cx);
+
+    // The order's key is what a refund's points at: all three hear it.
+    click("dashboard-filters", cx);
+    click("filter-add", cx);
+    cx.simulate_input("order_id");
+    click("add-on-sales.refunds.order_id", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    click("over-order_id", cx);
+    // One of a list is ticked, then what is ticked is applied.
+    cx.simulate_input("7");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    let after = read(&view, 3, cx);
+    assert_eq!(
+        [1, 2, 3].map(|id| rows(&after, id)),
+        [1, 1, 1],
+        "{before:?}"
+    );
+
+    // Told to leave one alone, it shows everything again.
+    click("dashboard-edit", cx);
+    click("dashboard-filters", cx);
+    click("listens-2", cx);
+    click("fills-none", cx);
+    let left = read(&view, 3, cx);
+    assert_eq!(rows(&left, 2), rows(&before, 2));
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| !view.editing())
+    });
+    assert_eq!(rows(&read(&view, 3, cx), 2), rows(&before, 2));
+}
+
+/// Every answer over time by one stretch, for now; the page alone; and
+/// another like it, on the same questions.
+#[gpui::test]
+fn a_dashboard_is_gathered_shown_whole_and_duplicated(cx: &mut TestAppContext) {
+    const DAILY: &str = "SELECT date_trunc('day', now() - id * interval '1 day') AS day, \
+                         count(*) AS refunds FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_by", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, DAILY, "Daily", cx);
+    keep(&questions, ALL, "All of them", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("put-2", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| !view.editing())
+    });
+    let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
+    assert_eq!(rows(&read(&view, 2, cx), 1), 20);
+    click("dashboard-by", cx);
+    click("by-year", cx);
+    let by_year = read(&view, 2, cx);
+    assert!(rows(&by_year, 1) <= 2, "{by_year:?}");
+    assert_eq!(rows(&by_year, 2), 20, "not over time: as it is");
+
+    click("dashboard-more", cx);
+    click("dashboard-full", cx);
+    assert!(cx.debug_bounds("rail-questions").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-questions").is_some());
+
+    click("dashboard-more", cx);
+    click("dashboard-twin", cx);
+    until(cx, "the other", |cx| {
+        view.read_with(cx, |view, _| {
+            view.all().len() == 2 && view.shown() == Some(2)
+        })
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(&*view.all()[1].board.name, "Returns 2");
+        assert_eq!(view.all()[0].board.tiles, view.all()[1].board.tiles);
+    });
+}

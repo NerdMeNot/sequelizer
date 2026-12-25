@@ -870,6 +870,11 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE ctx_table ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
     ",
+    // A dashboard's filter goes to a column as well as to a blank: `blank`
+    // is then its schema.table.column.
+    "
+    ALTER TABLE dashboard_fills ADD COLUMN onto TEXT NOT NULL DEFAULT 'blank';
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

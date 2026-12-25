@@ -5,7 +5,7 @@
 use rusqlite::{Row, Transaction, params};
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::dashboard::grid::{Spot, settle};
-use sequelizer_engine::dashboard::{Board, Fills, Shown, Shows, Tile, least};
+use sequelizer_engine::dashboard::{Board, Fed, Fills, Shown, Shows, Tile, least};
 use sequelizer_engine::question::{Accepts, Blank};
 
 use crate::{Error, Result, Scope, Store};
@@ -81,15 +81,21 @@ impl Store {
             )?
             .query_map([id], tile)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut fills = self
-            .db
-            .prepare("SELECT tile, filter, blank FROM dashboard_fills WHERE dashboard = ?1")?;
+        let mut fills = self.db.prepare(
+            "SELECT tile, filter, blank, onto FROM dashboard_fills WHERE dashboard = ?1",
+        )?;
         let mut rows = fills.query([id])?;
         while let Some(row) = rows.next()? {
             if let Some(shown) = shown_in(&mut tiles, row.get(0)?) {
+                let named: Option<Box<str>> = row.get(2)?;
+                let onto: String = row.get(3)?;
                 shown.fills.push(Fills {
                     filter: row.get(1)?,
-                    blank: row.get(2)?,
+                    onto: named.map(|name| match onto.as_str() {
+                        "column" => Fed::Column(name),
+                        "until" => Fed::Until(name),
+                        _ => Fed::Blank(name),
+                    }),
                 });
             }
         }
@@ -267,10 +273,17 @@ fn write_tile(tx: &Transaction<'_>, id: i64, tile: &Tile) -> Result<()> {
         return Ok(());
     };
     for fills in &shown.fills {
+        let (named, onto) = match &fills.onto {
+            None => (None, "blank"),
+            Some(Fed::Blank(name)) => (Some(name), "blank"),
+            Some(Fed::Column(name)) => (Some(name), "column"),
+            Some(Fed::Until(name)) => (Some(name), "until"),
+        };
         tx.prepare(
-            "INSERT INTO dashboard_fills (dashboard, tile, filter, blank) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO dashboard_fills (dashboard, tile, filter, blank, onto)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
-        .execute(params![id, tile.id, fills.filter, fills.blank])?;
+        .execute(params![id, tile.id, fills.filter, named, onto])?;
     }
     for (blank, values) in &shown.values {
         for (value, position) in values.iter().zip(0_i64..) {
@@ -326,7 +339,9 @@ mod tests {
             ],
             ..Shown::of(week)
                 .filling("carrier", None)
-                .filling("since", Some("paid_from"))
+                .filling("since", Some(Fed::Blank("paid_from".into())))
+                .filling("state", Some(Fed::Column("sales.orders.state".into())))
+                .filling("until", Some(Fed::Until("sales.orders.at".into())))
         };
         let since = Blank {
             accepts: Accepts::Date,

@@ -3,15 +3,18 @@
 //! never in normal use. The steps: `open:<name>`, `new`, `name:<name>`,
 //! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
+//! `on:<schema.table.column>` (a new filter on it), `date`,
 //! `menu:<tile>`, `mark:<tile>=<n>[,<part>]` (a press on its answer),
-//! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `undo` and `done`, which writes the store.
+//! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `by:<span>`, `more`,
+//! `full` (without the Mac's full screen), `every:<minutes>`, `undo` and `done`, which writes the store.
 
 use gpui::{Context, Window};
 use sequelizer_engine::dashboard::Board;
 use sequelizer_engine::dashboard::grid::{Spot, place};
-use sequelizer_engine::question::Accepts;
+use sequelizer_engine::question::{Accepts, Step};
 
 use super::edit::What;
+use super::present::Full;
 use super::{Dashboards, Pop};
 
 pub(super) fn steps() -> Vec<String> {
@@ -111,7 +114,9 @@ impl Dashboards {
             }
             "filters" => self.open_filter(0, window, cx),
             "filter" => self.add_filter(Some(of), Accepts::Text, window, cx),
-            "add" => self.dev_pop(Pop::Add),
+            "add" => self.open_add(window, cx),
+            "on" => self.add_filter_on(of, window, cx),
+            "date" => self.add_filter(None, Accepts::Date, window, cx),
             "menu" => {
                 if let Some(id) = tile {
                     self.dev_pop(Pop::Menu(id));
@@ -137,6 +142,12 @@ impl Dashboards {
                     self.take_offer((group, nth), window, cx);
                 }
             }
+            "by" => self.gather_by(Step::of_word(of), cx),
+            "more" => self.dev_pop(Pop::More),
+            // Without the Mac's own full screen, which would take over the
+            // person's.
+            "full" => self.full = Full::InWindow,
+            "every" => self.read_every(of.parse().ok(), cx),
             "undo" => self.undo(window, cx),
             "done" => self.done(cx),
             _ => {}

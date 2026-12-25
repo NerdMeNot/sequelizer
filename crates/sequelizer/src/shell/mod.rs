@@ -4488,11 +4488,12 @@ impl Shell {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> gpui::Div {
+        let full = drawn == Surface::Dashboards && self.dashboards.view.read(cx).is_full();
         let row = div()
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.rail(palette, cx));
+            .when(!full, |d| d.child(self.rail(palette, cx)));
         if drawn == Surface::Converse {
             // Entity handles are cheap references.
             let view = self.converse.view.clone();
@@ -4734,6 +4735,7 @@ impl Render for Shell {
         let (surface, page) = self.what_to_draw(cx);
         let waiting = self.keyboard_of_undrawn(surface, page.as_ref(), window, cx);
         let work = self.work_area(page, palette, cx);
+        let full = surface == Surface::Dashboards && self.dashboards.view.read(cx).is_full();
         Self::moving_actions(div(), cx)
             .ui()
             .track_focus(&self.focus)
@@ -4798,11 +4800,11 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .body()
-            .child(self.title_bar(window, palette, cx))
+            .when(!full, |d| d.child(self.title_bar(window, palette, cx)))
             .children(self.offline_bar(palette, cx))
             .child(self.middle(surface, work, palette, cx))
             .children(waiting.map(|keyboard| div().track_focus(&keyboard)))
-            .child(self.status_bar(palette, cx))
+            .when(!full, |d| d.child(self.status_bar(palette, cx)))
             .child(self.peek.clone())
             .relative()
             .map(|d| self.overlays(d, cx))

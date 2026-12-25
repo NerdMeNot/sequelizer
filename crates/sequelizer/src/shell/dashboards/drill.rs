@@ -8,6 +8,7 @@ use std::rc::Rc;
 use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, Window};
 use sequelizer_engine::question::{Accepts, Blank};
 
+use super::hears::same_as;
 use super::{Answer, Dashboards, DashboardsEvent, LookedInto, Open, Pop};
 use crate::charts::{Press, Pressed};
 use crate::shell::questions::column::Within;
@@ -55,7 +56,7 @@ impl Dashboards {
         if answer.asked.is_none() || asked != answer.asked {
             return None;
         }
-        let sheet = self.sheet_of((&open.board, &open.values), shown, cx)?;
+        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
         let looked = Looked {
             to: Asking {
                 name: &self.name_of(shown, cx),
@@ -69,7 +70,7 @@ impl Dashboards {
         let over = open.board.filters.iter().filter_map(|filter| {
             let (_, value) = values
                 .iter()
-                .find(|(columns, _)| Self::holds_one_of(filter, columns))?;
+                .find(|(columns, _)| self.holds_one_of(filter, columns))?;
             Some(filtering(filter, value, &open.values.of(filter)))
         });
         let over: Vec<Offer> = over.collect();
@@ -90,9 +91,13 @@ impl Dashboards {
 
     /// Whether what `filter` holds is a value of one of `columns`: the
     /// column its list is from, else the column of its name.
-    fn holds_one_of(filter: &Blank, columns: &[String]) -> bool {
+    fn holds_one_of(&self, filter: &Blank, columns: &[String]) -> bool {
         match (&filter.from, filter.accepts) {
-            (Some(from), _) => columns.iter().any(|column| **column == **from),
+            (Some(from), _) => {
+                let same = same_as(&self.source.catalog, from);
+                let mut columns = columns.iter();
+                columns.any(|column| **column == **from || same.as_ref() == Some(column))
+            }
             (None, Accepts::Text | Accepts::Number) => columns
                 .first()
                 .and_then(|column| column.rsplit('.').next())
@@ -156,7 +161,7 @@ impl Dashboards {
         let shown = open.board.tile(tile)?.shown()?;
         Some(Closer {
             name: self.name_of(shown, cx),
-            sheet: self.sheet_of((&open.board, &open.values), shown, cx)?,
+            sheet: self.sheet_of((&open.board, &open.values, open.by), shown, cx)?,
             drawn: true,
         })
     }

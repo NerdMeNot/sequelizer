@@ -13,6 +13,7 @@ use sequelizer_engine::dashboard::{Shown, Shows, Tile};
 
 use super::edit::What;
 use super::grid::tall;
+use super::hears::heard;
 use super::side::listens_chip;
 use super::{Answer, Dashboards, Open, Pop, Read};
 use crate::assets::Icon;
@@ -245,16 +246,17 @@ impl Dashboards {
         let filter = open.filter_shown()?;
         let shown = tile.shown()?;
         let id = tile.id;
-        let filled = shown.filled(filter, &self.asks_of(shown.question)?.blanks);
-        let chip = listens_chip(id, filled.map(|b| &*b.name), &filter.called, palette).on_click(
-            cx.listener(move |view, _, _, cx| {
+        let heard = heard(filter, shown, self.asks_of(shown.question)?, &self.source);
+        let said = heard.map(|heard| heard.said());
+        let chip = listens_chip(id, said, &filter.called, palette).on_click(cx.listener(
+            move |view, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(open) = &mut view.open {
                     open.pop = Some(Pop::Fills(id));
                 }
                 cx.notify();
-            }),
-        );
+            },
+        ));
         Some(
             div()
                 .flex_none()
@@ -355,10 +357,10 @@ impl Dashboards {
         if open.edit.is_some() {
             return None;
         }
-        let blanks = &self.asks_of(shown.question)?.blanks;
+        let asks = self.asks_of(shown.question)?;
         let filter = open.board.filters.iter().find(|filter| {
             let holds = !open.values.of(filter).all().is_empty();
-            holds && shown.filled(filter, blanks).is_none()
+            holds && heard(filter, shown, asks, &self.source).is_none()
         })?;
         Some(
             div()

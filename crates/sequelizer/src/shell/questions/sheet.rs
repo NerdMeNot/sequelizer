@@ -125,6 +125,16 @@ pub(in crate::shell) fn test_said(test: &Test, family: Family) -> String {
     }
 }
 
+/// A column a query's rows can be held on, and the way to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::shell) struct Reach {
+    pub handle: Box<str>,
+    pub through: Option<Joined>,
+    pub col: Col,
+    /// Held to that day and before, not from it on.
+    pub until: bool,
+}
+
 /// Why a question can't be answered yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::shell) enum Missing {
@@ -448,6 +458,60 @@ impl Sheet {
         });
         self.set_value(&name, value);
         Ok(())
+    }
+
+    /// Holds its rows to `value` on `reach`'s column, as `filter`, which it
+    /// has no blank for; whether it could.
+    pub(in crate::shell) fn held_to(
+        &mut self,
+        dialect: Dialect,
+        reach: Reach,
+        filter: &Blank,
+        value: Value,
+        today: Day,
+    ) -> bool {
+        let timely = filter.accepts == Accepts::Date;
+        // The day it goes up to is one of them.
+        let past = || match &value {
+            Value::One(day) => Some(Day::said(day, today)?.plus_days(1).iso()),
+            Value::Any | Value::Many(_) => None,
+        };
+        let name = self.free_name(&filter.name);
+        let holds = if reach.until {
+            let Some(day) = past() else {
+                return false;
+            };
+            Holds::Fixed(Test::Below(day.into()))
+        } else {
+            let against = if timely { Against::From } else { Against::Is };
+            Holds::Asked(against, name.as_str().into())
+        };
+        let extra = Extra {
+            handle: reach.handle,
+            through: reach.through,
+            only: Only {
+                col: reach.col,
+                holds,
+            },
+        };
+        let sql = extra
+            .condition(dialect)
+            .and_then(|condition| blanks::narrowed(dialect, &self.asks.sql, &condition));
+        let Some(sql) = sql else {
+            return false;
+        };
+        self.asks.sql = sql.into();
+        self.asks.built = None;
+        if !reach.until {
+            self.asks.blanks.push(Blank {
+                name: name.as_str().into(),
+                may_be_empty: true,
+                changes: true,
+                ..filter.clone() // its own: the dashboard's stays there
+            });
+            self.set_value(&name, value);
+        }
+        true
     }
 
     /// `name` as a blank no other has, in letters SQL reads back.

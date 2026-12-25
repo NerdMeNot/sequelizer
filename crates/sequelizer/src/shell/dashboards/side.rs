@@ -6,7 +6,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::chart::{Chart, Look};
-use sequelizer_engine::dashboard::{Board, Shown, Shows, Tile};
+use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows, Tile};
 use sequelizer_engine::question::{Accepts, Blank};
 
 use super::edit::Typing;
@@ -243,7 +243,7 @@ impl Dashboards {
     }
 
     /// What the filter shown fills in on tile `tile`.
-    pub(super) fn fill(&mut self, tile: u32, blank: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn fill(&mut self, tile: u32, onto: Option<Fed>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
         };
@@ -252,7 +252,7 @@ impl Dashboards {
             return; // the tile's own copy above: it outlives the filter
         };
         self.change(
-            |board| board.changing(tile, |shown| shown.filling(&filter, blank)),
+            |board| board.changing(tile, |shown| shown.filling(&filter, onto)),
             None,
             cx,
         );
@@ -432,15 +432,17 @@ impl Dashboards {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let sheet = self.sheet_of((&open.board, &open.values), shown, cx)?;
-        let blanks: Vec<&Blank> = sheet.asks.blanks.iter().filter(|b| b.changes).collect();
+        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
+        // Its own: what a filter over a column adds is the dashboard's.
+        let asks = self.asks_of(shown.question)?;
+        let blanks: Vec<&Blank> = asks.blanks.iter().filter(|b| b.changes).collect();
         if blanks.is_empty() {
             return None;
         }
         let from_here = |blank: &Blank| {
             let mut filters = open.board.filters.iter();
             filters.any(|f| {
-                let filled = shown.filled(f, &sheet.asks.blanks);
+                let filled = shown.filled(f, &asks.blanks);
                 filled.is_some_and(|filled| filled.name == blank.name)
             })
         };
@@ -635,14 +637,11 @@ impl Dashboards {
                     .small()
                     .render(palette)
                     .debug_selector(|| "filter-add".to_owned())
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(open) = &mut view.open {
-                            open.pop = Some(Pop::Add);
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_add(window, cx);
                     })),
             )
-            .children(self.pop(|pop| matches!(pop, Pop::Add), window, palette, cx));
+            .children(self.pop(|pop| matches!(pop, Pop::Add { .. }), window, palette, cx));
         let names = open.board.filters.iter().enumerate().map(|(at, filter)| {
             let on = at == form.at;
             div()
@@ -707,10 +706,15 @@ impl Dashboards {
                         .flex()
                         .flex_col()
                         .gap(px(S1))
-                        .child(div().medium().child("Fills in"))
-                        .child(muted().child(format!(
-                            "Every question with a filter called :{name}, matched for you. Change it on the tile."
-                        ))),
+                        .child(div().medium().child("Goes to"))
+                        .child(muted().child(match &filter.from {
+                            Some(from) => format!(
+                                "Every question with a filter called :{name}, or whose rows have {from} or point at the same. Change it on the tile."
+                            ),
+                            None => format!(
+                                "Every question with a filter called :{name}, and the columns picked on the tiles."
+                            ),
+                        })),
                 )
                 .child(
                     div()
@@ -722,7 +726,7 @@ impl Dashboards {
                         .items_start()
                         .gap(px(S2))
                         .child(muted().child(format!(
-                            "{listen} of {} to it. A question without the filter shows everything, and says so.",
+                            "{listen} of {} to it. One that can\u{2019}t shows everything, and says so.",
                             count(u64::try_from(all).unwrap_or(u64::MAX), "tile listens", "tiles listen"),
                         )))
                         .child(
@@ -768,7 +772,7 @@ pub(super) fn question_row(
 /// isn't yet.
 pub(super) fn listens_chip(
     id: u32,
-    blank: Option<&str>,
+    heard: Option<String>,
     called: &str,
     palette: &Palette,
 ) -> Stateful<Div> {
@@ -784,13 +788,13 @@ pub(super) fn listens_chip(
         .rounded(px(RADIUS))
         .border_1()
         .cursor_pointer();
-    match blank {
-        Some(blank) => chip
+    match heard {
+        Some(heard) => chip
             .bg(rgb(palette.chip))
             .border_color(rgb(palette.chip))
             .text_color(rgb(palette.chip_text))
             .child(icon(Icon::Check, ICON_SMALL, palette.chip_text))
-            .child(format!(":{blank}")),
+            .child(heard),
         None => chip
             .border_dashed()
             .border_color(rgb(palette.strong))

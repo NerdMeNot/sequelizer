@@ -2,18 +2,23 @@
 //! what can be done with it; and the page when there is none.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, Window,
-    anchored, deferred, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, IntoElement, ParentElement, SharedString, Stateful, Styled,
+    Window, anchored, deferred, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::question::Accepts;
+use sequelizer_engine::dashboard::Fed;
+use sequelizer_engine::filter::Family;
+use sequelizer_engine::question::{Accepts, Asks, Blank};
 
 use super::edit::{Edit, What};
-use super::{Dashboards, DashboardsEvent, Open, Pop};
+use super::hears::{Heard, heard, read_by};
+use super::{Dashboards, DashboardsEvent, Open, Pop, present};
 use crate::assets::Icon;
+use crate::field::TextField;
 use crate::motion::Refresh;
+use crate::shell::filters::{LIST, holds};
 use crate::shell::flat::nothing;
 use crate::shell::questions::closer::offers_panel;
-use crate::shell::questions::sheet::value_said;
+use crate::shell::questions::sheet::{source_of, value_said};
 use crate::shell::questions::today;
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, TIGHT};
@@ -79,13 +84,22 @@ impl Dashboards {
 
     fn head(&self, open: &Open, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
         let asks = open.board.tiles.iter().any(|tile| tile.shown().is_some());
+        let every = open.every.as_ref().map(|(minutes, _)| *minutes);
         let said = match (&open.reading, open.read_at) {
             _ if !asks => "Nothing on it asks anything yet.".to_owned(),
             (Some(_), None) => "Reading\u{2026}".to_owned(),
-            (_, Some(at)) => format!(
-                "Read {}. Nothing runs until you refresh.",
-                units::ago(at.elapsed().as_secs(), 0)
-            ),
+            (_, Some(at)) => {
+                let ago = units::ago(at.elapsed().as_secs(), 0);
+                every.map_or_else(
+                    || format!("Read {ago}. Nothing runs until you refresh."),
+                    |every| {
+                        format!(
+                            "Read {ago}, and again {} while it is open.",
+                            present::said(every)
+                        )
+                    },
+                )
+            }
             (None, None) => "Not read yet.".to_owned(),
         };
         let name = div()
@@ -125,7 +139,9 @@ impl Dashboards {
                     cx,
                 ))
         });
+        let full = self.is_full();
         Self::titled(name, said, palette)
+            .children(self.by_pill(open, window, palette, cx))
             .children(filters)
             // Nothing on it to read: nothing to press.
             .children(asks.then(|| {
@@ -133,13 +149,28 @@ impl Dashboards {
                     .busy(open.reading.is_some())
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
             }))
-            .child(
-                Button::new("dashboard-edit", "Edit")
-                    .icon(Icon::Edit)
-                    .render(palette)
-                    .debug_selector(|| "dashboard-edit".to_owned())
-                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
-            )
+            .when(full, |d| {
+                d.child(
+                    Button::new("leave-full", "Leave full screen")
+                        .keys("esc")
+                        .render(palette)
+                        .debug_selector(|| "leave-full".to_owned())
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.leave_full(window);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!full, |d| {
+                d.child(
+                    Button::new("dashboard-edit", "Edit")
+                        .icon(Icon::Edit)
+                        .render(palette)
+                        .debug_selector(|| "dashboard-edit".to_owned())
+                        .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+                )
+                .child(self.more_button(window, palette, cx))
+            })
     }
 
     fn edit_head(open: &Open, edit: &Edit, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -328,8 +359,10 @@ impl Dashboards {
             // An entity handle is a cheap reference.
             Pop::Value(picking) => picking.picker.clone().into_any_element(),
             Pop::Menu(tile) => self.tile_menu(open, *tile, palette, cx)?,
-            Pop::Add => self.add_menu(open, palette, cx),
+            Pop::Add { find, .. } => self.add_menu(open, find, palette, cx),
             Pop::Fills(tile) => self.fills_menu(open, *tile, palette, cx)?,
+            Pop::By => Self::by_menu(open, palette, cx),
+            Pop::More => Self::more_menu(open, palette, cx),
             Pop::Offers(_, _, offers) => offers_panel(offers, palette, cx, Self::take_offer),
         };
         let at = match &open.pop {
@@ -414,8 +447,16 @@ impl Dashboards {
     }
 
     /// The filters the tiles have, then a new one of a kind.
-    fn add_menu(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let could = self.could_filter(open);
+    fn add_menu(
+        &self,
+        open: &Open,
+        find: &Entity<TextField>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let typed = find.read(cx).text().trim();
+        let mut could = self.could_filter(open);
+        could.retain(|(blank, _)| holds(&blank.name, typed));
         let heading = |words: &'static str| {
             div()
                 .px(px(S2))
@@ -440,35 +481,119 @@ impl Dashboards {
                 div()
                     .small()
                     .text_color(rgb(palette.muted))
-                    .child(units::count(
-                        u64::try_from(*tiles).unwrap_or(u64::MAX),
-                        "tile",
-                        "tiles",
-                    )),
+                    .child(tiles_said(*tiles)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.add_filter(Some(&name), Accepts::Text, window, cx);
             }))
         });
+        let mut columns = self.could_filter_on(open);
+        columns.retain(|could| holds(&format!("{}.{}", could.table, could.name), typed));
+        let on = columns.iter().map(|could| {
+            let source = could.source.clone(); // the press's own copy
+            let selector = format!("add-on-{source}");
+            menu_row(
+                SharedString::from(format!("add-on-{source}")),
+                could.name.to_string(),
+                None,
+                true,
+                palette,
+            )
+            .debug_selector(move || selector)
+            .child(div().small().text_color(rgb(palette.muted)).child(format!(
+                "{}, {}",
+                could.table,
+                tiles_said(could.tiles)
+            )))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.add_filter_on(&source, window, cx);
+            }))
+        });
         let kinds = [
             ("add-date", "A date", Accepts::Date),
-            ("add-list", "A list", Accepts::List),
             ("add-text", "Text or a number", Accepts::Text),
         ];
+        let kinds = kinds
+            .into_iter()
+            .filter(|(_, label, _)| holds(label, typed));
         menu_panel(palette)
             .occlude()
             .mt(px(S1))
-            .when(!could.is_empty(), |d| {
-                d.child(heading("Filters your tiles have"))
-                    .children(known)
-                    .child(heading("Or a new one"))
-            })
-            .children(kinds.map(|(id, label, accepts)| {
-                menu_row(id, label, None, true, palette).on_click(cx.listener(
-                    move |view, _, window, cx| view.add_filter(None, accepts, window, cx),
-                ))
-            }))
+            .w(px(300.))
+            // An entity handle is a cheap reference.
+            .child(div().px(px(S2)).py(px(S1)).child(find.clone()))
+            .child(menu_rule(palette))
+            .child(
+                div()
+                    .id("add-filters")
+                    .max_h(px(LIST))
+                    .overflow_y_scroll()
+                    .children(kinds.map(|(id, label, accepts)| {
+                        menu_row(id, label, None, true, palette)
+                            .debug_selector(move || id.to_owned())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.add_filter(None, accepts, window, cx);
+                            }))
+                    }))
+                    .when(!could.is_empty(), |d| {
+                        d.child(heading("Filters your tiles have")).children(known)
+                    })
+                    .when(!columns.is_empty(), |d| {
+                        d.child(heading("Columns they read")).children(on)
+                    }),
+            )
             .into_any_element()
+    }
+
+    /// The columns the filter can hold tile `tile`'s rows on, `now` ticked.
+    fn fills_columns(
+        &self,
+        (tile, asks): (u32, &Asks),
+        filter: &Blank,
+        now: Option<&str>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let day = filter.accepts == Accepts::Date;
+        let reads = read_by(asks, &self.source);
+        let columns = reads.iter().flat_map(|read| {
+            let columns = read.table.columns.iter();
+            columns.map(move |column| (&read.table.name, column))
+        });
+        let fits = |kind: &str| match Family::of(kind) {
+            Family::Time => day,
+            Family::Json => false,
+            _ => !day,
+        };
+        columns
+            .filter(|(_, column)| fits(&column.type_name))
+            .flat_map(|(table, column)| {
+                let source: Box<str> = source_of(table, &column.name).into();
+                let from = (column.name.to_string(), Fed::Column(source.clone()));
+                let until = format!("{}, up to then", column.name);
+                let until = day.then_some((until, Fed::Until(source)));
+                std::iter::once(from).chain(until)
+            })
+            .map(|(said, onto)| {
+                let ticked = now == Some(&*said);
+                let selector = format!("fills-on-{said}");
+                menu_row(
+                    SharedString::from(format!("fills-on-{said}")),
+                    said,
+                    None,
+                    true,
+                    palette,
+                )
+                .debug_selector(move || selector)
+                .when(ticked, |d| {
+                    d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
+                })
+                // The menu may be pressed again.
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.fill(tile, Some(onto.clone()), cx);
+                }))
+            })
+            .collect()
     }
 
     /// What the filter shown can fill in on a tile.
@@ -481,8 +606,13 @@ impl Dashboards {
     ) -> Option<AnyElement> {
         let filter = open.filter_shown()?;
         let shown = open.board.tile(tile)?.shown()?;
-        let blanks = &self.asks_of(shown.question)?.blanks;
-        let now = shown.filled(filter, blanks).map(|blank| &blank.name);
+        let asks = self.asks_of(shown.question)?;
+        let blanks = &asks.blanks;
+        let heard = heard(filter, shown, asks, &self.source);
+        let now = match &heard {
+            Some(Heard::Blank(blank)) => Some(&blank.name),
+            _ => None,
+        };
         let could = blanks
             .iter()
             .filter(|blank| blank.changes && sequelizer_engine::dashboard::suits(filter, blank));
@@ -502,15 +632,26 @@ impl Dashboards {
                 .when(ticked, |d| {
                     d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
                 })
-                .on_click(cx.listener(move |view, _, _, cx| view.fill(tile, Some(&name), cx)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.fill(tile, Some(Fed::Blank(name.clone())), cx); // the menu may be pressed again
+                }))
             })
             .collect();
-        let none = rows.is_empty();
+        let said = heard.as_ref().map(Heard::said);
+        let columns = self.fills_columns((tile, asks), filter, said.as_deref(), palette, cx);
+        let none = rows.is_empty() && columns.is_empty();
         Some(
             menu_panel(palette)
                 .occlude()
                 .mt(px(S1))
-                .children(rows)
+                .child(
+                    div()
+                        .id("fills-in")
+                        .max_h(px(LIST))
+                        .overflow_y_scroll()
+                        .children(rows)
+                        .children(columns),
+                )
                 .when(none, |d| {
                     d.child(
                         div()
@@ -518,12 +659,13 @@ impl Dashboards {
                             .max_w(px(260.))
                             .small()
                             .text_color(rgb(palette.muted))
-                            .child("Its question has no filter that takes this. Add one on the question."),
+                            .child("Its question has no filter that takes this, and no column a filter can be put on."),
                     )
                 })
                 .when(!none, |d| d.child(menu_rule(palette)))
                 .child(
-                    menu_row("fills-none", "Nothing", None, now.is_some(), palette)
+                    menu_row("fills-none", "Nothing", None, heard.is_some(), palette)
+                        .debug_selector(|| "fills-none".to_owned())
                         .on_click(cx.listener(move |view, _, _, cx| view.fill(tile, None, cx))),
                 )
                 .into_any_element(),
@@ -536,8 +678,12 @@ impl Dashboards {
     }
 }
 
+fn tiles_said(tiles: usize) -> String {
+    units::count(u64::try_from(tiles).unwrap_or(u64::MAX), "tile", "tiles")
+}
+
 /// A filter over the page.
-fn pill(id: SharedString, palette: &Palette) -> Stateful<Div> {
+pub(super) fn pill(id: SharedString, palette: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(CONTROL))

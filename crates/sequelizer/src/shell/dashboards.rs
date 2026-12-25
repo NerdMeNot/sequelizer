@@ -10,8 +10,10 @@ mod dev;
 mod drill;
 mod edit;
 mod grid;
+pub(super) mod hears;
 mod list;
 mod page;
+mod present;
 pub(super) mod put;
 mod side;
 mod tile;
@@ -28,10 +30,12 @@ use gpui::{
 };
 use sequelizer_engine::chart::Look;
 use sequelizer_engine::dashboard::{Board, Shown};
-use sequelizer_engine::question::{Accepts, Asks};
+use sequelizer_engine::question::{Accepts, Asks, Step};
 use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
 use self::edit::Edit;
+use self::hears::{Heard, heard};
+use self::present::Full;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
 use super::questions::column::Within;
 use super::questions::drill::{Closer, Offers};
@@ -153,10 +157,17 @@ enum Pop {
     Value(Picking),
     /// What can be done with this tile.
     Menu(u32),
-    /// Which filter to add.
-    Add,
+    /// Which filter to add, and what is typed to find it by.
+    Add {
+        find: Entity<TextField>,
+        _events: Subscription,
+    },
     /// What the filter shown fills in on this tile.
     Fills(u32),
+    /// The stretch of time to gather every answer by.
+    By,
+    /// What can be done with the dashboard.
+    More,
     /// What can be done with what was pressed on this tile, where it was.
     Offers(u32, Point<Pixels>, Offers),
 }
@@ -177,6 +188,10 @@ struct Open {
     board: Board,
     /// What its filters hold just now.
     values: Values,
+    /// The stretch of time every answer over time is gathered by, for now.
+    by: Option<Step>,
+    /// Read again every so many minutes, while it is looked at.
+    every: Option<(u32, Task<()>)>,
     edit: Option<Box<Edit>>,
     answers: Vec<TileAnswer>,
     /// When it was read last.
@@ -211,6 +226,10 @@ pub(super) struct Dashboards {
     reader: Entity<Reader>,
     source: Source,
     scroll: ScrollHandle,
+    /// When it was drawn, since it was last read by itself: somebody may
+    /// be looking.
+    drawn: Option<Instant>,
+    full: Full,
     /// `SEQUELIZER_DEV_DASHBOARD`'s steps still to take, the next last.
     dev: Vec<String>,
     _search_events: Subscription,
@@ -267,6 +286,8 @@ impl Dashboards {
             reader,
             source: Source::default(),
             scroll: ScrollHandle::new(),
+            drawn: None,
+            full: Full::No,
             dev: dev::steps(),
             _search_events: events,
         }
@@ -602,7 +623,7 @@ impl Dashboards {
     /// The question of a tile with every filter's value in its place.
     fn sheet_of(
         &self,
-        (board, values): (&Board, &Values),
+        (board, values, by): (&Board, &Values, Option<Step>),
         shown: &Shown,
         cx: &App,
     ) -> Option<Sheet> {
@@ -626,9 +647,16 @@ impl Dashboards {
             if value == Value::Any {
                 continue;
             }
-            let filled = shown.filled(filter, &sheet.asks.blanks);
-            let Some((name, accepts)) = filled.map(|b| (b.name.clone(), b.accepts)) else {
-                continue;
+            let heard = heard(filter, shown, &sheet.asks, &self.source);
+            let (name, accepts) = match heard {
+                Some(Heard::Blank(blank)) => (blank.name.clone(), blank.accepts),
+                Some(Heard::Column(reach)) => {
+                    let dialect = self.source.dialect;
+                    // One that can't be added isn't heard: the tile says so.
+                    sheet.held_to(dialect, reach, filter, value, today());
+                    continue;
+                }
+                None => continue,
             };
             let value = match (value, accepts) {
                 (Value::One(one), Accepts::List) => Value::Many(vec![one]),
@@ -639,12 +667,19 @@ impl Dashboards {
             };
             sheet.set_value(&name, value);
         }
+        if by.is_some() {
+            sheet.by = by;
+            // One that isn't over time is as it is.
+            if sheet.narrowed(self.source.dialect).is_err() {
+                sheet.by = None;
+            }
+        }
         Some(sheet)
     }
 
     /// What a tile asks just now.
     fn asked_by(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Result<Asked, Missing>> {
-        let sheet = self.sheet_of((&open.board, &open.values), shown, cx)?;
+        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
         let source = &self.source;
         let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
         Some(sheet.sql(source.dialect, today()).map(|sql| {
@@ -675,12 +710,12 @@ impl Dashboards {
         let kept = self.list.iter().find(|d| d.id == id);
         let starts = Values::default();
         let open = self.open.as_ref().filter(|open| open.id == Some(id));
-        let (board, values) = match open {
-            Some(open) => (&open.board, &open.values),
-            None => (&kept?.board, &starts),
+        let (board, values, by) = match open {
+            Some(open) => (&open.board, &open.values, open.by),
+            None => (&kept?.board, &starts, None),
         };
         let shown = board.tile(tile)?.shown()?;
-        let sheet = self.sheet_of((board, values), shown, cx)?;
+        let sheet = self.sheet_of((board, values, by), shown, cx)?;
         let since = sheet
             .asks
             .blanks
@@ -905,6 +940,8 @@ impl Open {
             id,
             board,
             values: Values::default(),
+            by: None,
+            every: None,
             edit: None,
             answers: Vec::new(),
             read_at: None,
@@ -943,12 +980,16 @@ impl Render for Dashboards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dev_step(window, cx);
         self.let_go(cx);
+        self.drawn = Some(Instant::now());
+        self.settle_full(window, cx);
         let palette = theme::palette(cx);
         let page = match &self.open {
             Some(open) => self.dashboard_page(open, window, palette, cx),
             None => self.no_page(palette, cx),
         };
-        let beside = self.list_open.then(|| self.beside(palette, cx)).flatten();
+        let beside = (self.list_open && !self.is_full())
+            .then(|| self.beside(palette, cx))
+            .flatten();
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

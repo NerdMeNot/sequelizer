@@ -50,12 +50,24 @@ pub struct Shown {
     pub values: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
-/// What the dashboard's filter `filter` fills in on a tile: this blank of
-/// its question, or nothing.
+/// What a person said the dashboard's filter `filter` does on a tile;
+/// `None` for nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fills {
     pub filter: Box<str>,
-    pub blank: Option<Box<str>>,
+    pub onto: Option<Fed>,
+}
+
+/// Where a filter's value goes on a tile. A column is a whole
+/// `schema.table.column`, whatever the question calls its table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fed {
+    /// This blank of its question.
+    Blank(Box<str>),
+    /// Its rows are held to the value here, or from that day on.
+    Column(Box<str>),
+    /// Its rows are held to that day and before.
+    Until(Box<str>),
 }
 
 impl Shown {
@@ -71,9 +83,9 @@ impl Shown {
     /// else the one of its name that takes the same.
     #[must_use]
     pub fn filled<'a>(&self, filter: &Blank, blanks: &'a [Blank]) -> Option<&'a Blank> {
-        let picked = self.fills.iter().find(|fills| fills.filter == filter.name);
-        let name = match picked {
-            Some(fills) => fills.blank.as_ref()?,
+        let name = match self.told(&filter.name) {
+            Some(Some(Fed::Blank(name))) => name,
+            Some(_) => return None,
             None => &filter.name,
         };
         blanks
@@ -81,13 +93,21 @@ impl Shown {
             .find(|blank| blank.name == *name && blank.changes && suits(filter, blank))
     }
 
-    /// This tile with `filter` filling in `blank`, or nothing.
+    /// What a person said `filter` does here, if they did.
     #[must_use]
-    pub fn filling(mut self, filter: &str, blank: Option<&str>) -> Self {
+    pub fn told(&self, filter: &str) -> Option<Option<&Fed>> {
+        let mut fills = self.fills.iter();
+        let told = fills.find(|fills| *fills.filter == *filter)?;
+        Some(told.onto.as_ref())
+    }
+
+    /// This tile with `filter` going `onto` that, or nothing.
+    #[must_use]
+    pub fn filling(mut self, filter: &str, onto: Option<Fed>) -> Self {
         self.fills.retain(|fills| *fills.filter != *filter);
         self.fills.push(Fills {
             filter: filter.into(),
-            blank: blank.map(Into::into),
+            onto,
         });
         self
     }

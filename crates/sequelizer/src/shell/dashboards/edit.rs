@@ -8,9 +8,11 @@ use gpui::{
 };
 use sequelizer_engine::chart::{Chart, Look, line_typed};
 use sequelizer_engine::dashboard::grid::{self, Placed, Spot, Way};
-use sequelizer_engine::dashboard::{Board, Shown, Shows, least};
-use sequelizer_engine::question::Accepts;
+use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows, least};
+use sequelizer_engine::filter::Family;
+use sequelizer_engine::question::{Accepts, Blank};
 
+use super::hears::{Could, could_be_on, filter_on, heard, read_by, time_of};
 use super::side::Side;
 use super::{Dashboards, Open, Picking, Pop, TILES};
 use crate::field::{FieldEvent, TextField};
@@ -245,6 +247,7 @@ impl Dashboards {
             return;
         }
         let Some(edit) = &mut open.edit else {
+            self.leave_full(window);
             return;
         };
         if edit.held.take().is_some() {
@@ -619,7 +622,9 @@ impl Dashboards {
             Some(id) => open
                 .board
                 .tile(id)
-                .and_then(|tile| self.sheet_of((&open.board, &open.values), tile.shown()?, cx))
+                .and_then(|tile| {
+                    self.sheet_of((&open.board, &open.values, open.by), tile.shown()?, cx)
+                })
                 .and_then(|sheet| {
                     let blank = sheet.blank(name)?;
                     Some((blank.clone(), sheet.value(blank)))
@@ -743,18 +748,15 @@ impl Dashboards {
         let shown = || open.board.tiles.iter().filter_map(|tile| tile.shown());
         let listens = |shown: &&Shown| {
             let asks = self.asks_of(shown.question);
-            asks.is_some_and(|asks| shown.filled(filter, &asks.blanks).is_some())
+            asks.is_some_and(|asks| heard(filter, shown, asks, &self.source).is_some())
         };
         (shown().filter(listens).count(), shown().count())
     }
 
     /// The blanks the tiles' questions have that no filter of the
     /// dashboard is yet, each with on how many tiles it is.
-    pub(super) fn could_filter(
-        &self,
-        open: &Open,
-    ) -> Vec<(&sequelizer_engine::question::Blank, usize)> {
-        let mut found: Vec<(&sequelizer_engine::question::Blank, usize)> = Vec::new();
+    pub(super) fn could_filter(&self, open: &Open) -> Vec<(&Blank, usize)> {
+        let mut found: Vec<(&Blank, usize)> = Vec::new();
         let shown = open.board.tiles.iter().filter_map(|tile| tile.shown());
         for asks in shown.filter_map(|shown| self.asks_of(shown.question)) {
             for blank in asks.blanks.iter().filter(|blank| blank.changes) {
@@ -779,7 +781,6 @@ impl Dashboards {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use sequelizer_engine::question::Blank;
         let Some(open) = &mut self.open else {
             return;
         };
@@ -813,9 +814,90 @@ impl Dashboards {
                 ..blank.clone() // the dashboard's own
             },
         );
+        // A new day is each answer's own: the times it is gathered by.
+        let days = if known_to_none(name, accepts) {
+            let tiles = open.board.tiles.iter();
+            let day = |tile: &sequelizer_engine::dashboard::Tile| {
+                let asks = self.asks_of(tile.shown()?.question)?;
+                Some((tile.id, time_of(asks, &self.source)?))
+            };
+            tiles.filter_map(day).collect()
+        } else {
+            Vec::new()
+        };
+        self.with_filter(filter, days, window, cx);
+    }
+
+    /// Adds a filter on a column the tiles read; each tile that has it, or
+    /// a key it shares, hears it.
+    pub(super) fn add_filter_on(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.pop = None;
+        let Some(open) = &self.open else {
+            return;
+        };
+        let could = self.could_filter_on(open);
+        let Some(could) = could.iter().find(|could| *could.source == *source) else {
+            return;
+        };
+        let taken = |tried: &str| open.board.filters.iter().any(|f| *f.name == *tried);
+        let filter = filter_on(could);
+        let name = sequelizer_sql::blanks::numbered(&filter.name, taken);
+        let filter = Blank {
+            name: name.into(),
+            ..filter
+        };
+        let days = if could.family == Family::Time {
+            let reads = |tile: &&sequelizer_engine::dashboard::Tile| {
+                let asks = tile.shown().and_then(|shown| self.asks_of(shown.question));
+                asks.is_some_and(|asks| {
+                    let reads = read_by(asks, &self.source);
+                    let catalog = &self.source.catalog;
+                    super::hears::reach(&reads, catalog, source, false).is_some()
+                })
+            };
+            let tiles = open.board.tiles.iter().filter(reads);
+            tiles.map(|tile| (tile.id, source.into())).collect()
+        } else {
+            Vec::new()
+        };
+        self.with_filter(filter, days, window, cx);
+    }
+
+    /// The columns a new filter could be on.
+    pub(super) fn could_filter_on(&self, open: &Open) -> Vec<Could> {
+        let shown = open.board.tiles.iter().filter_map(|tile| tile.shown());
+        let asks = shown.filter_map(|shown| self.asks_of(shown.question));
+        let tiles: Vec<_> = asks.map(|asks| read_by(asks, &self.source)).collect();
+        could_be_on(&tiles, &self.source.catalog)
+    }
+
+    /// The board with `filter` more, held to these columns on these tiles.
+    fn with_filter(
+        &mut self,
+        filter: Blank,
+        columns: Vec<(u32, Box<str>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
         let at = open.board.filters.len();
         self.change(
-            |mut board| {
+            |board| {
+                let mut board = columns.into_iter().fold(board, |board, (tile, column)| {
+                    board.changing(tile, |shown| {
+                        shown.filling(&filter.name, Some(Fed::Column(column)))
+                    })
+                });
                 board.filters.push(filter);
                 board
             },
@@ -826,8 +908,31 @@ impl Dashboards {
         self.read(cx);
     }
 
+    /// "Add": the filters there could be, with a box to find one.
+    pub(super) fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = cx.new(|cx| {
+            TextField::new("", cx)
+                .frameless()
+                .with_placeholder("Find a filter or a column")
+        });
+        let events = cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify());
+        find.read(cx).focus_handle(cx).focus(window, cx);
+        if let Some(open) = &mut self.open {
+            open.pop = Some(Pop::Add {
+                find,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
     /// The tiles have the keyboard: their key context.
     pub(super) fn tiles_context() -> &'static str {
         TILES
     }
+}
+
+/// Whether a filter asked for is a new date, not one the tiles have.
+const fn known_to_none(name: Option<&str>, accepts: Accepts) -> bool {
+    name.is_none() && matches!(accepts, Accepts::Date)
 }

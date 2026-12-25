@@ -218,18 +218,28 @@ async fn answered(
         by_you,
         ..Ran::read(rows, ms)
     };
-    if nothing::found_none(&ran)
-        && let Some(why) = nothing::why(this, session, cx).await
+    let why = if nothing::found_none(&ran) {
+        nothing::why(this, session, cx).await
+    } else {
+        None
+    };
+    // A value nobody has, or a time with no rows, settles it. That no row
+    // meets everything at once may as well be the query's own mistake.
+    let settled = why
+        .as_ref()
+        .is_some_and(|why| !matches!(why.why, ask::nothing::Why::Apart(_)));
+    let better = if again && !settled {
+        write::look_again(this, session, &ran, cx).await
+    } else {
+        None
+    };
+    if better.is_none()
+        && let Some(why) = why
     {
         landed(this, session, ran, cx);
         nothing::say(this, why, cx);
         return State::Done;
     }
-    let better = if again {
-        write::look_again(this, session, &ran, cx).await
-    } else {
-        None
-    };
     let checks = checks && better.is_none();
     let ran = better.unwrap_or(ran);
     let Some(wrong) = said(this, session, ran, checks, cx).await else {

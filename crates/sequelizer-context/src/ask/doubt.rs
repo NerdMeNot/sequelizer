@@ -48,6 +48,10 @@ pub fn slow_request(request: &str, written: &str) -> String {
     )
 }
 
+/// What is doubted about an answer that is nought: it may well be so.
+const ZERO: &str = "It comes to 0. That may be right, but as often a value is written another way \
+in the data (c, not C) or another column holds it: see how the columns the query compares write theirs";
+
 /// The most missing stretches for their place to be a gap, as a share of
 /// the rows there are: one in so many. More, and things just happen seldom.
 const SELDOM: i64 = 3;
@@ -65,6 +69,13 @@ pub fn doubts<R: AsRef<[Option<Box<str>>]>>(
     match shape {
         Shape::Figures(_) => {
             let row = rows.first().map_or_default(AsRef::as_ref);
+            let zero = |cell: &Option<Box<str>>| {
+                cell.as_deref()
+                    .is_some_and(|text| text.trim().parse::<f64>().is_ok_and(|n| n == 0.))
+            };
+            if !row.is_empty() && row.iter().all(zero) {
+                return vec![ZERO.to_owned()];
+            }
             columns
                 .iter()
                 .zip(row)
@@ -235,7 +246,10 @@ mod tests {
             doubted(&["orders", "sales"], &[&[Some("0"), None]]),
             ["sales came back empty (NULL)"]
         );
-        assert_eq!(doubted(&["n"], &[&[Some("0")]]), NONE);
+        // "None: no row has both", for carbon asked for as C where it is c.
+        assert_eq!(doubted(&["bonds"], &[&[Some("0")]]), [ZERO]);
+        assert_eq!(doubted(&["bonds"], &[&[Some("0.00")]]), [ZERO]);
+        assert_eq!(doubted(&["bonds"], &[&[Some("12")]]), NONE);
     }
 
     #[test]

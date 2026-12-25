@@ -15,7 +15,7 @@ use sequelizer_context::fits::{
 use sequelizer_context::renamed::{self as rename, Names};
 use sequelizer_context::{Catalog, Name, knowledge};
 use sequelizer_engine::{Marked, MarkedColumn};
-use sequelizer_store::{Environment, Error, Scope, Store, Written};
+use sequelizer_store::{Environment, Error, Knowledge, Scope, Store, Written};
 
 use super::renamed;
 use crate::shell::meaning::kept::{Place, keep_facts};
@@ -425,14 +425,30 @@ pub(super) fn keep_here(
     after: &Facts,
     (what, by_ai): (&str, bool),
 ) -> Result<(), Error> {
-    let scope = place.scope();
-    let before = store
-        .knowledge(scope, Some(name))?
-        .and_then(|k| facts::read_table(&k.text).ok())
-        .unwrap_or_default();
+    let kept = store.knowledge(place.scope(), Some(name))?;
+    let before = facts_in(kept.as_ref());
     let after = rename::kept(&before, after);
-    keep_facts(store, scope, name, shape, &after, what, by_ai)?;
-    let changes = facts::changes(&before, &after);
+    keep_as(store, place, name, shape, &after, (what, by_ai))
+}
+
+fn facts_in(kept: Option<&Knowledge>) -> Facts {
+    kept.and_then(|k| facts::read_table(&k.text).ok())
+        .unwrap_or_default()
+}
+
+/// [`keep_here`], with `after` under the names it is kept by.
+pub(super) fn keep_as(
+    store: &mut Store,
+    place: &Place,
+    name: &Name,
+    shape: Option<&str>,
+    after: &Facts,
+    (what, by_ai): (&str, bool),
+) -> Result<(), Error> {
+    let scope = place.scope();
+    let before = facts_in(store.knowledge(scope, Some(name))?.as_ref());
+    keep_facts(store, scope, name, shape, after, what, by_ai)?;
+    let changes = facts::changes(&before, after);
     let ledger = store.ledger(scope)?;
     let here = place.environment.as_ref().map(|e| e.id);
     let marks: Vec<_> = changes
@@ -441,7 +457,9 @@ pub(super) fn keep_here(
             let key = change.field.key();
             // The mark is written back with where.
             let mark = ledger.mark(name, &key)?.clone();
-            Some((key, mark.on(here)))
+            // One that waited was written where it was described.
+            let on = mark.environment.or(here);
+            Some((key, mark.on(on)))
         })
         .collect();
     store.mark_facts(scope, name, &marks)?;

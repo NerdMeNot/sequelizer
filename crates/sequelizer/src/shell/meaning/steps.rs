@@ -12,6 +12,8 @@ use sequelizer_context::fits;
 use sequelizer_context::history::{self, Known, Part, Step, Version, between};
 use sequelizer_store::{Error, KNOWLEDGE_VERSIONS, Knowledge, Scope, Store, Write};
 
+use super::waiting;
+
 /// The most versions read for History, over every table.
 const VERSIONS: u32 = 2_000;
 
@@ -194,7 +196,8 @@ fn put(
         return Ok(0);
     }
     let at = SystemTime::now();
-    store.write_knowledge(
+    waiting::write(
+        store,
         scope,
         about,
         Write {

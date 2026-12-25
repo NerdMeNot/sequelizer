@@ -138,7 +138,8 @@ impl Assistant {
             };
             let shape = knowledge::shape(&table);
             let at = SystemTime::now();
-            let id = store.write_knowledge(
+            let id = crate::shell::meaning::waiting::write(
+                store,
                 scope,
                 Some(name),
                 Write {

@@ -163,6 +163,66 @@ impl Known {
             _ => back(self, was, then),
         }
     }
+
+    /// `self` with only those of the lines `to` changes whose key `picked`
+    /// says.
+    #[must_use]
+    pub fn taking(&self, to: &Self, picked: impl Fn(&str) -> bool) -> Self {
+        match (self, to) {
+            (Self::Table(now), Self::Table(to)) => {
+                let kept: Vec<bool> = facts::changes(now, to)
+                    .iter()
+                    .map(|change| picked(&change.field.key()))
+                    .collect();
+                Self::Table(facts::apply(now, to, &kept))
+            }
+            (Self::Schema(now), Self::Schema(to)) => {
+                let from = |key: &str| if picked(key) { to } else { now };
+                Self::Schema(SchemaFacts {
+                    holds: from("holds").holds.clone(),
+                    leave_out: from("leave-out").leave_out,
+                    notes: from("notes").notes.clone(),
+                })
+            }
+            (Self::Database(now), Self::Database(to)) => {
+                let from = |key: &str| if picked(key) { to } else { now };
+                Self::Database(DatabaseFacts {
+                    about: from("about").about.clone(),
+                    time: from("time").time.clone(),
+                    money: from("money").money,
+                    test_data: each(&now.test_data, &to.test_data, test_key, &picked),
+                    terms: each(&now.terms, &to.terms, term_key, &picked),
+                    year_starts: from("year").year_starts,
+                    rules: from("rules").rules.clone(),
+                })
+            }
+            _ => if picked("text") { to } else { self }.clone(),
+        }
+    }
+}
+
+/// Each of a list's things as `to` has it where its key is `picked`, else
+/// as it is `now`.
+fn each<T: Clone>(
+    now: &[T],
+    to: &[T],
+    key: impl Fn(&T) -> String,
+    picked: impl Fn(&str) -> bool,
+) -> Vec<T> {
+    let find = |list: &[T], wanted: &str| list.iter().find(|one| key(one) == wanted).cloned();
+    let new = to
+        .iter()
+        .map(&key)
+        .filter(|wanted| find(now, wanted).is_none());
+    now.iter()
+        .map(&key)
+        .chain(new)
+        .filter_map(|wanted| find(if picked(&wanted) { to } else { now }, &wanted))
+        .collect()
+}
+
+fn test_key(test: &facts::TestData) -> String {
+    format!("test:{}:{}", test.table, test.filter.keep)
 }
 
 /// What a value goes back to: `was`, if it still says what the step made
@@ -239,7 +299,7 @@ fn database_entries(facts: &DatabaseFacts) -> Vec<Entry> {
         ),
     ];
     let tests = facts.test_data.iter().map(|test| Entry {
-        key: format!("test:{}:{}", test.table, test.filter.keep),
+        key: test_key(test),
         label: format!("{}: test data", test.table),
         words: format!("{}, {}", test.filter.keep, test.filter.why),
     });
@@ -515,5 +575,24 @@ mod tests {
         assert_eq!(then.undone(&was, &then), was);
         let since = read(&table("b", None));
         assert_eq!(since.undone(&was, &then), since);
+    }
+
+    #[test]
+    fn only_the_lines_picked_are_taken() {
+        let read = |text: &str| Known::read(None, &format!("# sequelizer facts 1\n{text}"));
+        let now = read(
+            "about:\n  - \"A shop\"\nterms:\n  - name: \"Sales\"\n    means: \"Paid\"\n    \
+             sql: \"sum(a)\"\n",
+        );
+        let to = read(
+            "about:\n  - \"A web shop\"\nterms:\n  - name: \"Sales\"\n    means: \"Paid in\"\n    \
+             sql: \"sum(a)\"\n  - name: \"Refunds\"\n    means: \"Back\"\n    sql: \"sum(b)\"\n",
+        );
+        assert_eq!(between(&now, &to).len(), 3);
+        let some = now.taking(&to, |key| key == "term:Refunds");
+        let left: Vec<String> = between(&some, &to).into_iter().map(|l| l.key).collect();
+        assert_eq!(left, ["about", "term:Sales"]);
+        assert_eq!(now.taking(&to, |_| true), to);
+        assert_eq!(now.taking(&to, |_| false), now);
     }
 }

@@ -341,6 +341,7 @@ impl Meaning {
                     .clone()
                     .map(|missed| div().body().text_color(rgb(palette.warning)).child(missed)),
             )
+            .children(self.review_band(palette, cx))
             .when(!known.asks.is_empty(), |d| {
                 d.child(questions(known, palette, cx))
             })
@@ -395,6 +396,10 @@ impl Render for Meaning {
         let page = match (self.stage(), &self.run, &self.setup, &self.known) {
             (Stage::Running, Some(run), ..) => Some(self.running_page(run, palette, cx)),
             (Stage::Setup, _, Some(setup), _) => Some(self.setup_page(setup, palette, cx)),
+            (Stage::Review, ..) => self
+                .reviewing
+                .as_ref()
+                .map(|reviewing| self.review_page(reviewing, palette, cx)),
             (Stage::History, ..) => self
                 .past
                 .as_ref()

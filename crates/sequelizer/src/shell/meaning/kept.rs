@@ -11,7 +11,9 @@ use sequelizer_context::facts::{self, DatabaseFacts, Facts, Field, SchemaFacts};
 use sequelizer_context::meaning::term_key;
 use sequelizer_context::{Catalog, Name};
 use sequelizer_sql::{Dialect, Learned, learn};
-use sequelizer_store::{Environment, Error, Proposal, SavedConnection, Scope, Store, Write};
+use sequelizer_store::{Environment, Error, SavedConnection, Scope, Store, Write};
+
+use super::waiting;
 
 /// Statements read from each environment's history to learn from.
 const HISTORY: u32 = 500;
@@ -145,7 +147,7 @@ pub(in crate::shell) fn learned(
 
 /// The key a proposed fact's mark and checks wait under until kept.
 pub fn proposed(field: &Field) -> String {
-    format!("proposed:{}", field.key())
+    format!("{}{}", waiting::PROPOSED, field.key())
 }
 
 /// What keeping `after` in place of `before` on `table` records beside
@@ -265,8 +267,8 @@ pub fn keep_facts(
         .knowledge(scope, Some(table))?
         .and_then(|k| facts::read_table(&k.text).ok())
         .unwrap_or_default();
-    let waiting = store.knowledge_proposal(scope, Some(table))?;
-    let id = store.write_knowledge(
+    waiting::write(
+        store,
         scope,
         Some(table),
         Write {
@@ -277,22 +279,7 @@ pub fn keep_facts(
             at,
         },
     )?;
-    note_written(store, scope, table, &before, after, by_ai, at)?;
-    if let Some(proposal) = waiting {
-        let still =
-            facts::read_table(&proposal.text).is_ok_and(|p| !facts::changes(after, &p).is_empty());
-        if still {
-            store.propose_knowledge(
-                scope,
-                Some(table),
-                &Proposal {
-                    base: Some(id),
-                    ..proposal
-                },
-            )?;
-        }
-    }
-    Ok(())
+    note_written(store, scope, table, &before, after, by_ai, at)
 }
 
 #[cfg(test)]
@@ -300,6 +287,7 @@ mod tests {
     use super::*;
     use sequelizer_context::atlas::{Check, only};
     use sequelizer_context::facts::{ColumnFacts, Line};
+    use sequelizer_store::Proposal;
 
     fn scope() -> Scope<'static> {
         Scope {

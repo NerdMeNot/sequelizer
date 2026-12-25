@@ -25,10 +25,12 @@ pub(in crate::shell) mod kept;
 mod page;
 mod past;
 pub(super) mod renamed;
+mod review;
 mod run;
 mod steps;
 pub(super) mod table;
 pub(super) mod telling;
+pub(super) mod waiting;
 mod word;
 
 use std::borrow::Cow;
@@ -52,6 +54,7 @@ pub(super) use self::converse::{Finished, Progress, nothing_described};
 use self::data::Known;
 pub(super) use self::page::{MARK, standing};
 use self::past::Past;
+use self::review::Reviewing;
 use self::run::Run;
 pub(super) use self::telling::Telling;
 use super::assistant::Assistant;
@@ -87,6 +90,8 @@ pub(super) enum Stage {
     Setup,
     Running,
     Described,
+    /// What the AI would change, to keep or leave.
+    Review,
     /// Every change to what is known.
     History,
     /// What this environment speaks against.
@@ -100,7 +105,12 @@ impl Stage {
     pub(super) const fn is_whole(self) -> bool {
         matches!(
             self,
-            Self::Setup | Self::Running | Self::History | Self::Fitting | Self::Asked
+            Self::Setup
+                | Self::Running
+                | Self::Review
+                | Self::History
+                | Self::Fitting
+                | Self::Asked
         )
     }
 }
@@ -137,6 +147,12 @@ pub(super) struct Meaning {
     /// Tables the last run couldn't describe, and why the first wasn't.
     missed: Option<SharedString>,
     past: Option<Past>,
+    /// The changes to check, while open.
+    reviewing: Option<Reviewing>,
+    /// A description just ended: they are opened once read, if any wait.
+    review_next: bool,
+    /// What keeping or leaving one came to.
+    settled: Option<review::Done>,
     /// What is kept that reads each table: the window's.
     uses: Entity<Uses>,
     /// How this environment differs, while open.
@@ -183,6 +199,9 @@ impl Meaning {
             runs: 0,
             missed: None,
             past: None,
+            reviewing: None,
+            review_next: false,
+            settled: None,
             uses,
             fitting: None,
             asked: None,
@@ -228,6 +247,8 @@ impl Meaning {
             Stage::Running
         } else if self.setup.is_some() {
             Stage::Setup
+        } else if self.reviewing.is_some() {
+            Stage::Review
         } else if self.past.is_some() {
             Stage::History
         } else if self.fitting.is_some() {
@@ -333,6 +354,7 @@ impl Meaning {
     /// is done, and one being set up is put away.
     pub(super) fn turned_off(&mut self, cx: &mut Context<Self>) {
         self.setup = None;
+        self.reviewing = None;
         if self.run.is_some() {
             self.end(cx);
         }
@@ -360,6 +382,9 @@ impl Meaning {
                     match read {
                         Some(Ok(known)) => {
                             meaning.known = Some(known);
+                            if std::mem::take(&mut meaning.review_next) && meaning.waits(cx) > 0 {
+                                meaning.open_review(cx);
+                            }
                             meaning.work_out_fitting();
                             cx.emit(MeaningEvent::Read);
                             meaning.compare(cx);
@@ -542,9 +567,9 @@ impl Meaning {
     }
 
     /// For development, never in normal use: `SEQUELIZER_DEV_MEANING=
-    /// setup|names|start|ask|history|differs|asked` shows the setup (with names only picked),
+    /// setup|names|start|ask|review|history|differs|asked` shows the setup (with names only picked),
     /// starts it (which calls the answers model: point it at a local
-    /// server), shows the first question, History, how this environment differs or your questions asked again;
+    /// server), shows the first question, the changes to check, History, how this environment differs or your questions asked again;
     /// `schema:<name>` opens that schema's page, `word:<name>`
     /// asks about that word, a new one if nobody uses it; once, after the catalog is
     /// read. Use a scratch `SEQUELIZER_STORE`.
@@ -574,6 +599,7 @@ impl Meaning {
                     past.dev_unfold = press.ends_with('!');
                 }
             }
+            "review" => self.open_review(cx),
             "differs" => self.open_fitting(cx),
             "asked" | "asked!" => {
                 self.open_asked(cx);

@@ -52,6 +52,8 @@ pub(in crate::shell) struct Finished {
     /// The words people use that it knows.
     pub words: usize,
     pub tokens: u64,
+    /// Changes to lines there already, waiting to be checked.
+    pub waits: usize,
     /// The run as it ended.
     pub progress: Progress,
     /// What wasn't described, and why.
@@ -66,6 +68,13 @@ pub(super) struct Waiting {
     tell: Vec<oneshot::Sender<Finished>>,
     /// The run that ended, until what it wrote is read again.
     ended: Option<(Progress, u64)>,
+}
+
+impl Waiting {
+    /// Whether a conversation waits to be told how it ends.
+    pub(super) const fn is_told(&self) -> bool {
+        !self.tell.is_empty()
+    }
 }
 
 impl Meaning {
@@ -149,6 +158,7 @@ impl Meaning {
             of: described.map_or(0, |d| d.of),
             words: known.map_or(0, |known| known.database.terms.len()),
             tokens,
+            waits: known.map_or(0, super::Known::waits),
             progress,
             missed: self.missed.clone(),
         }

@@ -2,7 +2,7 @@
 //! what is known about the database, what the person's own queries teach
 //! a description, and every write with where it came from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -12,6 +12,7 @@ use sequelizer_context::facts::{
     self, Ask, DatabaseFacts, Facts, Field, Reply, SchemaFacts, Watch, Whole,
 };
 use sequelizer_context::fits::{self, Choice};
+use sequelizer_context::history::{self, Known as Text, LineChange};
 use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine};
 use sequelizer_context::renamed::{self as rename, Names};
 use sequelizer_context::{Catalog, Name, Table, knowledge};
@@ -21,6 +22,7 @@ use sequelizer_store::{Actor, Audit, ConnectionAi, Error, Scope, Store, Write};
 use super::fit::{self, Compared, keep_here};
 use super::renamed::{self, Renames};
 use super::steps::{ANSWERED, EDITED, REMOVED, SAID};
+use super::waiting::{self, Proposing, Waiting};
 use crate::ai::{self, Answers};
 use crate::shell::meaning::kept::{Place, learned, members, sorted};
 
@@ -58,6 +60,8 @@ pub(super) struct Known {
     pub ledger: Ledger,
     /// What only a person would know, not answered yet.
     pub asks: Vec<Ask>,
+    /// Changes that wait for a person, the database's own first.
+    pub waiting: Vec<Waiting>,
     /// Whether anything was ever written: History has something to show.
     pub past: bool,
     /// The model answers use, as `vendor/model`.
@@ -90,6 +94,11 @@ impl Known {
     pub fn current(&self, name: &Name) -> Option<Box<str>> {
         let facts = self.facts.get(name).map(|facts| facts.to_yaml().into());
         facts.or_else(|| self.prose.get(name).cloned())
+    }
+
+    /// How many lines wait for a person.
+    pub fn waits(&self) -> usize {
+        self.waiting.iter().map(|text| text.lines.len()).sum()
     }
 
     /// `None` while nothing is described.
@@ -144,17 +153,18 @@ pub(super) fn read(
     let scope = place.scope();
     let written = store.all_knowledge(scope)?;
     let (facts, holds, database) = sorted(&written);
+    let ledger = store.ledger(scope)?;
+    let (facts, ledger, names) = match &catalog {
+        Some(catalog) => fit::under_names(facts, ledger, catalog),
+        None => (facts, ledger, Names::default()),
+    };
+    let waiting = waiting::read(store, scope, &written, &names)?;
     let prose = written
         .into_iter()
         .filter(|w| !w.text.trim().is_empty() && !facts::is_facts(&w.text))
         .filter_map(|w| Some((w.table?, w.text)))
         .filter(|(name, _)| !name.table.is_empty())
         .collect();
-    let ledger = store.ledger(scope)?;
-    let (facts, ledger, names) = match &catalog {
-        Some(catalog) => fit::under_names(facts, ledger, catalog),
-        None => (facts, ledger, Names::default()),
-    };
     let (access, ai) = rights(store, place)?;
     let (model, keyless) = match ai::who_answers(store)? {
         Answers::By(model, _) => (Some(model), None),
@@ -187,6 +197,7 @@ pub(super) fn read(
         database,
         ledger,
         asks,
+        waiting,
         past: !store.knowledge_history(scope, 1)?.is_empty(),
         model,
         keyless,
@@ -325,8 +336,8 @@ pub(super) struct Written {
     pub environment: Box<str>,
 }
 
-/// Keeps a table's description at once and says its lines as they now
-/// stand.
+/// Keeps what a table's description adds at once, and leaves what it would
+/// change waiting: its lines as they now stand.
 pub(super) fn keep_table(
     store: &mut Store,
     place: &Place,
@@ -340,8 +351,13 @@ pub(super) fn keep_table(
     let names = Names::of_table(&kept, table);
     let before = names.facts(name, &kept);
     let ledger = names.ledger(&store.ledger(scope)?);
-    let after = meaning::described(table, &before, &written.draft, &ledger);
-    if !facts::changes(&before, &after).is_empty() {
+    let wanted = meaning::described(table, &before, &written.draft, &ledger);
+    let (was, wanted) = (Text::Table(before), Text::Table(wanted));
+    let after = waiting::only_added(&was, &wanted);
+    let changes = !history::between(&was, &after).is_empty();
+    let waits = history::between(&after, &wanted);
+    let (after, wanted) = (waiting::facts_of(after), waiting::facts_of(wanted));
+    if changes {
         keep_here(
             store,
             place,
@@ -352,52 +368,58 @@ pub(super) fn keep_table(
         )?;
     }
     let at = SystemTime::now();
-    // Everything of the AI's was written again now; a person's isn't.
+    let here = place.environment.as_ref().map(|e| e.id);
+    let mark = || mark(written.model.as_deref(), &written.from, at).on(here);
+    let kept_key = |key: &str| names.kept_key(name, key);
+    let held = |keys: &BTreeSet<String>| -> Vec<(String, Check)> {
+        let ours = written.held.iter().filter(|(f, _)| keys.contains(&f.key()));
+        ours.map(|(field, note)| {
+            let check = Check {
+                environment: written.environment.clone(),
+                at,
+                ok: true,
+                note: note.as_str().into(),
+            };
+            (kept_key(&field.key()), check)
+        })
+        .collect()
+    };
+    let proposed: BTreeSet<String> = waits.into_iter().map(|line| line.key).collect();
+    // Everything of the AI's that stands was written again now; a
+    // person's wasn't.
     let ledger = names.ledger(&store.ledger(scope)?);
-    let ours: Vec<Field> = facts::fields(&after)
+    let ours: BTreeSet<String> = facts::fields(&after)
         .into_iter()
-        .map(|(field, _)| field)
-        .filter(|field| {
+        .map(|(field, _)| field.key())
+        .filter(|key| !proposed.contains(key))
+        .filter(|key| {
             ledger
-                .mark(name, &field.key())
+                .mark(name, key)
                 .is_some_and(|mark| mark.source == Source::Drafted)
         })
         .collect();
     // What an older description's checks said no longer counts.
-    let kept_key = |field: &Field| names.kept_key(name, &field.key());
-    let keys: Vec<String> = ours.iter().map(kept_key).collect();
+    let keys: Vec<String> = ours.iter().map(|key| kept_key(key)).collect();
     store.forget_marks(scope, name, &keys)?;
-    let here = place.environment.as_ref().map(|e| e.id);
-    let marks: Vec<(String, Mark)> = keys
-        .into_iter()
-        .map(|key| {
-            let mark = mark(written.model.as_deref(), &written.from, at);
-            (key, mark.on(here))
-        })
-        .collect();
+    let marks: Vec<(String, Mark)> = keys.into_iter().map(|key| (key, mark())).collect();
     store.mark_facts(scope, name, &marks)?;
-    let checks: Vec<(String, Check)> = written
-        .held
-        .iter()
-        .filter(|(field, _)| ours.contains(field))
-        .map(|(field, note)| {
-            (
-                kept_key(field),
-                Check {
-                    environment: written.environment.clone(),
-                    at,
-                    ok: true,
-                    note: note.as_str().into(),
-                },
-            )
-        })
-        .collect();
-    store.check_facts(scope, name, &checks)?;
-    Ok(meaning::lines(
-        table,
-        &after,
-        &names.ledger(&store.ledger(scope)?),
-    ))
+    store.check_facts(scope, name, &held(&ours))?;
+    let now = store.knowledge(scope, Some(name))?;
+    let now = facts_in(now.as_ref().map(|k| &*k.text));
+    waiting::propose(
+        store,
+        scope,
+        Some(name),
+        Proposing {
+            to: Text::Table(rename::kept(&now, &wanted)),
+            marks: proposed.iter().map(|key| (kept_key(key), mark())).collect(),
+            checks: held(&proposed),
+            // The text's own copy of what it was worked out from.
+            why: written.from.clone(),
+        },
+    )?;
+    let ledger = names.ledger(&store.ledger(scope)?);
+    Ok(meaning::lines(table, &after, &ledger))
 }
 
 fn mark(model: Option<&str>, from: &str, at: SystemTime) -> Mark {
@@ -463,39 +485,23 @@ fn keep_database(
     says: &Says,
     ledger: &Ledger,
 ) -> Result<bool, Error> {
-    let at = SystemTime::now();
+    let (before, after) = database_said(store, scope, whole, says, ledger)?;
+    keep_text(store, scope, None, (before, after), says)
+}
+
+fn database_said(
+    store: &Store,
+    scope: Scope<'_>,
+    whole: &Whole,
+    says: &Says,
+    ledger: &Ledger,
+) -> Result<(Text, Text), Error> {
     let before = store
         .knowledge(scope, None)?
         .and_then(|k| facts::read_database(&k.text).ok())
         .unwrap_or_default();
     let after = meaning::whole_kept(&before, whole, ledger, says.told());
-    if after == before {
-        return Ok(false);
-    }
-    store.write_knowledge(
-        scope,
-        None,
-        Write {
-            text: &after.to_yaml(),
-            shape: None,
-            by_ai: !says.told(),
-            what: &says.what(),
-            at,
-        },
-    )?;
-    let new_terms = after
-        .terms
-        .iter()
-        .filter(|term| !before.terms.contains(term))
-        .map(meaning::term_key);
-    let marks: Vec<(String, Mark)> = (after.about != before.about)
-        .then(|| "about".to_owned())
-        .into_iter()
-        .chain(new_terms)
-        .map(|key| (key, says.mark(at)))
-        .collect();
-    store.mark_facts(scope, &Ledger::database(), &marks)?;
-    Ok(true)
+    Ok((Text::Database(before), Text::Database(after)))
 }
 
 /// What each schema holds.
@@ -506,8 +512,22 @@ fn keep_schemas(
     says: &Says,
     ledger: &Ledger,
 ) -> Result<bool, Error> {
-    let at = SystemTime::now();
     let mut changed = false;
+    for (name, before, after) in schemas_said(store, scope, whole, says, ledger)? {
+        changed |= keep_text(store, scope, Some(&name), (before, after), says)?;
+    }
+    Ok(changed)
+}
+
+/// Each schema `whole` says something new of: before, and after.
+fn schemas_said(
+    store: &Store,
+    scope: Scope<'_>,
+    whole: &Whole,
+    says: &Says,
+    ledger: &Ledger,
+) -> Result<Vec<(Name, Text, Text)>, Error> {
+    let mut said = Vec::new();
     for (schema, holds) in &whole.schemas {
         let name = Name::new(schema, "");
         let kept = store
@@ -518,28 +538,90 @@ fn keep_schemas(
             .mark(&name, HOLDS)
             .is_some_and(|m| m.source == Source::Drafted);
         let theirs = kept.holds.is_some() && !by_ai;
-        if kept.holds.as_ref() == Some(holds) || (theirs && !says.told()) {
+        if theirs && !says.told() {
             continue;
         }
         let after = SchemaFacts {
             holds: Some(holds.clone()),
-            ..kept
+            // The text put together owns its notes.
+            ..kept.clone()
         };
-        store.write_knowledge(
+        said.push((name, Text::Schema(kept), Text::Schema(after)));
+    }
+    Ok(said)
+}
+
+/// Keeps the database's text or a schema's as it was said: a person's
+/// words whole, the AI's only where they add to it, the rest waiting.
+/// Says whether the text changed.
+fn keep_text(
+    store: &mut Store,
+    scope: Scope<'_>,
+    about: Option<&Name>,
+    (before, wanted): (Text, Text),
+    says: &Says,
+) -> Result<bool, Error> {
+    let at = SystemTime::now();
+    let added = (!says.told()).then(|| waiting::only_added(&before, &wanted));
+    let after = added.as_ref().unwrap_or(&wanted);
+    let marks = |lines: Vec<LineChange>| -> Vec<(String, Mark)> {
+        let said = lines.into_iter().filter(|line| line.after.is_some());
+        said.map(|line| (line.key, says.mark(at))).collect()
+    };
+    let lines = history::between(&before, after);
+    let changed = !lines.is_empty();
+    if changed {
+        waiting::write(
+            store,
             scope,
-            Some(&name),
+            about,
             Write {
-                text: &after.to_yaml(),
+                text: &after.to_text(),
                 shape: None,
                 by_ai: !says.told(),
                 what: &says.what(),
                 at,
             },
         )?;
-        store.mark_facts(scope, &name, &[(HOLDS.to_owned(), says.mark(at))])?;
-        changed = true;
+        let database = Ledger::database();
+        store.mark_facts(scope, about.unwrap_or(&database), &marks(lines))?;
+    }
+    if let Some(added) = &added {
+        let marks = marks(history::between(added, &wanted));
+        waiting::propose(
+            store,
+            scope,
+            about,
+            Proposing {
+                to: wanted,
+                marks,
+                checks: Vec::new(),
+                why: "What its tables hold".into(),
+            },
+        )?;
     }
     Ok(changed)
+}
+
+/// What a person's words would change of the database's own text and its
+/// schemas', were they kept.
+pub(super) fn whole_changes(
+    store: &Store,
+    place: &Place,
+    whole: &Whole,
+    says: &Says,
+) -> Result<Vec<(Option<Name>, LineChange)>, Error> {
+    let scope = place.scope();
+    let ledger = store.ledger(scope)?;
+    let (before, after) = database_said(store, scope, whole, says, &ledger)?;
+    let database = history::between(&before, &after).into_iter();
+    let mut lines: Vec<_> = database.map(|line| (None, line)).collect();
+    for (name, before, after) in schemas_said(store, scope, whole, says, &ledger)? {
+        let schema = history::between(&before, &after).into_iter();
+        // Each line says where it is.
+        lines.extend(schema.map(|line| (Some(name.clone()), line)));
+    }
+    Ok(lines)
 }
 
 /// The key of what a schema holds, with the schema's marks.
@@ -666,7 +748,8 @@ pub(super) fn keep_word(
         (None, Some(term)) => terms.push(term),
         (None, None) => return Ok(()),
     }
-    store.write_knowledge(
+    waiting::write(
+        store,
         scope,
         None,
         Write {

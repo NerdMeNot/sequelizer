@@ -1603,6 +1603,20 @@ fn shop_window<'a>(
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     &'a mut VisualTestContext,
 ) {
+    shop_answered(name, access, describes_the_shop, cx)
+}
+
+/// [`shop_window`], where the model answers what `reply` says.
+fn shop_answered<'a>(
+    name: &'static str,
+    access: sequelizer_engine::AiAccess,
+    reply: fn(&str) -> String,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
     cx.executor().allow_parking();
     let io = Io::start().unwrap();
     let admin = open(&io, "postgres");
@@ -1628,7 +1642,7 @@ fn shop_window<'a>(
         wait(setup.run(sql, 1)).unwrap();
     }
     drop(setup);
-    let (address, sent) = scripted_model(describes_the_shop);
+    let (address, sent) = scripted_model(reply);
     let local = Local::start(None).unwrap();
     let id = saved_to(&local, name).id;
     let saved = wait(local.ask(move |store| {
@@ -1877,6 +1891,12 @@ fn stop_ends_a_description_and_the_persons_words_outlive_the_next(cx: &mut TestA
     click("meaning-telling", cx);
     cx.simulate_input("The note is for the courier");
     cx.simulate_keystrokes("enter");
+    // It changes a line that is there: seen first, kept on a press.
+    until(cx, "the change to check", |cx| {
+        cx.debug_bounds("meaning-check-keep").is_some()
+    });
+    assert_eq!(means(&shell, cx), "Written by the AI");
+    click("meaning-check-keep", cx);
     until(cx, "the words worked in", |cx| {
         means(&shell, cx) == "For the courier"
     });
@@ -1981,6 +2001,87 @@ fn a_table_says_ai_is_not_set_up_and_reads_nothing(cx: &mut TestAppContext) {
         cx.debug_bounds("table-describe").is_some()
     });
     assert!(cx.debug_bounds("ai-set-up").is_none());
+}
+
+/// Described again, what the AI would change of a line that is there is
+/// shown first, and nothing changes until it is kept.
+#[gpui::test]
+fn a_description_again_waits_to_be_checked(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    /// Other words for a table it is told is described already.
+    fn reply(asked: &str) -> String {
+        let said = describes_the_shop(asked);
+        if asked.contains("The facts kept today") {
+            said.replace("Written by the AI", "What the courier is told")
+                .replace("What was paid back", "What the customer got back")
+        } else {
+            said
+        }
+    }
+    let (shell, _, cx) = shop_answered("sqz_window_review", AiAccess::SuggestOnly, reply, cx);
+    let means = |cx: &VisualTestContext| {
+        let line = |table: &str, column: &str| {
+            let facts = kept(&shell, &Name::new("sales", table), cx).0;
+            facts
+                .column(column)
+                .unwrap()
+                .means
+                .as_ref()
+                .unwrap()
+                .to_string()
+        };
+        (line("orders", "note"), line("refunds", "amount"))
+    };
+    click("meaning-start", cx);
+    until(cx, "the description", |cx| {
+        cx.debug_bounds("page-describe-again").is_some()
+    });
+    let first = (
+        "Written by the AI".to_owned(),
+        "What was paid back".to_owned(),
+    );
+    assert_eq!(means(cx), first);
+    click("page-describe-again", cx);
+    until(cx, "the setup again", |cx| {
+        cx.debug_bounds("meaning-start").is_some()
+    });
+    click("meaning-start", cx);
+    until(cx, "the changes to check", |cx| {
+        cx.debug_bounds("meaning-keep-all").is_some()
+    });
+    assert_eq!(means(cx), first, "nothing changes by itself");
+
+    // The first is left, and offered again on Undo.
+    click("meaning-leave-first", cx);
+    until(cx, "the way back", |cx| {
+        cx.debug_bounds("meaning-wait-again").is_some()
+            && cx.debug_bounds("meaning-keep-all").is_none()
+    });
+    click("meaning-wait-again", cx);
+    until(cx, "both again", |cx| {
+        cx.debug_bounds("meaning-keep-all").is_some()
+    });
+    click("meaning-review-close", cx);
+    until(cx, "the band on the page", |cx| {
+        cx.debug_bounds("meaning-review").is_some()
+    });
+    click("meaning-review", cx);
+    until(cx, "the changes", |cx| {
+        cx.debug_bounds("meaning-keep-all").is_some()
+    });
+    click("meaning-keep-all", cx);
+    until(cx, "both kept", |cx| {
+        means(cx)
+            == (
+                "What the courier is told".to_owned(),
+                "What the customer got back".to_owned(),
+            )
+    });
+    until(cx, "nothing left", |cx| {
+        cx.debug_bounds("meaning-keep-first").is_none()
+    });
+    close(shell, cx);
 }
 
 /// The question is read first, then answered: two requests, each counted

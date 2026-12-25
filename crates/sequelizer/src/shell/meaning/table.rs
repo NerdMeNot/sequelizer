@@ -1205,6 +1205,7 @@ impl Render for TableMeaning {
                 let asked = known.renames.first(&self.name);
                 page.child(self.top(known, table, busy, palette, cx))
                     .children(asked.map(|asked| renamed::question(asked, palette, cx)))
+                    .children(owner.review_of(&self.name, &self.owner.downgrade(), palette, cx))
                     .child(card(palette).children(rows))
                     .children(self.not_here(table, facts, palette, cx))
                     .when(!owner.ai_on(cx), |d| {

@@ -30,6 +30,7 @@ use crate::charts::{Drawn, Listed};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::meaning::kept::{Word, note_terms};
+use crate::shell::meaning::waiting;
 
 pub(super) use flow::begin;
 
@@ -723,19 +724,19 @@ impl Assistant {
                 database: &database,
             };
             let at = SystemTime::now();
-            store
-                .write_knowledge(
-                    scope,
-                    None,
-                    Write {
-                        text: &about.to_yaml(),
-                        shape: None,
-                        by_ai: false,
-                        what,
-                        at,
-                    },
-                )
-                .ok()?;
+            waiting::write(
+                store,
+                scope,
+                None,
+                Write {
+                    text: &about.to_yaml(),
+                    shape: None,
+                    by_ai: false,
+                    what,
+                    at,
+                },
+            )
+            .ok()?;
             // Where a term came from is Meaning's; the answer needs none of it.
             note_terms(store, scope, &about, word, at).ok().flatten()
         });

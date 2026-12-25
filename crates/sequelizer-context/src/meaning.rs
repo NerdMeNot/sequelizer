@@ -107,7 +107,11 @@ pub fn whole_kept(
     for term in &whole.terms {
         let same = |t: &Term| t.name.as_str().eq_ignore_ascii_case(term.name.as_str());
         match after.terms.iter_mut().find(|t| same(t)) {
-            Some(kept) if free(&term_key(kept)) => kept.clone_from(term),
+            // The word stays as it was written: "Sales" and "sales" are one.
+            Some(kept) if free(&term_key(kept)) => {
+                let name = std::mem::replace(kept, term.clone()).name;
+                kept.name = name;
+            }
             Some(_) => {}
             None if ledger
                 .mark(&database, &format!("dropped:{}", term_key(term)))

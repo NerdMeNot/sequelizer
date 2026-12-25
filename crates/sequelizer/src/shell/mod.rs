@@ -2299,6 +2299,7 @@ impl Shell {
             hold.view.update(cx, |meaning, cx| match place {
                 Known::History => meaning.open_past(cx),
                 Known::Asked => meaning.open_asked(cx),
+                Known::Waiting => meaning.open_review(cx),
                 _ => meaning.close_pages(cx),
             });
         }

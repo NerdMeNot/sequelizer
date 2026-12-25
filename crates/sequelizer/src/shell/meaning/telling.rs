@@ -11,9 +11,9 @@ use gpui::{
 };
 use sequelizer_ai::Trouble;
 use sequelizer_context::against::Objection;
-use sequelizer_context::facts;
-use sequelizer_context::history::Step;
-use sequelizer_context::{Catalog, Name};
+use sequelizer_context::facts::{self, Facts, Whole};
+use sequelizer_context::history::{Known, LineChange, Step, between};
+use sequelizer_context::{Catalog, Name, Table};
 
 use super::data::{self, Says};
 use super::past::{change, undone_words};
@@ -36,6 +36,8 @@ use crate::units;
 const CARD: f32 = 560.;
 const ABOVE: f32 = 84.;
 const SHOWN: usize = 5;
+/// How tall the lines to check grow before they scroll.
+const CHECKED: f32 = 320.;
 
 /// The most tables one sentence changes.
 const TABLES: usize = 3;
@@ -46,6 +48,8 @@ enum State {
     Working {
         _task: Task<()>,
     },
+    /// What it would change of the lines there are, to keep or leave.
+    Check(Box<Worked>),
     /// What it changed, to look at and undo.
     Changed(Box<Step>),
     /// The rows speak against it, or some of it.
@@ -61,6 +65,39 @@ struct Against {
     what: String,
     /// What else was said, kept.
     rest: Option<Step>,
+}
+
+/// A person's words worked out, nothing of them kept yet.
+pub(in crate::shell) struct Worked {
+    words: Box<str>,
+    /// What they say of the database as a whole; `None` where they were
+    /// about one table.
+    whole: Option<Whole>,
+    tables: Vec<Reworded>,
+    /// What they would change of the database's text and its schemas'.
+    lines: Vec<(Option<Name>, LineChange)>,
+}
+
+/// One table's facts with a person's words worked in.
+struct Reworded {
+    table: Table,
+    draft: Arc<Facts>,
+    lines: Vec<LineChange>,
+    /// What the rows speak against: not among the lines.
+    against: Vec<Objection>,
+}
+
+impl Worked {
+    fn lines(&self) -> impl Iterator<Item = (Option<&Name>, &LineChange)> {
+        let whole = self.lines.iter().map(|(name, line)| (name.as_ref(), line));
+        let tables = self.tables.iter();
+        whole.chain(tables.flat_map(|t| t.lines.iter().map(|line| (Some(&t.table.name), line))))
+    }
+
+    /// Whether it changes a line that is there, not only adds some.
+    fn changes(&self) -> bool {
+        self.lines().any(|(_, line)| line.before.is_some())
+    }
 }
 
 /// What came of a person's words.
@@ -103,7 +140,7 @@ impl Telling {
             FieldEvent::Changed => {
                 // The next thing said: what the last changed is in History.
                 let typed = !view.field.read(cx).text().is_empty();
-                if typed && !matches!(view.state, State::Working { .. }) {
+                if typed && !matches!(view.state, State::Working { .. } | State::Check(_)) {
                     view.state = State::Idle;
                 }
                 cx.notify();
@@ -126,7 +163,7 @@ impl Telling {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let words = self.field.read(cx).text().trim().to_owned();
-        if words.is_empty() || matches!(self.state, State::Working { .. }) {
+        if words.is_empty() || matches!(self.state, State::Working { .. } | State::Check(_)) {
             return;
         }
         // A weak handle is a cheap reference.
@@ -134,25 +171,20 @@ impl Telling {
         // The task's own copy.
         let about = self.about.clone();
         let task = cx.spawn(async move |view, cx| {
-            let worked = work_in(&owner, about, &words, cx).await;
+            let worked = match work_out(&owner, about, &words, cx).await {
+                // What is there is changed only once it is seen.
+                Ok(worked) if worked.changes() => Ok(State::Check(Box::new(worked))),
+                Ok(worked) => keep(&owner, worked, cx).await.map(|h| after(h, &words)),
+                Err(trouble) => Err(trouble),
+            };
             view.update(cx, |view, cx| {
                 view.state = match worked {
-                    Ok(Heard { step, against }) => {
+                    Ok(state) => {
                         view.field.update(cx, |field, cx| field.set_text("", cx));
-                        match step {
-                            step if !against.is_empty() => State::Against(Box::new(Against {
-                                objections: against,
-                                what: said(&words),
-                                rest: step,
-                            })),
-                            Some(step) => State::Changed(Box::new(step)),
-                            None => State::Idle,
-                        }
+                        state
                     }
                     // The words stay in the box, to send again.
-                    Err(trouble) => {
-                        State::Failed(format!("{}. {}", trouble.said, trouble.fix).into())
-                    }
+                    Err(trouble) => failed(&trouble),
                 };
                 cx.notify();
             })
@@ -161,19 +193,68 @@ impl Telling {
         self.state = State::Working { _task: task };
         cx.notify();
     }
+
+    /// Keeps what was worked out, once seen.
+    fn keep_checked(&mut self, cx: &mut Context<Self>) {
+        let State::Check(worked) = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
+        // A weak handle is a cheap reference.
+        let owner = self.owner.clone();
+        let task = cx.spawn(async move |view, cx| {
+            // The words again, for what the rows speak against.
+            let words = worked.words.clone();
+            let kept = keep(&owner, *worked, cx).await;
+            view.update(cx, |view, cx| {
+                view.state = match kept {
+                    Ok(heard) => after(heard, &words),
+                    Err(trouble) => failed(&trouble),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        self.state = State::Working { _task: task };
+        cx.notify();
+    }
+
+    /// Lets what was worked out go: nothing of it was kept.
+    fn drop_checked(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Check(_)) {
+            self.state = State::Said("Left as it was.".into());
+            cx.notify();
+        }
+    }
+}
+
+/// What is shown once a person's words are kept.
+fn after(Heard { step, against }: Heard, words: &str) -> State {
+    match step {
+        step if !against.is_empty() => State::Against(Box::new(Against {
+            objections: against,
+            what: said(words),
+            rest: step,
+        })),
+        Some(step) => State::Changed(Box::new(step)),
+        None => State::Idle,
+    }
+}
+
+fn failed(trouble: &Trouble) -> State {
+    State::Failed(format!("{}. {}", trouble.said, trouble.fix).into())
 }
 
 fn closed() -> Trouble {
     Trouble::new(CLOSED, "")
 }
 
-/// Works `words` into what is known: what came of them.
-async fn work_in(
+/// Works out what `words` change of what is known, keeping nothing.
+async fn work_out(
     owner: &WeakEntity<Meaning>,
     about: Option<Name>,
     words: &str,
     cx: &mut AsyncApp,
-) -> Result<Heard, Trouble> {
+) -> Result<Worked, Trouble> {
     // Said on a table, the words are about that table; on a schema, they
     // may be about any of its own.
     let note = match &about {
@@ -206,33 +287,37 @@ async fn work_in(
         .tables
         .iter()
         .filter(|name| Some(*name) != about.as_ref());
-    // The facts are written after the answer is let go.
-    let tables: Vec<Name> = about.iter().chain(others).take(TABLES).cloned().collect();
+    // The facts are worked out after the answer is let go.
+    let names: Vec<Name> = about.iter().chain(others).take(TABLES).cloned().collect();
     let says = Says::Person(words.into());
-    // The store's job owns its copy of where.
-    let kept_at = place.clone();
-    let database = cx
+    // The store's job owns its copy of where, and gives the answer back.
+    let asked_of = place.clone();
+    let (whole, lines) = cx
         .update(|cx| {
-            cx.global::<Local>()
-                .ask(move |store| data::keep_whole(store, &kept_at, &whole, &says))
+            cx.global::<Local>().ask(move |store| {
+                let lines = data::whole_changes(store, &asked_of, &whole, &says)?;
+                Ok::<_, sequelizer_store::Error>((whole, lines))
+            })
         })
         .await
         .ok_or_else(closed)?
-        .map_err(|error| Trouble::new("Not kept", error.to_string()))?;
-    let mut changed = database;
-    let mut against = Vec::new();
-    for name in tables {
-        let said = (words, &*note);
-        let one = reword(owner, (&assistant, &place), &catalog, &name, said, cx).await?;
-        changed |= one.0;
-        against.extend(one.1);
+        .map_err(|error| not_kept(&error))?;
+    let mut tables = Vec::new();
+    for name in names {
+        tables.extend(reword(owner, (&assistant, &place), &catalog, &name, &note, cx).await?);
     }
-    finish(owner, &place, (changed, against), words, cx).await
+    Ok(Worked {
+        words: words.into(),
+        whole: Some(whole),
+        tables,
+        lines,
+    })
 }
 
 /// Works `words`, said in a conversation, into what is known: `about`'s
 /// facts alone when the table is plain, one answer of the model's; else
-/// as said on the database's page. What came of them.
+/// as said on the database's page. What came of them, kept at once: the
+/// answer they were said for waits.
 pub(in crate::shell) async fn heard(
     owner: &WeakEntity<Meaning>,
     about: Option<Name>,
@@ -240,7 +325,8 @@ pub(in crate::shell) async fn heard(
     cx: &mut AsyncApp,
 ) -> Result<Heard, Trouble> {
     let Some(name) = about else {
-        return work_in(owner, None, words, cx).await;
+        let worked = work_out(owner, None, words, cx).await?;
+        return keep(owner, worked, cx).await;
     };
     let (assistant, place, catalog) = owner
         .read_with(cx, |meaning, _| {
@@ -252,24 +338,29 @@ pub(in crate::shell) async fn heard(
         .flatten()
         .ok_or_else(closed)?;
     let note = format!("{name}: {words}");
-    let said = (words, &*note);
-    let changed = reword(owner, (&assistant, &place), &catalog, &name, said, cx).await?;
-    finish(owner, &place, changed, words, cx).await
+    let one = reword(owner, (&assistant, &place), &catalog, &name, &note, cx).await?;
+    let worked = Worked {
+        words: words.into(),
+        whole: None,
+        tables: one.into_iter().collect(),
+        lines: Vec::new(),
+    };
+    keep(owner, worked, cx).await
 }
 
-/// Works `words` into `name`'s facts, told to the model as `note`:
-/// whether that changed them, and what the rows speak against.
+/// Works `note` into `name`'s facts, keeping nothing: what it changes,
+/// and what the rows speak against. `None` for a table that isn't here.
 async fn reword(
     owner: &WeakEntity<Meaning>,
     (assistant, place): (&WeakEntity<Assistant>, &Place),
     catalog: &Catalog,
     name: &Name,
-    (words, note): (&str, &str),
+    note: &str,
     cx: &mut AsyncApp,
-) -> Result<(bool, Vec<Objection>), Trouble> {
+) -> Result<Option<Reworded>, Trouble> {
     // The model's and the store's own copy.
     let Some(table) = catalog.get(name).cloned() else {
-        return Ok((false, Vec::new()));
+        return Ok(None);
     };
     let current = owner
         .read_with(cx, |meaning, _| meaning.known.as_ref()?.current(name))
@@ -282,11 +373,9 @@ async fn reword(
         note: Some(note.into()),
         whole_table: None,
     };
-    let drafted = draft::describe(assistant, ask, cx).await?;
-    let not_kept = |error: sequelizer_store::Error| Trouble::new("Not kept", error.to_string());
-    let drafted = Arc::new(drafted.facts);
-    // Each of the store's jobs owns its copies.
-    let (at, about, worked) = (place.clone(), table.clone(), Arc::clone(&drafted));
+    let draft = Arc::new(draft::describe(assistant, ask, cx).await?.facts);
+    // The store's job owns its copies.
+    let (at, about, worked) = (place.clone(), table.clone(), Arc::clone(&draft));
     let (before, after) = cx
         .update(|cx| {
             cx.global::<Local>()
@@ -294,20 +383,64 @@ async fn reword(
         })
         .await
         .ok_or_else(closed)?
-        .map_err(not_kept)?;
+        .map_err(|error| not_kept(&error))?;
     let objections = against::check(owner, assistant, &table, (&before, &after), cx).await;
-    let held = against::held(&objections);
-    let (place, said) = (place.clone(), words.to_owned());
-    let changed = cx
+    let kept = sequelizer_context::against::kept(&before, &after, &against::held(&objections));
+    Ok(Some(Reworded {
+        table,
+        draft,
+        lines: between(&Known::Table(before), &Known::Table(kept)),
+        against: objections,
+    }))
+}
+
+fn not_kept(error: &sequelizer_store::Error) -> Trouble {
+    Trouble::new("Not kept", error.to_string())
+}
+
+/// Keeps what a person's words change, as theirs, but for what the rows
+/// speak against.
+async fn keep(
+    owner: &WeakEntity<Meaning>,
+    worked: Worked,
+    cx: &mut AsyncApp,
+) -> Result<Heard, Trouble> {
+    let place = owner
+        // The store's job owns its copy of where.
+        .read_with(cx, |meaning, _| meaning.place.clone())
+        .map_err(|_| closed())?;
+    let at = place.clone();
+    let Worked {
+        words,
+        whole,
+        tables,
+        ..
+    } = worked;
+    // The step is looked for by these words after.
+    let said = words.clone();
+    let (changed, against) = cx
         .update(|cx| {
             cx.global::<Local>().ask(move |store| {
-                data::keep_reworded(store, &place, &table, &drafted, (&said, &held))
+                let mut changed = match &whole {
+                    Some(whole) => {
+                        data::keep_whole(store, &at, whole, &Says::Person(words.clone()))?
+                    }
+                    None => false,
+                };
+                let mut against = Vec::new();
+                for one in tables {
+                    let held = against::held(&one.against);
+                    let what = (&*words, &*held);
+                    changed |= data::keep_reworded(store, &at, &one.table, &one.draft, what)?;
+                    against.extend(one.against);
+                }
+                Ok::<_, sequelizer_store::Error>((changed, against))
             })
         })
         .await
         .ok_or_else(closed)?
-        .map_err(not_kept)?;
-    Ok((changed, objections))
+        .map_err(|error| not_kept(&error))?;
+    finish(owner, &place, (changed, against), &said, cx).await
 }
 
 /// What is known is read again, and the step `words` made is found.
@@ -531,6 +664,66 @@ impl Telling {
             )
     }
 
+    /// "2 changes to check": each line as it is and as it would be.
+    fn check(worked: &Worked, palette: &Palette, cx: &Context<Self>) -> Div {
+        let n = u64::try_from(worked.lines().count()).unwrap_or(u64::MAX);
+        let objected = worked.tables.iter().any(|t| !t.against.is_empty());
+        let rows = worked
+            .lines()
+            .map(|(about, line)| change(about, line, palette));
+        Self::over(palette)
+            .child(
+                div()
+                    .px(px(S4))
+                    .py(px(S3))
+                    .body()
+                    .semibold()
+                    .child(format!("{} to check", units::count(n, "change", "changes"))),
+            )
+            .child(
+                div()
+                    .id("meaning-check-lines")
+                    .max_h(px(CHECKED))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .px(px(S3))
+                    .py(px(S2))
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .border_t_1()
+                    .border_color(rgb(palette.line))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(S1))
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .when(objected, |d| {
+                                d.child("The rows speak against some of it: you are asked next.")
+                            }),
+                    )
+                    .child(
+                        Button::new("meaning-check-leave", "Leave it as it was")
+                            .kind(Kind::Quiet)
+                            .render(palette)
+                            .debug_selector(|| "meaning-check-leave".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| view.drop_checked(cx))),
+                    )
+                    .child(
+                        Button::new("meaning-check-keep", "Keep")
+                            .kind(Kind::Primary)
+                            .render(palette)
+                            .debug_selector(|| "meaning-check-keep".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| view.keep_checked(cx))),
+                    ),
+            )
+    }
+
     /// "Changed in 3 places".
     fn changed(step: &Step, palette: &Palette, cx: &Context<Self>) -> Div {
         let n = u64::try_from(step.lines()).unwrap_or(u64::MAX);
@@ -589,7 +782,7 @@ impl Render for Telling {
         let empty = self.field.read(cx).text().trim().is_empty();
         let focused = self.field.read(cx).focus_handle(cx).is_focused(window);
         let (said, ink) = match &self.state {
-            State::Idle | State::Changed(_) | State::Against(_) => {
+            State::Idle | State::Check(_) | State::Changed(_) | State::Against(_) => {
                 (SharedString::default(), palette.muted)
             }
             State::Working { .. } => ("Working it in…".into(), palette.muted),
@@ -597,6 +790,7 @@ impl Render for Telling {
             State::Failed(why) => (why.clone(), palette.danger),
         };
         let changed = match &self.state {
+            State::Check(worked) => Some(Self::check(worked, palette, cx)),
             State::Changed(step) => Some(Self::changed(step, palette, cx)),
             State::Against(against) => Some(self.otherwise(against, palette, cx)),
             _ => None,

@@ -3,21 +3,23 @@
 //! back to. In place of the page until closed.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
-    px, rgb,
+    AnyElement, Context, Div, HighlightStyle, IntoElement, ParentElement, SharedString, Styled,
+    StyledText, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Name;
 use sequelizer_context::history::{LineChange, Step};
+use sequelizer_context::wording::differ;
 
 use super::page::card;
 use super::steps::{self, Steps, Undone};
 use super::{Meaning, MeaningEvent};
 use crate::shell::uses::Sort;
 use crate::theme::Palette;
-use crate::theme::size::{CARD_ROW, PAGE, S1, S2, S3, S4};
+use crate::theme::size::{CARD_ROW, PAGE, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind};
 use crate::units;
@@ -26,7 +28,7 @@ const DAY: i64 = 86_400;
 /// The time, at a row's start.
 const TIME: f32 = 72.;
 /// What a changed line is about.
-const ABOUT: f32 = 260.;
+pub(super) const ABOUT: f32 = 260.;
 /// Lines shown of what a step changed, and more at each press.
 const LINES: usize = 40;
 /// What reads a changed line, named under it at most.
@@ -448,7 +450,7 @@ impl Meaning {
 
 /// The column a table's line is about; `None` for one of the whole
 /// table.
-fn column_of(key: &str) -> Option<&str> {
+pub(super) fn column_of(key: &str) -> Option<&str> {
     let (kind, rest) = key.split_once(':')?;
     match kind {
         "means" | "unit" | "currency" | "time" | "personal" | "avoid" => Some(rest),
@@ -466,14 +468,8 @@ fn said(words: &'static str, palette: &Palette) -> Div {
     div().text_color(rgb(palette.muted)).child(words)
 }
 
-/// One changed line: what it is about, as it was struck through, and as
-/// it is.
+/// One changed line: what it is about, as it was, and as it is.
 pub(super) fn change(about: Option<&Name>, line: &LineChange, palette: &Palette) -> Div {
-    let place = match about {
-        None => "The database".to_owned(),
-        Some(name) if name.table.is_empty() => name.schema.to_string(),
-        Some(name) => name.to_string(),
-    };
     div()
         .px(px(S4))
         .py(px(S2))
@@ -486,7 +482,7 @@ pub(super) fn change(about: Option<&Name>, line: &LineChange, palette: &Palette)
                 .w(px(ABOUT))
                 .flex_none()
                 .overflow_hidden()
-                .child(div().mono().truncate().child(place))
+                .child(div().mono().truncate().child(place_words(about)))
                 .child(
                     div()
                         .caption()
@@ -495,22 +491,68 @@ pub(super) fn change(about: Option<&Name>, line: &LineChange, palette: &Palette)
                         .child(line.label.clone()),
                 ),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .body()
-                .children(line.before.as_ref().map(|before| {
-                    div()
-                        .line_through()
-                        .text_color(rgb(palette.muted))
-                        .child(before.clone())
-                }))
-                .child(match &line.after {
-                    Some(after) => div().child(after.clone()),
-                    None => div().text_color(rgb(palette.muted)).child("Removed"),
-                }),
-        )
+        .child(worded(line, palette))
+}
+
+/// What a text is about, as a person reads it.
+pub(super) fn place_words(about: Option<&Name>) -> String {
+    match about {
+        None => "The database".to_owned(),
+        Some(name) if name.table.is_empty() => name.schema.to_string(),
+        Some(name) => name.to_string(),
+    }
+}
+
+/// A line as it was over as it is, the words that differ marked.
+pub(super) fn worded(line: &LineChange, palette: &Palette) -> Div {
+    let (lost, gained) = match (&line.before, &line.after) {
+        (Some(before), Some(after)) => differ(before, after),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let row = |sign: &'static str, ink: u32, said: AnyElement| {
+        div()
+            .flex()
+            .gap(px(S2))
+            .text_color(rgb(ink))
+            .child(div().flex_none().w(px(S2)).mono().child(sign))
+            .child(div().flex_1().min_w_0().child(said))
+    };
+    let marked = |text: &str, parts: Vec<Range<usize>>, tint: u32| {
+        let style = HighlightStyle {
+            background_color: Some(rgb(tint).into()),
+            ..HighlightStyle::default()
+        };
+        StyledText::new(text.to_owned())
+            .with_highlights(parts.into_iter().map(|part| (part, style)))
+            .into_any_element()
+    };
+    let before = line.before.as_ref().map(|before| {
+        let said = marked(before, lost, palette.removed);
+        // Said over what it is now, or on its own when it goes.
+        row("\u{2212}", palette.muted, said)
+    });
+    let after = match (&line.before, &line.after) {
+        (None, Some(after)) => div().child(after.clone()),
+        (Some(_), Some(after)) => row(
+            "+",
+            palette.title_text,
+            marked(after, gained, palette.added),
+        ),
+        (_, None) => row(
+            "",
+            palette.muted,
+            div().child("Taken away").into_any_element(),
+        ),
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .body()
+        .flex()
+        .flex_col()
+        .gap(px(TIGHT))
+        .children(before)
+        .child(after)
 }
 
 #[cfg(test)]

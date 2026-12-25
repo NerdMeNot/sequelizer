@@ -40,6 +40,7 @@ mod place;
 pub use place::Place;
 mod rank;
 pub mod renamed;
+pub mod wording;
 
 use std::fmt;
 

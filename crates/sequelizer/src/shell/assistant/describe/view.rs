@@ -209,6 +209,10 @@ fn foot(
     palette: &Palette,
 ) -> Div {
     let whole = matches!(described.ended, Some(Ended::Database(_)));
+    let waits = match &described.ended {
+        Some(Ended::Database(done)) => done.waits,
+        _ => 0,
+    };
     let (open, place) = match &described.what {
         sequelizer_context::ask::Describe::Database => ("Open in Explorer", Known::Database),
         // The click's own copy.
@@ -230,6 +234,16 @@ fn foot(
             place,
             palette,
         ))
+        .when(waits > 0, |d| {
+            let changes = counted(waits, "change", "changes");
+            d.child(go(
+                this,
+                ("described-review", turn),
+                (format!("Check {waits} {changes}"), Icon::Check),
+                Known::Waiting,
+                palette,
+            ))
+        })
         .when(whole, |d| {
             d.child(go(
                 this,
@@ -254,7 +268,7 @@ fn foot(
 fn go(
     this: &WeakEntity<Assistant>,
     id: (&'static str, u64),
-    (label, mark): (&'static str, Icon),
+    (label, mark): (impl Into<gpui::SharedString>, Icon),
     place: Known,
     palette: &Palette,
 ) -> AnyElement {

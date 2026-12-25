@@ -216,6 +216,8 @@ impl Meaning {
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {
         if let Some(run) = self.run.take() {
             self.missed = run.missed_words();
+            // Started on the page: what it would change is what comes next.
+            self.review_next = run.whole && !self.waiting.is_told();
             self.note_ended(&run);
             for worker in run.workers {
                 // On purpose: a read under way still reaches the audit log,

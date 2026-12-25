@@ -24,6 +24,8 @@ pub enum Known {
     /// A table's Meaning tab.
     Table(Name),
     History,
+    /// What it would change, to check.
+    Waiting,
     /// The person's own questions, asked again with it.
     Asked,
 }

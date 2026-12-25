@@ -236,6 +236,7 @@ impl Meaning {
     /// Back to what is known, from whichever page is over it.
     pub(in crate::shell) fn close_pages(&mut self, cx: &mut Context<Self>) {
         self.past = None;
+        self.reviewing = None;
         self.fitting = None;
         self.close_asked(cx);
     }

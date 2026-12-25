@@ -2,10 +2,13 @@
 """The assistant's golden questions, asked of the real app and scored by code.
 
 Run by hand, never in CI: it calls the answers model the store names (a
-cloud one costs money) and needs the demo database (scripts/test-servers.sh).
+cloud one costs money) and needs the PostgreSQL 17 test server up (sequelizer-pg17). The demo
+database is made there from demo.sql the first time; nothing else on that
+server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
-        [--model anthropic/claude-sonnet-5-5] [--jobs 2]
+        [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
+        [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
 the base store (which holds the provider and, for a cloud model, reads its
@@ -34,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS = Path(__file__).with_name("questions.tsv")
 PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-d", "sqz_demo",
         "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
+DEMO = Path(__file__).with_name("demo.sql")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
 
 
@@ -46,6 +50,21 @@ def questions(only):
         out.append({"n": len(out) + 1, "kind": kind, "question": question,
                     "golden": golden[0] if golden else None})
     return [q for q in out if not only or q["n"] in only]
+
+
+def ready():
+    """Makes the demo database, unless it is there."""
+    server = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres",
+              "-X", "-q", "-v", "ON_ERROR_STOP=1"]
+    there = subprocess.run(server + ["-At", "-c", "SELECT 1 FROM pg_database WHERE datname = 'sqz_demo'"],
+                           capture_output=True, text=True, check=True)
+    if there.stdout.strip():
+        return
+    # Filled under another name first, so one cut short is never asked of.
+    for sql in ("DROP DATABASE IF EXISTS sqz_demo_making", "CREATE DATABASE sqz_demo_making"):
+        subprocess.run(server + ["-c", sql], check=True)
+    subprocess.run(server + ["-d", "sqz_demo_making"], input=DEMO.read_text(), text=True, check=True)
+    subprocess.run(server + ["-c", "ALTER DATABASE sqz_demo_making RENAME TO sqz_demo"], check=True)
 
 
 def rows_of(sql):
@@ -99,7 +118,7 @@ def matches(golden, actual, top):
     return True, ""
 
 
-def ask(q, base, model, timeout, app):
+def ask(q, base, model, timeout, app, unasked):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -120,6 +139,8 @@ def ask(q, base, model, timeout, app):
                SEQUELIZER_DEV_ENV="staging", SEQUELIZER_DEV_AI_ACCESS="read",
                SEQUELIZER_DEV_ASSIST="1", SEQUELIZER_DEV_ASK=q["question"],
                SEQUELIZER_DEV_ASK_RUN="1")
+    if unasked:
+        env["SEQUELIZER_DEV_AI_UNASKED"] = "1"
     started = time.time()
     proc = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     seen = {"ran": None, "said": None, "overview": 0, "failed": None}
@@ -135,7 +156,8 @@ def ask(q, base, model, timeout, app):
             seen["said"] = said[0] if said else None
             seen["overview"] = sum(1 for _, o in audit if o.endswith("for an overview the person asked for"))
             for sql, outcome in audit:
-                if outcome.endswith("run by the person"):
+                # With --unasked the last one counts: it may look again.
+                if outcome.endswith("run by the person") or "run without asking" in outcome:
                     seen["ran"] = sql
                     ran_at = ran_at or time.time()
                 elif outcome.startswith("refused or failed") and not sql.startswith("EXPLAIN"):
@@ -186,16 +208,19 @@ def main():
     parser.add_argument("--only", default="", help="question numbers, e.g. 1,5,7")
     parser.add_argument("--model", help="vendor/model for the answers job, e.g. anthropic/claude-sonnet-5-5")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--unasked", action="store_true",
+                        help="its reads run without asking, so it may try queries of its own")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--app", default=str(ROOT / "target/debug/sequelizer"))
     args = parser.parse_args()
     only = {int(n) for n in args.only.split(",") if n.strip()}
     asked = questions(only)
+    ready()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, tokens = 0.0, 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app): q
+        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
             q = futures[future]

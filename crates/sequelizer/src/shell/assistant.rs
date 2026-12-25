@@ -2255,10 +2255,25 @@ fn over_budget(
     answered: bool,
     cx: &mut AsyncApp,
 ) -> Option<State> {
-    let budget = asked.rules.budget?;
     if answered {
         return None;
     }
+    let stopped = limit_reached(this, asked.rules.budget, cx)?;
+    this.update(cx, |assistant, _| {
+        assistant.conversation = Some(Conversation::new());
+    })
+    .ok();
+    Some(stopped)
+}
+
+/// The state an answer stops in once what it cost, on top of the month's
+/// spend, reaches the limit.
+fn limit_reached(
+    this: &WeakEntity<Assistant>,
+    budget: Option<MonthLimit>,
+    cx: &AsyncApp,
+) -> Option<State> {
+    let budget = budget?;
     let spent = this
         .read_with(cx, |assistant, _| {
             assistant
@@ -2271,10 +2286,6 @@ fn over_budget(
     if !budget.reached(spent) {
         return None;
     }
-    this.update(cx, |assistant, _| {
-        assistant.conversation = Some(Conversation::new());
-    })
-    .ok();
     Some(fail(
         trouble(
             &format!(

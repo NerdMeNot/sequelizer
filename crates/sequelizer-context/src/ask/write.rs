@@ -6,7 +6,8 @@
 
 use std::fmt::Write as _;
 
-use super::reading::{Ground, Reading};
+use super::propose::read_proposals;
+use super::reading::{Ground, Meaning, Reading};
 use crate::card::Card;
 use crate::facts::{render, touched};
 use crate::{Name, Table};
@@ -18,11 +19,12 @@ const TABLES: usize = 6;
 /// What the model is told when it writes the query.
 pub const WRITE_RULES: &str = "\
 Write one read-only query that answers the person's question as it was read. \
-Use only the tables and columns given. Use the team's terms' SQL as written. \
+Use only the tables and columns given, or that you looked up. Use the team's terms' SQL as written. \
 A value the reading gives a name (:v1, :v2 and so on) is written as that name, never as a literal: it is filled in afterwards. \
 There are no other names: dates, numbers and anything else are written out as literals. \
 Leave out the rows the facts say to leave out. \
 A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT. \
+Figures over time are in time's order. \
 Name each result column plainly, in a few words. \
 Answer with the query alone, in one ```sql block.";
 
@@ -42,10 +44,21 @@ pub fn write_request(
     }
     write!(
         out,
-        "The question: {question}\n\nHow it was read:\n{}\n\nThe tables:\n",
+        "The question: {question}\n\nHow it was read:\n{}\n\n",
         reading.lines()
     )
     .ok();
+    let guesses = reading.guesses();
+    if !guesses.is_empty() {
+        out.push_str("Guessed, as nothing here is called that:\n");
+        for (at, part) in guesses {
+            if let Some(taken) = part.meaning().and_then(|meaning| meaning.source.place()) {
+                writeln!(out, "{}: {}, taken as {taken}", at + 1, part.words).ok();
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("The tables:\n");
     let texts = [question, &reading.lines()];
     for table in tables(reading, ground) {
         write!(out, "{}", Card(table)).ok();
@@ -77,6 +90,30 @@ pub fn write_request(
         }
     }
     out
+}
+
+/// The guesses the model's answer puts right, said before its query:
+/// each part's place and its better meaning, checked against the catalog.
+#[must_use]
+pub fn corrections(answer: &str, reading: &Reading, ground: &Ground<'_>) -> Vec<(usize, Meaning)> {
+    let said = answer.split("```").next().unwrap_or_default();
+    let guesses = reading.guesses();
+    let mut found: Vec<(usize, Meaning)> = Vec::new();
+    for proposal in read_proposals(said, &guesses, ground) {
+        let Some((_, part)) = guesses.iter().find(|(at, _)| *at == proposal.part) else {
+            continue;
+        };
+        let better = proposal.meaning(&part.words, true);
+        let new = proposal.value.is_none()
+            && part
+                .meaning()
+                .is_some_and(|old| old.source != better.source)
+            && found.iter().all(|(at, _)| *at != proposal.part);
+        if new {
+            found.push((proposal.part, better));
+        }
+    }
+    found
 }
 
 /// The tables sent: the ones the reading touches, then the tables they

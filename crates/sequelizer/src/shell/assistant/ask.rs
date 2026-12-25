@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
-use sequelizer_ai::{Gateway, Spend};
+use sequelizer_ai::{Gateway, Spend, Tool};
 use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
 use sequelizer_context::atlas::Mark;
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
@@ -147,6 +147,15 @@ impl Ran {
             before: None,
             by_you: false,
             sent: 0,
+        }
+    }
+
+    /// Rows as the AI's session read them.
+    fn read(rows: sequelizer_engine::result::Rows, ms: u64) -> Self {
+        Self {
+            more: rows.more,
+            withheld: rows.withheld,
+            ..Self::of(Listed::new(rows.columns.into_vec(), rows.rows), ms)
         }
     }
 
@@ -447,6 +456,8 @@ pub(super) struct Session {
     pub(super) catalog: Arc<Catalog>,
     pub(super) grounds: Arc<Grounds>,
     pub(super) rules: Rules,
+    /// What the model may look with while it writes the query.
+    pub(super) tools: Arc<[Tool]>,
     /// The environment the query is checked and run on: "staging".
     pub(super) on: Box<str>,
     pub(super) engine: Box<str>,
@@ -908,6 +919,15 @@ impl Assistant {
         let asking = self.turns.last().and_then(|turn| turn.ask.as_ref());
         asking.map_or(0, |asking| {
             asking.trail.iter().filter(|step| step.refused).count()
+        })
+    }
+
+    /// What was done for the newest answer, a line a step.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn trail(&self) -> Vec<String> {
+        let asking = self.turns.last().and_then(|turn| turn.ask.as_ref());
+        asking.map_or_else(Vec::new, |asking| {
+            asking.trail.iter().map(|s| s.what.to_string()).collect()
         })
     }
 

@@ -7,7 +7,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::AiAccess;
 use sequelizer_store::{Actor, Scope};
 
-use super::{asks, click, shop_window, until, wait};
+use super::{asks, click, describes_the_shop, shop_answered, shop_window, until, wait};
 use crate::local::Local;
 use crate::shell::Shell;
 
@@ -21,7 +21,14 @@ fn converse<'a>(
     access: AiAccess,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, Sent, &'a mut VisualTestContext) {
-    let (shell, sent, cx) = shop_window(name, access, cx);
+    let window = shop_window(name, access, cx);
+    in_converse(window)
+}
+
+/// The window in Converse, its tables read.
+fn in_converse(
+    (shell, sent, cx): (Entity<Shell>, Sent, &mut VisualTestContext),
+) -> (Entity<Shell>, Sent, &mut VisualTestContext) {
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     until(cx, "the tables", |cx| {
         assistant.read_with(cx, |a, _| !a.reading_tables())
@@ -31,6 +38,36 @@ fn converse<'a>(
     });
     click("rail-converse", cx);
     (shell, sent, cx)
+}
+
+/// Lets the AI's reads on the window's connection run without asking.
+fn runs_reads(shell: &Entity<Shell>, name: &'static str, cx: &VisualTestContext) {
+    use sequelizer_store::Audit;
+
+    let saved = shell.read_with(cx, |s, _| {
+        let saved = s.saved.as_ref().unwrap();
+        (saved.id, saved.environment.protection)
+    });
+    let setting = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let audit = Audit {
+                scope: Scope {
+                    connection: name,
+                    database: name,
+                },
+                actor: Actor::Person,
+                surface: sequelizer_engine::Surface::Work,
+                sql: "AI reads",
+                question: None,
+                approved_by: None,
+                outcome: "ok",
+            };
+            store
+                .set_ai_running(saved.0, saved.1, (AiAccess::Read, true), &audit)
+                .unwrap();
+        })
+    });
+    wait(setting).unwrap();
 }
 
 fn settled(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -100,34 +137,9 @@ fn rows_the_person_reads_stay_theirs_until_they_send_them(cx: &mut TestAppContex
 /// Where reads run without asking, the query runs as the answer ends.
 #[gpui::test]
 fn a_query_that_needs_no_leave_runs_by_itself(cx: &mut TestAppContext) {
-    use sequelizer_store::Audit;
-
     const NAME: &str = "sqz_window_converse_unasked";
     let (shell, sent, cx) = converse(NAME, AiAccess::Read, cx);
-    let saved = shell.read_with(cx, |s, _| {
-        let saved = s.saved.as_ref().unwrap();
-        (saved.id, saved.environment.protection)
-    });
-    let setting = cx.read(|cx| {
-        cx.global::<Local>().ask(move |store| {
-            let audit = Audit {
-                scope: Scope {
-                    connection: NAME,
-                    database: NAME,
-                },
-                actor: Actor::Person,
-                surface: sequelizer_engine::Surface::Work,
-                sql: "AI reads",
-                question: None,
-                approved_by: None,
-                outcome: "ok",
-            };
-            store
-                .set_ai_running(saved.0, saved.1, (AiAccess::Read, true), &audit)
-                .unwrap();
-        })
-    });
-    wait(setting).unwrap();
+    runs_reads(&shell, NAME, cx);
     asks(&shell, SALES, cx);
     until(cx, "what the rows say", |_| {
         let sent = sent.lock().unwrap();
@@ -288,4 +300,142 @@ fn a_conversation_begins_from_what_is_here(cx: &mut TestAppContext) {
         })
     });
     assert!(sent.lock().unwrap().is_empty(), "nothing went by itself");
+}
+
+/// How many requests were sent that hold `words`.
+fn told(sent: &Sent, words: &str) -> usize {
+    let sent = sent.lock().unwrap();
+    sent.iter().filter(|text| text.contains(words)).count()
+}
+
+/// The model looks before it answers: in the catalog, then with a query
+/// of its own. What it finds puts a guess right, and the answer uses it.
+#[gpui::test]
+fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_looks";
+    fn reply(asked: &str) -> String {
+        if !asked.contains("Write one read-only query") {
+            describes_the_shop(asked)
+        } else if !asked.contains("Row estimate") && !asked.contains("\"tool\"") {
+            "CALL describe_table {\"table\":\"sales.refunds\"}".to_owned()
+        } else if !asked.contains("marker-zq") {
+            "CALL run_query {\"sql\":\"SELECT id, note FROM sales.orders LIMIT 3\"}".to_owned()
+        } else {
+            "1: sales.refunds.id\n```sql\nSELECT sum(id) AS sales FROM sales.refunds\n```"
+                .to_owned()
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    runs_reads(&shell, NAME, cx);
+    asks(&shell, SALES, cx);
+    until(cx, "what the rows say", |_| {
+        told(&sent, "Answer the question from these rows") == 1
+    });
+    settled(&shell, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let trail = assistant.read_with(cx, |a, _| a.trail());
+    for step in [
+        "Looked at sales.refunds",
+        "Tried a query: 3 rows",
+        "Found better: sales → refunds.id",
+    ] {
+        assert!(trail.iter().any(|s| s.contains(step)), "{step}: {trail:?}");
+    }
+}
+
+/// Where each query waits for the person, the model tries none: it is
+/// offered the catalog alone, and refused if it asks all the same.
+#[gpui::test]
+fn no_query_is_tried_where_the_person_runs_them(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_no_tries";
+    fn reply(asked: &str) -> String {
+        if !asked.contains("Write one read-only query") {
+            describes_the_shop(asked)
+        } else if asked.contains("can't be tried here") {
+            "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
+        } else {
+            "CALL run_query {\"sql\":\"SELECT note FROM sales.orders\"}".to_owned()
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    asks(&shell, SALES, cx);
+    until(cx, "the query", |cx| cx.debug_bounds("ask-run").is_some());
+    settled(&shell, cx);
+    assert_eq!(told(&sent, "Runs one SELECT on the database"), 0);
+    assert_eq!(told(&sent, "marker-zq"), 0);
+}
+
+/// Rows that look wrong are looked into before the person sees them.
+#[gpui::test]
+fn an_answer_with_no_figure_is_looked_into_again(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_again";
+    fn reply(asked: &str) -> String {
+        if !asked.contains("Write one read-only query") {
+            describes_the_shop(asked)
+        } else if asked.contains("came back empty") {
+            "```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```".to_owned()
+        } else {
+            "```sql\nSELECT sum(amount) AS sales FROM sales.refunds WHERE id < 0\n```".to_owned()
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    runs_reads(&shell, NAME, cx);
+    asks(&shell, SALES, cx);
+    until(cx, "what the rows say", |_| {
+        told(&sent, "Answer the question from these rows") == 1
+    });
+    settled(&shell, cx);
+    assert_eq!(told(&sent, "came back empty"), 1, "looked into once");
+    assert_eq!(told(&sent, "220"), 1, "the figure that is right");
+}
+
+/// A total a join repeats goes back before anything runs; stood by, it is
+/// the person's to run.
+#[gpui::test]
+fn a_total_a_join_repeats_is_checked_before_it_waits(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_repeats";
+    fn reply(asked: &str) -> String {
+        if asked.contains("Write one read-only query") {
+            "```sql\nSELECT sum(o.id) AS sales FROM sales.orders o \
+             JOIN sales.refunds r ON r.order_id = o.id\n```"
+                .to_owned()
+        } else {
+            describes_the_shop(asked)
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::SuggestOnly, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    asks(&shell, SALES, cx);
+    until(cx, "the query", |cx| cx.debug_bounds("ask-run").is_some());
+    settled(&shell, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let trail = assistant.read_with(cx, |a, _| a.trail());
+    assert!(
+        trail.iter().any(|s| s.contains("Checked the joins")),
+        "{trail:?}"
+    );
+    assert_eq!(
+        told(&sent, "once for every row of sales.refunds joined to it"),
+        1
+    );
+}
+
+/// A model that takes no tools still writes the query.
+#[gpui::test]
+fn a_model_without_tools_writes_without_them(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_no_tools";
+    fn reply(asked: &str) -> String {
+        if asked.contains("Write one read-only query") && asked.contains("find_tables") {
+            "FAIL none does not support tools".to_owned()
+        } else {
+            describes_the_shop(asked)
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, _sent, cx) = in_converse(window);
+    asks(&shell, SALES, cx);
+    until(cx, "the query", |cx| cx.debug_bounds("ask-run").is_some());
 }

@@ -1,0 +1,253 @@
+//! What code doubts about a written query and its rows, so the model
+//! looks again before the person sees an answer: a total a join counts
+//! more than once, no rows at all, a figure that is empty, a stretch of
+//! time that is missing, the same day twice. Only what the query or the
+//! rows show; whether it is wrong is the model's to say.
+
+use super::period::Day;
+use super::shape::Shape;
+
+/// What the model is told of the tools it has while it writes the query.
+pub const LOOK_RULES: &str = "\
+\n\nYou may look before you answer, with the tools given. Most questions need no looking: \
+when the tables given are enough, answer at once. \
+Look when a table, a column or a join you need isn't given or isn't clear. \
+How the question was read is where to start: a line under Guessed may be wrong. \
+When what you find shows that it is, use the right column, and before the query write one line for it: \
+its number, a colon and schema.table.column. Never change what isn't listed under Guessed.";
+
+/// Said after [`LOOK_RULES`] where it may run queries of its own.
+pub const TRY_RULES: &str = "\
+\n\nrun_query runs a query of yours, read-only. Use it to see how a column's values are written, \
+or to try a query you aren't sure of; the names :v1 and so on work there too. \
+Your answer is run for the person afterwards: don't run it only to see the figures.";
+
+/// Said with the last look there is.
+pub const LAST_LOOK: &str = "That was the last look: answer with the query now.";
+
+/// The most missing stretches for their place to be a gap, as a share of
+/// the rows there are: one in so many. More, and things just happen seldom.
+const SELDOM: i64 = 3;
+
+/// What code doubts about an answer's rows.
+#[must_use]
+pub fn doubts<R: AsRef<[Option<Box<str>>]>>(
+    columns: &[Box<str>],
+    rows: &[R],
+    shape: &Shape,
+) -> Vec<String> {
+    if rows.is_empty() {
+        return vec!["No rows came back".to_owned()];
+    }
+    match shape {
+        Shape::Figures(_) => {
+            let row = rows.first().map_or_default(AsRef::as_ref);
+            columns
+                .iter()
+                .zip(row)
+                .filter(|(_, cell)| cell.is_none())
+                .map(|(column, _)| format!("{column} came back empty (NULL)"))
+                .collect()
+        }
+        Shape::Series { points, .. } => {
+            let twice = (columns.len() == 2)
+                .then(|| {
+                    points
+                        .iter()
+                        .enumerate()
+                        .find(|(at, (when, _))| points.iter().take(*at).any(|(w, _)| w == when))
+                })
+                .flatten()
+                .map(|(_, (when, _))| {
+                    format!("{when} comes back more than once, with nothing to tell its rows apart")
+                });
+            twice.or_else(|| gap(points)).into_iter().collect()
+        }
+        Shape::Bars { .. } | Shape::Rows => Vec::new(),
+    }
+}
+
+/// The stretches of time missing between the first and the last, where
+/// the rest are regular.
+fn gap(points: &[(Box<str>, f64)]) -> Option<String> {
+    let mut days: Vec<Day> = points
+        .iter()
+        .map(|(when, _)| day(when))
+        .collect::<Option<_>>()?;
+    days.sort_by_key(|day| (day.year, day.month, day.day));
+    let first = *days.first()?;
+    // Months (and quarters, years) start on a first; the rest go by days.
+    let monthly = days.iter().all(|day| day.day == 1);
+    let at = |day: &Day| {
+        if monthly {
+            i64::from(day.year) * 12 + i64::from(day.month)
+        } else {
+            day.days_since(first)
+        }
+    };
+    let steps: Vec<i64> = days
+        .windows(2)
+        .filter_map(|pair| Some(at(pair.get(1)?) - at(pair.first()?)))
+        .collect();
+    let step = steps.iter().copied().fold(0, divisor);
+    if step == 0 {
+        return None;
+    }
+    let missing: i64 = steps.iter().map(|s| s / step - 1).sum();
+    let there = i64::try_from(points.len()).ok()?;
+    if missing <= 0 || missing * SELDOM > there {
+        return None;
+    }
+    let before = steps.iter().position(|s| *s > step)?;
+    let before = days.get(before)?;
+    let last = days.last()?;
+    let many = if missing == 1 {
+        "one is".to_owned()
+    } else {
+        format!("{missing} are")
+    };
+    Some(format!(
+        "Between {} and {} {many} missing, the first right after {}: if nothing happened then, \
+         the answer should show it as 0; if something did, the query leaves it out",
+        first.iso(),
+        last.iso(),
+        before.iso()
+    ))
+}
+
+/// The day a time starts with, `2026-11` being its first; `None` for a
+/// time of day other than midnight.
+fn day(when: &str) -> Option<Day> {
+    let mut parts = when.get(..10).unwrap_or(when).splitn(3, '-');
+    let year = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    let day = parts.next().map_or(Some(1), |day| day.parse().ok())?;
+    let midnight = when
+        .get(10..)
+        .and_then(|rest| rest.get(1..9))
+        .is_none_or(|time| time == "00:00:00");
+    midnight.then(|| Day::new(year, month, day)).flatten()
+}
+
+/// The largest number both can be divided by.
+fn divisor(a: i64, b: i64) -> i64 {
+    if b == 0 { a.abs() } else { divisor(b, a % b) }
+}
+
+/// What the model is sent when code doubts a query it wrote, before it is run.
+#[must_use]
+pub fn doubt_request(doubts: &[String]) -> String {
+    format!(
+        "The database accepts it, but:\n- {}\nIf the query is right all the same, answer with it \
+         again as it is; if not, with the right one. Answer with the query alone, in one ```sql block.",
+        doubts.join("\n- ")
+    )
+}
+
+/// What the model is sent when code doubts the rows of the query written
+/// for `request`.
+#[must_use]
+pub fn again_request(request: &str, written: &str, doubts: &[String]) -> String {
+    format!(
+        "{request}\n\nThis query was written for it and run:\n```sql\n{written}\n```\nIts rows:\n- {}\n\
+         Find out why. If the query is right all the same, answer with it again as it is; if not, \
+         with the right one.",
+        doubts.join("\n- ")
+    )
+}
+
+/// Whether two queries are the same but for their spacing.
+#[must_use]
+pub fn same_query(one: &str, other: &str) -> bool {
+    let words = |sql| str::split_whitespace(str::trim_end_matches(sql, ';'));
+    words(one).eq(words(other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shape::shape;
+    use super::*;
+
+    const NONE: [&str; 0] = [];
+
+    fn doubted(columns: &[&str], rows: &[&[Option<&str>]]) -> Vec<String> {
+        let columns: Vec<Box<str>> = columns.iter().map(|&c| c.into()).collect();
+        let rows: Vec<Vec<Option<Box<str>>>> = rows
+            .iter()
+            .map(|row| row.iter().map(|cell| cell.map(Box::from)).collect())
+            .collect();
+        doubts(&columns, &rows, &shape(&columns, &rows))
+    }
+
+    fn over(times: &[&str]) -> Vec<String> {
+        let rows: Vec<[Option<&str>; 2]> = times.iter().map(|t| [Some(*t), Some("3")]).collect();
+        let rows: Vec<&[Option<&str>]> = rows.iter().map(<[_; 2]>::as_slice).collect();
+        doubted(&["when", "n"], &rows)
+    }
+
+    #[test]
+    fn nothing_and_an_empty_figure_are_doubted() {
+        assert_eq!(doubted(&["n"], &[]), ["No rows came back"]);
+        assert_eq!(
+            doubted(&["orders", "sales"], &[&[Some("0"), None]]),
+            ["sales came back empty (NULL)"]
+        );
+        assert_eq!(doubted(&["n"], &[&[Some("0")]]), NONE);
+    }
+
+    #[test]
+    fn a_missing_stretch_is_doubted_where_the_rest_are_regular() {
+        let months = over(&["2026-01", "2026-02", "2026-04", "2026-05"]);
+        assert!(months[0].contains("one is missing"), "{months:?}");
+        assert!(months[0].contains("right after 2026-02-01"), "{months:?}");
+        let days = over(&[
+            "2026-02-26",
+            "2026-02-27",
+            "2026-02-28",
+            "2026-03-02",
+            "2026-03-03",
+        ]);
+        assert!(days[0].contains("right after 2026-02-28"), "{days:?}");
+        // Whole months, quarters and weeks, however the server writes them.
+        assert_eq!(
+            over(&[
+                "2025-11-01 00:00:00+00",
+                "2025-12-01 00:00:00+00",
+                "2026-01-01"
+            ]),
+            NONE
+        );
+        assert_eq!(over(&["2025-01-01", "2025-04-01", "2025-07-01"]), NONE);
+        assert_eq!(over(&["2026-03-02", "2026-03-09", "2026-03-16"]), NONE);
+        // Weekdays, and what happens now and then, aren't gaps.
+        assert_eq!(
+            over(&["2026-03-05", "2026-03-06", "2026-03-09", "2026-03-10"]),
+            NONE
+        );
+        assert_eq!(
+            over(&[
+                "2026-03-01 10:00:00",
+                "2026-03-01 12:00:00",
+                "2026-03-01 13:00:00"
+            ]),
+            NONE
+        );
+    }
+
+    #[test]
+    fn the_same_day_twice_is_doubted_unless_a_column_tells_them_apart() {
+        let twice = over(&["2026-03-01", "2026-03-01", "2026-03-02"]);
+        assert!(twice[0].contains("more than once"), "{twice:?}");
+        let by: &[&[Option<&str>]] = &[
+            &[Some("2026-03-01"), Some("3"), Some("web")],
+            &[Some("2026-03-01"), Some("4"), Some("shop")],
+        ];
+        assert_eq!(doubted(&["day", "n", "channel"], by), NONE);
+    }
+
+    #[test]
+    fn a_query_set_another_way_is_the_same() {
+        assert!(same_query("SELECT  1;", "SELECT\n1"));
+        assert!(!same_query("SELECT 2", "SELECT 1"));
+    }
+}

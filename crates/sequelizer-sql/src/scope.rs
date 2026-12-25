@@ -303,6 +303,11 @@ impl<'a> Statement<'a> {
         self.pairs.get(i).copied().flatten().unwrap_or(end).min(end)
     }
 
+    /// The `)` matching the `(` at `i`, where it is closed.
+    pub fn closing(&self, i: usize) -> Option<usize> {
+        self.pairs.get(i).copied().flatten()
+    }
+
     /// Token indices in `range` at its own depth: a nested `( … )` yields
     /// only its `(`.
     pub fn level(&self, range: Range<usize>) -> Vec<usize> {

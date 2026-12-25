@@ -6,16 +6,15 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use gpui::{AsyncApp, WeakEntity};
-use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Trouble};
+use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Tool, Trouble};
 use sequelizer_context::ask::{self, Outcome};
 use sequelizer_engine::AiAccess;
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, Tried, environment_of, taken_as};
+use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
-use crate::charts::Listed;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
@@ -30,9 +29,9 @@ use crate::units;
 mod compare;
 mod nothing;
 mod profile;
+mod write;
 
-/// The most times a query the planner refused goes back to be put right.
-const RETRIES: usize = 2;
+pub(super) use write::write;
 
 /// The most rows read for the person to see: the panel shows the first
 /// few, and Open in a query tab has them all.
@@ -179,6 +178,7 @@ fn session_of(
             grounds: Arc::new(grounds),
             rules: asked.rules.clone(),
             on: environment_of(place),
+            tools: write::tools_of(asked),
             engine: place.engine.clone(),
             dialect: place.connection.capabilities().dialect,
             label: asked.label.clone(),
@@ -301,132 +301,6 @@ fn to_write(session: &Session, reading: &ask::Reading) -> String {
     )
 }
 
-/// Writes the query from the settled reading, fills in its values and
-/// has the planner check it; a refused query goes back with the planner's
-/// words, at most [`RETRIES`] times, the last from a clean start: one that
-/// went wrong twice tends to go on as it was. Ends waiting for Run, or with
-/// ways on.
-pub(super) async fn write(
-    this: &WeakEntity<Assistant>,
-    session: &Session,
-    cx: &mut AsyncApp,
-) -> State {
-    let Some((request, values)) = this
-        .update(cx, |assistant, cx| {
-            assistant.update_turn(cx, |turn| turn.state = State::Working("Writing the query…"));
-            let asking = assistant.asking_mut()?;
-            asking.phase = Phase::Writing;
-            asking.trail.extend(found(&asking.reading));
-            let request = to_write(session, &asking.reading);
-            // The values travel with the task, to be filled in after the model answers.
-            let values: Vec<Box<str>> =
-                asking.reading.values().into_iter().map(Box::from).collect();
-            Some((request, values))
-        })
-        .ok()
-        .flatten()
-    else {
-        return State::Stopped("Closed".into());
-    };
-    let values: Vec<&str> = values.iter().map(AsRef::as_ref).collect();
-    let mut conversation = asking(&request);
-    let mut tried = None;
-    let mut last = String::new();
-    for attempt in 0..=RETRIES {
-        if attempt == RETRIES {
-            conversation = asking(&format!("{request}\n\nAn earlier try went wrong. {last}"));
-        }
-        let started = Instant::now();
-        let (back, stepped) = one_shot(
-            this,
-            session,
-            ask::WRITE_RULES,
-            conversation,
-            Words::Unsaid,
-            cx,
-        )
-        .await;
-        conversation = back.unwrap_or_default();
-        let stepped = match stepped {
-            Ok(stepped) => stepped,
-            Err(trouble) => {
-                let settings = settings_for(&trouble, &session.model);
-                return fail(trouble, settings);
-            }
-        };
-        let what = ["Wrote the query"]
-            .get(attempt)
-            .unwrap_or(&"Wrote it again");
-        record(this, session, what, started, stepped.spend, cx).await;
-        let Some(written) = ask::sql_of(&stepped.text) else {
-            last =
-                "That isn't one read-only query. Answer with the query alone, in one ```sql block."
-                    .into();
-            conversation.ask(&last);
-            continue;
-        };
-        let sql = match ask::fill(&written, &values) {
-            Ok(sql) => sql,
-            Err(why) => {
-                last = why.told(values.len());
-                conversation.ask(&last);
-                continue;
-            }
-        };
-        set_phase(this, Phase::Checking, "Checking it…", cx);
-        let checked = Instant::now();
-        match check(this, session, &sql, cx).await {
-            Ok(reads) => {
-                let planned = Step::done(
-                    reads.map_or_else(
-                        || "Checked the plan".to_owned(),
-                        |rows| {
-                            let rows = units::count(rows, "row", "rows");
-                            format!("Checked the plan: reads about {rows}")
-                        },
-                    ),
-                    millis(checked),
-                );
-                ready(this, (planned, reads), (&sql, &written), cx);
-                return State::Done;
-            }
-            Err(error) => {
-                // The planner's words may quote a value: it goes back by name.
-                let said = ask::redact(&error, &values);
-                this.update(cx, |assistant, _| {
-                    if let Some(asking) = assistant.asking_mut() {
-                        asking.trail.push(Step::refused(&*said, millis(checked)));
-                    }
-                })
-                .ok();
-                last = ask::fix_request(&written, &said);
-                conversation.ask(&last);
-                tried = Some(Tried {
-                    sql: sql.into(),
-                    said: error.into(),
-                });
-            }
-        }
-    }
-    gave_up(this, tried, cx);
-    State::Done
-}
-
-/// No query that works came of it: said, with the last one the server
-/// refused for the person to put right.
-fn gave_up(this: &WeakEntity<Assistant>, tried: Option<Tried>, cx: &mut AsyncApp) {
-    this.update(cx, |assistant, cx| {
-        if let Some(asking) = assistant.asking_mut() {
-            asking.phase = Phase::Failed;
-            // Kept with the thread and told to the model: no value in it.
-            asking.why = Some(super::GAVE_UP.into());
-            asking.tried = tried;
-        }
-        cx.notify();
-    })
-    .ok();
-}
-
 /// Runs the checked query through the AI's read-only session, then has the
 /// model say what the rows answer, where the connection sends rows.
 pub(super) async fn run(
@@ -453,7 +327,9 @@ pub(super) async fn run(
     match read_for(this, session, (&sql, SHOWN_ROWS, why), cx).await {
         Ok(rows) => {
             let ms = millis(started);
-            answered(this, session, (rows, ms), by == Actor::Person, cx).await
+            let by_you = by == Actor::Person;
+            // The person's press was for this query, not for another.
+            answered(this, session, (rows, ms), (by_you, !by_you), cx).await
         }
         Err(why) => {
             failed(this, &format!("It didn't run: {why}"), cx);
@@ -463,20 +339,18 @@ pub(super) async fn run(
 }
 
 /// The rows of the newest answer, read through the AI's session: drawn,
-/// then said in a few words where they may be sent.
+/// then said in a few words where they may be sent. With `again`, rows
+/// code doubts go back to the model first, once.
 async fn answered(
     this: &WeakEntity<Assistant>,
     session: &Session,
     (rows, ms): (sequelizer_engine::result::Rows, u64),
-    by_you: bool,
+    (by_you, again): (bool, bool),
     cx: &mut AsyncApp,
 ) -> State {
-    let listed = Listed::new(rows.columns.into_vec(), rows.rows);
     let ran = Ran {
-        more: rows.more,
-        withheld: rows.withheld,
         by_you,
-        ..Ran::of(listed, ms)
+        ..Ran::read(rows, ms)
     };
     if nothing::found_none(&ran)
         && let Some(why) = nothing::why(this, session, cx).await
@@ -485,6 +359,12 @@ async fn answered(
         nothing::say(this, why, cx);
         return State::Done;
     }
+    let better = if again {
+        write::look_again(this, session, &ran, cx).await
+    } else {
+        None
+    };
+    let ran = better.unwrap_or(ran);
     let before = compare::before(this, session, &ran, cx).await;
     let ran = Ran { before, ..ran };
     let most = sent_now(this, session, cx);
@@ -548,7 +428,7 @@ async fn theirs(
             && rows.withheld.is_empty()
         {
             let ms = millis(started);
-            return answered(this, &session, (rows, ms), false, cx).await;
+            return answered(this, &session, (rows, ms), (false, false), cx).await;
         }
     }
     run_as_person(this, &session, cx).await
@@ -636,14 +516,7 @@ pub(super) async fn explain(
             return State::Done;
         }
     };
-    let held = Ran {
-        more: rows.more,
-        withheld: rows.withheld,
-        ..Ran::of(
-            Listed::new(rows.columns.into_vec(), rows.rows),
-            millis(started),
-        )
-    };
+    let held = Ran::read(rows, millis(started));
     let count = held.listed.rows.len();
     let Some(request) = summary_request(session, count, &held) else {
         set_phase(this, Phase::Done, "", cx);
@@ -827,6 +700,19 @@ async fn one_shot(
     words: Words,
     cx: &mut AsyncApp,
 ) -> (Option<Conversation>, Result<Stepped, Trouble>) {
+    let alone = (Arc::from(rules), Arc::from([]));
+    one_step(this, session, alone, conversation, words, cx).await
+}
+
+/// Sends one step with its rules and the tools it may ask for.
+async fn one_step(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    told: (Arc<str>, Arc<[Tool]>),
+    conversation: Conversation,
+    words: Words,
+    cx: &mut AsyncApp,
+) -> (Option<Conversation>, Result<Stepped, Trouble>) {
     // What a step that failed was thinking isn't this one's.
     this.update(cx, |assistant, _| {
         if let Some(turn) = assistant.turns.last_mut() {
@@ -842,7 +728,7 @@ async fn one_shot(
             &session.gateway,
             session.vendor,
             conversation,
-            (Arc::from(rules), Arc::from([])),
+            told,
             Some(heard),
         )
     });

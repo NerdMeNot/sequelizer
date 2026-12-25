@@ -105,7 +105,7 @@ pub(crate) fn tables_read(statement: &Statement<'_>) -> Vec<Name> {
 /// The names each `WITH` around the innermost of `levels` gives it: its own,
 /// and of an outer one those defined before it. A query being defined sees
 /// its own name only in a `WITH RECURSIVE`; without it, that is the table.
-fn named_at<'a>(statement: &Statement<'a>, levels: &[Range<usize>]) -> Vec<Cte<'a>> {
+pub(crate) fn named_at<'a>(statement: &Statement<'a>, levels: &[Range<usize>]) -> Vec<Cte<'a>> {
     let outer = levels.windows(2).flat_map(|pair| {
         let [outer, inner] = pair else {
             return Vec::new();

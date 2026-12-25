@@ -123,6 +123,19 @@ pub enum Source {
     Words,
 }
 
+impl Source {
+    /// The column or table it is, as a query names it; `None` for a value,
+    /// a time and what isn't a place.
+    #[must_use]
+    pub fn place(&self) -> Option<String> {
+        match self {
+            Self::Column { table, column } => Some(format!("{table}.{column}")),
+            Self::Table(table) => Some(format!("rows of {table}")),
+            _ => None,
+        }
+    }
+}
+
 /// One way a part may be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meaning {
@@ -234,6 +247,48 @@ impl Reading {
                 Outcome::Assumed { meaning, .. } => Some((at, part, meaning)),
                 _ => None,
             })
+    }
+
+    /// The parts whose column or table was guessed, with their places: what
+    /// the model may put right. A guessed value isn't one of them, as the
+    /// query names values by their place.
+    #[must_use]
+    pub fn guesses(&self) -> Vec<(usize, &Part)> {
+        self.parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| {
+                matches!(
+                    &part.outcome,
+                    Outcome::Assumed {
+                        meaning: Meaning {
+                            source: Source::Column { .. } | Source::Table(_),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            .collect()
+    }
+
+    /// The guess made for part `part` was wrong: it is `better`, still a
+    /// guess, with the one before offered beside it.
+    pub fn correct(&mut self, part: usize, better: Meaning) {
+        let Some(part) = self.parts.get_mut(part) else {
+            return;
+        };
+        if let Outcome::Assumed { meaning, others } = &part.outcome {
+            let others = std::iter::once(meaning)
+                .chain(others)
+                .filter(|other| other.source != better.source)
+                .cloned()
+                .collect();
+            part.outcome = Outcome::Assumed {
+                meaning: better,
+                others,
+            };
+        }
     }
 
     /// The person says the guess made for part `part` is right: it is one

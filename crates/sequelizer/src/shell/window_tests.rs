@@ -1499,8 +1499,36 @@ fn scripted_model(
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let asked = String::from_utf8(body).unwrap();
-            let said = reply(&asked).replace('\\', "\\\\").replace('"', "\\\"");
-            let said = said.replace('\n', "\\n");
+            // `CALL <tool> <arguments as JSON>`: a tool asked for, not words.
+            let said = reply(&asked);
+            if let Some(why) = said.strip_prefix("FAIL ") {
+                let body = format!("{{\"error\":{{\"message\":\"{why}\"}}}}");
+                write!(
+                    stream,
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                continue;
+            }
+            let call = said.strip_prefix("CALL ").and_then(|c| c.split_once(' '));
+            let quoted = |text: &str| {
+                let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{}\"", text.replace('\n', "\\n"))
+            };
+            let (delta, why) = match call {
+                Some((tool, arguments)) => (
+                    format!(
+                        "\"content\":\"\",\"tool_calls\":[{{\"index\":0,\"id\":\"call-1\",\
+                         \"type\":\"function\",\"function\":{{\"name\":\"{tool}\",\
+                         \"arguments\":{}}}}}]",
+                        quoted(arguments)
+                    ),
+                    "tool_calls",
+                ),
+                None => (format!("\"content\":{}", quoted(&said)), "stop"),
+            };
             let streams = asked.contains("\"stream\":true");
             log.lock().unwrap().push(asked);
             if streams {
@@ -1510,7 +1538,7 @@ fn scripted_model(
                      connection: close\r\n\r\n\
                      data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\
                      \"model\":\"none\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\
-                     \"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}],\
+                     {delta}}},\"finish_reason\":\"{why}\"}}],\
                      \"usage\":{{\"prompt_tokens\":400,\"completion_tokens\":40,\
                      \"total_tokens\":440}}}}\n\ndata: [DONE]\n\n"
                 )
@@ -1520,7 +1548,7 @@ fn scripted_model(
             let body = format!(
                 "{{\"id\":\"x\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"none\",\
                  \"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\
-                 \"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}],\
+                 {delta}}},\"finish_reason\":\"{why}\"}}],\
                  \"usage\":{{\"prompt_tokens\":400,\"completion_tokens\":40,\"total_tokens\":440}}}}"
             );
             write!(
@@ -3673,11 +3701,11 @@ fn an_answer_given_up_on_has_ways_on(cx: &mut TestAppContext) {
             .filter(|asked| asked.contains("Write one read-only query"))
             .count()
     };
-    assert_eq!(tries(&sent), 3);
+    assert_eq!(tries(&sent), 4);
 
     click("ask-again", cx);
-    until(cx, "three more tries", |cx| {
-        tries(&sent) == 6 && cx.debug_bounds("ask-again").is_some()
+    until(cx, "four more tries", |cx| {
+        tries(&sent) == 8 && cx.debug_bounds("ask-again").is_some()
     });
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     click("ask-reword", cx);

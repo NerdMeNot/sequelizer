@@ -16,6 +16,7 @@ mod lay_out;
 mod learn;
 mod lex;
 mod put_back;
+mod repeats;
 mod scope;
 mod split;
 mod typed;
@@ -30,6 +31,7 @@ pub use lex::{
     lex_line, line_tokens, tokens, tokens_from,
 };
 pub use put_back::put_back;
+pub use repeats::{Repeat, repeats};
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
 pub use typed::{Narrowed, is_sql, narrowing, without_values};
 pub use uses::{absent, tables_in};

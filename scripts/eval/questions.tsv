@@ -1,5 +1,5 @@
-# The assistant's golden questions on the demo database (sqz_demo, as
-# scripts/test-servers.sh seeds it). One a line, tab-separated:
+# The assistant's golden questions on the demo database (sqz_demo, made
+# from scripts/eval/demo.sql). One a line, tab-separated:
 #   kind <TAB> question <TAB> golden SQL (for `rows` only)
 # kinds:
 #   rows      the query it runs must return the golden rows (compared by
@@ -35,6 +35,9 @@ rows	How many audit events did each actor record?	SELECT actor, count(*) FROM au
 rows	How many orders were placed in 2026?	SELECT count(*) FROM public.orders WHERE placed_at >= '2026-01-01' AND placed_at < '2027-01-01'
 rows	What is the total order value in cents of refunded orders?	SELECT sum(cents) FROM public.orders WHERE status = 'refunded'
 rows	How many customers signed up in each country in November 2026?	SELECT country, count(*) FROM public.customers WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01' GROUP BY 1
+rows	What is the total order value in cents of orders that include product 7?	SELECT sum(o.cents) FROM public.orders o WHERE EXISTS (SELECT 1 FROM public.order_lines l WHERE l.order_id = o.id AND l.product_id = 7)
+rows	How many orders came in by phone in November 2026?	SELECT count(*) FROM public.orders WHERE channel = 'p' AND placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
+rows	What is the average order value in cents for orders with more than one line?	SELECT avg(o.cents) FROM public.orders o WHERE (SELECT count(*) FROM public.order_lines l WHERE l.order_id = o.id) > 1
 top	Which country's customers placed the most orders?	SELECT c.country, count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 top	Which status has the highest total order value?	SELECT status, sum(cents) FROM public.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 overview	Give me an overview of the orders table

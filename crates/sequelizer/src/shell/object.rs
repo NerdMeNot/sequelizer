@@ -168,6 +168,11 @@ impl Focusable for ObjectView {
 }
 
 impl ObjectView {
+    /// Whether there is something to show: its details, or why not.
+    pub(super) const fn is_read(&self) -> bool {
+        !matches!(self.read, Read::Reading { .. })
+    }
+
     /// What kind of object it shows, for its tab's mark.
     pub(super) fn names(&self) -> (&str, &str) {
         (&self.schema, &self.name)

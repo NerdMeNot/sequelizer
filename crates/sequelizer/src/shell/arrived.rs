@@ -140,6 +140,11 @@ impl Focusable for ArrivedView {
 }
 
 impl ArrivedView {
+    /// Whether there is something to show: its tables, or why not.
+    pub(super) const fn is_read(&self) -> bool {
+        !matches!(self.read, Read::Reading { .. } | Read::Waiting)
+    }
+
     pub(super) fn new(opened: Opened, cx: &Context<Self>) -> Self {
         let (saved, new) = opened
             .saved

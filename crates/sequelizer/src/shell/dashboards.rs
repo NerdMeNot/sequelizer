@@ -210,6 +210,11 @@ impl Focusable for Dashboards {
 }
 
 impl Dashboards {
+    /// Whether there is something to show yet.
+    pub(super) const fn is_read(&self) -> bool {
+        self.loaded
+    }
+
     pub(super) fn new(
         questions: Entity<Questions>,
         reader: Entity<Reader>,

@@ -204,10 +204,62 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         })
         .detach();
     }
+    dev_presses(cx);
     if !windows::in_background() {
         cx.activate(true);
     }
     Ok(())
+}
+
+/// `SEQUELIZER_DEV_PRESSES=<x>,<y>;<x>,<y>…` presses the first window at
+/// each place, in points from its top left, one a second from five seconds
+/// after start: a real press goes the way a person's does. For
+/// development, never in normal use.
+fn dev_presses(cx: &App) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+
+    let Ok(places) = std::env::var("SEQUELIZER_DEV_PRESSES") else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let pause = |seconds| std::time::Duration::from_secs(seconds);
+        cx.background_executor().timer(pause(4)).await;
+        for place in places.split(';') {
+            cx.background_executor().timer(pause(1)).await;
+            let Some((x, y)) = place.split_once(',') else {
+                continue;
+            };
+            let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) else {
+                continue;
+            };
+            let position = point(px(x), px(y));
+            cx.update(|cx| {
+                let Some(window) = cx.windows().first().copied() else {
+                    return;
+                };
+                let down = PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                });
+                let up = PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                });
+                window
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(down, cx);
+                        window.dispatch_event(up, cx);
+                    })
+                    .ok(); // closed since: nothing to press
+            });
+        }
+    })
+    .detach();
 }
 
 /// What Home shows first. For development and screenshots:

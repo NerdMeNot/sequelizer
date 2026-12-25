@@ -38,7 +38,7 @@ use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
-use crate::motion::{Refresh, arrive, soon};
+use crate::motion::{Held, Refresh, draw_again, soon};
 use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::shell::run_bar::save_button;
 use crate::theme::size::{
@@ -240,6 +240,8 @@ pub(super) struct TableView {
     waiting: Option<Connection>,
     /// Being read again, under what is shown.
     again: Option<Task<()>>,
+    /// The tab drawn: the one before while the one pressed has nothing yet.
+    drawn: Held<Sub>,
     /// Profile's statistics being read again, the same way.
     profiling: Option<Task<()>>,
     /// The column the person was sent to see: its line in Structure is
@@ -509,6 +511,7 @@ impl TableView {
             dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
             waiting: None,
             again: None,
+            drawn: Held::default(),
             profiling: None,
             at: None,
             scroll: ScrollHandle::new(),
@@ -741,6 +744,21 @@ impl TableView {
         match &self.read {
             Read::Ready(table) => Some(table),
             _ => None,
+        }
+    }
+
+    /// Whether there is something to show: the table's details are in, or
+    /// why they aren't.
+    pub(super) const fn is_read(&self) -> bool {
+        !matches!(self.read, Read::Reading { .. })
+    }
+
+    /// Whether the tab pressed has something to show.
+    fn tab_read(&self, cx: &gpui::App) -> bool {
+        match self.shown {
+            Sub::Data => !self.grid.read(cx).nothing_yet(),
+            Sub::Profile => !matches!(self.profile, Profiled::NotRead | Profiled::Reading { .. }),
+            _ => true,
         }
     }
 
@@ -1472,8 +1490,14 @@ impl TableView {
             )
     }
 
-    fn body(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        if self.shown == Sub::Meaning {
+    fn body(
+        &self,
+        shown: Sub,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if shown == Sub::Meaning {
             // Entity handles are cheap references.
             return div()
                 .flex_1()
@@ -1482,12 +1506,12 @@ impl TableView {
                 .children(self.meaning.as_ref().map(|(view, _)| view.clone()))
                 .into_any_element();
         }
-        if self.shown == Sub::Data
+        if shown == Sub::Data
             && let Some(denied) = self.denied(palette, cx)
         {
             return denied;
         }
-        if self.shown == Sub::Data {
+        if shown == Sub::Data {
             // Entity handles are cheap references.
             return div()
                 .flex_1()
@@ -1520,7 +1544,7 @@ impl TableView {
         let details = table.details();
         // What is known of it, read from Sequelizer's own file.
         let known = self.meaning.as_ref().map(|(view, _)| view.read(cx));
-        let lists: Vec<AnyElement> = match self.shown {
+        let lists: Vec<AnyElement> = match shown {
             Sub::Ddl => return self.ddl_tab(palette, cx).into_any_element(),
             Sub::Relations => {
                 let catalog = known.and_then(|known| known.catalog(cx));
@@ -1731,6 +1755,12 @@ impl Render for TableView {
                 _ => {}
             });
         }
+        let read = self.tab_read(cx);
+        let shown = self
+            .drawn
+            .draw(self.shown, read, cx.background_executor().now(), |after| {
+                draw_again(after, cx)
+            });
         let palette = theme::palette(cx);
         div()
             .track_focus(&self.focus)
@@ -1740,16 +1770,15 @@ impl Render for TableView {
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .child(self.header(window, palette, cx))
-            .child(arrive(
-                self.shown.label(),
+            .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(self.body(window, palette, cx)),
-            ))
+                    .child(self.body(shown, window, palette, cx)),
+            )
             .children(self.used_by(window, palette, cx))
             .relative()
             .children(

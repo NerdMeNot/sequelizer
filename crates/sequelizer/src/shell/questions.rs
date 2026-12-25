@@ -256,6 +256,11 @@ pub(super) fn today() -> Day {
 }
 
 impl Questions {
+    /// Whether there is something to show yet.
+    pub(super) const fn is_read(&self) -> bool {
+        self.loaded
+    }
+
     pub(super) fn new(reader: Entity<Reader>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             TextField::new("", cx)

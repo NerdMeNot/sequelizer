@@ -71,7 +71,7 @@ use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::local::Local;
-use crate::motion::arrive;
+use crate::motion::{Held, draw_again};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette, size};
 use crate::windows::{self, Opening, Then};
@@ -250,6 +250,9 @@ pub struct Shell {
     /// The tabs, or the full page that covers them. With the tab in front
     /// it says which section the window is in (`sections.rs`).
     surface: Surface,
+    /// What is drawn while what was asked for is being read: the section,
+    /// and the page of the tab in front.
+    drawn: (Held<Surface>, Held<AnyView>),
     /// What is known about the database, once its page was shown: a
     /// description under way goes on with the page closed.
     meaning: Option<MeaningHold>,
@@ -571,14 +574,19 @@ enum Shown {
 
 impl ObjectTab {
     fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.keyboard(cx).focus(window, cx);
+    }
+
+    /// What has the keyboard while it is in front.
+    fn keyboard(&self, cx: &App) -> FocusHandle {
         match &self.view {
-            Shown::Table(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Other(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Arrived(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Database(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Changed(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Schema(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Shown::Compare(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            Shown::Table(view) => view.read(cx).focus_handle(cx),
+            Shown::Other(view) => view.read(cx).focus_handle(cx),
+            Shown::Arrived(view) => view.read(cx).focus_handle(cx),
+            Shown::Database(view) => view.read(cx).focus_handle(cx),
+            Shown::Changed(view) => view.read(cx).focus_handle(cx),
+            Shown::Schema(view) => view.read(cx).focus_handle(cx),
+            Shown::Compare(view) => view.read(cx).focus_handle(cx),
         }
     }
 
@@ -609,6 +617,18 @@ impl ObjectTab {
             | Shown::Changed(_)
             | Shown::Schema(_)
             | Shown::Compare(_) => None,
+        }
+    }
+
+    /// Whether it has something to show yet.
+    pub(super) fn is_read(&self, cx: &App) -> bool {
+        match &self.view {
+            Shown::Table(view) => view.read(cx).is_read(),
+            Shown::Other(view) => view.read(cx).is_read(),
+            Shown::Arrived(view) => view.read(cx).is_read(),
+            Shown::Database(view) => view.read(cx).is_read(),
+            // Drawn from what the window holds.
+            Shown::Changed(_) | Shown::Schema(_) | Shown::Compare(_) => true,
         }
     }
 
@@ -877,6 +897,7 @@ impl Shell {
             unsaved_target,
             list_open: true,
             surface: Surface::Work,
+            drawn: Default::default(),
             meaning: None,
             dragging: false,
             txn: Txn::default(),
@@ -4403,49 +4424,106 @@ impl Shell {
             })
     }
 
+    /// The section and the tab's page to draw: what was asked for, or while
+    /// it has nothing to show yet, for a moment, what was there before.
+    fn what_to_draw(&mut self, cx: &Context<Self>) -> (Surface, Option<AnyView>) {
+        let now = cx.background_executor().now();
+        let open = self.link.connection().is_some();
+        let object = self
+            .active_tab()
+            .and_then(|tab| tab.object.as_ref())
+            .map(|object| (object.element(), !open || object.is_read(cx)));
+        let work_read = object.as_ref().is_none_or(|(_, read)| *read);
+        let read = match self.surface {
+            Surface::Optimise => self.optimise.view.read(cx).is_read(),
+            Surface::Monitor => self.monitor.view.read(cx).is_read(),
+            Surface::Questions => self.questions.view.read(cx).is_read(),
+            Surface::Dashboards => self.dashboards.view.read(cx).is_read(),
+            Surface::Work => work_read,
+            Surface::Converse => true,
+        };
+        let (section, page) = &mut self.drawn;
+        let surface = section.draw(self.surface, read, now, |after| draw_again(after, cx));
+        let object = if let Some((view, read)) = object {
+            Some(page.draw(view, read, now, |after| draw_again(after, cx)))
+        } else {
+            // A query is whole at once, and isn't one view to keep.
+            page.forget();
+            None
+        };
+        (surface, object)
+    }
+
+    /// What has the keyboard when that is a page not drawn yet: a key
+    /// pressed meanwhile (⌘6 then ⌘7) would otherwise reach nothing.
+    fn keyboard_of_undrawn(
+        &self,
+        drawn: Surface,
+        page: Option<&AnyView>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<FocusHandle> {
+        let object = self.active_tab().and_then(|tab| tab.object.as_ref());
+        let undrawn = match self.surface {
+            Surface::Work => object
+                .filter(|object| drawn != Surface::Work || page != Some(&object.element()))
+                .map(|object| object.keyboard(cx)),
+            _ if drawn == self.surface => None,
+            Surface::Optimise => Some(self.optimise.view.read(cx).focus_handle(cx)),
+            Surface::Monitor => Some(self.monitor.view.read(cx).focus_handle(cx)),
+            Surface::Questions => Some(self.questions.view.read(cx).focus_handle(cx)),
+            Surface::Dashboards => Some(self.dashboards.view.read(cx).focus_handle(cx)),
+            Surface::Converse => None,
+        };
+        undrawn.filter(|keyboard| keyboard.is_focused(window))
+    }
+
     /// Between the title and status bars: the rail, then Work's list and
     /// tabs or a full page in their place, then the assistant's dock.
-    fn middle(&self, work: impl IntoElement, palette: &Palette, cx: &Context<Self>) -> gpui::Div {
+    fn middle(
+        &self,
+        drawn: Surface,
+        work: impl IntoElement,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let row = div()
             .flex()
             .flex_1()
             .min_h_0()
             .child(self.rail(palette, cx));
-        if self.converse_shown() {
+        if drawn == Surface::Converse {
             // Entity handles are cheap references.
             let view = self.converse.view.clone();
-            return row.child(arrive(
-                "converse",
-                div().flex_1().min_w_0().h_full().child(view),
-            ));
+            return row.child(div().flex_1().min_w_0().h_full().child(view));
         }
-        if self.dashboards_shown() {
+        if drawn == Surface::Dashboards {
             // Entity handles are cheap references.
             let view = self.dashboards.view.clone();
             let bar = self.dashboard_came_bar(palette, cx);
             let page = came::over_page(bar, self.list_open, view);
-            return row.child(arrive("dashboards", page));
+            return row.child(page);
         }
-        if self.optimise_shown() {
+        if drawn == Surface::Optimise {
             // An entity handle is a cheap reference.
             let view = self.optimise.view.clone();
             let bar = self.slow_bar(palette, cx);
             let page = came::over_page(bar, self.list_open, view);
-            return row.child(arrive("optimise", page));
+            return row.child(page);
         }
-        if self.monitor_shown() {
+        if drawn == Surface::Monitor {
             // An entity handle is a cheap reference.
             let view = self.monitor.view.clone();
             let bar = self.monitor_came_bar(palette, cx);
             let page = came::over_page(bar, self.list_open, view);
-            return row.child(arrive("monitor", page));
+            return row.child(page);
         }
-        if self.questions_shown() {
+        if drawn == Surface::Questions {
             // Entity handles are cheap references.
             let view = self.questions.view.clone();
             let bar = self.question_came_bar(palette, cx);
             let page = came::over_page(bar, self.list_open, view);
-            return row.child(arrive("questions", page));
+            return row.child(page);
         }
         let row = row
             .when(self.list_open, |row| row.child(self.list(palette, cx)))
@@ -4652,7 +4730,9 @@ impl Render for Shell {
             // Nothing is typed into a tab the page covers.
             window.focus(&self.focus, cx);
         }
-        let work = self.work_area(palette, cx);
+        let (surface, page) = self.what_to_draw(cx);
+        let waiting = self.keyboard_of_undrawn(surface, page.as_ref(), window, cx);
+        let work = self.work_area(page, palette, cx);
         Self::moving_actions(div(), cx)
             .ui()
             .track_focus(&self.focus)
@@ -4719,7 +4799,8 @@ impl Render for Shell {
             .body()
             .child(self.title_bar(window, palette, cx))
             .children(self.offline_bar(palette, cx))
-            .child(self.middle(work, palette, cx))
+            .child(self.middle(surface, work, palette, cx))
+            .children(waiting.map(|keyboard| div().track_focus(&keyboard)))
             .child(self.status_bar(palette, cx))
             .child(self.peek.clone())
             .relative()

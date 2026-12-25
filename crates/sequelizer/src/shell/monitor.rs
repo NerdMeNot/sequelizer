@@ -141,6 +141,11 @@ impl Focusable for Monitor {
 }
 
 impl Monitor {
+    /// Whether there is something to show yet.
+    pub(super) const fn is_read(&self) -> bool {
+        self.place.is_none() || self.now.is_some()
+    }
+
     pub(super) fn new(optimise: Entity<Optimise>, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),

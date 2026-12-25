@@ -3905,6 +3905,8 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
             cx.dispatch_action(super::GoBack);
             cx.run_until_parked();
         } else {
+            // The page before stays until this one has something to show.
+            until(cx, page, |cx| cx.debug_bounds("came-back").is_some());
             click("came-back", cx);
         }
         assert!(shell.read_with(cx, |s, _| s.converse_shown()), "{page}");

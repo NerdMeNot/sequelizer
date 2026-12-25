@@ -248,6 +248,11 @@ fn decided(store: &Store, server: &str) -> Decided {
 }
 
 impl Optimise {
+    /// Whether there is something to show yet.
+    pub(super) const fn is_read(&self) -> bool {
+        self.place.is_none() || !matches!(self.got, Got::Nothing)
+    }
+
     pub(super) fn new(reader: Entity<Reader>, window: &Window, cx: &mut Context<Self>) -> Self {
         // An entity handle is a cheap reference.
         let through = reader.clone();

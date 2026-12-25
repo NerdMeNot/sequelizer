@@ -1,15 +1,19 @@
-//! What moves, and only because something happened: a page fades in as it
-//! takes another's place, a Refresh turns while it reads, and "Reading…"
-//! waits a moment before it is said. Each ends by itself, so a window
-//! nobody touches draws nothing, and none of it plays where the Mac is
-//! set to reduce motion.
+//! What moves, and only because something happened: a Refresh turns while
+//! it reads, and "Reading…" waits a moment before it is said. Each ends by
+//! itself, so a window nobody touches draws nothing, and none of it plays
+//! where the Mac is set to reduce motion.
+//!
+//! A page never fades: one that starts unseen shows what is behind the
+//! window first, a flash at every change of tab. It is there whole from its
+//! first frame, and what the two have in common stays where it is. One
+//! still being read leaves the page before it in place for a moment
+//! ([`Held`]).
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt as _, App, ClickEvent, ElementId, IntoElement, RenderOnce,
-    SharedString, Styled, Transformation, Window, div, ease_out_quint, prelude::*, px, radians,
-    rgb, svg,
+    Animation, AnimationExt as _, App, ClickEvent, Context, ElementId, IntoElement, RenderOnce,
+    SharedString, Styled, Task, Transformation, Window, div, prelude::*, px, radians, rgb, svg,
 };
 
 use crate::assets::Icon;
@@ -17,27 +21,15 @@ use crate::theme;
 use crate::theme::size::{ICON, ICON_BUTTON, RADIUS};
 use crate::ui::tip;
 
-/// How long a page takes to come in: seen, and never waited for.
-const ARRIVE: Duration = Duration::from_millis(140);
+/// How long a page that has nothing to show yet leaves the one before it in
+/// place: most reads are in by then, and a longer one is worth seeing.
+const HELD: Duration = Duration::from_millis(200);
 /// One turn of a Refresh.
 const TURN: Duration = Duration::from_millis(650);
 /// How long a read may take before it is worth saying so, and how long
 /// the words then take to come.
 const PATIENCE: Duration = Duration::from_millis(250);
 const SAID: Duration = Duration::from_millis(150);
-
-/// `page` fades in when it takes the place of one with another `id`.
-/// Nothing moves: its place is its own from the first frame.
-pub fn arrive<E>(id: impl Into<ElementId>, page: E) -> impl IntoElement
-where
-    E: Styled + IntoElement + 'static,
-{
-    page.with_animation(
-        id,
-        Animation::new(ARRIVE).with_easing(ease_out_quint()),
-        Styled::opacity,
-    )
-}
 
 /// `words` about something being read, said only once it has taken long
 /// enough to wonder: a quick read shows nothing, instead of a flash.
@@ -49,6 +41,69 @@ where
     words.with_animation(id, Animation::new(PATIENCE + SAID), move |words, t| {
         let since = t.mul_add(whole, -PATIENCE.as_secs_f32());
         words.opacity((since / SAID.as_secs_f32()).clamp(0., 1.))
+    })
+}
+
+/// Which page to draw while the one asked for is being read: the one before
+/// it, for a moment, so the change is one frame and never an empty page and
+/// then a full one.
+pub struct Held<T> {
+    /// Drawn last with something to show.
+    last: Option<T>,
+    /// Since when `last` stands in for another, and what draws again once
+    /// it has for long enough.
+    since: Option<(Instant, Task<()>)>,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            since: None,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> Held<T> {
+    /// What to draw at `now` when `asked` is asked for and is `read` or
+    /// still has nothing to show. `wake` draws again after so long.
+    pub fn draw(
+        &mut self,
+        asked: T,
+        read: bool,
+        now: Instant,
+        wake: impl FnOnce(Duration) -> Task<()>,
+    ) -> T {
+        if read {
+            // Kept to stand in for the next: a page is a cheap handle.
+            self.last = Some(asked.clone());
+            self.since = None;
+            return asked;
+        }
+        let Some(last) = self.last.as_ref().filter(|last| **last != asked) else {
+            return asked;
+        };
+        let since = self.since.get_or_insert_with(|| (now, wake(HELD))).0;
+        if now.saturating_duration_since(since) < HELD {
+            return last.clone(); // the same cheap handle
+        }
+        self.last = None;
+        self.since = None;
+        asked
+    }
+
+    /// Nothing stands in for what is drawn next.
+    pub fn forget(&mut self) {
+        self.last = None;
+        self.since = None;
+    }
+}
+
+/// Draws the view again `after` so long: what [`Held::draw`] waits on.
+pub fn draw_again<V: 'static>(after: Duration, cx: &Context<V>) -> Task<()> {
+    cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(after).await;
+        view.update(cx, |_, cx| cx.notify()).ok(); // closed meanwhile
     })
 }
 
@@ -233,5 +288,33 @@ mod tests {
             assert!(at >= last, "{at} after {last}");
             last = at;
         }
+    }
+
+    /// A table opened from the list drew an empty page for a frame before
+    /// its columns came, which was seen as a flicker.
+    #[test]
+    fn the_page_before_stays_until_the_next_is_read() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let wake = |_| Task::ready(());
+        let mut held = Held::default();
+        assert_eq!(held.draw("orders", false, start, wake), "orders");
+        assert_eq!(held.draw("orders", true, after(10), wake), "orders");
+
+        // Another, read soon: the change is one step.
+        assert_eq!(held.draw("users", false, after(1_000), wake), "orders");
+        assert_eq!(held.draw("users", true, after(1_020), wake), "users");
+
+        // One read slowly is shown as being read, and stays so.
+        assert_eq!(held.draw("events", false, after(2_000), wake), "users");
+        assert_eq!(held.draw("events", false, after(2_199), wake), "users");
+        assert_eq!(held.draw("events", false, after(2_200), wake), "events");
+        assert_eq!(held.draw("events", false, after(2_300), wake), "events");
+
+        // What is shown, read again, is itself.
+        assert_eq!(held.draw("events", true, after(3_000), wake), "events");
+        assert_eq!(held.draw("events", false, after(3_100), wake), "events");
+        held.forget();
+        assert_eq!(held.draw("orders", false, after(3_200), wake), "orders");
     }
 }

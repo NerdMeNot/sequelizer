@@ -699,6 +699,11 @@ impl ResultGrid {
         });
     }
 
+    /// A first read is under way, with no rows yet to show.
+    pub const fn nothing_yet(&self) -> bool {
+        matches!(self.state, State::Running { .. })
+    }
+
     /// A statement runs, or the table is being read again.
     pub fn is_running(&self) -> bool {
         match &self.state {

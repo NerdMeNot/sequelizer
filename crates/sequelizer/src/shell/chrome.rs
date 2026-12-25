@@ -4,9 +4,9 @@
 //! `theme::size`, type from `theme::ty`, pieces from `ui`.
 
 use gpui::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::*, px, relative,
-    rgb,
+    AnyView, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::*,
+    px, relative, rgb,
 };
 
 use super::run_bar::{blank_query, rows_here};
@@ -14,7 +14,6 @@ use super::sections::{Section, go_to_anything};
 use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
-use crate::motion::arrive;
 use crate::theme::Palette;
 use crate::theme::size::{
     ICON_SMALL, PAGE, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TIGHT, TITLE_BAR,
@@ -71,12 +70,17 @@ impl Shell {
     }
 
     /// Tabs, and the active tab's editor, its run bar and its results.
-    pub(super) fn work_area(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn work_area(
+        &self,
+        page: Option<AnyView>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let Some(tab) = self.active_tab() else {
             return div().flex_1();
         };
         if tab.waiting.is_some() || tab.object.is_some() {
-            return self.object_area(tab, palette, cx);
+            return self.object_area(tab, page, palette, cx);
         }
         let under = self
             .optimise_under(tab, palette, cx)
@@ -92,8 +96,7 @@ impl Shell {
             .children(self.optimise_bar(palette, cx))
             .children(self.monitor_bar(palette, cx))
             .children(self.comments_bar(palette, cx))
-            .child(arrive(
-                ("query-tab", tab.number),
+            .child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -133,11 +136,17 @@ impl Shell {
                             }))
                             .children(self.carried_card(tab, palette, cx)),
                     ),
-            ))
+            )
     }
 
     /// An object's tab: its view, or, not connected yet, how that goes.
-    fn object_area(&self, tab: &QueryTab, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn object_area(
+        &self,
+        tab: &QueryTab,
+        page: Option<AnyView>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         // Neither the database's page nor a tab brought back has anything
         // to say before then.
         let unread = tab.waiting.is_some()
@@ -154,19 +163,16 @@ impl Shell {
             .child(self.tab_strip(palette, cx))
             .children(self.lost_banner(palette, cx))
             .children(self.came_bar(palette, cx))
-            .child(arrive(
-                ("object-tab", tab.number),
-                div().flex_1().min_h_0().w_full().map(|area| {
-                    if unread && self.link.connection().is_none() {
-                        area.child(self.not_open(palette))
-                    } else if let Some(object) = &tab.object {
-                        area.child(object.element())
-                    } else {
-                        // Read on the next frame.
-                        area.bg(rgb(palette.work))
-                    }
-                }),
-            ))
+            .child(div().flex_1().min_h_0().w_full().map(|area| {
+                if unread && self.link.connection().is_none() {
+                    area.child(self.not_open(palette))
+                } else if let Some(page) = page {
+                    area.child(page)
+                } else {
+                    // Read on the next frame.
+                    area.bg(rgb(palette.work))
+                }
+            }))
     }
 
     /// The tabs of the section in front. The active one joins the surface

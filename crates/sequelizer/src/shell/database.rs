@@ -124,6 +124,11 @@ fn read(store: &Store, group: i64) -> Result<Ready, Error> {
 }
 
 impl DatabaseView {
+    /// Whether there is something to show: its details, or why not.
+    pub(super) const fn is_read(&self) -> bool {
+        !matches!(self.read, Read::Reading { .. })
+    }
+
     pub(super) fn new(group: (i64, SharedString), here: i64, cx: &Context<Self>) -> Self {
         let mut view = Self {
             focus: cx.focus_handle(),

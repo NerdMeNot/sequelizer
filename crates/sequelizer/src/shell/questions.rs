@@ -8,6 +8,7 @@
 pub(super) mod absent;
 mod blank;
 mod build;
+mod cards;
 pub(super) mod closer;
 pub(super) mod column;
 mod dev;
@@ -36,6 +37,7 @@ use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Chart, Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom, Step};
 use sequelizer_engine::result::Cell;
+use sequelizer_sql::begin::{Begin, begin};
 use sequelizer_sql::put_back;
 use sequelizer_store::{KeptAs, NewQuestion, Question, SavedConnection, Scope, Version};
 
@@ -53,7 +55,7 @@ use crate::charts::{Drawn, Listed};
 use crate::editor::{Source, SqlEditor};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{LIST, TOOLBAR};
+use crate::theme::size::{LIST, RAIL, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self};
 
@@ -256,6 +258,9 @@ pub(super) struct Questions {
     dashboards: Option<WeakEntity<Dashboards>>,
     /// The conversations' names, for where a question came from.
     threads: Vec<(i64, SharedString)>,
+    /// What stands on the questions' cards, and the one being read.
+    previews: Vec<(i64, cards::Preview)>,
+    previewing: Option<cards::Reading>,
     _search_events: Subscription,
 }
 
@@ -317,6 +322,8 @@ impl Questions {
             meaning: None,
             dashboards: None,
             threads: Vec::new(),
+            previews: Vec::new(),
+            previewing: None,
             _search_events: events,
         }
     }
@@ -336,6 +343,8 @@ impl Questions {
             return;
         }
         self.place = Some(place);
+        self.previews.clear();
+        self.previewing = None;
         self.open = None;
         self.choosing = None;
         self.shelf = Shelf::All;
@@ -358,6 +367,7 @@ impl Questions {
     /// The window connected, having opened without: the question open is
     /// asked now, if it couldn't be.
     pub(super) fn connected(&mut self, cx: &mut Context<Self>) {
+        self.previews.retain(|(_, preview)| !preview.is_offline());
         let waits = |open: &Open| matches!(&open.answer, Answer::Failed(why) if *why == OFFLINE);
         if self.open.as_deref().is_some_and(waits) {
             self.run(cx);
@@ -404,6 +414,28 @@ impl Questions {
 
     fn ai_on(&self, cx: &App) -> bool {
         ai_switch::on(self.connection, cx)
+    }
+
+    /// The tables worth beginning with, the busiest first, and what is
+    /// worth looking at in each: decided from their columns, nothing read.
+    pub(super) fn begins(&self, most: usize, cx: &App) -> Vec<Begin> {
+        let meaning = self.meaning.as_ref().and_then(WeakEntity::upgrade);
+        let known = meaning.as_ref().map(|meaning| meaning.read(cx));
+        let catalog = &self.source.catalog;
+        let mut tables: Vec<_> = catalog.tables().iter().collect();
+        tables.sort_by_key(|table| std::cmp::Reverse((table.uses, table.row_estimate)));
+        tables
+            .into_iter()
+            .filter(|table| table.row_estimate != Some(0))
+            .filter_map(|table| {
+                let facts = known.and_then(|known| known.facts_of(&table.name));
+                if facts.is_some_and(|facts| facts.deprecated.is_some()) {
+                    return None;
+                }
+                begin(table, catalog, facts)
+            })
+            .take(most)
+            .collect()
     }
 
     // ---- What is kept ----
@@ -556,7 +588,7 @@ impl Questions {
         }
     }
 
-    fn load(&self, cx: &Context<Self>) {
+    pub(super) fn load(&self, cx: &Context<Self>) {
         self.keep(|_, _| Ok(()), |_, _, _| {}, cx);
     }
 
@@ -929,6 +961,7 @@ impl Questions {
         if let Some(kept) = open.kept.as_ref().filter(|_| !open.changing()) {
             // The store's own copy.
             let (id, look) = (kept.id, open.sheet.look.clone());
+            self.forget_preview(id);
             self.keep(
                 move |store, _| store.look_question(id, &look),
                 |view, done, _| {
@@ -979,6 +1012,7 @@ impl Questions {
             },
             move |view, done, cx| match done {
                 Ok(()) => {
+                    view.forget_preview(id);
                     if let Some(open) = view.open.as_mut().filter(|open| open.is(id)) {
                         open.mode = Mode::Asked;
                         open.side = Side::Facts;
@@ -1187,12 +1221,15 @@ impl Render for Questions {
         self.dev_step(window, cx);
         self.edit_if_asked(window, cx);
         let palette = theme::palette(cx);
-        let page = match &self.open {
-            Some(open) => match open.beside {
+        let page = if let Some(open) = &self.open {
+            match open.beside {
                 Some(number) => Self::versions_page(open, number, self.source.dialect, palette, cx),
                 None => self.question_page(open, window, palette, cx),
-            },
-            None => self.shelf_page(palette, cx),
+            }
+        } else {
+            let beside = RAIL + if self.list_open { LIST } else { 0. };
+            let width = f32::from(window.viewport_size().width) - beside;
+            self.shelf_page(width, palette, cx)
         };
         div()
             .key_context(CONTEXT)

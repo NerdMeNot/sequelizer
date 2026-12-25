@@ -1,0 +1,199 @@
+//! A first dashboard, made from a table: what it asks is decided from the
+//! table's columns and what is known of them (`sequelizer-sql`'s `begin`),
+//! with no AI. It opens being changed: Done keeps it, and what was taken
+//! off goes, as all of it does on Discard.
+
+use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px, rgb};
+use sequelizer_engine::dashboard::{Board, Shown, Shows};
+use sequelizer_engine::question::{CameFrom, Step, called};
+use sequelizer_sql::begin::{Begin, Starts};
+use sequelizer_store::NewQuestion;
+
+use super::{Dashboards, Open};
+use crate::assets::Icon;
+use crate::shell::questions::{answer_of, today};
+use crate::theme::Palette;
+use crate::theme::size::{HAIR, ICON, RADIUS_LARGE, S2, S3};
+use crate::theme::ty::Type as _;
+use crate::ui::icon;
+
+/// The most tables offered to start from.
+const OFFERED: usize = 4;
+/// Above this many rows a table isn't looked at first: that reads it whole.
+const LOOKED: u64 = 5_000_000;
+/// How many of its answers an offer names.
+const NAMED: usize = 3;
+
+impl Dashboards {
+    /// The tables a first dashboard can be made from, and what it would
+    /// show, a press each.
+    pub(super) fn starting_points(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let begins = self.questions.read(cx).begins(OFFERED, cx);
+        if begins.is_empty() {
+            return None;
+        }
+        let making = self.making.is_some();
+        let cards = begins.into_iter().enumerate().map(|(at, begin)| {
+            let asked = begin.dashboard(self.source.dialect, Step::Month);
+            let mut names = asked.iter().map(|starts| &*starts.name).skip(1);
+            let first: Vec<&str> = names.by_ref().take(NAMED).collect();
+            let more = names.count();
+            let said = if more == 0 {
+                first.join(", ")
+            } else {
+                format!("{} and {more} more", first.join(", "))
+            };
+            div()
+                .id(("make-from", at))
+                .debug_selector(move || format!("make-from-{at}"))
+                .px(px(S3))
+                .py(px(S3))
+                .flex()
+                .items_start()
+                .gap(px(S3))
+                .rounded(px(RADIUS_LARGE))
+                .border_1()
+                .border_color(rgb(palette.line))
+                .bg(rgb(palette.work))
+                .when(!making, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(rgb(palette.hover)))
+                })
+                .child(
+                    div()
+                        .pt(px(HAIR))
+                        .child(icon(Icon::Table, ICON, palette.kinds.table)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .medium()
+                                .truncate()
+                                .child(begin.table().table.to_string()),
+                        )
+                        .child(
+                            div()
+                                .small()
+                                .truncate()
+                                .text_color(rgb(palette.muted))
+                                .child(said),
+                        ),
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.make(&begin, window, cx);
+                }))
+        });
+        Some(
+            div()
+                .max_w(px(560.))
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .children(cards),
+        )
+    }
+
+    /// Makes one from a table, its time gathered so its shape shows, and
+    /// opens it to be changed.
+    pub(super) fn make(&mut self, begin: &Begin, window: &Window, cx: &mut Context<Self>) {
+        if self.making.is_some() || self.must_finish(cx) {
+            return;
+        }
+        let dialect = self.source.dialect;
+        let table = begin.table();
+        let small = self
+            .source
+            .catalog
+            .get(table)
+            .and_then(|table| table.row_estimate)
+            .is_some_and(|rows| rows <= LOOKED);
+        let look = begin.look(dialect).filter(|_| small);
+        let reader = self.reader.downgrade();
+        let begin = begin.clone(); // the reading outlives the press
+        let name = called(&table.table);
+        self.making = Some(cx.spawn_in(window, async move |view, cx| {
+            let read = match look {
+                Some(sql) => answer_of(&reader, &sql, None, 1, cx).await.ok(),
+                None => None,
+            };
+            let row = read.as_ref().and_then(|read| read.listed.rows.first());
+            let (begin, step) = begin.looked(row.map(|row| &**row), today());
+            let made = begin.dashboard(dialect, step);
+            view.update_in(cx, |view, _, cx| view.keep_made(name, made, cx))
+                // The window closed meanwhile.
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Keeps the questions of a dashboard being made, in a folder of its
+    /// name, and opens it with each on it.
+    fn keep_made(&self, name: String, made: Vec<Starts>, cx: &Context<Self>) {
+        let looks: Vec<_> = made.iter().map(|starts| starts.look.chart).collect();
+        let folder: Box<str> = name.as_str().into();
+        self.keep(
+            move |store, scope| {
+                made.into_iter()
+                    .map(|starts| {
+                        let new = NewQuestion {
+                            name: starts.name.into(),
+                            folder: folder.clone(), // each is kept with it
+                            came: CameFrom::Questions,
+                            look: starts.look,
+                            asks: starts.asks,
+                            ..NewQuestion::default()
+                        };
+                        store.save_question(scope, &new)
+                    })
+                    .collect::<sequelizer_store::Result<Vec<i64>>>()
+            },
+            move |view, done, cx| {
+                view.making = None;
+                let made = match done {
+                    Ok(made) => made,
+                    Err(reason) => {
+                        view.trouble(reason);
+                        return;
+                    }
+                };
+                let board =
+                    made.iter()
+                        .zip(looks)
+                        .fold(Board::named(&name), |board, (question, chart)| {
+                            let shown = Shows::Question(Box::new(Shown::of(*question)));
+                            board.with(0, shown, chart)
+                        });
+                let left = view.open.replace(Open::new(None, board));
+                // One never kept has nothing to come back to.
+                view.seen.extend(left.filter(|left| left.id.is_some()));
+                view.edit_made(made, cx);
+                view.questions
+                    .update(cx, |questions, cx| questions.load(cx));
+            },
+            cx,
+        );
+    }
+
+    /// Forgets those of `made` that aren't on `board`: they were made for
+    /// it alone.
+    pub(super) fn forget_made(&self, made: Vec<i64>, board: &Board, cx: &Context<Self>) {
+        let kept = board.questions();
+        let gone: Vec<i64> = made.into_iter().filter(|id| !kept.contains(id)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.keep(
+            move |store, _| {
+                gone.into_iter()
+                    .try_for_each(|id| store.forget_question(id).map(|_| ()))
+            },
+            |view, _, cx| {
+                view.questions
+                    .update(cx, |questions, cx| questions.load(cx));
+            },
+            cx,
+        );
+    }
+}

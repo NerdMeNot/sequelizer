@@ -83,6 +83,8 @@ pub(super) struct Edit {
     pub side: Side,
     /// Its name, or a page's, being typed.
     pub naming: Option<(Named, Entity<TextField>, Subscription)>,
+    /// The questions made for it, gone with it or once taken off.
+    made: Vec<i64>,
 }
 
 impl Edit {
@@ -95,6 +97,7 @@ impl Edit {
             held: None,
             side: Side::None,
             naming: None,
+            made: Vec::new(),
         }
     }
 }
@@ -116,6 +119,28 @@ impl Dashboards {
         });
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// One made from a table is open to be changed, over the questions
+    /// `made` for it, and its answers are read.
+    pub(super) fn edit_made(&mut self, made: Vec<i64>, cx: &Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let edit = Edit {
+            made,
+            ..Edit::of(open.board.clone()) // what Undo goes back to
+        };
+        open.edit = Some(Box::new(edit));
+        // What they ask is read with the dashboards'.
+        self.keep(
+            |_, _| Ok(()),
+            |view, _, cx| {
+                view.redraw(cx);
+                view.read(cx);
+            },
+            cx,
+        );
     }
 
     /// "+": an empty one, its name ready to be typed; `question` is on it
@@ -201,9 +226,12 @@ impl Dashboards {
                 Ok(kept) => {
                     if let Some(open) = view.open.as_mut().filter(|open| open.id == id) {
                         open.id = Some(kept);
-                        open.edit = None;
+                        let made = open.edit.take().map_or_default(|edit| edit.made);
+                        // The page's own copy outlives this borrow.
+                        let board = open.board.clone();
                         open.pop = None;
                         open.trouble = None;
+                        view.forget_made(made, &board, cx);
                     }
                     view.back_to_list(cx);
                     // One deleted meanwhile is gone, not brought back.
@@ -230,6 +258,7 @@ impl Dashboards {
         open.trouble = None;
         if open.id.is_none() {
             self.open = None;
+            self.forget_made(edit.made, &Board::default(), cx);
         } else {
             open.board = edit.was;
             self.redraw(cx);

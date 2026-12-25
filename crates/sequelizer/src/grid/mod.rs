@@ -1443,6 +1443,14 @@ impl ResultGrid {
             .collect()
     }
 
+    /// How wide the rows are when none of them is cut.
+    pub fn width(&self) -> Option<f32> {
+        match &self.state {
+            State::Rows(rows) => Some(element::whole_width(rows)),
+            _ => None,
+        }
+    }
+
     /// The statement whose result this is.
     pub fn asked(&self) -> Option<&str> {
         self.asked.as_deref()

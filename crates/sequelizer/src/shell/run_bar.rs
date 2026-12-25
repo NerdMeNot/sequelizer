@@ -258,7 +258,9 @@ impl Shell {
     /// Over the rows: each result and the plan to pick from, the rows and
     /// their time. Nothing until there is a result.
     pub(super) fn results_bar(
+        &self,
         tab: &QueryTab,
+        panel: f32,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -333,6 +335,7 @@ impl Shell {
                     )
                 })
                 .child(div().flex_1())
+                .children(self.beside_button(tab, panel, palette, cx))
                 .when(exportable, |d| {
                     d.child(
                         Button::new("export-open", "Export")

@@ -24,7 +24,7 @@ use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::dot;
-use crate::units::figure;
+use crate::units::{figure, grouped, index_of};
 
 /// What was pressed on an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,21 +265,36 @@ impl Drawn {
                     parts::figure_tile((name, *now), called, before.as_ref(), way, palette);
                 Some(whole(id, figure, press).size_full().into_any_element())
             }
-            (Plot::Along { marks, series }, Chart::Bars) => Some(
-                parts::bars(
-                    id,
-                    (marks, series),
-                    &self.marked,
-                    usize::MAX,
-                    press,
-                    palette,
+            (Plot::Along { marks, series }, Chart::Bars) => {
+                let shown = bars_in(height, marks.len());
+                let bars = parts::bars(id, (marks, series), &self.marked, shown, press, palette);
+                let more = marks.len().saturating_sub(shown);
+                Some(
+                    bars.size_full()
+                        .justify_around()
+                        // The rest are said, never cut off without a word.
+                        .children((more > 0).then(|| {
+                            div().small().text_color(rgb(palette.muted)).child(format!(
+                                "{} more",
+                                grouped(u64::try_from(more).unwrap_or(u64::MAX))
+                            ))
+                        }))
+                        .into_any_element(),
                 )
-                .size_full()
-                .justify_around()
-                .into_any_element(),
-            ),
+            }
             _ => self.view(id, height, press, palette),
         }
+    }
+}
+
+/// How many of a ranking's `all` bars fit in `height`, with room for how
+/// many more there are where they don't.
+fn bars_in(height: f32, all: usize) -> usize {
+    let fit = index_of(height / parts::BAR_ROW, all.saturating_add(1));
+    if fit >= all {
+        all
+    } else {
+        fit.saturating_sub(1).max(1)
     }
 }
 
@@ -436,6 +451,15 @@ mod tests {
         assert_eq!(by_month.marked, [1]);
         let reasons: &[&[&str]] = &[&["late", "2"], &["damaged", "9"]];
         assert_eq!(drawn(&["reason", "refunds"], reasons, &bars).marked, [0]);
+    }
+
+    #[test]
+    fn a_ranking_on_a_tile_is_cut_to_what_fits_and_says_so() {
+        // Four fit: all of them, or three and how many more.
+        let height = parts::BAR_ROW * 4.5;
+        assert_eq!(bars_in(height, 4), 4);
+        assert_eq!(bars_in(height, 105), 3);
+        assert_eq!(bars_in(1., 105), 1);
     }
 
     #[test]

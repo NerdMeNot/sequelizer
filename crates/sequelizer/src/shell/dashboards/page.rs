@@ -265,8 +265,8 @@ impl Dashboards {
         let (title, words) = if self.list.is_empty() {
             (
                 "Questions, side by side",
-                "Put the questions you look at together on one page, with one date or country \
-                 for them all. Nothing runs until you open it or refresh.",
+                "On one page, with one date or country for them all. Start from a table: how \
+                 many, over time and by what tells its rows apart. Keep what helps.",
             )
         } else {
             (
@@ -279,11 +279,11 @@ impl Dashboards {
             .pt(px(S4))
             .child(div().heading().child("Dashboards"))
             .child(nothing(title.to_owned(), words, palette))
+            .children(self.starting_points(palette, cx))
             .when(self.list.is_empty(), |d| {
                 d.child(
-                    div().flex().child(
+                    div().pt(px(S3)).flex().child(
                         Button::new("dashboard-first", "New dashboard")
-                            .kind(Kind::Primary)
                             .icon(Icon::Plus)
                             .render(palette)
                             .debug_selector(|| "dashboard-first".to_owned())

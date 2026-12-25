@@ -6,6 +6,7 @@
 mod arrived;
 mod assistant;
 mod batch;
+mod beside;
 mod came;
 mod carried;
 mod changed;
@@ -281,6 +282,8 @@ pub struct Shell {
     keeping: left_off::Keeping,
     /// Whether something on the server needs a person.
     watch: watch::Watch,
+    /// The chart beside a query's rows.
+    chart_beside: beside::Beside,
     /// What changed in the structure since it was read last: the list and
     /// its page both read it.
     changed: Entity<Changed>,
@@ -919,14 +922,14 @@ impl Shell {
             txn: Txn::default(),
             keeping: left_off::Keeping::default(),
             watch: watch::Watch::default(),
+            chart_beside: beside::Beside::kept(cx),
             changed,
             uses,
             look: Look::default(),
             origins: columns::Origins::new(),
         };
         shell.begin(first_sight.unwrap_or(false), window, cx);
-        shell.place_assistant(cx);
-        shell.place_questions(cx);
+        shell.place_sections(cx);
         shell.load_siblings(cx);
         shell.dev_offline(window, cx);
         shell.already_connected(cx);
@@ -1282,8 +1285,7 @@ impl Shell {
                 };
                 shell.watch_anew(cx);
                 shell.changes_anew(cx);
-                shell.place_assistant(cx);
-                shell.place_questions(cx);
+                shell.place_sections(cx);
                 shell.place_meaning(cx);
                 // Converse, if shown, lists this connection's conversations.
                 if shell.converse_shown() {
@@ -3950,6 +3952,12 @@ impl Shell {
         })
     }
 
+    /// Tells the assistant and the sections which database this is.
+    fn place_sections(&self, cx: &mut Context<Self>) {
+        self.place_assistant(cx);
+        self.place_questions(cx);
+    }
+
     fn place_assistant(&self, cx: &mut Context<Self>) {
         let Some(place) = self.place_here() else {
             return;
@@ -4804,7 +4812,7 @@ impl Render for Shell {
         }
         let (surface, page) = self.what_to_draw(cx);
         let waiting = self.keyboard_of_undrawn(surface, page.as_ref(), window, cx);
-        let work = self.work_area(page, palette, cx);
+        let work = self.work_area(page, self.panel_width(window), palette, cx);
         let full = surface == Surface::Dashboards && self.dashboards.view.read(cx).is_full();
         Self::moving_actions(div(), cx)
             .ui()

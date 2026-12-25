@@ -117,7 +117,7 @@ impl Dashboards {
                     .when(none, |d| {
                         d.child(list_empty(
                             "None yet",
-                            "Put a few questions side by side with +.",
+                            "One made here is listed here.",
                             palette,
                         ))
                     }),

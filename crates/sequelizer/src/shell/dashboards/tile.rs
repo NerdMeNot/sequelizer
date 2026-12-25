@@ -28,9 +28,9 @@ use crate::ui::{icon, icon_button, popover_shadow, tip};
 const NAME: f32 = 24.;
 const AROUND: f32 = 10. + 6. + S3;
 /// The names under a chart's marks.
-const UNDER: f32 = 36.;
+pub(in crate::shell) const UNDER: f32 = 36.;
 /// The colours' names over a chart of several series.
-const LEGEND: f32 = 28.;
+pub(in crate::shell) const LEGEND: f32 = 28.;
 
 impl Dashboards {
     /// What a tile is called here.

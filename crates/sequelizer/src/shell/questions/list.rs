@@ -8,6 +8,7 @@ use gpui::{
 use sequelizer_engine::chart::Chart;
 use sequelizer_store::Question;
 
+use super::cards;
 use super::page::head;
 use super::{Choosing, Questions, QuestionsEvent, Shelf};
 use crate::assets::Icon;
@@ -15,19 +16,11 @@ use crate::field::{FieldEvent, TextField};
 use crate::shell::filters::holds;
 use crate::shell::flat::{list_heading, list_row, nothing};
 use crate::theme::Palette;
-use crate::theme::size::{CARD_HEAD, CONTROL, ICON, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{ICON, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow, tip};
 use crate::units;
 
-/// A question's row on its page.
-const QUESTION_ROW: f32 = 42.;
-/// The columns after its name.
-const SHOWN_AS: f32 = 110.;
-const FILTERS: f32 = 150.;
-const CAME: f32 = 130.;
-const BOARDS: f32 = 112.;
-const RAN: f32 = 96.;
 /// The most tables listed to start from: more are found by typing.
 const TABLES: usize = 60;
 
@@ -207,7 +200,12 @@ impl Questions {
 
     // ---- The page of many ----
 
-    pub(super) fn shelf_page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn shelf_page(
+        &self,
+        width: f32,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let found = self.found(cx);
         let typed = self.search.read(cx).text().trim();
         let (title, said) = if typed.is_empty() {
@@ -253,7 +251,8 @@ impl Questions {
                 palette,
             ))
         };
-        let rows: Vec<i64> = found.iter().map(|q| q.id).collect();
+        let ids: Vec<i64> = found.iter().map(|q| q.id).collect();
+        let across = cards::across(width);
         div()
             .size_full()
             .flex()
@@ -275,19 +274,17 @@ impl Questions {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(columns_head(palette))
                     .child(
                         uniform_list(
                             "questions",
-                            rows.len(),
+                            ids.len().div_ceil(across),
                             cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
+                                let (from, to) = (range.start * across, range.end * across);
+                                let seen = ids.get(from..to.min(ids.len())).unwrap_or_default();
+                                view.read_seen(seen, cx);
                                 let palette = crate::theme::palette(cx);
-                                let now = seconds(std::time::SystemTime::now());
-                                rows.get(range)
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .filter_map(|id| view.list.iter().find(|q| q.id == *id))
-                                    .map(|q| view.question_row(q, now, palette, cx))
+                                seen.chunks(across)
+                                    .map(|line| view.card_line(line, across, palette, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -295,86 +292,6 @@ impl Questions {
                     )
                     .into_any_element(),
             })
-            .into_any_element()
-    }
-
-    fn question_row(
-        &self,
-        question: &Question,
-        now: u64,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let id = question.id;
-        let filters = if question.filters.is_empty() {
-            "None".to_owned()
-        } else {
-            question.filters.join(", ")
-        };
-        let ran = question
-            .ran_at
-            .map_or_else(|| "Never".to_owned(), |at| units::ago(now, seconds(at)));
-        let quiet = palette.muted;
-        let boards = self
-            .dashboards
-            .as_ref()
-            .and_then(gpui::WeakEntity::upgrade)
-            .and_then(|view| {
-                let on = view.read(cx).with_question(id);
-                let names: Vec<&str> = on.map(|d| &*d.board.name).collect();
-                (!names.is_empty()).then(|| names.join(", "))
-            });
-        let boards_ink = if boards.is_some() {
-            palette.work_text
-        } else {
-            quiet
-        };
-        let name = question.name.to_string();
-        row_line(palette)
-            .id(("question", id.unsigned_abs()))
-            .debug_selector(move || format!("question-{name}"))
-            .h(px(QUESTION_ROW))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover)))
-            .child(icon(chart_icon(question.look.chart), ICON, quiet))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .medium()
-                            .child(question.name.to_string()),
-                    )
-                    .children(
-                        question
-                            .starred
-                            .then(|| icon(Icon::Star, 12., palette.muted)),
-                    ),
-            )
-            .child(cell(SHOWN_AS, question.look.chart.name().to_owned(), quiet))
-            .child(cell(
-                FILTERS,
-                filters,
-                if question.filters.is_empty() {
-                    quiet
-                } else {
-                    palette.work_text
-                },
-            ))
-            .child(cell(
-                BOARDS,
-                boards.unwrap_or_else(|| "None".to_owned()),
-                boards_ink,
-            ))
-            .child(cell(CAME, question.came.says().to_owned(), quiet))
-            .child(cell(RAN, ran, quiet).tabular().text_right())
-            .on_click(cx.listener(move |view, _, _, cx| view.show(id, cx)))
             .into_any_element()
     }
 
@@ -576,42 +493,4 @@ pub(super) fn seconds(at: std::time::SystemTime) -> u64 {
     // Before 1970 reads as then.
     at.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
-}
-
-fn row_line(palette: &Palette) -> gpui::Div {
-    div()
-        .w_full()
-        .flex_none()
-        .px(px(PAGE))
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .border_b_1()
-        .border_color(rgb(palette.line))
-}
-
-fn cell(width: f32, words: String, ink: u32) -> gpui::Div {
-    div()
-        .flex_none()
-        .w(px(width))
-        .truncate()
-        .text_color(rgb(ink))
-        .child(words)
-}
-
-fn columns_head(palette: &Palette) -> gpui::Div {
-    let quiet = palette.muted;
-    row_line(palette)
-        .h(px(CARD_HEAD.max(CONTROL)))
-        .bg(rgb(palette.stripe))
-        .small()
-        .medium()
-        .text_color(rgb(quiet))
-        .child(div().flex_none().w(px(ICON)))
-        .child(div().flex_1().child("Question"))
-        .child(cell(SHOWN_AS, "Shown as".to_owned(), quiet))
-        .child(cell(FILTERS, "Filters".to_owned(), quiet))
-        .child(cell(BOARDS, "Dashboard".to_owned(), quiet))
-        .child(cell(CAME, "Came from".to_owned(), quiet))
-        .child(cell(RAN, "Last run".to_owned(), quiet).text_right())
 }

@@ -32,7 +32,7 @@ mod table_card;
 mod thinking;
 mod thread;
 pub(in crate::shell) mod unset;
-mod view;
+pub(super) mod view;
 pub(in crate::shell) mod writes;
 
 use std::future::Future;

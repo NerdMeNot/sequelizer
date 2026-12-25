@@ -18,6 +18,9 @@ use crate::units;
 /// How many are offered.
 const CARDS: usize = 4;
 
+/// How many of them are about the busiest table.
+const TELLING: usize = 2;
+
 /// What pressing a card does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Begins {
@@ -118,14 +121,33 @@ impl ConverseView {
             detail: "From Monitor".into(),
             begins: Begins::Slow,
         });
-        let own: Vec<Start> = busiest(&assistant.catalog)
+        // What the busiest table is about; one that says too little is asked
+        // how many it holds.
+        let begins = self.questions.read(cx).begins(1, cx);
+        let telling: Vec<Start> = begins
+            .iter()
+            .flat_map(|begin| {
+                let from = format!("From {}", begin.table());
+                let asked = begin.asked().into_iter().take(TELLING);
+                asked.map(move |question| Start {
+                    mark: Icon::Bars,
+                    // A shared string, and the card's own line.
+                    detail: from.clone().into(),
+                    ..on_the_tables(question.into())
+                })
+            })
+            .collect();
+        let counted = telling.is_empty().then(|| busiest(&assistant.catalog));
+        let own: Vec<Start> = telling
             .into_iter()
+            .chain(counted.flatten())
             .chain(question)
             .chain(tile)
             .chain(slow)
             .collect();
         let room = CARDS.saturating_sub(own.len());
-        own.into_iter().chain(general.take(room)).collect()
+        let all = own.into_iter().chain(general.take(room));
+        all.take(CARDS).collect()
     }
 
     fn begin(&mut self, begins: &Begins, window: &mut Window, cx: &mut Context<Self>) {
@@ -173,7 +195,7 @@ impl ConverseView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().medium().truncate().child(start.title))
+                            .child(div().medium().line_clamp(2).child(start.title))
                             .child(
                                 div()
                                     .small()

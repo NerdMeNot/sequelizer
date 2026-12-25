@@ -8,7 +8,7 @@ use gpui::{
     Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
     Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::chart::{Chart, Look, Rows};
+use sequelizer_engine::chart::{Chart, Look, PARTS, Rows};
 
 use crate::charts::{self, Drawn, Listed, Ways};
 use crate::grid::{ResultEvent, ResultGrid};
@@ -36,6 +36,9 @@ pub(super) struct QueryChart {
     picked: Option<Chart>,
     /// Made when first drawn, and again once the result changes.
     shown: Option<Shown>,
+    /// How wide the rows are, where they are few narrow columns, all
+    /// here, and a chart suits them: it is then drawn beside them.
+    beside: Option<f32>,
     _events: Subscription,
 }
 
@@ -44,6 +47,7 @@ impl QueryChart {
         let events = cx.subscribe(&grid, |view, _, event: &ResultEvent, cx| {
             if matches!(event, ResultEvent::Finished { .. } | ResultEvent::Changed) {
                 view.shown = None;
+                view.see_beside(cx);
                 cx.notify();
             }
         });
@@ -51,8 +55,31 @@ impl QueryChart {
             grid,
             picked: None,
             shown: None,
+            beside: None,
             _events: events,
         }
+    }
+
+    /// How wide the rows are where a chart suits them beside them.
+    pub const fn suits_beside(&self) -> Option<f32> {
+        self.beside
+    }
+
+    fn see_beside(&mut self, cx: &gpui::App) {
+        self.beside = None;
+        let grid = self.grid.read(cx);
+        let narrow = grid.columns().is_some_and(|all| all.len() <= PARTS);
+        // What isn't all here would be drawn as if it were.
+        let whole = grid.row_count().is_some_and(|all| all <= MOST);
+        let Some(width) = grid.width().filter(|_| narrow && whole) else {
+            return;
+        };
+        self.shown = self.make(cx).filter(|shown| !shown.more);
+        let suits = self.shown.as_ref().is_some_and(|Shown { listed, .. }| {
+            let picks = Rows::new(&listed.columns, &listed.rows).pick();
+            !matches!(picks, Chart::Table | Chart::Figure)
+        });
+        self.beside = suits.then_some(width);
     }
 
     fn make(&self, cx: &gpui::App) -> Option<Shown> {

@@ -52,6 +52,13 @@ impl Reader {
         self.state = State::Closed;
     }
 
+    /// The window is on an environment known not to be protected, where a
+    /// small answer may be read as it comes into view.
+    pub(super) fn is_unprotected(&self) -> bool {
+        let saved = self.like.as_ref().and_then(|(_, saved)| saved.as_ref());
+        saved.is_some_and(|saved| !saved.environment.is_protected())
+    }
+
     /// Lets the session go: nobody is reading for now.
     pub(in crate::shell) fn close(&mut self) {
         if matches!(self.state, State::Open(_)) {

@@ -15,8 +15,9 @@ use crate::theme::ty::{LH_SMALL, Type as _};
 use crate::ui::{dot, tip};
 use crate::units::{figure, figure_of, fraction_of, index_of, px_of};
 
-/// A bar's thickness.
+/// A bar's thickness, and its line's height with the space after it.
 const BAR: f32 = 14.;
+pub(super) const BAR_ROW: f32 = LH_SMALL + S2;
 /// A letter's width, near enough to give a column of them one width.
 const LETTER: f32 = 7.;
 /// A heatmap's row, and the most room for its name.

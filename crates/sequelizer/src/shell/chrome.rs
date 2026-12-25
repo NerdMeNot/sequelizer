@@ -73,6 +73,7 @@ impl Shell {
     pub(super) fn work_area(
         &self,
         page: Option<AnyView>,
+        panel: f32,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -123,12 +124,14 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .relative()
-                            .children(Self::results_bar(tab, palette, cx))
+                            .children(self.results_bar(tab, panel, palette, cx))
                             .child(div().flex_1().min_h_0().map(|d| match tab.panel {
                                 _ if under.is_some() => d.children(under),
                                 _ if !Self::has_results(tab, cx) => d.child(rows_here(palette)),
+                                Panel::Result(_) => {
+                                    d.child(self.rows_and_chart(tab, panel, palette, cx))
+                                }
                                 // Entity handles are cheap references.
-                                Panel::Result(_) => d.child(tab.shown().clone()),
                                 Panel::Chart => d.child(tab.chart.clone()),
                                 Panel::Plan => d.child(tab.plan.clone()),
                                 // Drawn above, once there is something to say.

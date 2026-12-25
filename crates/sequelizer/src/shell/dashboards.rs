@@ -12,12 +12,13 @@ mod edit;
 mod grid;
 pub(super) mod hears;
 mod list;
+mod made;
 mod page;
 mod present;
 pub(super) mod put;
 mod side;
 mod tabs;
-mod tile;
+pub(super) mod tile;
 pub(super) mod window;
 
 use std::rc::Rc;
@@ -232,6 +233,8 @@ pub(super) struct Dashboards {
     /// When it was drawn, since it was last read by itself: somebody may
     /// be looking.
     drawn: Option<Instant>,
+    /// One being made from a table.
+    making: Option<Task<()>>,
     full: Full,
     /// `SEQUELIZER_DEV_DASHBOARD`'s steps still to take, the next last.
     dev: Vec<String>,
@@ -290,6 +293,7 @@ impl Dashboards {
             source: Source::default(),
             scroll: ScrollHandle::new(),
             drawn: None,
+            making: None,
             full: Full::No,
             dev: dev::steps(),
             _search_events: events,

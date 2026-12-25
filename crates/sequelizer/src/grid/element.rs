@@ -24,6 +24,10 @@ const FONT_SIZE: f32 = ty::DATA;
 const ROW_HEIGHT: f32 = ty::ROW_DATA;
 const HEADER_HEIGHT: f32 = 28.0;
 const PAD: f32 = 10.0;
+/// A letter's width against its size, in the font data is drawn in.
+const LETTER: f32 = 0.6;
+/// Room for the scroll bar after the last column.
+const BAR_ROOM: f32 = 16.;
 /// Characters a column is sized for at most from its first rows.
 const WIDEST: usize = 40;
 
@@ -419,6 +423,14 @@ fn widths(grid: &super::Rows) -> Vec<usize> {
             widest.max(heading(c)).clamp(4, WIDEST)
         })
         .collect()
+}
+
+/// How wide `grid` is drawn, its row numbers and scroll bar included.
+pub(super) fn whole_width(grid: &super::Rows) -> f32 {
+    let numbers = digits(grid.span().max(grid.numbered()));
+    let letters: usize = widths(grid).iter().sum::<usize>() + numbers;
+    let sides = grid.columns.len() + 1;
+    px_of(letters).mul_add(FONT_SIZE * LETTER, px_of(sides) * PAD * 2.) + BAR_ROOM
 }
 
 impl Element for GridElement {

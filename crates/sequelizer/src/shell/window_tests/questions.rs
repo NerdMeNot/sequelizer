@@ -415,3 +415,73 @@ fn an_answer_is_looked_into_and_gone_back_from(cx: &mut TestAppContext) {
     assert_eq!(answer(&shell, cx).len(), 1);
     assert!(!looking(cx));
 }
+
+/// The page of questions shows each one's answer: a small one is read as
+/// it comes into view, one that needs a value says so.
+#[gpui::test]
+fn questions_show_their_answers_on_cards(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_cards", cx);
+    let view = questions(&shell, cx);
+    click("rail-questions", cx);
+    let by = "SELECT status, count(*) FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    super::dashboards::keep(&view, by, "By status", cx);
+    let needs = "SELECT count(*) FROM sales.refunds WHERE note = :note";
+    super::dashboards::keep(&view, needs, "Noted", cx);
+    view.update_in(cx, |view, window, cx| view.dev_take("home", "", window, cx));
+    until(cx, "both cards", |cx| {
+        view.read_with(cx, |view, _| {
+            view.all().iter().all(|q| view.previewed(q.id).is_some())
+        })
+    });
+    let shown = view.read_with(cx, |view, _| {
+        let all = view.all().iter();
+        all.map(|q| (q.name.to_string(), view.previewed(q.id)))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        shown,
+        [
+            ("By status".to_owned(), Some(true)),
+            ("Noted".to_owned(), Some(false)),
+        ]
+    );
+    // A card opens its question.
+    click("question-By status", cx);
+    until(cx, "its answer", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+}
+
+/// A result of a few narrow columns has its chart beside it, from the rows
+/// here; a wide one doesn't, and hidden it stays away.
+#[gpui::test]
+fn narrow_rows_have_their_chart_beside_them(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_beside", cx);
+    let run = |sql: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.new_tab(sql, window, cx));
+        });
+        cx.run_until_parked();
+        click("run", cx);
+        until(cx, "its rows", |cx| {
+            shell.read_with(cx, |s, cx| {
+                let tab = s.active_tab().unwrap();
+                tab.running.is_none() && tab.results.read(cx).row_count().is_some()
+            })
+        });
+        cx.run_until_parked();
+    };
+    let by = "SELECT status::text, sum(amount) FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    run(by, cx);
+    assert!(cx.debug_bounds("chart-beside").is_some());
+    click("chart-beside-toggle", cx);
+    assert!(cx.debug_bounds("chart-beside").is_none());
+    click("chart-beside-toggle", cx);
+    assert!(cx.debug_bounds("chart-beside").is_some());
+
+    run("SELECT * FROM sales.refunds", cx);
+    assert!(
+        cx.debug_bounds("chart-beside").is_none(),
+        "records aren't a chart"
+    );
+}

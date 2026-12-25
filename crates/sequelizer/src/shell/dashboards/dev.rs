@@ -1,6 +1,7 @@
 //! `SEQUELIZER_DEV_DASHBOARD=<step>;<step>…` walks Dashboards for
 //! screenshots, a step each time nothing is being read. For development,
-//! never in normal use. The steps: `open:<name>`, `new`, `name:<name>`,
+//! never in normal use. The steps: `open:<name>`, `new`, `make:<table>` (one made from it),
+//! `name:<name>`,
 //! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
 //! `on:<schema.table.column>` (a new filter on it), `date`,
@@ -40,7 +41,7 @@ impl Dashboards {
             .as_ref()
             .is_some_and(|open| open.reading.is_some());
         let ready = self.loaded && !reading && !self.source.catalog.tables().is_empty();
-        if self.dev.is_empty() || !ready || self.questions.read(cx).all().is_empty() {
+        if self.dev.is_empty() || !ready {
             return;
         }
         if let Some(step) = self.dev.pop() {
@@ -72,6 +73,12 @@ impl Dashboards {
                 }
             }
             "new" => self.start_new(None, window, cx),
+            "make" => {
+                let begins = self.questions.read(cx).begins(usize::MAX, cx);
+                if let Some(begin) = begins.iter().find(|begin| *begin.table().table == *of) {
+                    self.make(begin, window, cx);
+                }
+            }
             "name" => {
                 let named = |board| Board {
                     name: of.into(),

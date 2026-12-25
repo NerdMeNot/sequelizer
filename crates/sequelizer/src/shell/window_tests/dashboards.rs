@@ -3,7 +3,8 @@
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
-use super::{asks, click, shop_converse, until};
+use super::{asks, click, open, shop_converse, until, wait};
+use crate::io::Io;
 use crate::shell::Shell;
 use crate::shell::dashboards::Dashboards;
 use crate::shell::questions::Questions;
@@ -566,5 +567,55 @@ fn a_dashboard_has_pages_and_reads_only_the_one_shown(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert_eq!(names(view), [] as [&str; 0]);
         assert_eq!(on(view, 0), 1);
+    });
+}
+
+/// One made from a table opens being changed, its questions kept with it:
+/// what is taken off goes, and all of it does on Discard.
+#[gpui::test]
+fn a_first_dashboard_is_made_from_a_table(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_made", cx);
+    let (questions, view) = views(&shell, cx);
+    let io = cx.read(|cx| open(cx.global::<Io>(), "sqz_window_dash_made"));
+    for sql in [
+        "CREATE TABLE sales.visits (id int PRIMARY KEY, channel text, seen_at timestamptz)",
+        "INSERT INTO sales.visits SELECT g, CASE g % 3 WHEN 0 THEN 'web' ELSE 'shop' END, \
+         timestamptz '2025-01-01' + g * interval '1 day' FROM generate_series(1, 300) g",
+        "ANALYZE sales.visits",
+    ] {
+        wait(io.run(sql, 1)).unwrap();
+    }
+    click("rail-explorer", cx);
+    click("refresh-explorer", cx);
+    click("rail-dashboards", cx);
+    until(cx, "a table to start from", |cx| {
+        cx.debug_bounds("make-from-0").is_some()
+    });
+    let made = |cx: &mut VisualTestContext| {
+        click("make-from-0", cx);
+        until(cx, "it to be made", |cx| {
+            view.read_with(cx, |view, _| view.editing() && view.reads().is_some())
+        });
+        let tiles = view.read_with(cx, |view, _| view.reads().unwrap().0.tiles.len());
+        assert!(tiles >= 2, "{tiles} tiles");
+        read(&view, tiles, cx);
+        until(cx, "its questions", |cx| {
+            questions.read_with(cx, |view, _| view.all().len() == tiles)
+        });
+        tiles
+    };
+    made(cx);
+    click("dashboard-discard", cx);
+    until(cx, "nothing left of it", |cx| {
+        questions.read_with(cx, |view, _| view.all().is_empty())
+    });
+    assert_eq!(view.read_with(cx, |view, _| view.all().len()), 0);
+
+    let tiles = made(cx);
+    click("tile-close-1", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept without the one taken off", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+            && questions.read_with(cx, |view, _| view.all().len() == tiles - 1)
     });
 }

@@ -467,8 +467,8 @@ fn editing_with<'a>(
 
     use gpui::Focusable as _;
 
+    use sequelizer_engine::result::{Page, ResultColumn};
     use sequelizer_pg::keyset::{KeyColumn, RowKey};
-    use sequelizer_pg::{Page, ResultColumn};
 
     use crate::db::TableSource;
 
@@ -1008,13 +1008,13 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
     let said = view.read_with(cx, |v, cx| import_of(v, cx).map(super::import::said));
     assert_eq!(counts, Some((1, 1, 1)), "{said:?}");
     let rows = || {
-        let sequelizer_pg::Outcome::Rows(open) =
+        let sequelizer_engine::result::Outcome::Rows(open) =
             wait(connection.run("SELECT count(*) FROM sqz_app_import", 1)).unwrap()
         else {
             panic!("no count");
         };
         let count = match open.first.cell(0, 0) {
-            Some(sequelizer_pg::Cell::Text { text, .. }) => text.to_owned(),
+            Some(sequelizer_engine::result::Cell::Text { text, .. }) => text.to_owned(),
             other => panic!("{other:?}"),
         };
         wait(connection.close_rows()).unwrap();
@@ -1051,7 +1051,7 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_rows_scroll_bar_shows_where_the_view_is_and_drags(cx: &mut TestAppContext) {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
-    use sequelizer_pg::{Page, ResultColumn};
+    use sequelizer_engine::result::{Page, ResultColumn};
 
     let (view, _, cx) = editing(cx, None);
     let grid = view.read_with(cx, |v, _| v.grid.clone());

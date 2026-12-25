@@ -4,7 +4,7 @@
 //! and their results' cursor.
 
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
-use sequelizer_pg::{Page, ResultColumn};
+use sequelizer_engine::result::{Page, ResultColumn};
 use sequelizer_store::SavedConnection;
 use tokio::sync::oneshot;
 

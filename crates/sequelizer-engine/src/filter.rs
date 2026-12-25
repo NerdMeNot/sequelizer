@@ -99,13 +99,16 @@ impl Family {
         }
         match base.as_str() {
             "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8" | "numeric"
-            | "decimal" | "real" | "double precision" | "float4" | "float8" | "money" | "oid" => {
-                Self::Number
-            }
+            | "decimal" | "real" | "double precision" | "float4" | "float8" | "money" | "oid"
+            | "double" | "float" | "tinyint" | "hugeint" | "utinyint" | "usmallint"
+            | "uinteger" | "ubigint" | "uhugeint" | "bignum" => Self::Number,
             "timestamp with time zone"
             | "timestamp without time zone"
             | "timestamp"
             | "timestamptz"
+            | "timestamp_s"
+            | "timestamp_ms"
+            | "timestamp_ns"
             | "date" => Self::Time,
             "text" | "character varying" | "varchar" | "character" | "char" | "bpchar"
             | "citext" | "name" | "uuid" | "inet" | "cidr" => Self::Text,

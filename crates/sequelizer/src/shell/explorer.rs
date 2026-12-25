@@ -19,7 +19,9 @@ use gpui::{
     uniform_list,
 };
 use sequelizer_context::{Catalog, Column, Name};
-use sequelizer_engine::{Capabilities, Care, Container, Found, Listing, Object, ObjectKind};
+use sequelizer_engine::{
+    Capabilities, Care, Container, Dialect, Found, Listing, Object, ObjectKind,
+};
 use sequelizer_store::{KeptAs, Pin, Scope};
 
 use super::changed::Changed;
@@ -186,6 +188,8 @@ pub struct Explorer {
     catalog: Option<Arc<Catalog>>,
     /// The kinds the engine has inside a schema, in its order.
     kinds: Vec<ObjectKind>,
+    /// The schema a new database starts with, in this engine.
+    home: &'static str,
     /// The Work kinds that belong to the database itself (event triggers).
     database_kinds: Vec<ObjectKind>,
     kind: ObjectKind,
@@ -268,6 +272,7 @@ impl Explorer {
             listing: Listing::default(),
             catalog: None,
             kinds: vec![ObjectKind::Table],
+            home: Dialect::default().home_schema(),
             database_kinds: Vec::new(),
             kind: ObjectKind::Table,
             schema: None,
@@ -292,6 +297,7 @@ impl Explorer {
     /// Reads what `connection` holds, and this database's pins.
     pub fn load(&mut self, connection: &Connection, label: &str, cx: &mut Context<Self>) {
         let capabilities = connection.capabilities();
+        self.home = capabilities.dialect.home_schema();
         self.kinds = schema_kinds(capabilities);
         self.database_kinds = capabilities
             .work_kinds()
@@ -344,7 +350,8 @@ impl Explorer {
                         let kept = shown
                             .and_then(|schema| explorer.listing.schema_at(schema))
                             .and_then(|schema| listing.schema(&schema.name));
-                        explorer.schema = kept.or_else(|| default_schema(&listing));
+                        let home = explorer.home;
+                        explorer.schema = kept.or_else(|| default_schema(&listing, home));
                         explorer.listing = listing;
                         explorer.state = State::Ready;
                         explorer.read_at = jiff::Zoned::now()
@@ -376,8 +383,8 @@ impl Explorer {
         matches!(self.state, State::Ready)
     }
 
-    /// Where a new table goes: `public` if this login may make one there,
-    /// else the first schema it may; `public` where there is none, and the
+    /// Where a new table goes: the home schema if this login may make one there,
+    /// else the first schema it may; the home one where there is none, and the
     /// server says why not.
     pub(super) fn place_to_create(&self) -> Box<str> {
         let may = |name: Option<&str>| {
@@ -386,9 +393,9 @@ impl Explorer {
                 .iter()
                 .find(|s| s.can_create && name.is_none_or(|name| *s.name == *name))
         };
-        may(Some("public"))
+        may(Some(self.home))
             .or_else(|| may(None))
-            .map_or_else(|| "public".into(), |schema| Box::clone(&schema.name))
+            .map_or_else(|| self.home.into(), |schema| Box::clone(&schema.name))
     }
 
     /// Opens the statement for the table at `line`, unrun.
@@ -869,9 +876,9 @@ fn schema_kinds(capabilities: Capabilities) -> Vec<ObjectKind> {
 
 /// The schema to start in: of those with a table, the one whose busiest
 /// table is read the most, as the database's own page has them; before any
-/// read is counted, `public`, else the one with the most tables.
-fn default_schema(listing: &Listing) -> Option<u32> {
-    let public = listing.schema("public");
+/// read is counted, `home`, else the one with the most tables.
+fn default_schema(listing: &Listing, home: &str) -> Option<u32> {
+    let at_home = listing.schema(home);
     let count = u32::try_from(listing.schemas().len()).unwrap_or(u32::MAX);
     // The first of those alike.
     (0..count)
@@ -880,11 +887,11 @@ fn default_schema(listing: &Listing) -> Option<u32> {
         .max_by_key(|schema| {
             (
                 listing.schema_at(*schema).and_then(|s| s.busiest),
-                public == Some(*schema),
+                at_home == Some(*schema),
                 listing.of(*schema, ObjectKind::Table).len(),
             )
         })
-        .or(public)
+        .or(at_home)
         .or_else(|| (count > 0).then_some(0))
 }
 
@@ -2166,9 +2173,19 @@ mod tests {
             table(1, "orders"),
             table(2, "levels"),
         ];
-        assert_eq!(default_schema(&Listing::new(schemas(), objects)), Some(1));
-        assert_eq!(default_schema(&Listing::new(schemas(), vec![])), Some(0));
-        assert_eq!(default_schema(&listing()), Some(1), "public has tables");
+        assert_eq!(
+            default_schema(&Listing::new(schemas(), objects), "public"),
+            Some(1)
+        );
+        assert_eq!(
+            default_schema(&Listing::new(schemas(), vec![]), "public"),
+            Some(0)
+        );
+        assert_eq!(
+            default_schema(&listing(), "public"),
+            Some(1),
+            "public has tables"
+        );
 
         // The busiest, however many tables another has or `public` holds.
         let read = |name: &str, busiest| Schema {
@@ -2189,7 +2206,7 @@ mod tests {
                 read("archive", archive),
                 read("sales", sales),
             ];
-            default_schema(&Listing::new(schemas, objects()))
+            default_schema(&Listing::new(schemas, objects()), "public")
         };
         assert_eq!(start(Some(2), Some(1), Some(90)), Some(2));
         assert_eq!(start(Some(0), Some(0), Some(0)), Some(0), "nothing read");
@@ -2198,7 +2215,7 @@ mod tests {
             Some(2),
             "the only one it may open"
         );
-        assert_eq!(default_schema(&Listing::default()), None);
+        assert_eq!(default_schema(&Listing::default(), "public"), None);
     }
 
     #[test]

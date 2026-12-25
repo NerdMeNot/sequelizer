@@ -9,8 +9,9 @@
 
 use std::future::Future;
 
+use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, Marked, Personal};
-use sequelizer_pg::{Error, Limits, Rows, Server};
+use sequelizer_pg::{Error, Server};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db::{self, Credentials, Target};

@@ -137,8 +137,8 @@ pub(in crate::shell) fn learned(
     let search_path: Vec<&str> = {
         let mut schemas: Vec<&str> = catalog.tables().iter().map(|t| &*t.name.schema).collect();
         schemas.dedup();
-        // `public` first: where an unqualified name is looked for.
-        schemas.sort_by_key(|s| *s != "public");
+        // The home schema first: where an unqualified name is looked for.
+        schemas.sort_by_key(|s| *s != place.dialect.home_schema());
         schemas
     };
     let learned = learn(place.dialect, &statements, catalog, &search_path);

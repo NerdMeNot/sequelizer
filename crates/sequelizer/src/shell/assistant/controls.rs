@@ -544,7 +544,9 @@ impl Controls {
     fn panel(&self, kept: &Kept, palette: &Palette, cx: &Context<Self>) -> Div {
         let place = self.place.as_ref();
         let running = kept.running();
-        let limits = sequelizer_pg::Limits::default().statement_timeout.as_secs();
+        let limits = sequelizer_engine::result::Limits::default()
+            .statement_timeout
+            .as_secs();
         let title = place.map_or_else(String::new, |place| {
             format!(
                 "On {}, {}",

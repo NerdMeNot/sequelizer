@@ -49,8 +49,8 @@ use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Spend, Tool, Trou
 use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::monitor::Held;
+use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
-use sequelizer_pg::Limits;
 use sequelizer_sql::blanks;
 use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
@@ -1040,7 +1040,9 @@ impl Assistant {
         let added = added.filter(|chip| self.added && chip.label == "Table");
         let query = self.turns.last().and_then(|turn| turn.about.as_ref());
         let read = query.map_or_else(Vec::new, |about| {
-            blanks::reads(self.dialect(), &about.sql, &self.catalog, &["public"])
+            let dialect = self.dialect();
+            let path = [dialect.home_schema()];
+            blanks::reads(dialect, &about.sql, &self.catalog, &path)
         });
         let mut tables: Vec<String> = added.map(|chip| chip.text.to_string()).collect();
         for table in read.iter().map(|read| read.table.name.to_string()) {

@@ -9,7 +9,7 @@ use gpui::{
     InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
     TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
 };
-use sequelizer_pg::Cell;
+use sequelizer_engine::result::Cell;
 
 use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, Source, State};
@@ -376,7 +376,7 @@ fn coded(grid: &ResultGrid, column: usize) -> bool {
 }
 
 /// A column's heading in characters: its name, and its type after it.
-fn heading(column: &sequelizer_pg::ResultColumn) -> usize {
+fn heading(column: &sequelizer_engine::result::ResultColumn) -> usize {
     column.name.chars().count() + 1 + column.type_name.chars().count()
 }
 

@@ -369,7 +369,7 @@ fn scan_normal(rules: &Rules, text: &str, pos: usize) -> (TokenKind, usize, Line
             TokenKind::Parameter,
             run(bytes, pos + 1, |b| b.is_ascii_digit()),
         ),
-        b if rules.params.named.contains(&b) => named_parameter(bytes, pos),
+        b if rules.params.named.contains(&b) => named_parameter(rules, bytes, pos),
         b'.' if next.is_some_and(|b| b.is_ascii_digit()) => {
             normal(TokenKind::Number, number(rules, bytes, pos))
         }
@@ -511,8 +511,16 @@ fn dollar(rules: &Rules, text: &str, pos: usize) -> (TokenKind, usize, LineState
         let end = run(bytes, pos + 1, |b| b.is_ascii_digit());
         return (TokenKind::Parameter, end, LineState::Normal);
     }
+    // `$name` where that is a parameter, else a `$` on its own.
+    let alone = || {
+        if rules.params.named.contains(&b'$') {
+            named_parameter(rules, bytes, pos)
+        } else {
+            (TokenKind::Unknown, pos + 1, LineState::Normal)
+        }
+    };
     if !rules.strings.dollar_quotes {
-        return (TokenKind::Unknown, pos + 1, LineState::Normal);
+        return alone();
     }
     let tag_end = if next.is_some_and(is_word_start) {
         run(bytes, pos + 1, |b| is_word_char(b) && b != b'$')
@@ -520,7 +528,7 @@ fn dollar(rules: &Rules, text: &str, pos: usize) -> (TokenKind, usize, LineState
         pos + 1
     };
     if at(bytes, tag_end) != Some(b'$') {
-        return (TokenKind::Unknown, pos + 1, LineState::Normal);
+        return alone();
     }
     let tag = text.get(pos + 1..tag_end).unwrap_or("");
     let (end, state) = dollar_body(text, tag_end + 1, tag);
@@ -538,8 +546,8 @@ fn dollar_body(text: &str, pos: usize, tag: &str) -> (usize, LineState) {
 }
 
 /// `:name`, `@name` or `$name`, with `::` parts and a `(…)` suffix allowed
-/// (SQLite). With no name it is not a parameter.
-fn named_parameter(bytes: &[u8], pos: usize) -> (TokenKind, usize, LineState) {
+/// where `::` is no cast (SQLite). With no name it is not a parameter.
+fn named_parameter(rules: &Rules, bytes: &[u8], pos: usize) -> (TokenKind, usize, LineState) {
     let mut i = pos + 1;
     let mut named = false;
     loop {
@@ -548,8 +556,8 @@ fn named_parameter(bytes: &[u8], pos: usize) -> (TokenKind, usize, LineState) {
                 named = true;
                 i += 1;
             }
-            Some(b':') if at(bytes, i + 1) == Some(b':') => i += 2,
-            Some(b'(') if named => {
+            Some(b':') if !rules.cast && at(bytes, i + 1) == Some(b':') => i += 2,
+            Some(b'(') if named && !rules.cast => {
                 let stop = run(bytes, i + 1, |b| b != b')' && !is_space(b));
                 if at(bytes, stop) == Some(b')') {
                     i = stop + 1;

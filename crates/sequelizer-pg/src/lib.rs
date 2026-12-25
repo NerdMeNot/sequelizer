@@ -116,6 +116,12 @@ pub enum Error {
     CantTry(Box<optimise::CantTry>),
 }
 
+impl From<results::PageTooLarge> for Error {
+    fn from(error: results::PageTooLarge) -> Self {
+        Self::Unexpected(error.to_string().into())
+    }
+}
+
 impl Error {
     /// The connection was lost, rather than the statement refused or
     /// failed: a new connection may well work.

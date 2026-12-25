@@ -281,7 +281,7 @@ pub enum Told {
 /// different, then what is gone. A schema whose tables are all new is
 /// told once.
 #[must_use]
-pub fn told(shifts: &[Shift], now: &Catalog) -> Vec<Told> {
+pub fn told(shifts: &[Shift], now: &Catalog, home: &str) -> Vec<Told> {
     let is_new = |table: &Name| {
         shifts
             .iter()
@@ -297,10 +297,10 @@ pub fn told(shifts: &[Shift], now: &Catalog) -> Vec<Told> {
     let mut new_schemas: Vec<&str> = Vec::new();
     for shift in shifts {
         let schema = &*shift.table.schema;
-        // One new table in `public` is a table, not a schema.
+        // One new table in the home schema is a table, not a schema.
         let whole = shift.what == What::TableAdded
             && !new_schemas.contains(&schema)
-            && schema != "public"
+            && schema != home
             && of(schema).into_iter().all(is_new);
         if whole {
             new_schemas.push(schema);
@@ -429,7 +429,7 @@ mod tests {
             added("sales", "cards"),
         ];
         assert_eq!(
-            told(&shifts, &now),
+            told(&shifts, &now, "public"),
             [
                 Told::Schema {
                     name: "loyalty".into(),

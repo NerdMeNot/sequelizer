@@ -36,46 +36,13 @@
 
 use std::time::Duration;
 
+pub use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, AiVerdict, Marked, Personal, StatementKind};
 use tokio_postgres::types::Type;
 use tokio_postgres::{SimpleQueryMessage, Transaction};
 
 use crate::personal::{self, Withheld};
 use crate::{Result, Server};
-
-/// How much one AI read may cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    pub rows: u32,
-    pub statement_timeout: Duration,
-    pub lock_timeout: Duration,
-}
-
-impl Default for Limits {
-    /// 1,000 rows, 30 s, 2 s waiting for a lock.
-    fn default() -> Self {
-        Self {
-            rows: 1_000,
-            statement_timeout: Duration::from_secs(30),
-            lock_timeout: Duration::from_secs(2),
-        }
-    }
-}
-
-impl Limits {
-    #[must_use]
-    pub const fn with_rows(self, rows: u32) -> Self {
-        Self { rows, ..self }
-    }
-
-    #[must_use]
-    pub const fn with_statement_timeout(self, timeout: Duration) -> Self {
-        Self {
-            statement_timeout: timeout,
-            ..self
-        }
-    }
-}
 
 /// Why the AI was not allowed to run something.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -128,18 +95,6 @@ pub enum Refused {
         "it would now change {now} rows, not the {tried} its trial changed, so nothing was kept; try it again to see what changed"
     )]
     RowsMoved { tried: u64, now: u64 },
-}
-
-/// What a read returned, as the server's text. At most [`Limits::rows`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rows {
-    pub columns: Box<[Box<str>]>,
-    pub rows: Vec<Box<[Option<Box<str>>]>>,
-    /// The query had more rows than the limit; they were not fetched.
-    pub more: bool,
-    /// Personal columns the query selected, as `table.column`: left out of
-    /// `columns` and `rows`, or kept with every value `<redacted>`.
-    pub withheld: Box<[Box<str>]>,
 }
 
 /// The AI's access to one server: reads only. Borrowing the server

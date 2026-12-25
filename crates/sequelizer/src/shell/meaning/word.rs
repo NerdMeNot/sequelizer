@@ -11,7 +11,7 @@ use gpui::{
 };
 use sequelizer_context::facts::Term;
 use sequelizer_context::facts::form::{DatabaseForm, DatabaseSlot, TermForm};
-use sequelizer_pg::Cell;
+use sequelizer_engine::result::Cell;
 use sequelizer_sql::{Trial, trial};
 
 use super::{Meaning, data};

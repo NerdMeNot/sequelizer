@@ -2,6 +2,7 @@
 //! completer read a dialect's [`Rules`]; nothing else branches on the
 //! dialect.
 
+mod duckdb;
 mod postgres;
 mod sqlite;
 
@@ -18,6 +19,7 @@ pub(crate) const fn rules(dialect: Dialect) -> &'static Rules {
     match dialect {
         Dialect::Postgres => &postgres::RULES,
         Dialect::Sqlite => &sqlite::RULES,
+        Dialect::DuckDb => &duckdb::RULES,
     }
 }
 
@@ -99,8 +101,8 @@ pub(crate) struct Params {
     pub dollar_numbers: bool,
     /// `?` and `?NNN`.
     pub question: bool,
-    /// Prefixes of named parameters (`:name`, `@name`, `$name`), which may
-    /// hold `::` parts and end in a `(…)` suffix.
+    /// Prefixes of named parameters (`:name`, `@name`, `$name`). Where `::`
+    /// isn't a cast they may hold `::` parts and end in a `(…)` suffix.
     pub named: &'static [u8],
 }
 

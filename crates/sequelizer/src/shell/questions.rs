@@ -35,7 +35,7 @@ use gpui::{
 use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Chart, Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom, Step};
-use sequelizer_pg::Cell;
+use sequelizer_engine::result::Cell;
 use sequelizer_sql::put_back;
 use sequelizer_store::{KeptAs, NewQuestion, Question, SavedConnection, Scope, Version};
 
@@ -1152,7 +1152,12 @@ pub(super) async fn answer_of(
 }
 
 /// A page read, as rows a chart reads.
-fn listed((columns, page): &(Box<[sequelizer_pg::ResultColumn]>, sequelizer_pg::Page)) -> Listed {
+fn listed(
+    (columns, page): &(
+        Box<[sequelizer_engine::result::ResultColumn]>,
+        sequelizer_engine::result::Page,
+    ),
+) -> Listed {
     let rows = (0..page.rows())
         .map(|row| {
             (0..columns.len())

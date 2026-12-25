@@ -7,9 +7,9 @@ use std::sync::Arc;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, prelude::*, px};
 use sequelizer_engine::Reference;
 use sequelizer_engine::filter::{Filter, Test};
+use sequelizer_engine::result::CELL_LIMIT;
+use sequelizer_engine::result::{Page, ResultColumn};
 use sequelizer_pg::keyset::KeyColumn;
-use sequelizer_pg::results::CELL_LIMIT;
-use sequelizer_pg::{Page, ResultColumn};
 
 use super::{Body, Cell, PeekEvent, PeekView, Plan, Pointed, plan};
 use crate::db::{RowKey, TableSource};

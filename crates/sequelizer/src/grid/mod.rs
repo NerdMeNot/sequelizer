@@ -27,7 +27,7 @@ use gpui::{
     SharedString, Styled, Task, Window, div, point, prelude::*, px, rgb,
 };
 use sequelizer_engine::edit::Edits;
-use sequelizer_pg::{Cell, Outcome, ResultColumn};
+use sequelizer_engine::result::{Cell, Outcome, ResultColumn};
 
 use crate::assets::Icon;
 use crate::db::{Connection, PageAt, TableSource};
@@ -250,7 +250,7 @@ impl Keyset {
     }
 
     /// Notes where page `index` ends, when its last key can be sent back.
-    fn ended(&mut self, index: u64, page: &sequelizer_pg::Page) {
+    fn ended(&mut self, index: u64, page: &sequelizer_engine::result::Page) {
         if let Some(key) = sequelizer_pg::keyset::last_key(page, &self.key_at) {
             self.ends.insert(index, key);
         }
@@ -635,7 +635,7 @@ impl ResultGrid {
     pub fn hold(
         &mut self,
         columns: Box<[ResultColumn]>,
-        page: sequelizer_pg::Page,
+        page: sequelizer_engine::result::Page,
         table: Option<(Arc<TableSource>, Box<[usize]>)>,
         cx: &mut Context<Self>,
     ) {
@@ -1404,7 +1404,7 @@ impl ResultGrid {
                     n => format!(
                         "{what}; {} over {} KB cut",
                         units::count(n, "value", "values"),
-                        sequelizer_pg::results::CELL_LIMIT / 1024
+                        sequelizer_engine::result::CELL_LIMIT / 1024
                     ),
                 }
             }
@@ -1974,7 +1974,9 @@ mod tests {
         assert_eq!(at(&keyset, 0), (None, 0, 0, 256));
         assert_eq!(at(&keyset, 5), (None, 1_280, 1_280, 256));
 
-        let last = |id: &str| sequelizer_pg::Page::from_cells(0, 2, [Some(id), Some("x")]).unwrap();
+        let last = |id: &str| {
+            sequelizer_engine::result::Page::from_cells(0, 2, [Some(id), Some("x")]).unwrap()
+        };
         keyset.ended(0, &last("256"));
         assert_eq!(at(&keyset, 1), (Some("256".to_owned()), 0, 256, 256));
         assert_eq!(at(&keyset, 4), (Some("256".to_owned()), 768, 1_024, 256));
@@ -1984,7 +1986,7 @@ mod tests {
         // A page whose last key can't be sent back isn't a place to start.
         keyset.ended(
             1,
-            &sequelizer_pg::Page::from_cells(0, 2, [None, Some("x")]).unwrap(),
+            &sequelizer_engine::result::Page::from_cells(0, 2, [None, Some("x")]).unwrap(),
         );
         assert_eq!(at(&keyset, 2), (Some("256".to_owned()), 256, 512, 256));
     }
@@ -2029,7 +2031,7 @@ mod server_tests {
     use std::time::{Duration, Instant};
 
     use gpui::{AppContext as _, Entity, TestAppContext};
-    use sequelizer_pg::{Cell, Outcome};
+    use sequelizer_engine::result::{Cell, Outcome};
 
     use super::{ResultGrid, State};
     use crate::db::server_tests::{target, wait};

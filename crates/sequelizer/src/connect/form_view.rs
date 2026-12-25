@@ -137,7 +137,6 @@ impl Form {
                 .when(soon, |d| d.text_color(rgb(palette.muted)))
                 .children(mark.map(|engine| super::engine_mark(engine, 18., palette)))
                 .child(name)
-                .when(soon, |d| d.child(div().micro().child("soon")))
         };
         let ready = Engine::ALL.into_iter().enumerate().map(|(at, engine)| {
             let on = self.soon.is_none() && engine == self.engine;
@@ -166,7 +165,16 @@ impl Form {
             .items_center()
             .gap(px(TIGHT))
             .children(ready)
-            .when(!editing, |d| d.children(coming))
+            .when(!editing, |d| {
+                d.child(
+                    div()
+                        .pl(px(S2))
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child("Soon"),
+                )
+                .children(coming)
+            })
     }
 
     /// The card: a tab for each way in, and the shown one's fields.

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use gpui::{App, Context, Window};
 use sequelizer_context::meaning::Standing;
 use sequelizer_context::{Name, meaning::every_column};
-use sequelizer_pg::Origin;
+use sequelizer_engine::result::Origin;
 
 use super::{Shell, Shown};
 use crate::grid::Told;

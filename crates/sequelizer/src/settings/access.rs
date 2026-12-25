@@ -9,8 +9,8 @@ use gpui::{
     Context, Div, Entity, Focusable as _, ParentElement, SharedString, Styled, Subscription,
     Window, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Hue, Personal, SAMPLE_ROWS, Surface};
-use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
 use super::{Page, Settings, card, cell, note, row, sheet, title};

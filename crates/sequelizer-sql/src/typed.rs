@@ -5,6 +5,7 @@ use sequelizer_context::Catalog;
 
 use crate::Dialect;
 use crate::blanks::{reads, with_blanks};
+use crate::dialect::rules;
 use crate::lex::TokenKind;
 use crate::scope::Sig;
 
@@ -36,6 +37,10 @@ pub fn is_sql(dialect: Dialect, text: &str, catalog: &Catalog, search_path: &[&s
             || mark(from + 1, "(")
             || mark(from + 2, ".")
             || !reads(dialect, text, catalog, search_path).is_empty();
+    }
+    // `FROM orders`, where a statement may start so.
+    if kw(0, "from") && rules(dialect).phrases.start.contains(&"from") {
+        return mark(1, "(") || !reads(dialect, text, catalog, search_path).is_empty();
     }
     (kw(0, "insert") && kw(1, "into") && (has("values") || has("select")))
         || (kw(0, "delete") && kw(1, "from") && (sigs.len() == 3 || has("where") || marked(";")))

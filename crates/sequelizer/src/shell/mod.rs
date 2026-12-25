@@ -57,7 +57,7 @@ use gpui::{
 };
 use sequelizer_context::Catalog;
 use sequelizer_engine::plan::Explain;
-use sequelizer_engine::{ConnectProblem, Engine, ObjectKind, Surface, Version};
+use sequelizer_engine::{ConnectProblem, Dialect, ObjectKind, Surface};
 use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
@@ -550,10 +550,11 @@ const FIRST_TABLE: &str = "CREATE TABLE public.new_table (
 /// What an editor completes from until the catalog is read: its engine's
 /// own words.
 fn unread_source() -> Source {
+    let dialect = Dialect::default();
     Source {
-        dialect: Engine::Postgres.capabilities(Version::new(17, 0)).dialect,
+        dialect,
         catalog: Arc::new(Catalog::default()),
-        search_path: vec!["public".into()],
+        search_path: vec![dialect.home_schema().into()],
     }
 }
 
@@ -1368,6 +1369,7 @@ impl Shell {
     /// what changed.
     fn load_catalog(connection: &Connection, label: &str, cx: &Context<Self>) {
         let dialect = connection.capabilities().dialect;
+        let home = dialect.home_schema();
         let reading = connection.catalog();
         // The store job's own copies: it runs on the store's thread.
         let (label, database): (Box<str>, Box<str>) = (label.into(), connection.database().into());
@@ -1407,7 +1409,7 @@ impl Shell {
                         .note_catalog(scope, &fingerprint, &kept, SystemTime::now())
                         .unwrap_or_default();
                     let unseen = store.unseen_changes(scope).unwrap_or_default();
-                    (found, unseen.map(|unseen| Said::of(unseen, &kept)))
+                    (found, unseen.map(|unseen| Said::of(unseen, &kept, home)))
                 })
             });
             shell
@@ -1431,7 +1433,7 @@ impl Shell {
                     shell.source = Source {
                         dialect,
                         catalog,
-                        search_path: vec!["public".into()],
+                        search_path: vec![dialect.home_schema().into()],
                     };
                     shell.questions_source(cx);
                     shell.read_uses(cx);

@@ -7,8 +7,7 @@ use tokio_postgres::types::Type;
 
 use crate::{Result, Server};
 
-/// A result column's table and its place there, by the catalog's numbers.
-pub type Origin = (u32, i16);
+pub use sequelizer_engine::result::Origin;
 
 /// A column found: its numbers, its table and its name there.
 pub type Named = (Origin, Name, Box<str>);

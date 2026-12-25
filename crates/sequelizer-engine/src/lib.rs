@@ -49,6 +49,7 @@ pub mod overview;
 pub mod plan;
 pub mod profile;
 pub mod question;
+pub mod result;
 pub mod rows_file;
 pub mod search;
 pub use object::{
@@ -79,7 +80,7 @@ impl Engine {
 
     /// Engines on their way, by the names people know them by: shown
     /// where an engine is picked, and not yet connected to.
-    pub const COMING: [&'static str; 4] = ["SQLite", "Turso", "MySQL", "MariaDB"];
+    pub const COMING: [&'static str; 5] = ["DuckLake", "SQLite", "Turso", "MySQL", "MariaDB"];
 
     /// The name people know it by.
     #[must_use]
@@ -315,18 +316,20 @@ impl Capabilities {
 ///
 /// Separate from [`Engine`] because engines share dialects (MariaDB reads
 /// MySQL's) and a dialect can be ready before its engine's driver: SQLite's
-/// is here ahead of a SQLite connection. Exhaustive on purpose: a new
+/// and `DuckDB`'s are here ahead of theirs. Exhaustive on purpose: a new
 /// dialect must not compile until the SQL crate has its rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Dialect {
     #[default]
     Postgres,
     Sqlite,
+    /// `DuckDB`'s, which a `DuckLake` is read in.
+    DuckDb,
 }
 
 impl Dialect {
     /// Every dialect the editor knows.
-    pub const ALL: [Self; 2] = [Self::Postgres, Self::Sqlite];
+    pub const ALL: [Self; 3] = [Self::Postgres, Self::Sqlite, Self::DuckDb];
 
     /// The name people know it by.
     #[must_use]
@@ -334,6 +337,17 @@ impl Dialect {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::Sqlite => "SQLite",
+            Self::DuckDb => "DuckDB",
+        }
+    }
+
+    /// The schema a new database starts with, where a name without one is
+    /// looked for.
+    #[must_use]
+    pub const fn home_schema(self) -> &'static str {
+        match self {
+            Self::Postgres => "public",
+            Self::Sqlite | Self::DuckDb => "main",
         }
     }
 }

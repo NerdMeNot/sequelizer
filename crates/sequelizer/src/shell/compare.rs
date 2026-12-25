@@ -23,7 +23,7 @@ use gpui::{
     SharedString, Styled, Subscription, Task, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::compare::{self, Columns, Differs, KeyOrder, Line, Tally};
-use sequelizer_pg::Cell;
+use sequelizer_engine::result::Cell;
 use sequelizer_store::SavedConnection;
 
 use super::Pending;
@@ -989,7 +989,11 @@ async fn read_query(connection: &Connection, sql: &str) -> Result<Read, String> 
 }
 
 /// Row `row`'s cells, `None` for null; a long value as much as was read.
-fn cells_of(page: &sequelizer_pg::Page, row: usize, columns: usize) -> Box<[Option<Box<str>>]> {
+fn cells_of(
+    page: &sequelizer_engine::result::Page,
+    row: usize,
+    columns: usize,
+) -> Box<[Option<Box<str>>]> {
     (0..columns)
         .map(|column| match page.cell(row, column) {
             Some(Cell::Text { text, .. }) => Some(Box::from(text)),

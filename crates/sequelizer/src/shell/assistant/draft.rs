@@ -11,8 +11,8 @@ use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::facts::{self, Facts};
 use sequelizer_context::knowledge::{self, DraftFrom};
 use sequelizer_context::{Name, Table};
+use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, Personal};
-use sequelizer_pg::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Assistant, Place, Rules, read_rules, record_spend};

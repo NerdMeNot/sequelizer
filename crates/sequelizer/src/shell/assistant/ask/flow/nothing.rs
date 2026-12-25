@@ -55,7 +55,7 @@ pub(super) async fn look(
     }
 }
 
-fn first(rows: &sequelizer_pg::Rows) -> Option<&str> {
+fn first(rows: &sequelizer_engine::result::Rows) -> Option<&str> {
     rows.rows.first()?.first()?.as_deref()
 }
 

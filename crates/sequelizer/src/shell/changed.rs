@@ -87,8 +87,8 @@ pub(super) struct Said {
 }
 
 impl Said {
-    pub fn of(unseen: Unseen, now: &Catalog) -> Self {
-        let lines = sequelizer_context::told(&unseen.shifts, now)
+    pub fn of(unseen: Unseen, now: &Catalog, home: &str) -> Self {
+        let lines = sequelizer_context::told(&unseen.shifts, now, home)
             .into_iter()
             .map(|told| Line {
                 beside: beside(&told, now).into(),
@@ -925,7 +925,7 @@ mod tests {
                 shift("old", What::TableGone),
             ],
         };
-        let said = Said::of(unseen, &now);
+        let said = Said::of(unseen, &now, "public");
         let empty = BTreeMap::from([((Name::new("sales", "refunds"), "code".into()), 0.91)]);
         let words: Vec<(String, String, bool)> = said
             .lines
@@ -959,7 +959,7 @@ mod tests {
             shifts: vec![shift("cards", What::TableAdded)],
         };
         let mut changed = Changed {
-            said: Some(Said::of(unseen, &now)),
+            said: Some(Said::of(unseen, &now, "public")),
             ..Changed::default()
         };
         assert_eq!(changed.unseen_words().as_deref(), Some("1 change"));

@@ -10,7 +10,7 @@ use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Trouble};
 use sequelizer_context::ask::{self, Outcome};
 use sequelizer_engine::AiAccess;
 use sequelizer_engine::plan::Explain;
-use sequelizer_pg::Limits;
+use sequelizer_engine::result::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, environment_of, taken_as};
@@ -450,7 +450,7 @@ pub(super) async fn run(
 async fn answered(
     this: &WeakEntity<Assistant>,
     session: &Session,
-    (rows, ms): (sequelizer_pg::Rows, u64),
+    (rows, ms): (sequelizer_engine::result::Rows, u64),
     by_you: bool,
     cx: &mut AsyncApp,
 ) -> State {
@@ -934,7 +934,7 @@ async fn read_for(
     session: &Session,
     asked: (&str, u32, &str),
     cx: &mut AsyncApp,
-) -> Result<sequelizer_pg::Rows, String> {
+) -> Result<sequelizer_engine::result::Rows, String> {
     read_with(this, session, asked, session.rules.access, cx).await
 }
 
@@ -946,7 +946,7 @@ async fn read_with(
     (sql, most, why): (&str, u32, &str),
     access: AiAccess,
     cx: &mut AsyncApp,
-) -> Result<sequelizer_pg::Rows, String> {
+) -> Result<sequelizer_engine::result::Rows, String> {
     open_reader(this, cx).await?;
     let personal = withheld(this, session.rules.privacy.personal, cx).await?;
     let reading = this

@@ -1041,7 +1041,7 @@ impl Assistant {
     pub(super) fn dialect(&self) -> sequelizer_sql::Dialect {
         self.place
             .as_ref()
-            .map_or(sequelizer_sql::Dialect::Postgres, |place| {
+            .map_or_else(sequelizer_sql::Dialect::default, |place| {
                 place.connection.capabilities().dialect
             })
     }

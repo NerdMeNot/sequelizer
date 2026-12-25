@@ -26,7 +26,7 @@ use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, tip};
 use crate::{markdown, units};
-use sequelizer_pg::Limits;
+use sequelizer_engine::result::Limits;
 
 /// The panel's width: room for a sentence and a short query side by side
 /// with the work, never more than a third of a laptop's window.

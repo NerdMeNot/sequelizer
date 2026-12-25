@@ -16,7 +16,11 @@ use std::fmt::Write as _;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
-use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow, Statement};
+use tokio_postgres::{SimpleQueryMessage, Statement};
+
+pub use sequelizer_engine::result::{
+    CELL_LIMIT, Cell, Outcome, Page, PageTooLarge, ResultColumn, RowsOpen, kind,
+};
 
 use crate::{Error, Result, Server};
 
@@ -41,178 +45,6 @@ pub(crate) fn inside_of(messages: &[SimpleQueryMessage]) -> bool {
     })
 }
 const SAVEPOINT: &str = "sequelizer_rows";
-
-/// Stored text per cell, at most. Longer values are cut at a character
-/// boundary and marked, so one huge JSON value cannot fill memory; the full
-/// value is read on demand.
-pub const CELL_LIMIT: usize = 4096;
-
-/// What a result column's values are, for formats that tell them apart.
-#[must_use]
-pub fn kind(column: &ResultColumn) -> sequelizer_engine::export::Kind {
-    use sequelizer_engine::export::Kind;
-    match &*column.type_name {
-        "bool" => Kind::Bool,
-        "json" | "jsonb" => Kind::Json,
-        _ if column.numeric => Kind::Number,
-        _ => Kind::Text,
-    }
-}
-
-/// A column of a result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultColumn {
-    pub name: Box<str>,
-    /// As PostgreSQL names it (`int8`, `text`, a domain or enum's own name).
-    pub type_name: Box<str>,
-    /// Numbers are right-aligned in the grid.
-    pub numeric: bool,
-    /// The table's column it is, by the catalog's numbers; `None` for a
-    /// computed one.
-    pub from: Option<crate::Origin>,
-}
-
-/// What running a statement gave.
-#[derive(Debug)]
-pub enum Outcome {
-    /// Rows, read with [`Server::fetch`]. The first page is already here.
-    Rows(RowsOpen),
-    /// No rows: how many the statement touched, when it says.
-    Done { rows: Option<u64> },
-}
-
-/// A result being browsed.
-#[derive(Debug)]
-pub struct RowsOpen {
-    pub columns: Box<[ResultColumn]>,
-    /// The first rows, read together with the query.
-    pub first: Page,
-    /// The number of rows, once the end has been seen.
-    pub len: Option<u64>,
-}
-
-/// Consecutive rows of a result, stored as one block of text with the end
-/// of each cell, so a page of 50 columns is three allocations, not one per
-/// cell.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Page {
-    /// Row number of the first row, from 0.
-    pub start: u64,
-    columns: usize,
-    text: String,
-    /// End of each cell in `text`, row by row.
-    ends: Vec<u32>,
-    /// One bit per cell: NULL.
-    nulls: Vec<u64>,
-    /// One bit per cell: cut at [`CELL_LIMIT`].
-    cut: Vec<u64>,
-}
-
-/// A cell of a [`Page`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cell<'a> {
-    Null,
-    Text { text: &'a str, cut: bool },
-}
-
-impl Page {
-    fn new(start: u64, columns: usize) -> Self {
-        Self {
-            start,
-            columns,
-            ..Self::default()
-        }
-    }
-
-    /// A page from cell values, row by row; `None` is NULL. Values longer
-    /// than [`CELL_LIMIT`] are cut, as when read from the server.
-    pub fn from_cells<'a>(
-        start: u64,
-        columns: usize,
-        cells: impl IntoIterator<Item = Option<&'a str>>,
-    ) -> Result<Self> {
-        let mut page = Self::new(start, columns);
-        cells.into_iter().try_for_each(|cell| page.push(cell))?;
-        Ok(page)
-    }
-
-    #[must_use]
-    pub const fn columns(&self) -> usize {
-        self.columns
-    }
-
-    #[must_use]
-    pub fn rows(&self) -> usize {
-        self.ends.len().checked_div(self.columns).unwrap_or(0)
-    }
-
-    /// Bytes this page holds, for keeping a cache within a budget.
-    #[must_use]
-    pub fn weight(&self) -> usize {
-        self.text.capacity()
-            + self.ends.capacity() * 4
-            + (self.nulls.capacity() + self.cut.capacity()) * 8
-    }
-
-    /// The cell at `row` (within the page) and `column`, if both exist.
-    #[must_use]
-    pub fn cell(&self, row: usize, column: usize) -> Option<Cell<'_>> {
-        if column >= self.columns {
-            return None;
-        }
-        let index = row.checked_mul(self.columns)?.checked_add(column)?;
-        let end = usize::try_from(*self.ends.get(index)?).ok()?;
-        let start = match index.checked_sub(1) {
-            Some(previous) => usize::try_from(*self.ends.get(previous)?).ok()?,
-            None => 0,
-        };
-        if bit(&self.nulls, index) {
-            return Some(Cell::Null);
-        }
-        Some(Cell::Text {
-            text: self.text.get(start..end)?,
-            cut: bit(&self.cut, index),
-        })
-    }
-
-    fn push(&mut self, value: Option<&str>) -> Result<()> {
-        let index = self.ends.len();
-        match value {
-            None => set(&mut self.nulls, index),
-            Some(text) if text.len() > CELL_LIMIT => {
-                self.text.push_str(
-                    text.get(..text.floor_char_boundary(CELL_LIMIT))
-                        .unwrap_or_default(),
-                );
-                set(&mut self.cut, index);
-            }
-            Some(text) => self.text.push_str(text),
-        }
-        let end = u32::try_from(self.text.len())
-            .map_err(|_| Error::Unexpected("a page of more than 4 GiB".into()))?;
-        self.ends.push(end);
-        Ok(())
-    }
-
-    fn push_row(&mut self, row: &SimpleQueryRow) -> Result<()> {
-        (0..self.columns).try_for_each(|i| self.push(row.get(i)))
-    }
-}
-
-fn bit(bits: &[u64], index: usize) -> bool {
-    bits.get(index / 64)
-        .is_some_and(|word| word & (1 << (index % 64)) != 0)
-}
-
-fn set(bits: &mut Vec<u64>, index: usize) {
-    let word = index / 64;
-    if bits.len() <= word {
-        bits.resize(word + 1, 0);
-    }
-    if let Some(w) = bits.get_mut(word) {
-        *w |= 1 << (index % 64);
-    }
-}
 
 /// How the open cursor was made, so closing it undoes exactly that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,7 +241,7 @@ pub(crate) fn page_of(messages: &[SimpleQueryMessage], start: u64, columns: usiz
     let mut page = Page::new(start, columns);
     for message in messages {
         if let SimpleQueryMessage::Row(row) = message {
-            page.push_row(row)?;
+            (0..columns).try_for_each(|i| page.push(row.get(i)))?;
         }
     }
     Ok(page)
@@ -780,7 +612,7 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Page, is_query, touched};
+    use super::{is_query, touched};
 
     #[test]
     fn only_a_statement_that_touches_rows_says_how_many() {
@@ -849,36 +681,5 @@ mod tests {
         ] {
             assert!(!is_query(sql), "{sql}");
         }
-    }
-
-    #[test]
-    fn a_page_keeps_nulls_empty_strings_and_cut_values_apart() {
-        let mut page = Page::new(10, 2);
-        let long = "é".repeat(super::CELL_LIMIT);
-        for value in [Some("a"), None, Some(""), Some(long.as_str())] {
-            page.push(value).unwrap();
-        }
-        assert_eq!(page.rows(), 2);
-        assert_eq!(
-            page.cell(0, 0),
-            Some(Cell::Text {
-                text: "a",
-                cut: false
-            })
-        );
-        assert_eq!(page.cell(0, 1), Some(Cell::Null));
-        assert_eq!(
-            page.cell(1, 0),
-            Some(Cell::Text {
-                text: "",
-                cut: false
-            })
-        );
-        let Some(Cell::Text { text, cut: true }) = page.cell(1, 1) else {
-            panic!("the long value is cut");
-        };
-        assert!(text.len() <= super::CELL_LIMIT && text.chars().all(|c| c == 'é'));
-        assert_eq!(page.cell(2, 0), None);
-        assert_eq!(page.cell(0, 2), None);
     }
 }

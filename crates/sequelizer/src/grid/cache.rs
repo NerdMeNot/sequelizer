@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use sequelizer_pg::Page;
+use sequelizer_engine::result::Page;
 
 /// Rows per page: a screenful or two, so a jump costs one round trip.
 pub const PAGE_ROWS: u32 = 256;
@@ -192,7 +192,7 @@ impl Pages {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_pg::Page;
+    use sequelizer_engine::result::Page;
 
     use super::{PAGE_ROWS, Pages};
 

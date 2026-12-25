@@ -4,7 +4,7 @@
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::Surface;
-use sequelizer_pg::{Cell, Outcome};
+use sequelizer_engine::result::{Cell, Outcome};
 
 use super::{click, open, shop_converse, target, until};
 use crate::db::server_tests::wait;

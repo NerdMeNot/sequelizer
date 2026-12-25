@@ -201,7 +201,7 @@ impl ExportRows {
             .unwrap_or_default()
             .iter()
             // The file's own copies of the names.
-            .map(|column| (column.name.clone(), sequelizer_pg::results::kind(column)))
+            .map(|column| (column.name.clone(), sequelizer_engine::result::kind(column)))
             .collect();
         let count = grid.row_count();
         let form = Form::Csv;

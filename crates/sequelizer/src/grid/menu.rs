@@ -8,7 +8,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use sequelizer_engine::export::{Format, Writer};
-use sequelizer_pg::Cell;
+use sequelizer_engine::result::Cell;
 
 use super::selection::{self, Selection};
 use super::{ResultEvent, ResultGrid, Rows, Source, State};
@@ -74,7 +74,7 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
         CopyAs::Text(format) => {
             let kinds: Vec<_> = columns
                 .iter()
-                .map(|c| (&*c.name, sequelizer_pg::results::kind(c)))
+                .map(|c| (&*c.name, sequelizer_engine::result::kind(c)))
                 .collect();
             let writer = Writer {
                 format,
@@ -135,7 +135,7 @@ impl ResultGrid {
                     n => format!(
                         "{what}; {} over {} KB cut",
                         units::count(n, "value", "values"),
-                        sequelizer_pg::results::CELL_LIMIT / 1024
+                        sequelizer_engine::result::CELL_LIMIT / 1024
                     ),
                 }
             }
@@ -162,7 +162,7 @@ impl ResultGrid {
             .columns
             .iter()
             // The export's own names: it outlives this read of the rows.
-            .map(|c| (c.name.clone(), sequelizer_pg::results::kind(c)))
+            .map(|c| (c.name.clone(), sequelizer_engine::result::kind(c)))
             .collect();
         Some((std::sync::Arc::clone(&keyset.table), columns))
     }

@@ -183,7 +183,7 @@ impl Assistant {
     /// `text` as the person's own SQL, when it is SQL.
     pub(super) fn typed(&self, text: &str) -> Option<Rc<Own>> {
         let dialect = self.dialect();
-        sequelizer_sql::is_sql(dialect, text, &self.catalog, &["public"])
+        sequelizer_sql::is_sql(dialect, text, &self.catalog, &[dialect.home_schema()])
             .then(|| Rc::new(Own::new(dialect, Whose::Typed, text, None)))
     }
 

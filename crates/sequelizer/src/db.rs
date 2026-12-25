@@ -296,7 +296,7 @@ impl TlsCopies {
 
 /// Requests a connection's task answers, one at a time.
 /// A statement's columns and its first rows.
-type Rows = (Box<[sequelizer_pg::ResultColumn]>, Page);
+type Rows = (Box<[sequelizer_engine::result::ResultColumn]>, Page);
 
 /// How long a wait on a lock lasts before it is worth saying.
 pub const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1670,7 +1670,7 @@ impl Connection {
         // bring its own.
         match self.capabilities.dialect {
             Dialect::Postgres => sequelizer_pg::open_sql(schema, name, kind),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite | Dialect::DuckDb => None,
         }
     }
 
@@ -1723,7 +1723,7 @@ async fn drafted_write(
     access: AiAccess,
     how: Drafted,
 ) -> Result<Wrote, Error> {
-    let limits = sequelizer_pg::Limits::default();
+    let limits = sequelizer_engine::result::Limits::default();
     match how {
         Drafted::Plan => server
             .check_write(sql, access)
@@ -2065,7 +2065,8 @@ pub(crate) mod server_tests {
     use std::future::Future;
     use std::time::{Duration, Instant};
 
-    use sequelizer_pg::{Cell, Outcome, Tls};
+    use sequelizer_engine::result::{Cell, Outcome};
+    use sequelizer_pg::Tls;
 
     use super::{Connection, Target};
     use crate::io::Io;

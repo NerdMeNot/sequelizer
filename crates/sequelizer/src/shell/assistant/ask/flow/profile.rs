@@ -143,7 +143,7 @@ fn said(this: &WeakEntity<Assistant>, told: &str, summary: &str, cx: &mut AsyncA
 }
 
 /// Two-column rows as pairs.
-fn pairs(rows: &sequelizer_pg::Rows) -> Vec<(Option<&str>, Option<&str>)> {
+fn pairs(rows: &sequelizer_engine::result::Rows) -> Vec<(Option<&str>, Option<&str>)> {
     rows.rows
         .iter()
         .map(|row| {

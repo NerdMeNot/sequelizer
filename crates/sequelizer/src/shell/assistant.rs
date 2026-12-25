@@ -1885,9 +1885,12 @@ pub(super) fn settings_for(trouble: &Trouble, model: &str) -> Option<Page> {
     match trouble.cause {
         Cause::Key | Cause::Credit => Some(vendor.map_or(Page::General, Page::Provider)),
         Cause::Model | Cause::Slow | Cause::TooLong => Some(Page::Pick),
-        // A local server's address is set on its provider's page.
+        // A server's address is set on its provider's page.
         Cause::Unreachable => vendor
-            .filter(|vendor| sequelizer_ai::group(vendor) == Group::OnThisMac)
+            .filter(|vendor| {
+                sequelizer_ai::group(vendor) == Group::OnThisMac
+                    || sequelizer_ai::needs_address(vendor)
+            })
             .map(Page::Provider),
         Cause::Busy | Cause::Down | Cause::Answer | Cause::Other => None,
     }

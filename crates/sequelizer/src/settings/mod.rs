@@ -10,6 +10,7 @@
 mod access;
 mod environments;
 mod general;
+mod provider;
 
 pub use general::ON_OFF;
 
@@ -19,10 +20,12 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_ai::{ANSWERS, Checked, Group, LocalModel, ModelInfo, ProviderInfo, Trouble};
+use sequelizer_ai::{
+    ANSWERS, Cause, Group, Lists, LocalModel, ModelInfo, ProviderInfo, Trouble, lists,
+};
 use sequelizer_store::{AiProvider, AiSpend, KeyFrom};
 
-use crate::ai::{self, Key};
+use crate::ai;
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
@@ -35,7 +38,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, badge, icon};
+use crate::ui::{Button, Kind, icon};
 use crate::units;
 
 /// How wide a page's cards are: past it, a row's name and its control are
@@ -111,8 +114,21 @@ enum Ollama {
 /// The check in flight, or the last one's failure.
 enum Checking {
     Idle,
-    Running { _task: Task<()> },
+    Running {
+        _task: Task<()>,
+    },
     Failed(Trouble),
+    /// The server said which models it has: one is picked to answer.
+    Pick(Vec<LocalModel>),
+}
+
+/// What of a provider is opened to be typed again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Changing {
+    /// On its page: its key, and a server's address with it.
+    Key,
+    /// As it is added: a hosted provider's address.
+    Address,
 }
 
 pub struct Settings {
@@ -122,13 +138,18 @@ pub struct Settings {
     ollama: Ollama,
     key: Entity<TextField>,
     address: Entity<TextField>,
+    /// The model's name, where only the person knows it.
+    model: Entity<TextField>,
+    /// What the servers set up have, asked as Settings opens.
+    served: ai::Served,
+    serving: Vec<Task<()>>,
     filter: Entity<TextField>,
     limit: Entity<TextField>,
     editing_limit: bool,
     /// Why the typed limit wasn't kept.
     limit_error: Option<&'static str>,
-    /// On a provider's page: the key field is open to replace the key.
-    replacing: bool,
+    /// What of a provider is being typed that is usually left alone.
+    changing: Option<Changing>,
     checking: Checking,
     show_older: bool,
     /// A step up on production, waiting for the database's name.
@@ -253,11 +274,15 @@ fn ago(at: SystemTime) -> String {
 
 /// A model reference's catalog row, if the catalog lists it.
 /// A model on this Mac is never the catalog's (rig lists Ollama's cloud
-/// models under the same names, with cloud prices).
+/// models under the same names, with cloud prices); one behind a server is
+/// found by its maker's name for it.
 pub(crate) fn catalog_model(reference: &str) -> Option<ModelInfo<'static>> {
     let (vendor, id) = reference.split_once('/')?;
     if sequelizer_ai::group(vendor) == Group::OnThisMac {
         return None;
+    }
+    if lists(vendor) != Lists::Catalog {
+        return sequelizer_ai::listed_as(id);
     }
     sequelizer_ai::models(vendor).find(|model| model.id() == id)
 }
@@ -287,7 +312,12 @@ impl Settings {
                 .mono()
                 .with_placeholder("Paste a key")
         });
-        let address = field("", "The usual address", cx);
+        let usual = match page {
+            Page::Add(Some(vendor)) => sequelizer_ai::usual_address(vendor),
+            _ => None,
+        };
+        let address = field(usual.unwrap_or_default(), "https://…", cx);
+        let model = field("", "Its name, as the server has it", cx);
         let filter = field("", "Filter", cx);
         let limit = field("", "Dollars a month", cx);
         let confirm = field("", "Database name", cx);
@@ -339,11 +369,14 @@ impl Settings {
             ollama,
             key,
             address,
+            model,
+            served: ai::Served::default(),
+            serving: Vec::new(),
             filter,
             limit,
             editing_limit: false,
             limit_error: None,
-            replacing: false,
+            changing: None,
             checking: Checking::Idle,
             show_older: false,
             raise: None,
@@ -380,9 +413,10 @@ impl Settings {
         self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
-        self.replacing = false;
+        self.changing = None;
         self.editing_limit = false;
         self.show_older = false;
+        self.model.update(cx, |field, cx| field.set_text("", cx));
         self.key.update(cx, |field, cx| field.set_text("", cx));
         self.filter.update(cx, |field, cx| field.set_text("", cx));
         let address = match page {
@@ -390,6 +424,7 @@ impl Settings {
                 .provider(vendor)
                 .and_then(|p| p.address.as_deref())
                 .unwrap_or_default(),
+            Page::Add(Some(vendor)) => sequelizer_ai::usual_address(vendor).unwrap_or_default(),
             _ => "",
         };
         // The text is copied into the field's own buffer.
@@ -399,9 +434,13 @@ impl Settings {
         if let Page::Add(Some(vendor)) = page {
             let wants_key = known(vendor).is_some_and(ProviderInfo::needs_key)
                 && ai::key_in_environment(vendor).is_none();
-            if wants_key {
-                self.key
-                    .update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
+            let first = if sequelizer_ai::needs_address(vendor) {
+                Some(&self.address)
+            } else {
+                wants_key.then_some(&self.key)
+            };
+            if let Some(first) = first {
+                first.update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
             }
         }
         cx.notify();
@@ -512,6 +551,7 @@ impl Settings {
             settings
                 .update(cx, |settings, cx| {
                     settings.saved = Some(saved);
+                    settings.ask_servers(cx);
                     cx.notify();
                 })
                 .ok();
@@ -563,108 +603,7 @@ impl Settings {
     /// Whether `vendor`'s page has a field for its key: Replace was
     /// pressed, or there is none here to use.
     fn wants_key(&self, vendor: &str) -> bool {
-        self.replacing || self.lacks_key(vendor)
-    }
-
-    /// The model a check asks of `vendor`.
-    fn check_model(&self, vendor: &'static str) -> Option<String> {
-        ai::check_model_for(vendor, self.pulled(vendor))
-    }
-
-    /// Checks `vendor` with the key typed (or where its key is kept) and,
-    /// if it passes, keeps the provider, its key, and models for any job
-    /// without one.
-    fn check(&mut self, vendor: &'static str, cx: &mut Context<Self>) {
-        let Some(model) = self.check_model(vendor) else {
-            self.checking = Checking::Failed(Trouble::new(
-                "No model to ask",
-                if sequelizer_ai::group(vendor) == Group::OnThisMac {
-                    "Pull one first, for example: ollama pull qwen3:8b"
-                } else {
-                    "The catalog lists no current model for this provider."
-                },
-            ));
-            cx.notify();
-            return;
-        };
-        let typed = self.key.read(cx).text().trim();
-        let key = if !typed.is_empty() {
-            // Owned: it moves to the IO thread and into rig; the field is cleared.
-            Key::Typed(typed.into())
-        } else if let Some(provider) = self.provider(vendor).filter(|_| !self.wants_key(vendor)) {
-            Key::from_kept(provider.key_from)
-        } else if ai::key_in_environment(vendor).is_some() {
-            Key::Environment
-        } else if known(vendor).is_some_and(ProviderInfo::needs_key) {
-            self.checking = Checking::Failed(Trouble::new(
-                "No key",
-                sequelizer_ai::key_page(vendor).map_or_else(
-                    || "Paste the provider's API key.".to_owned(),
-                    |page| format!("Paste a key from {page}."),
-                ),
-            ));
-            cx.notify();
-            return;
-        } else {
-            Key::None
-        };
-        let kept = key.kept();
-        let address = Some(self.address.read(cx).text().trim())
-            .filter(|a| !a.is_empty())
-            .map(Box::from);
-        let keep_address = address.clone();
-        let io = cx.global::<Io>();
-        // The key is kept only once the check passes.
-        let checking = ai::check_keeping(io, vendor, &model, key, address, ai::keep_in_secrets);
-        self.key.update(cx, |field, cx| field.set_text("", cx));
-        let task = cx.spawn(async move |settings, cx| {
-            let checked = checking.await;
-            settings
-                .update(cx, |settings, cx| match checked {
-                    Ok(checked) => Self::keep(vendor, kept, keep_address, &model, &checked, cx),
-                    Err(trouble) => {
-                        settings.checking = Checking::Failed(trouble);
-                        cx.notify();
-                    }
-                })
-                .ok();
-        });
-        self.checking = Checking::Running { _task: task };
-        cx.notify();
-    }
-
-    /// Keeps a provider whose check passed, gives every job without a model
-    /// the one suggested for it, and shows the provider.
-    fn keep(
-        vendor: &'static str,
-        kept: KeyFrom,
-        address: Option<Box<str>>,
-        model: &str,
-        checked: &Checked,
-        cx: &Context<Self>,
-    ) {
-        let keeping =
-            ai::keep_provider(cx.global::<Local>(), vendor, kept, address, model, checked);
-        cx.spawn(async move |settings, cx| {
-            let kept = keeping.await;
-            settings
-                .update(cx, |settings, cx| {
-                    match kept {
-                        Ok(()) => {
-                            settings.checking = Checking::Idle;
-                            settings.replacing = false;
-                            settings.page = Page::Provider(vendor);
-                        }
-                        Err(trouble) => settings.checking = Checking::Failed(trouble),
-                    }
-                    Self::reload(cx);
-                    // Who answers may differ now, in every window.
-                    cx.defer(crate::windows::saved_changed);
-                    cx.notify();
-                })
-                .ok();
-        })
-        .detach();
+        self.changing == Some(Changing::Key) || self.lacks_key(vendor)
     }
 
     /// Removes a provider, its key, and every job's choice of its models.
@@ -1005,6 +944,15 @@ use crate::ai::{LLAMACPP, LLAMACPP_MODEL};
 
 /// What a failed check said, and what to do.
 fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
+    // Words of the app's own (something left empty) stand alone; a
+    // provider's come after what they amount to.
+    let said = SharedString::from(trouble.said.to_string());
+    let (heads, words) = match trouble.cause {
+        Cause::Other => (said, None),
+        Cause::Key => ("Refused".into(), Some(said)),
+        Cause::Unreachable | Cause::Slow => ("No answer".into(), Some(said)),
+        _ => ("It didn't work".into(), Some(said)),
+    };
     div()
         .p(px(S3))
         .rounded(px(RADIUS))
@@ -1019,16 +967,12 @@ fn trouble_box(palette: &Palette, trouble: &Trouble) -> Div {
                 .gap(px(S2))
                 .child(
                     div()
+                        .flex_none()
                         .semibold()
                         .text_color(rgb(palette.danger))
-                        .child("✕ Refused"),
+                        .child(heads),
                 )
-                .child(
-                    div()
-                        .mono()
-                        .small()
-                        .child(SharedString::from(trouble.said.to_string())),
-                ),
+                .children(words.map(|words| div().min_w_0().mono().small().child(words))),
         )
         .when(!trouble.fix.is_empty(), |d| {
             d.child(note(palette, trouble.fix.to_string()))
@@ -1125,8 +1069,13 @@ impl Settings {
 
     /// Back to what a page was opened from.
     fn back(palette: &Palette, to: Page, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let name = if matches!(to, Page::Add(_)) {
+            "All providers"
+        } else {
+            "General"
+        };
         div().pt(px(S3)).mb(px(-S4)).flex().child(
-            Button::new("settings-back", "General")
+            Button::new("settings-back", name)
                 .kind(Kind::Quiet)
                 .icon(Icon::ChevronLeft)
                 .small()
@@ -1176,396 +1125,6 @@ impl Settings {
         }
     }
 
-    /// Every provider, grouped, and the form for the one picked.
-    fn add(&self, picked: Option<&'static str>, palette: &Palette, cx: &Context<Self>) -> Div {
-        let filter = self.filter.read(cx).text().to_lowercase();
-        let all: Vec<&'static str> = sequelizer_ai::providers()
-            .map(ProviderInfo::vendor)
-            .filter(|vendor| {
-                filter.is_empty()
-                    || vendor.contains(&filter)
-                    || sequelizer_ai::display_name(vendor)
-                        .to_lowercase()
-                        .contains(&filter)
-            })
-            .collect();
-        let groups = [Group::Popular, Group::OnThisMac, Group::Cloud, Group::More]
-            .into_iter()
-            .filter_map(|group| {
-                let tiles: Vec<_> = all
-                    .iter()
-                    .filter(|vendor| sequelizer_ai::group(vendor) == group)
-                    .map(|vendor| self.vendor_tile(vendor, picked == Some(vendor), palette, cx))
-                    .collect();
-                (!tiles.is_empty()).then(|| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S2))
-                        .child(heading(palette, group.title(), group.note()))
-                        .child(div().flex().flex_wrap().gap(px(S2)).children(tiles))
-                })
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(Self::back(palette, Page::General, cx))
-            .child(title(
-                palette,
-                "Add a provider",
-                "Pick one; you can add more later.",
-            ))
-            .when_some(picked, |d, vendor| d.child(self.form(vendor, palette, cx)))
-            .child(
-                card(palette)
-                    .child(div().w(px(280.)).child(self.filter.clone()))
-                    .children(groups),
-            )
-    }
-
-    /// One provider in the add page's grid, with how it stands here.
-    fn vendor_tile(
-        &self,
-        vendor: &'static str,
-        selected: bool,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let tag = if self.provider(vendor).is_some() {
-            Some(("Set up", palette.ok))
-        } else if vendor == "ollama" && matches!(self.ollama, Ollama::Running(_)) {
-            Some(("Running", palette.ok))
-        } else if ai::key_in_environment(vendor).is_some() {
-            Some(("Found", palette.accent))
-        } else {
-            None
-        };
-        div()
-            .id(SharedString::from(format!("vendor-{vendor}")))
-            .w(px(208.))
-            .px(px(S3))
-            .py(px(S2))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rgb(if selected {
-                palette.accent
-            } else {
-                palette.border
-            }))
-            .bg(rgb(palette.work))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(S2))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .medium()
-                    .child(sequelizer_ai::display_name(vendor)),
-            )
-            .when_some(tag, |d, (tag, color)| d.child(badge(tag, color)))
-            .on_click(cx.listener(move |settings, _, window, cx| {
-                settings.show(Page::Add(Some(vendor)), window, cx);
-            }))
-    }
-
-    /// The models pulled into `vendor` on this Mac: Ollama's, once listed.
-    fn pulled(&self, vendor: &str) -> &[LocalModel] {
-        match &self.ollama {
-            Ollama::Running(models) if vendor == "ollama" => models,
-            _ => &[],
-        }
-    }
-
-    /// How the local server stands, for the add form.
-    fn local_state(&self, vendor: &str) -> String {
-        if vendor == LLAMACPP {
-            return "Expected at localhost:8080, where llama-server listens unless told otherwise. No key needed; nothing leaves this Mac.".to_owned();
-        }
-        match &self.ollama {
-            Ollama::Unasked | Ollama::Looking { .. } => "Looking for it…".to_owned(),
-            Ollama::Running(models) if models.is_empty() => {
-                "It's running, with no models yet. Pull one first: ollama pull qwen3:8b".to_owned()
-            }
-            Ollama::Running(models) => format!(
-                "Running at localhost:11434 with {}. No key needed; nothing leaves this Mac.",
-                units::count(u64::try_from(models.len()).unwrap_or(0), "model", "models")
-            ),
-            Ollama::Absent => {
-                "Not answering at localhost:11434. Open the Ollama app, or give its address."
-                    .to_owned()
-            }
-        }
-    }
-
-    /// The key (or address) for `vendor`, and Check and add.
-    fn form(&self, vendor: &'static str, palette: &Palette, cx: &Context<Self>) -> Div {
-        let needs_key = known(vendor).is_some_and(ProviderInfo::needs_key);
-        let model = self.check_model(vendor);
-        let listed = model.as_deref().and_then(catalog_model);
-        let model_name = listed.map_or_else(
-            || model.as_deref().unwrap_or("its cheapest model").to_owned(),
-            |m| m.display_name().to_owned(),
-        );
-        // The check's reply is at most 16 tokens; its prompt about 10.
-        let cost = listed
-            .and_then(ModelInfo::price_per_million)
-            .map(|(input, output)| (10. * input + 16. * output) / 1e6);
-        let key_note = format!(
-            concat!(
-                "{}Stored in ",
-                crate::secrets::store_name!(),
-                ", which only you can read."
-            ),
-            sequelizer_ai::key_page(vendor)
-                .map_or_else(String::new, |page| format!("Get one at {page}. "))
-        );
-        card(palette)
-            .child(div().heading().child(sequelizer_ai::display_name(vendor)))
-            .when_some(ai::key_in_environment(vendor).filter(|_| needs_key), |d, env| {
-                d.child(note(
-                    palette,
-                    format!(concat!("Found {env} in this app's environment. Use it as is (read at launch, never stored), or paste a key to keep in ", crate::secrets::store_name!(), "."), env = env),
-                ))
-            })
-            .when(needs_key, |d| {
-                d.child(labelled(palette, "API key", &self.key, key_note))
-            })
-            .when(sequelizer_ai::group(vendor) == Group::OnThisMac, |d| {
-                d.child(note(palette, self.local_state(vendor)))
-            })
-            .child(labelled(
-                palette,
-                "Address",
-                &self.address,
-                "Leave empty for the usual one. Change it only for a company gateway or proxy that speaks the same API.",
-            ))
-            .child(note(
-                palette,
-                format!(
-                    "Check sends one tiny request (“{}”) to {model_name}{}, and shows the provider's exact answer. Nothing is saved until it passes.",
-                    sequelizer_ai::CHECK_PROMPT,
-                    cost.map_or_else(String::new, |c| format!(", about {}", usd(c)))
-                ),
-            ))
-            .when_some(self.failure(), |d, trouble| d.child(trouble_box(palette, trouble)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(S2))
-                    .child(
-                        Button::new("add-cancel", "Cancel")
-                            .render(palette)
-                            .on_click(cx.listener(|settings, _, window, cx| {
-                                settings.show(Page::General, window, cx);
-                            })),
-                    )
-                    .child(self.check_button("add-check", "Check and add", vendor, palette, cx)),
-            )
-    }
-
-    /// Check (and add, or save): disabled while a check runs.
-    fn check_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        vendor: &'static str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let running = matches!(self.checking, Checking::Running { .. });
-        Button::new(id, if running { "Checking…" } else { label })
-            .kind(Kind::Primary)
-            .disabled(running)
-            .render(palette)
-            .on_click(cx.listener(move |settings, _, _, cx| {
-                if !matches!(settings.checking, Checking::Running { .. }) {
-                    settings.check(vendor, cx);
-                }
-            }))
-    }
-
-    /// One provider: where its key is, its last check, its address, its models.
-    fn provider_page(
-        &self,
-        saved: &Saved,
-        vendor: &'static str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let name = sequelizer_ai::display_name(vendor);
-        let Some(provider) = self.provider(vendor) else {
-            return div().child(Self::back(palette, Page::General, cx));
-        };
-        let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(Self::back(palette, Page::General, cx))
-            .child(title(palette, name, "Its key, its last check and the models it offers."))
-            .child(self.provider_details(provider, vendor, palette, cx))
-            .child(self.models_card(saved, vendor, palette, cx))
-            .child(note(
-                palette,
-                if local {
-                    format!("Requests go from this Mac to {name} on this Mac; nothing leaves it.")
-                } else {
-                    format!(
-                        "Each request goes from this Mac to {name} over TLS. What it may contain is set for each connection, in General."
-                    )
-                },
-            ))
-    }
-
-    /// A provider's key, last check, address and environment.
-    fn provider_details(
-        &self,
-        provider: &AiProvider,
-        vendor: &'static str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let running = matches!(self.checking, Checking::Running { .. });
-        let (key, environment) = key_words(provider.key_from, vendor);
-        let lacks = self.lacks_key(vendor);
-        let key = if lacks {
-            "Needed again: Sequelizer doesn't have it any more".to_owned()
-        } else {
-            key
-        };
-        let check = provider.checked.as_ref().map_or_else(
-            || "Not checked yet".to_owned(),
-            |c| {
-                format!(
-                    "✓ Passed {} · {} replied “{}” in {} ms{}",
-                    ago(c.at),
-                    catalog_model(&c.model)
-                        .map_or_else(|| c.model.to_string(), |m| m.display_name().to_owned()),
-                    c.reply,
-                    c.elapsed.as_millis(),
-                    c.cost_usd
-                        .map_or_else(String::new, |cost| format!(" · {}", usd(cost)))
-                )
-            },
-        );
-        // The field is there already where the key is gone.
-        let replaces = provider.key_from != KeyFrom::None && !lacks;
-        let key_buttons = Self::key_buttons(replaces, vendor, palette, cx);
-        let check_again = Button::new(
-            "check-again",
-            if running {
-                "Checking…"
-            } else {
-                "Check again"
-            },
-        )
-        .disabled(running)
-        .render(palette)
-        .on_click(cx.listener(move |settings, _, _, cx| {
-            if !matches!(settings.checking, Checking::Running { .. }) {
-                settings.check(vendor, cx);
-            }
-        }));
-        card(palette)
-            .child(detail_row(
-                palette,
-                "API key",
-                div().flex_1().child(key),
-                Some(key_buttons.into_any_element()),
-            ))
-            .when(self.wants_key(vendor), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .gap(px(S2))
-                        .items_center()
-                        .child(
-                            div()
-                                .debug_selector(|| "key-field".to_owned())
-                                .flex_1()
-                                .child(self.key.clone()),
-                        )
-                        .child(self.check_button(
-                            "key-check",
-                            "Check and save",
-                            vendor,
-                            palette,
-                            cx,
-                        )),
-                )
-            })
-            // A check of a key that is gone says nothing of the next one.
-            .when(!lacks, |d| {
-                d.child(detail_row(
-                    palette,
-                    "Last check",
-                    div().flex_1().text_color(rgb(palette.ok)).child(check),
-                    (!self.replacing).then(|| check_again.into_any_element()),
-                ))
-            })
-            .when_some(self.failure(), |d, trouble| {
-                d.child(trouble_box(palette, trouble))
-            })
-            .child(detail_row(
-                palette,
-                "Address",
-                div().child(
-                    provider
-                        .address
-                        .as_deref()
-                        .map_or_else(|| "The usual one".to_owned(), str::to_owned),
-                ),
-                None,
-            ))
-            .when(sequelizer_ai::group(vendor) != Group::OnThisMac, |d| {
-                d.child(detail_row(
-                    palette,
-                    "Environment",
-                    note(palette, environment),
-                    None,
-                ))
-            })
-    }
-
-    /// Replace (opens the key field) and Remove (the provider and its key).
-    fn key_buttons(
-        replaces: bool,
-        vendor: &'static str,
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .gap(px(S2))
-            .when(replaces, |d| {
-                d.child(
-                    Button::new("key-replace", "Replace")
-                        .render(palette)
-                        .on_click(cx.listener(|settings, _, window, cx| {
-                            settings.replacing = true;
-                            settings.checking = Checking::Idle;
-                            settings
-                                .key
-                                .update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Button::new("key-remove", "Remove")
-                    .render(palette)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        Self::remove(vendor, window, cx);
-                    })),
-            )
-    }
-
     /// The models `vendor` offers: the catalog's, or those pulled on this
     /// Mac. Older (deprecated) ones only when asked.
     fn model_rows(&self, vendor: &'static str, older: bool, spend: &AiSpend) -> Vec<ModelRow> {
@@ -1582,20 +1141,33 @@ impl Settings {
                 month: spend.job(ANSWERS).is_some().then_some(0.0),
             }];
         }
-        if sequelizer_ai::group(vendor) == Group::OnThisMac {
+        if lists(vendor) != Lists::Catalog {
+            let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
             return self
-                .pulled(vendor)
-                .iter()
-                .map(|m| ModelRow {
-                    reference: format!("{vendor}/{}", m.id),
-                    name: m.id.to_string(),
-                    id: m.id.to_string(),
-                    provider,
-                    price: "free".into(),
-                    context: "—".into(),
-                    // Ollama's list doesn't always say; the check finds out.
-                    tools: m.calls_tools.unwrap_or(true),
-                    month: spend.job(ANSWERS).is_some().then_some(0.0),
+                .offers(vendor)
+                .into_iter()
+                .map(|m| {
+                    let reference = format!("{vendor}/{}", m.id);
+                    let listed = catalog_model(&reference);
+                    ModelRow {
+                        name: m.id.to_string(),
+                        id: m.id.to_string(),
+                        provider,
+                        price: match listed {
+                            Some(listed) => price(listed),
+                            None if local => "free".into(),
+                            None => "—".into(),
+                        },
+                        context: tokens(listed.and_then(ModelInfo::context_window)),
+                        // A server doesn't always say; the check finds out.
+                        tools: m.calls_tools.unwrap_or(true),
+                        month: match listed {
+                            Some(listed) => month_on(spend, listed),
+                            None if local => spend.job(ANSWERS).is_some().then_some(0.0),
+                            None => None,
+                        },
+                        reference,
+                    }
                 })
                 .collect();
         }
@@ -1622,17 +1194,21 @@ impl Settings {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
+        let catalogued = lists(vendor) == Lists::Catalog && vendor != LLAMACPP;
         let rows = self.model_rows(vendor, self.show_older, &saved.spend);
-        let older = if local {
-            0
-        } else {
+        let older = if catalogued {
             sequelizer_ai::models(vendor)
                 .filter(|m| m.deprecated())
                 .count()
+        } else {
+            0
         };
-        let what = if local {
+        let what = if vendor == "ollama" {
             "pulled on this Mac; pull more with ollama pull <name>".to_owned()
+        } else if lists(vendor) == Lists::Typed {
+            "the one you named".to_owned()
+        } else if !catalogued {
+            "what the server says it has".to_owned()
         } else if older > 0 && !self.show_older {
             format!(
                 "{} current in the catalog; {older} older ones hidden",
@@ -1999,6 +1575,127 @@ mod tests {
             .add_window_view(|window, cx| Settings::new(Page::Provider("hyperbolic"), window, cx));
         until(cx, "a field for the key", |cx| {
             cx.debug_bounds("key-field").is_some()
+        });
+    }
+
+    /// A stand-in for a proxy: it lists three models, one of which only
+    /// embeds, and answers whatever it is asked with OK. What it was asked
+    /// comes back on the channel.
+    fn proxy() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (asked, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let (mut lines, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    lines.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let reply = if lines.starts_with("GET /v1/models ") {
+                    r#"{"data":[{"id":"small"},{"id":"large"},{"id":"text-embedding-3-small"}]}"#
+                } else {
+                    r#"{"id":"1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}"#
+                };
+                asked.send(lines + &String::from_utf8(body).unwrap()).ok();
+                write!(
+                    reader.into_inner(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        (address, heard)
+    }
+
+    /// A server of the person's own, `LiteLLM`'s or another: its address is
+    /// typed, it says which models it has, and the one pressed is checked,
+    /// kept and answers.
+    #[gpui::test]
+    fn a_server_says_which_models_it_has(cx: &mut gpui::TestAppContext) {
+        let (address, heard) = proxy();
+        let (settings, cx) = opened(Page::Add(None), cx);
+        until(cx, "the providers", |cx| {
+            cx.debug_bounds("vendor-compatible").is_some()
+        });
+        press("vendor-compatible", cx);
+        cx.run_until_parked();
+        press("add-check", cx);
+        cx.run_until_parked();
+        let failure = |cx: &gpui::VisualTestContext| {
+            settings.read_with(cx, |settings, _| {
+                settings.failure().map(|trouble| trouble.said.to_string())
+            })
+        };
+        assert_eq!(failure(cx).as_deref(), Some("No address"));
+
+        settings.update(cx, |settings, cx| {
+            settings
+                .address
+                .update(cx, |field, cx| field.set_text(&address, cx));
+        });
+        cx.run_until_parked();
+        press("add-check", cx);
+        until(cx, "its models", |cx| {
+            cx.debug_bounds("offered-1").is_some()
+        });
+        assert!(
+            cx.debug_bounds("offered-2").is_none(),
+            "not one that embeds"
+        );
+        // By name: large, then small.
+        press("offered-1", cx);
+        until(cx, "it kept", |cx| {
+            settings.read_with(cx, |settings, _| {
+                settings.page == Page::Provider("compatible")
+                    && settings
+                        .saved
+                        .as_ref()
+                        .and_then(|saved| saved.model.as_deref())
+                        == Some("compatible/small")
+            })
+        });
+        settings.read_with(cx, |settings, _| {
+            let kept = settings.provider("compatible").unwrap();
+            assert_eq!(
+                kept.address.as_deref(),
+                Some(&*format!("http://{address}/v1"))
+            );
+            assert_eq!(kept.key_from, KeyFrom::None);
+        });
+        let asked: Vec<String> = heard.try_iter().collect();
+        assert!(asked.iter().any(|one| one.contains(r#""model":"small""#)));
+        let keyed = |one: &String| one.to_lowercase().contains("authorization");
+        assert!(!asked.iter().any(keyed), "no key was given");
+        // Asked again as it is set up, its page lists both.
+        until(cx, "its list", |cx| {
+            settings.read_with(cx, |settings, _| settings.offers("compatible").len() == 2)
+        });
+    }
+
+    /// Azure lists nothing: its address and a deployment's name are asked
+    /// for, never guessed from the catalog.
+    #[gpui::test]
+    fn azure_is_asked_for_a_deployment(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::Add(Some("azure.openai")), cx);
+        until(cx, "the form", |cx| cx.debug_bounds("add-check").is_some());
+        press("add-check", cx);
+        cx.run_until_parked();
+        settings.read_with(cx, |settings, _| {
+            let trouble = settings.failure().unwrap();
+            assert_eq!(&*trouble.fix, "Type the name you gave the deployment.");
         });
     }
 

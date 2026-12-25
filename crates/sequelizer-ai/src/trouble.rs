@@ -5,7 +5,7 @@ use rig_core::ProviderError;
 use rig_core::providers::registry::ConnectError;
 use rig_core::serde_json::Value;
 
-use crate::{Error, key_page, vendor};
+use crate::{Error, key_page, server, vendor};
 
 /// What came back, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
         _ => error.to_string(),
     };
     let lower = said.to_lowercase();
-    let local = vendor::group(vendor) == vendor::Group::OnThisMac;
+    let local = server::is_theirs(vendor);
     let (cause, fix) = if matches!(error, ProviderError::InvalidAuthentication(_))
         || matches!(status, Some(401 | 403))
     {
@@ -160,7 +160,7 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
             Cause::Busy,
             format!("Too many requests right now: wait a moment and try again.{wait}"),
         )
-    } else if status == Some(404) && local {
+    } else if status == Some(404) && local && !lower.contains("model") {
         (
             Cause::Unreachable,
             format!(

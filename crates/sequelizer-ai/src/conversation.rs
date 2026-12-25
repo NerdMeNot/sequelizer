@@ -254,7 +254,7 @@ impl Gateway {
             .model
             .call(conversation.request(turn, self.thinking))
             .await?;
-        Self::stepped(conversation, response)
+        self.stepped(conversation, response)
     }
 
     /// As [`Self::step`], with the model's thinking and the reply's words
@@ -280,7 +280,7 @@ impl Gateway {
             }
             streamed => streamed?,
         };
-        Self::stepped(conversation, response)
+        self.stepped(conversation, response)
     }
 
     async fn streamed(
@@ -305,6 +305,7 @@ impl Gateway {
     /// What one reply brings: its words, its calls and its cost; the reply
     /// joins the conversation.
     fn stepped(
+        &self,
         conversation: &mut Conversation,
         response: CompletionResponse,
     ) -> Result<Stepped, Error> {
@@ -322,7 +323,7 @@ impl Gateway {
             text: response.text(),
             calls,
             cut: response.finish_reason() == Some(FinishReason::Length),
-            spend: Spend::from(&response.usage),
+            spend: self.priced(Spend::from(&response.usage)),
         })
     }
 }

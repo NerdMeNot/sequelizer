@@ -218,3 +218,35 @@ async fn a_conversation_with_tools_is_kept_by_the_provider_between_steps() {
     let claude = sent_to("anthropic/claude-sonnet-5-5", &tools).await;
     assert!(claude.contains("cache_control"), "{claude}");
 }
+
+/// A `LiteLLM` proxy is asked as OpenAI is, at the address given, and a
+/// reply that doesn't say its cost is priced as its maker lists the model.
+#[tokio::test]
+async fn a_proxy_answers_at_its_own_address() {
+    use sequelizer_ai::{Credential, Gateway, ModelRef, Route, check_model};
+
+    let (address, serving) = serve_once(&[
+        r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Fine."},"finish_reason":null}]}"#,
+        r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}"#,
+        "[DONE]",
+    ]);
+    let id = check_model("anthropic").unwrap().id();
+    let route = Route::Catalog(ModelRef::parse(&format!("litellm/anthropic/{id}")).unwrap());
+    let gateway = Gateway::connect_at(&route, Credential::None, Some(&address)).unwrap();
+    let mut conversation = Conversation::new();
+    conversation.ask("How are orders doing?");
+    let turn = Turn {
+        preamble: "Answer briefly.",
+        tools: &[],
+        max_tokens: 200,
+    };
+    let stepped = gateway
+        .step_streaming(&mut conversation, turn, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(stepped.text, "Fine.");
+    assert!(stepped.spend.cost_usd.unwrap() > 0.);
+    let sent = serving.join().unwrap();
+    assert!(sent.contains(&format!("anthropic/{id}")), "{sent}");
+}

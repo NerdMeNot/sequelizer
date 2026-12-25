@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
-use sequelizer_ai::{ANSWERS, Group, LocalModel};
+use sequelizer_ai::{ANSWERS, Group, Lists, LocalModel, lists};
 use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
     Turn,
@@ -316,6 +316,77 @@ pub fn step_within(
     }
 }
 
+/// The models servers were found to have, by vendor.
+#[derive(Debug, Default)]
+pub struct Served(Vec<(&'static str, Vec<LocalModel>)>);
+
+impl Served {
+    pub fn put(&mut self, vendor: &'static str, models: Vec<LocalModel>) {
+        self.0.retain(|(known, _)| *known != vendor);
+        self.0.push((vendor, models));
+    }
+
+    pub fn of(&self, vendor: &str) -> &[LocalModel] {
+        self.0
+            .iter()
+            .find(|(known, _)| *known == vendor)
+            .map_or(&[], |(_, models)| models)
+    }
+
+    /// What `provider` can be asked for, where rig's catalog doesn't say:
+    /// what its server has, or the one that answered its last check, where
+    /// it lists none (Azure never does) or isn't running.
+    pub fn offers(&self, provider: &AiProvider) -> Vec<LocalModel> {
+        let listed = self.of(&provider.vendor);
+        if !listed.is_empty() {
+            return listed.to_vec(); // A row each is made of them.
+        }
+        let checked = provider.checked.as_ref();
+        checked
+            .and_then(|check| check.model.split_once('/'))
+            .map(|(_, id)| LocalModel {
+                id: id.into(),
+                calls_tools: None,
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// How long a server may take to say which models it has.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The models the server of `vendor` has for `key`, by name; asked only
+/// from Settings and Converse's list of models.
+pub fn served(
+    io: &Io,
+    vendor: &'static str,
+    key: Key,
+    address: Option<Box<str>>,
+) -> impl Future<Output = Result<Vec<LocalModel>, Trouble>> + use<> {
+    let task = io.spawn(async move {
+        let credential = credential(vendor, key).await?;
+        let listing = sequelizer_ai::served_models(vendor, credential, address.as_deref());
+        match tokio::time::timeout(LIST_TIMEOUT, listing).await {
+            Ok(Ok(mut models)) => {
+                models.sort_by(|a, b| a.id.cmp(&b.id));
+                models.dedup_by(|a, b| a.id == b.id);
+                Ok(models)
+            }
+            Ok(Err(error)) => Err(error.trouble(vendor)),
+            Err(_) => Err(trouble(
+                format!("No answer in {} s", LIST_TIMEOUT.as_secs()),
+                "Check the address, and that the server is running.",
+            )
+            .because(Cause::Slow)),
+        }
+    });
+    async move {
+        task.await
+            .unwrap_or_else(|_| Err(trouble("The look was stopped", "")))
+    }
+}
+
 /// The models a local Ollama server has pulled, or why it didn't answer.
 /// Asked only while the settings window is open.
 pub fn local_models(
@@ -393,14 +464,15 @@ pub fn keep_in_secrets(vendor: &'static str, key: &str) -> Result<(), Trouble> {
 }
 
 /// Keeps a provider whose check passed: the provider, a model where none is
-/// picked yet (on this Mac, the one that answered; else the one
-/// suggested), and the check's cost, which counts.
+/// picked yet (the one suggested from the catalog, else the one that
+/// answered), and the check's cost, which counts. With `answers`, the
+/// person picked that model to answer from now on.
 pub fn keep_provider(
     local: &Local,
     vendor: &'static str,
     kept: KeyFrom,
     address: Option<Box<str>>,
-    model: &str,
+    (model, answers): (&str, bool),
     checked: &Checked,
 ) -> impl Future<Output = Result<(), Trouble>> + use<> {
     let check = Check {
@@ -416,12 +488,14 @@ pub fn keep_provider(
         checked.spend.output_tokens,
         checked.spend.cost_usd,
     );
-    let local_model = sequelizer_ai::group(vendor) == Group::OnThisMac;
+    let its_own = answers
+        || sequelizer_ai::group(vendor) == Group::OnThisMac
+        || lists(vendor) != Lists::Catalog;
     let keeping = local.ask(move |store| {
         store.keep_ai_provider(vendor, kept, address.as_deref(), &check)?;
         // The one chosen goes on answering, unless its key is lost.
-        if !matches!(who_answers(store)?, Answers::By(..)) {
-            let chosen = if local_model {
+        if answers || !matches!(who_answers(store)?, Answers::By(..)) {
+            let chosen = if its_own {
                 Some(check.model.to_string())
             } else {
                 sequelizer_ai::suggested_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
@@ -452,20 +526,23 @@ pub fn keep_provider(
 }
 
 /// The model a check asks of `vendor`: the catalog's cheapest for a
-/// hosted one; on this Mac, one the server has (one that calls tools if
-/// there is one, so it suits every job), from `pulled`.
+/// hosted one; of a server, one it has (one that calls tools if there is
+/// one), from `pulled`. None where only the person knows a name.
 pub fn check_model_for(vendor: &'static str, pulled: &[LocalModel]) -> Option<String> {
     if vendor == LLAMACPP {
         return Some(format!("{vendor}/{LLAMACPP_MODEL}"));
     }
-    if sequelizer_ai::group(vendor) == Group::OnThisMac {
-        return pulled
+    match lists(vendor) {
+        Lists::Server => pulled
             .iter()
             .find(|m| m.calls_tools != Some(false))
             .or_else(|| pulled.first())
-            .map(|m| format!("{vendor}/{}", m.id));
+            .map(|m| format!("{vendor}/{}", m.id)),
+        Lists::Typed => None,
+        Lists::Catalog => {
+            sequelizer_ai::check_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
+        }
     }
-    sequelizer_ai::check_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
 }
 
 /// llama.cpp's server, and the name it answers to whatever it loaded.

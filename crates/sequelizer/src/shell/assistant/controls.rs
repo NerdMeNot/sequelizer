@@ -13,7 +13,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
     rgb,
 };
-use sequelizer_ai::{Group, LocalModel};
+use sequelizer_ai::{Group, Lists, lists};
 use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection, Running, SAMPLE_ROWS, Surface};
 use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, Scope};
 
@@ -97,13 +97,13 @@ pub struct Controls {
     kept: Option<Kept>,
     /// The models a server on this Mac has, once asked: only while they
     /// are listed.
-    pulled: Vec<LocalModel>,
+    pulled: ai::Served,
     typed: Entity<TextField>,
     find: Entity<TextField>,
     /// Why something couldn't be kept.
     error: Option<SharedString>,
     reading: Option<Task<()>>,
-    looking: Option<Task<()>>,
+    looking: Vec<Task<()>>,
     _fields: [Subscription; 2],
 }
 
@@ -136,12 +136,12 @@ impl Controls {
             focus: cx.focus_handle(),
             place: None,
             kept: None,
-            pulled: Vec::new(),
+            pulled: ai::Served::default(),
             typed,
             find,
             error: None,
             reading: None,
-            looking: None,
+            looking: Vec::new(),
             _fields: events,
         }
     }
@@ -176,7 +176,7 @@ impl Controls {
             return;
         }
         self.shown = Shown::Nothing;
-        self.looking = None;
+        self.looking.clear();
         self.error = None;
         cx.emit(ControlsEvent::Closed);
         cx.notify();
@@ -424,26 +424,28 @@ impl Controls {
         cx.notify();
     }
 
-    /// Asks the Ollama that is set up which models it has; no other server
+    /// Asks the servers that are set up which models they have; no other
     /// is looked for.
     fn look(&mut self, cx: &Context<Self>) {
-        let Some(server) = self
-            .kept
-            .as_ref()
-            .and_then(|kept| kept.providers.iter().find(|p| &*p.vendor == "ollama"))
-        else {
-            // Not read yet: `read` asks once it is.
-            return;
-        };
-        let asking = ai::local_models(cx.global::<Io>(), server.address.clone());
-        self.looking = Some(cx.spawn(async move |view, cx| {
-            let pulled = asking.await.unwrap_or_default();
-            view.update(cx, |view, cx| {
-                view.pulled = pulled;
-                cx.notify();
+        // Not read yet: `read` asks once it is.
+        let providers = self.kept.iter().flat_map(|kept| &kept.providers);
+        self.looking = providers
+            .filter_map(|provider| Some((known(&provider.vendor)?, provider)))
+            .filter(|(vendor, _)| lists(vendor) == Lists::Server)
+            .map(|(vendor, provider)| {
+                let key = ai::Key::from_kept(provider.key_from);
+                // The request's own copy.
+                let asking = ai::served(cx.global::<Io>(), vendor, key, provider.address.clone());
+                cx.spawn(async move |view, cx| {
+                    let models = asking.await.unwrap_or_default();
+                    view.update(cx, |view, cx| {
+                        view.pulled.put(vendor, models);
+                        cx.notify();
+                    })
+                    .ok();
+                })
             })
-            .ok();
-        }));
+            .collect();
     }
 
     /// The models of the providers set up that can answer, those with what
@@ -457,8 +459,8 @@ impl Controls {
         let mut choices: Vec<Choice> = kept
             .providers
             .iter()
-            .filter_map(|provider| known(&provider.vendor))
-            .flat_map(|vendor| models_of(vendor, &self.pulled))
+            .filter_map(|provider| Some((known(&provider.vendor)?, provider)))
+            .flat_map(|(vendor, provider)| models_of(vendor, provider, &self.pulled))
             .collect();
         // A server that isn't running lists nothing: the one in use stays.
         if let Some(current) = current
@@ -994,8 +996,8 @@ fn known(vendor: &str) -> Option<&'static str> {
 }
 
 /// The models of `vendor` that can answer here: current ones that call
-/// tools; on this Mac, those its server has.
-fn models_of(vendor: &'static str, pulled: &[LocalModel]) -> Vec<Choice> {
+/// tools; of a server, those it has.
+fn models_of(vendor: &'static str, provider: &AiProvider, served: &ai::Served) -> Vec<Choice> {
     if vendor == ai::LLAMACPP {
         return vec![Choice {
             vendor,
@@ -1004,15 +1006,25 @@ fn models_of(vendor: &'static str, pulled: &[LocalModel]) -> Vec<Choice> {
             price: "free".to_owned(),
         }];
     }
-    if sequelizer_ai::group(vendor) == Group::OnThisMac {
-        return pulled
-            .iter()
+    if lists(vendor) != Lists::Catalog {
+        let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
+        return served
+            .offers(provider)
+            .into_iter()
             .filter(|model| model.calls_tools != Some(false))
-            .map(|model| Choice {
-                vendor,
-                reference: format!("{vendor}/{}", model.id),
-                name: model.id.to_string(),
-                price: "free".to_owned(),
+            .map(|model| {
+                let reference = format!("{vendor}/{}", model.id);
+                let price = match crate::settings::catalog_model(&reference) {
+                    Some(listed) => price(listed),
+                    None if local => "free".to_owned(),
+                    None => String::new(),
+                };
+                Choice {
+                    vendor,
+                    reference,
+                    name: model.id.into(),
+                    price,
+                }
             })
             .collect();
     }

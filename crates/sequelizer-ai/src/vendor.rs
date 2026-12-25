@@ -6,6 +6,9 @@
 pub enum Group {
     /// The best-known hosted APIs, each with a key from the provider.
     Popular,
+    /// One address for many providers' models: an aggregator, or a server
+    /// of the person's own.
+    Gateway,
     /// A server on this Mac: no key, and nothing leaves the Mac.
     OnThisMac,
     /// The person's own cloud account.
@@ -20,6 +23,7 @@ impl Group {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Popular => "Popular",
+            Self::Gateway => "Many models, one address",
             Self::OnThisMac => "On this Mac",
             Self::Cloud => "Your company cloud",
             Self::More => "More",
@@ -31,8 +35,9 @@ impl Group {
     pub const fn note(self) -> &'static str {
         match self {
             Self::Popular | Self::More => "an API key from the provider",
+            Self::Gateway => "an aggregator, or a server of your own",
             Self::OnThisMac => "no key, nothing leaves the Mac",
-            Self::Cloud => "your account and region",
+            Self::Cloud => "your resource's address and a key",
         }
     }
 }
@@ -61,9 +66,11 @@ const VENDORS: &[(&str, &str, Group, Option<&str>)] = &[
     (
         "openrouter",
         "OpenRouter",
-        Group::Popular,
+        Group::Gateway,
         Some("openrouter.ai › Keys"),
     ),
+    ("litellm", "LiteLLM", Group::Gateway, None),
+    ("compatible", "Another server", Group::Gateway, None),
     ("ollama", "Ollama", Group::OnThisMac, None),
     ("llamacpp", "llama.cpp server", Group::OnThisMac, None),
     (
@@ -125,8 +132,6 @@ const VENDORS: &[(&str, &str, Group, Option<&str>)] = &[
     ("xiaomimimo", "Xiaomi MiMo", Group::More, None),
     ("opencode", "OpenCode", Group::More, None),
     ("opencode-go", "OpenCode Go", Group::More, None),
-    ("chatgpt", "ChatGPT (sign-in token)", Group::More, None),
-    ("copilot", "GitHub Copilot (token)", Group::More, None),
 ];
 
 fn entry(

@@ -29,6 +29,7 @@ mod job;
 mod local;
 mod providers;
 mod route;
+mod server;
 mod thinking;
 mod trouble;
 mod vendor;
@@ -42,6 +43,9 @@ pub use job::{ANSWERS, suggested_model};
 pub use local::{LocalModel, ollama_models};
 pub use providers::{ModelInfo, ProviderInfo, models, providers};
 pub use route::{ModelRef, Route};
+pub use server::{
+    Lists, address_of, is_open, listed_as, lists, needs_address, served_models, usual_address,
+};
 pub use trouble::{Cause, Trouble};
 pub use vendor::{Group, display_name, group, key_page};
 

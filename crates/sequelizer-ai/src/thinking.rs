@@ -29,6 +29,9 @@ pub(crate) enum Thinking {
 
 impl Thinking {
     pub(crate) fn of(model: &ModelRef) -> Self {
+        if crate::server::thinks(model.vendor(), model.model()) {
+            return Self::Unasked;
+        }
         let Ok(found) = Catalog::builtin().resolve(model.as_str()) else {
             return Self::None;
         };

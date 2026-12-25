@@ -4,6 +4,7 @@ use rig_core::completion::{CompletionRequest, CompletionResponse, Usage};
 use rig_core::operation::Completion;
 use rig_core::providers::registry::ConnectOptions;
 
+use crate::server::{self, Prices};
 use crate::thinking::Thinking;
 use crate::{Credential, Error, ModelRef, Route};
 
@@ -104,6 +105,8 @@ impl TryFrom<CompletionResponse> for Answer {
 pub struct Gateway {
     pub(crate) model: DynModel<Completion>,
     pub(crate) thinking: Thinking,
+    /// For a server whose replies may not say what they cost.
+    pub(crate) prices: Option<Prices>,
 }
 
 impl Gateway {
@@ -137,7 +140,19 @@ impl Gateway {
     /// Send one request and wait for the whole reply.
     pub async fn ask(&self, ask: &Ask<'_>) -> Result<Answer, Error> {
         let response = self.model.call(ask.to_request()).await?;
-        Answer::try_from(response)
+        let answer = Answer::try_from(response)?;
+        Ok(Answer {
+            spend: self.priced(answer.spend),
+            ..answer
+        })
+    }
+
+    /// `spend` with a cost, where one can be told.
+    pub(crate) fn priced(&self, spend: Spend) -> Spend {
+        match self.prices {
+            Some(prices) => prices.fill(spend),
+            None => spend,
+        }
     }
 }
 
@@ -146,6 +161,19 @@ fn connect_catalog(
     credential: Credential,
     address: Option<&str>,
 ) -> Result<Gateway, Error> {
+    let (vendor, id) = (reference.vendor(), reference.model());
+    let credential = match server::connect(vendor, id, credential, address) {
+        Ok(model) => {
+            return Ok(Gateway {
+                model,
+                thinking: Thinking::of(reference),
+                prices: Prices::of(vendor, id),
+            });
+        }
+        // One of rig's own.
+        Err(credential) => credential,
+    };
+    let address = address.map(|address| server::address_of(vendor, address));
     let options = match credential {
         Credential::Key(key) => ConnectOptions::new().api_key(key),
         Credential::Environment | Credential::None => ConnectOptions::new(),
@@ -158,6 +186,7 @@ fn connect_catalog(
     Ok(Gateway {
         model,
         thinking: Thinking::of(reference),
+        prices: None,
     })
 }
 
@@ -177,6 +206,7 @@ fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
     Gateway {
         model: builder.build().completion(&*route.model_id).erase(),
         thinking: Thinking::None,
+        prices: None,
     }
 }
 

@@ -101,6 +101,16 @@ impl Shell {
             .update(cx, |view, cx| view.show(id, cx));
     }
 
+    /// ⌃⇥ on a dashboard with pages goes to its next, or the one before.
+    /// Returns whether it was one.
+    pub(in crate::shell) fn step_dashboard(&self, later: bool, cx: &mut Context<Self>) -> bool {
+        self.surface == Surface::Dashboards
+            && self
+                .dashboards
+                .view
+                .update(cx, |view, cx| view.step_tab(later, cx))
+    }
+
     /// A new dashboard with question `question` on it.
     pub(in crate::shell) fn new_dashboard(
         &mut self,
@@ -333,6 +343,9 @@ impl Shell {
     ) {
         self.dashboards.came = self.came_from(None, cx).map(|came| (tile.board, came));
         self.show_dashboard(tile.board, window, cx);
+        self.dashboards
+            .view
+            .update(cx, |view, cx| view.show_tab_of(tile.tile, cx));
     }
 
     /// The bar over a dashboard an answer led to.

@@ -331,7 +331,7 @@ fn an_answer_about_a_tile_takes_its_place(cx: &mut TestAppContext) {
     until(cx, "it to be beside", |cx| {
         view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 2)
     });
-    let spots = view.read_with(cx, |view, _| view.all()[0].board.placed());
+    let spots = view.read_with(cx, |view, _| view.all()[0].board.placed(0));
     assert_eq!(spots[0].1.y, spots[1].1.y);
 }
 
@@ -490,5 +490,81 @@ fn a_dashboard_is_gathered_shown_whole_and_duplicated(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert_eq!(&*view.all()[1].board.name, "Returns 2");
         assert_eq!(view.all()[0].board.tiles, view.all()[1].board.tiles);
+    });
+}
+
+/// Pages: made, named, a tile sent to one, only the one shown read, and
+/// undone; ⌃⇥ goes along them.
+#[gpui::test]
+fn a_dashboard_has_pages_and_reads_only_the_one_shown(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_tabs", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, "SELECT 1 AS one", "One", cx);
+    keep(&questions, ALL, "All of them", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("put-2", cx);
+    read(&view, 2, cx);
+    assert!(cx.debug_bounds("tab-add").is_none(), "no pages, no strip");
+    click("put-tab", cx);
+    cx.simulate_input("Details");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let names = |view: &Dashboards| -> Vec<String> {
+        let (board, _) = view.reads().unwrap();
+        board.tabs.iter().map(|tab| tab.name.to_string()).collect()
+    };
+    view.read_with(cx, |view, _| assert_eq!(names(view), ["Tab 1", "Details"]));
+    assert!(
+        cx.debug_bounds("tile-1").is_none(),
+        "an empty page is shown"
+    );
+
+    // Dropped on a tab, a tile goes to that page.
+    click("tab-1", cx);
+    let to = cx.debug_bounds("tab-2").unwrap().center();
+    let from = cx.debug_bounds("tile-2").unwrap().center();
+    drag(
+        "tile-2",
+        (f32::from(to.x - from.x), f32::from(to.y - from.y)),
+        cx,
+    );
+    assert!(cx.debug_bounds("tile-2").is_some(), "its page is shown");
+    assert!(cx.debug_bounds("tile-1").is_none());
+    click("dashboard-undo", cx);
+    let on = |view: &Dashboards, tab| view.reads().unwrap().0.on(tab).count();
+    view.read_with(cx, |view, _| assert_eq!((on(view, 1), on(view, 2)), (2, 0)));
+    click("tab-1", cx);
+    drag(
+        "tile-2",
+        (f32::from(to.x - from.x), f32::from(to.y - from.y)),
+        cx,
+    );
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| !view.editing())
+    });
+
+    // Read again: the page shown, and the other once it is gone to.
+    let before = view.read_with(cx, |view, _| view.when_read(1));
+    click("dashboard-refresh", cx);
+    read(&view, 2, cx);
+    let first = |view: &Dashboards| view.when_read(1);
+    assert_eq!(view.read_with(cx, |view, _| first(view)), before);
+    cx.simulate_keystrokes("ctrl-tab");
+    read(&view, 2, cx);
+    assert!(cx.debug_bounds("tile-1").is_some());
+    assert_ne!(view.read_with(cx, |view, _| first(view)), before);
+
+    // Taken off with what is on it, the page left is the dashboard.
+    click("dashboard-edit", cx);
+    click("tab-1", cx);
+    click("tab-off", cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(names(view), [] as [&str; 0]);
+        assert_eq!(on(view, 0), 1);
     });
 }

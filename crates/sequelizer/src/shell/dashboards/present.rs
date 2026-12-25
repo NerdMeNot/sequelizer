@@ -138,7 +138,7 @@ impl Dashboards {
         )
     }
 
-    fn show_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
+    pub(super) fn show_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.pop = Some(pop);
         }

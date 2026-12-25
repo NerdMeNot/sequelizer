@@ -45,12 +45,12 @@ impl Dashboards {
     fn arranged(open: &Open) -> (Vec<Placed>, &sequelizer_engine::dashboard::Board) {
         let held = open.edit.as_ref().and_then(|edit| edit.held.as_ref());
         if let Some((next, _)) = held.and_then(|held| held.next.as_ref()) {
-            return (next.placed(), next);
+            return (next.placed(open.tab()), next);
         }
         if open.edit.is_some() {
-            return (open.board.placed(), &open.board);
+            return (open.board.placed(open.tab()), &open.board);
         }
-        let shown = open.board.tiles.iter().filter(|tile| {
+        let shown = open.board.on(open.tab()).filter(|tile| {
             let hides = tile.shown().is_some_and(|shown| shown.hide_empty);
             let answer = open.answer(tile.id).map(|answer| &answer.answer);
             !(hides && matches!(answer, Some(Answer::Read(read)) if read.listed.rows.is_empty()))

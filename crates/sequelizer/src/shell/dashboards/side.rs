@@ -332,6 +332,7 @@ impl Dashboards {
         let panel = panel
             .child(Self::side_head(head, None, palette, cx))
             .child(labelled(label, &form.name));
+        let panel = panel.children(Self::which_tab(open, tile, palette, cx));
         let Some(shown) = tile.shown() else {
             return Some(panel);
         };

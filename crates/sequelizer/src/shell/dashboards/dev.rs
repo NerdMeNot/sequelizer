@@ -6,7 +6,8 @@
 //! `on:<schema.table.column>` (a new filter on it), `date`,
 //! `menu:<tile>`, `mark:<tile>=<n>[,<part>]` (a press on its answer),
 //! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `by:<span>`, `more`,
-//! `full` (without the Mac's full screen), `every:<minutes>`, `undo` and `done`, which writes the store.
+//! `full` (without the Mac's full screen), `every:<minutes>`,
+//! `tab:<name>` (shows that page, or makes it), `undo` and `done`, which writes the store.
 
 use gpui::{Context, Window};
 use sequelizer_engine::dashboard::Board;
@@ -95,8 +96,9 @@ impl Dashboards {
                 if let Some((id, at)) = numbers(of)
                     && let [x, y, w, h] = at[..]
                 {
+                    let tab = self.open.as_ref().map_or(0, super::Open::tab);
                     let to = |board: Board| {
-                        let placed = place(&board.placed(), id, Spot::new(x, y, w, h));
+                        let placed = place(&board.placed(tab), id, Spot::new(x, y, w, h));
                         board.arranged(&placed)
                     };
                     self.change(to, None, cx);
@@ -148,6 +150,7 @@ impl Dashboards {
             // person's.
             "full" => self.full = Full::InWindow,
             "every" => self.read_every(of.parse().ok(), cx),
+            "tab" => self.dev_tab(of, window, cx),
             "undo" => self.undo(window, cx),
             "done" => self.done(cx),
             _ => {}

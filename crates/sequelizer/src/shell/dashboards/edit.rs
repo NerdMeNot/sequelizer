@@ -34,10 +34,18 @@ const PAST: usize = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Typing {
     Board,
+    Tab(u32),
     Tile(u32),
     Line(u32),
     Called(usize),
     Starts(usize),
+}
+
+/// Whose name is being typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Named {
+    Board,
+    Tab(u32),
 }
 
 /// What is held to be moved about.
@@ -73,8 +81,8 @@ pub(super) struct Edit {
     pub picked: Option<u32>,
     pub held: Option<Held>,
     pub side: Side,
-    /// Its name, being typed.
-    pub naming: Option<(Entity<TextField>, Subscription)>,
+    /// Its name, or a page's, being typed.
+    pub naming: Option<(Named, Entity<TextField>, Subscription)>,
 }
 
 impl Edit {
@@ -173,7 +181,7 @@ impl Dashboards {
             },
         );
         field.read(cx).focus_handle(cx).focus(window, cx);
-        edit.naming = Some((field, events));
+        edit.naming = Some((Named::Board, field, events));
         cx.notify();
     }
 
@@ -320,16 +328,17 @@ impl Dashboards {
         cx.notify();
     }
 
-    /// `board` with question `id` on it, drawn as it is.
-    pub(super) fn with(&self, board: Board, id: i64, cx: &App) -> Board {
+    /// `board` with question `id` on page `tab`, drawn as it is.
+    fn with(&self, board: Board, tab: u32, id: i64, cx: &App) -> Board {
         let chart = self.question(id, cx).map_or_default(|q| q.look.chart);
-        board.with(Shows::Question(Box::new(Shown::of(id))), chart)
+        board.with(tab, Shows::Question(Box::new(Shown::of(id))), chart)
     }
 
     /// The same, by a tile that is there.
     pub(super) fn with_by(
         &self,
         board: Board,
+        tab: u32,
         id: i64,
         by: Option<(u32, Onto)>,
         cx: &App,
@@ -338,15 +347,15 @@ impl Dashboards {
         match by {
             Some((tile, Onto::Instead)) => board.instead(tile, id, chart),
             Some((tile, Onto::Beside)) => board.beside(tile, id, chart),
-            None => self.with(board, id, cx),
+            None => self.with(board, tab, id, cx),
         }
     }
 
-    fn with_new(&self, board: Board, what: What, cx: &App) -> Board {
+    fn with_new(&self, board: Board, tab: u32, what: What, cx: &App) -> Board {
         match what {
-            What::Question(id) => self.with(board, id, cx),
-            What::Heading => board.with(Shows::Heading("Heading".into()), Chart::Table),
-            What::Text => board.with(Shows::Text("Text".into()), Chart::Table),
+            What::Question(id) => self.with(board, tab, id, cx),
+            What::Heading => board.with(tab, Shows::Heading("Heading".into()), Chart::Table),
+            What::Text => board.with(tab, Shows::Text("Text".into()), Chart::Table),
             What::Tile(_) | What::Corner(_) => board,
         }
     }
@@ -366,7 +375,7 @@ impl Dashboards {
             }
         }
         // The one before stays for Undo.
-        let next = self.with_new(open.board.clone(), what, cx);
+        let next = self.with_new(open.board.clone(), open.tab(), what, cx);
         self.put(next, what, window, cx);
     }
 
@@ -397,7 +406,12 @@ impl Dashboards {
         }
     }
 
+    /// Picks a tile, on whichever page it is.
     pub(super) fn pick(&mut self, tile: Option<u32>, cx: &mut Context<Self>) {
+        let on = |open: &Open| Some(open.board.tile(tile?)?.tab);
+        if let Some(tab) = self.open.as_ref().and_then(on) {
+            self.show_tab(tab, cx);
+        }
         if let Some(edit) = self.edit_mut() {
             edit.picked = tile;
             // The side is the tile's that was picked.
@@ -468,7 +482,7 @@ impl Dashboards {
         let Some(id) = open.edit.as_ref().and_then(|edit| edit.picked) else {
             return;
         };
-        let placed = open.board.placed();
+        let placed = open.board.placed(open.tab());
         let least = self.least_of(&open.board, id, cx);
         if let Some(spot) = to(&placed, id, least) {
             let next = grid::place(&placed, id, spot);
@@ -507,6 +521,7 @@ impl Dashboards {
             return;
         };
         let what = held.what;
+        let tab = open.tab();
         let over = pointer - event.bounds.origin;
         let at = over - held.grip;
         // The board is one gap wider than its last column.
@@ -540,7 +555,7 @@ impl Dashboards {
             What::Question(_) | What::Heading | What::Text if over.x < px(0.) => None,
             What::Question(_) | What::Heading | What::Text => {
                 let id = open.board.next_id();
-                let board = self.with_new(open.board.clone(), what, cx);
+                let board = self.with_new(open.board.clone(), tab, what, cx);
                 let spot = board.tile(id).map(|tile| Spot {
                     x: step(at.x, column).min(grid::COLUMNS.saturating_sub(tile.spot.w)),
                     y: step(at.y, ROW + GAP),
@@ -550,7 +565,7 @@ impl Dashboards {
             }
         };
         let next = next.map(|(id, spot, board)| {
-            let placed = grid::place(&board.placed(), id, spot);
+            let placed = grid::place(&board.placed(tab), id, spot);
             (board.arranged(&placed), id)
         });
         if let Some(held) = self.edit_mut().and_then(|edit| edit.held.as_mut()) {
@@ -722,7 +737,7 @@ impl Dashboards {
                 return board;
             };
             let spot = tile.spot.within(least(&tile.shows, look.chart));
-            let (id, placed) = (tile.id, board.placed());
+            let (id, placed) = (tile.id, board.placed(tile.tab));
             board.arranged(&grid::place(&placed, id, spot))
         };
         let kept = look.clone(); // the board's own; the floor reads it too

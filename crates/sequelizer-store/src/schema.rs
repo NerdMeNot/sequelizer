@@ -875,6 +875,18 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE dashboard_fills ADD COLUMN onto TEXT NOT NULL DEFAULT 'blank';
     ",
+    // A dashboard's pages, and the one each tile is on: 0 where the
+    // dashboard has none.
+    "
+    CREATE TABLE dashboard_tab (
+        dashboard INTEGER NOT NULL REFERENCES dashboard (id) ON DELETE CASCADE,
+        tab       INTEGER NOT NULL,
+        position  INTEGER NOT NULL,
+        name      TEXT    NOT NULL,
+        PRIMARY KEY (dashboard, tab)
+    );
+    ALTER TABLE dashboard_tile ADD COLUMN tab INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

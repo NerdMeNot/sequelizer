@@ -1805,10 +1805,19 @@ impl Render for TableView {
 
 /// A tab under a page's name: the one shown stands on the page's line.
 pub(super) fn page_tab(label: &'static str, here: bool, palette: &Palette) -> gpui::Stateful<Div> {
+    tab_of(label, label, here, palette).debug_selector(move || format!("sub-{label}"))
+}
+
+/// The same, for one a person named.
+pub(super) fn tab_of(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    here: bool,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
     let strong = palette.work_text;
     div()
-        .id(label)
-        .debug_selector(move || format!("sub-{label}"))
+        .id(id)
         .relative()
         .h_full()
         .flex()
@@ -1830,7 +1839,7 @@ pub(super) fn page_tab(label: &'static str, here: bool, palette: &Palette) -> gp
             d.text_color(rgb(palette.muted))
                 .hover(move |s| s.text_color(rgb(strong)))
         })
-        .child(label)
+        .child(label.into())
 }
 
 // ---- The header's summary ----

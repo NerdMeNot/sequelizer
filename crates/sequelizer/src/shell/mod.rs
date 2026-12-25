@@ -4752,10 +4752,16 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
+                if shell.step_dashboard(true, cx) {
+                    return;
+                }
                 let next = shell.tab_along(1);
                 shell.show_tab(next, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &PreviousTab, window, cx| {
+                if shell.step_dashboard(false, cx) {
+                    return;
+                }
                 let previous = shell.tab_along(-1);
                 shell.show_tab(previous, window, cx);
             }))

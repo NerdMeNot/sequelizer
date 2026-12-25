@@ -192,6 +192,11 @@ impl Dashboards {
                     .child(list_heading("Words", palette))
                     .child(word("put-heading", Icon::Heading, "Heading", What::Heading))
                     .child(word("put-text", Icon::Text, "Text", What::Text))
+                    .child(list_heading("Pages", palette))
+                    .child(
+                        Self::put_row("put-tab", Icon::Plus, "Tab", palette)
+                            .on_click(cx.listener(|view, _, window, cx| view.add_tab(window, cx))),
+                    )
                     .child(list_heading("Or make one", palette))
                     .child(
                         Self::put_row("put-query", Icon::Code, "Write a query", palette)

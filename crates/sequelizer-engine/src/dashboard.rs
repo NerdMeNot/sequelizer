@@ -14,15 +14,26 @@ use grid::{Placed, Spot};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
     pub name: Box<str>,
+    /// Its pages, in order: none, or more than one.
+    pub tabs: Vec<Tab>,
     pub tiles: Vec<Tile>,
     /// Its own filters, each a blank its tiles' questions share.
     pub filters: Vec<Blank>,
+}
+
+/// A page of a dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub id: u32,
+    pub name: Box<str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     /// Its own on this dashboard, never used again once it is taken off.
     pub id: u32,
+    /// The page it is on; 0 where the dashboard has none.
+    pub tab: u32,
     pub spot: Spot,
     pub shows: Shows,
 }
@@ -162,10 +173,122 @@ impl Board {
         self.tiles.iter().find(|tile| tile.id == id)
     }
 
-    /// Where each tile sits.
+    /// Where each tile of page `tab` sits.
     #[must_use]
-    pub fn placed(&self) -> Vec<Placed> {
-        self.tiles.iter().map(|t| (t.id, t.spot)).collect()
+    pub fn placed(&self, tab: u32) -> Vec<Placed> {
+        self.on(tab).map(|t| (t.id, t.spot)).collect()
+    }
+
+    /// The tiles of page `tab`.
+    pub fn on(&self, tab: u32) -> impl Iterator<Item = &Tile> {
+        self.tiles.iter().filter(move |tile| tile.tab == tab)
+    }
+
+    /// The page to show where `wanted` was asked for: the first where that
+    /// one is gone, and 0 where it has no pages.
+    #[must_use]
+    pub fn page(&self, wanted: u32) -> u32 {
+        let there = self.tabs.iter().find(|tab| tab.id == wanted);
+        there.or_else(|| self.tabs.first()).map_or(0, |tab| tab.id)
+    }
+
+    /// Sound again after something was lost from it: each tile on a page
+    /// that is there, and no space left open.
+    #[must_use]
+    pub fn mended(mut self) -> Self {
+        if self.tabs.len() == 1 {
+            self.tabs.clear();
+        }
+        let pages: Vec<(u32, u32)> = self
+            .tiles
+            .iter()
+            .map(|t| (t.id, self.page(t.tab)))
+            .collect();
+        for (tile, (_, page)) in self.tiles.iter_mut().zip(pages) {
+            tile.tab = page;
+        }
+        self.settled()
+    }
+
+    /// Every page with its gaps closed.
+    fn settled(self) -> Self {
+        let pages: Vec<u32> = if self.tabs.is_empty() {
+            vec![0]
+        } else {
+            self.tabs.iter().map(|tab| tab.id).collect()
+        };
+        pages.into_iter().fold(self, |board, page| {
+            let placed = grid::settle(&board.placed(page));
+            board.arranged(&placed)
+        })
+    }
+
+    /// With a page more, at the end, and its id. The first page made
+    /// brings one for what is on the dashboard already.
+    #[must_use]
+    pub fn with_tab(mut self) -> (Self, u32) {
+        let mut next = self.tabs.iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
+        if self.tabs.is_empty() {
+            self.tabs.push(Tab {
+                id: next,
+                name: "Tab 1".into(),
+            });
+            for tile in &mut self.tiles {
+                tile.tab = next;
+            }
+            next += 1;
+        }
+        let name = format!("Tab {}", self.tabs.len() + 1).into();
+        self.tabs.push(Tab { id: next, name });
+        (self, next)
+    }
+
+    /// Without page `id` and what is on it. With one left there are none:
+    /// what was on that one is the dashboard.
+    #[must_use]
+    pub fn without_tab(mut self, id: u32) -> Self {
+        self.tabs.retain(|tab| tab.id != id);
+        self.tiles.retain(|tile| tile.tab != id);
+        self.mended()
+    }
+
+    #[must_use]
+    pub fn tab_named(mut self, id: u32, name: &str) -> Self {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.name = name.into();
+        }
+        self
+    }
+
+    /// With page `id` one place earlier, or later.
+    #[must_use]
+    pub fn tab_moved(mut self, id: u32, later: bool) -> Self {
+        let at = self.tabs.iter().position(|tab| tab.id == id);
+        let to = at.and_then(|at| {
+            if later {
+                Some(at + 1)
+            } else {
+                at.checked_sub(1)
+            }
+        });
+        if let (Some(at), Some(to)) = (at, to.filter(|to| *to < self.tabs.len())) {
+            self.tabs.swap(at, to);
+        }
+        self
+    }
+
+    /// With tile `id` on page `tab`, in the first place it fits.
+    #[must_use]
+    pub fn on_tab(mut self, id: u32, tab: u32) -> Self {
+        let there = self.placed(tab);
+        let known = self.tabs.iter().any(|known| known.id == tab);
+        if let Some(tile) = self.tiles.iter_mut().find(|t| t.id == id && t.tab != tab)
+            && known
+        {
+            tile.spot = grid::free(&there, (tile.spot.w, tile.spot.h));
+            tile.tab = tab;
+        }
+        self.settled()
     }
 
     /// The questions on it, each once.
@@ -198,21 +321,28 @@ impl Board {
         self
     }
 
-    /// With a tile more, in the first place it fits.
+    /// With a tile more on page `tab`, in the first place it fits.
     #[must_use]
-    pub fn with(mut self, shows: Shows, chart: Chart) -> Self {
-        let spot = grid::free(&self.placed(), starts_at(&shows, chart));
+    pub fn with(mut self, tab: u32, shows: Shows, chart: Chart) -> Self {
+        let tab = self.page(tab);
+        let spot = grid::free(&self.placed(tab), starts_at(&shows, chart));
         let id = self.next_id();
-        self.tiles.push(Tile { id, spot, shows });
+        self.tiles.push(Tile {
+            id,
+            tab,
+            spot,
+            shows,
+        });
         self
     }
 
     /// With question `question` in the place of tile `id`'s, answering the
-    /// same filters; where that tile is gone, in the first place it fits.
+    /// same filters; where that tile is gone, in the first place it fits on
+    /// the first page.
     #[must_use]
     pub fn instead(self, id: u32, question: i64, chart: Chart) -> Self {
         if self.tile(id).and_then(Tile::shown).is_none() {
-            return self.with(Shows::Question(Box::new(Shown::of(question))), chart);
+            return self.with(0, Shows::Question(Box::new(Shown::of(question))), chart);
         }
         self.changing(id, |shown| Shown {
             fills: shown.fills,
@@ -226,8 +356,8 @@ impl Board {
     #[must_use]
     pub fn beside(mut self, id: u32, question: i64, chart: Chart) -> Self {
         let shows = Shows::Question(Box::new(Shown::of(question)));
-        let Some(by) = self.tile(id).map(|tile| tile.spot) else {
-            return self.with(shows, chart);
+        let Some((tab, by)) = self.tile(id).map(|tile| (tile.tab, tile.spot)) else {
+            return self.with(0, shows, chart);
         };
         let (w, h) = starts_at(&shows, chart);
         let right = by.x + by.w;
@@ -239,9 +369,10 @@ impl Board {
             Spot::new(by.x.min(grid::COLUMNS - w), by.foot(), w, h)
         };
         let new = self.next_id();
-        let there = self.placed();
+        let there = self.placed(tab);
         self.tiles.push(Tile {
             id: new,
+            tab,
             spot,
             shows,
         });
@@ -253,8 +384,7 @@ impl Board {
     #[must_use]
     pub fn without(mut self, id: u32) -> Self {
         self.tiles.retain(|tile| tile.id != id);
-        let placed = grid::settle(&self.placed());
-        self.arranged(&placed)
+        self.settled()
     }
 
     /// With tile `id`'s question as `change` makes it.

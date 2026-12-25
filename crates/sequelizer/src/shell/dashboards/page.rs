@@ -9,7 +9,7 @@ use sequelizer_engine::dashboard::Fed;
 use sequelizer_engine::filter::Family;
 use sequelizer_engine::question::{Accepts, Asks, Blank};
 
-use super::edit::{Edit, What};
+use super::edit::{Edit, Named, What};
 use super::hears::{Heard, heard, read_by};
 use super::{Dashboards, DashboardsEvent, Open, Pop, present};
 use crate::assets::Icon;
@@ -57,6 +57,7 @@ impl Dashboards {
                             .text_color(rgb(palette.danger))
                             .child(why.clone()) // a cheap shared string
                     }))
+                    .children(self.tab_strip(open, window, palette, cx))
                     .child(self.board(open, window, palette, cx)),
             )
             .children(self.side(open, window, palette, cx))
@@ -85,7 +86,7 @@ impl Dashboards {
     fn head(&self, open: &Open, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
         let asks = open.board.tiles.iter().any(|tile| tile.shown().is_some());
         let every = open.every.as_ref().map(|(minutes, _)| *minutes);
-        let said = match (&open.reading, open.read_at) {
+        let said = match (&open.reading, open.read_at()) {
             _ if !asks => "Nothing on it asks anything yet.".to_owned(),
             (Some(_), None) => "Reading\u{2026}".to_owned(),
             (_, Some(at)) => {
@@ -176,12 +177,12 @@ impl Dashboards {
     fn edit_head(open: &Open, edit: &Edit, palette: &Palette, cx: &Context<Self>) -> Div {
         let name = match &edit.naming {
             // An entity handle is a cheap reference.
-            Some((field, _)) => div()
+            Some((Named::Board, field, _)) => div()
                 .w(px(280.))
                 .h(px(LH_HEADING))
                 .child(div().mt(px(-4.)).child(field.clone()))
                 .into_any_element(),
-            None => div()
+            _ => div()
                 .id("dashboard-name")
                 .debug_selector(|| "dashboard-name".to_owned())
                 .h(px(LH_HEADING))
@@ -338,7 +339,7 @@ impl Dashboards {
 
     // ---- The small panels ----
 
-    fn close_pop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_pop(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.pop = None;
         }
@@ -363,6 +364,7 @@ impl Dashboards {
             Pop::Fills(tile) => self.fills_menu(open, *tile, palette, cx)?,
             Pop::By => Self::by_menu(open, palette, cx),
             Pop::More => Self::more_menu(open, palette, cx),
+            Pop::Tab(tab) => Self::tab_menu(open, *tab, palette, cx),
             Pop::Offers(_, _, offers) => offers_panel(offers, palette, cx, Self::take_offer),
         };
         let at = match &open.pop {

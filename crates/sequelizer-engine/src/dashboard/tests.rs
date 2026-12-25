@@ -173,17 +173,16 @@ fn several_values_go_only_where_several_do() {
 
 #[test]
 fn tiles_come_and_go_and_the_space_closes_up() {
-    let ask = |id| Shows::Question(Box::new(Shown::of(id)));
     let board = Board::named("Returns")
-        .with(ask(1), Chart::Figure)
-        .with(ask(2), Chart::Columns)
-        .with(Shows::Heading("Why".into()), Chart::Table)
-        .with(ask(2), Chart::Table);
-    sound(&board.placed());
+        .with(0, ask(1), Chart::Figure)
+        .with(0, ask(2), Chart::Columns)
+        .with(0, Shows::Heading("Why".into()), Chart::Table)
+        .with(0, ask(2), Chart::Table);
+    sound(&board.placed(0));
     assert_eq!(board.questions(), [1, 2]);
     let before = board.clone();
     let fewer = board.without(2);
-    sound(&fewer.placed());
+    sound(&fewer.placed(0));
     assert_eq!(fewer.tiles.len(), 3);
     assert_ne!(before, fewer, "the one before is as it was");
     assert_eq!(fewer.next_id(), 5);
@@ -200,7 +199,7 @@ fn a_filter_taken_off_leaves_nothing_said_of_it() {
     let shown = Shown::of(1).filling("since", None);
     let board = Board {
         filters: vec![date("since")],
-        ..Board::named("x").with(Shows::Question(Box::new(shown)), Chart::Line)
+        ..Board::named("x").with(0, Shows::Question(Box::new(shown)), Chart::Line)
     };
     let without = board.without_filter("since");
     assert_eq!(without.filters, []);
@@ -213,6 +212,7 @@ fn board(spots: &[Spot]) -> Board {
         tiles: (1_u32..)
             .zip(spots)
             .map(|(id, spot)| Tile {
+                tab: 0,
                 id,
                 spot: *spot,
                 shows: Shows::Question(Box::new(Shown::of(i64::from(id)))),
@@ -226,21 +226,21 @@ fn board(spots: &[Spot]) -> Board {
 fn a_question_goes_beside_a_tile_and_nothing_overlaps() {
     let half = Spot::new(0, 0, 6, 5);
     let right = board(&[half]).beside(1, 9, Chart::Bars);
-    assert_eq!(at(&right.placed(), 2), Spot::new(6, 0, 6, 5));
+    assert_eq!(at(&right.placed(0), 2), Spot::new(6, 0, 6, 5));
 
     let left = board(&[Spot::new(6, 0, 6, 5)]).beside(1, 9, Chart::Bars);
-    assert_eq!(at(&left.placed(), 2), Spot::new(0, 0, 6, 5));
+    assert_eq!(at(&left.placed(0), 2), Spot::new(0, 0, 6, 5));
 
     let across = board(&[Spot::new(0, 0, 12, 4), Spot::new(0, 4, 6, 5)]);
     let under = across.beside(1, 9, Chart::Bars);
-    assert_eq!(at(&under.placed(), 3), Spot::new(0, 4, 6, 5));
-    assert_eq!(at(&under.placed(), 2), Spot::new(0, 9, 6, 5), "it moved");
+    assert_eq!(at(&under.placed(0), 3), Spot::new(0, 4, 6, 5));
+    assert_eq!(at(&under.placed(0), 2), Spot::new(0, 9, 6, 5), "it moved");
 
     // The tile was taken off meanwhile: it still goes on.
     let gone = board(&[half]).beside(7, 9, Chart::Bars);
     assert_eq!(gone.questions(), [1, 9]);
     for board in [right, left, under, gone] {
-        sound(&board.placed());
+        sound(&board.placed(0));
     }
 }
 
@@ -259,4 +259,65 @@ fn a_question_takes_a_tiles_place_with_its_filters() {
     assert_eq!((shown.question, shown.name.as_deref()), (9, None));
     assert_eq!(shown.fills, fills);
     assert_eq!(next.instead(7, 4, Chart::Bars).questions(), [4, 9]);
+}
+
+#[test]
+fn pages_hold_their_own_tiles() {
+    let one = Board::named("x")
+        .with(0, ask(1), Chart::Columns)
+        .with(0, ask(2), Chart::Columns);
+    let (two, second) = one.clone().with_tab();
+    let first = two.tabs[0].id;
+    assert_eq!(two.tabs.len(), 2, "what was there has a page too");
+    assert_eq!((two.on(first).count(), two.on(second).count()), (2, 0));
+
+    // Each page is packed by itself: both start at the top.
+    let more = two.with(second, ask(3), Chart::Columns);
+    assert_eq!(at(&more.placed(second), 3).y, 0);
+    sound(&more.placed(first));
+    let beside = more.clone().beside(3, 4, Chart::Columns);
+    assert_eq!(beside.on(second).count(), 2);
+
+    // One moved leaves no space behind it.
+    let moved = more.clone().on_tab(1, second);
+    assert_eq!((moved.on(first).count(), moved.on(second).count()), (1, 2));
+    assert_eq!(at(&moved.placed(first), 2).y, 0);
+    sound(&moved.placed(second));
+    assert_eq!(more.clone().on_tab(1, 99), more, "no such page");
+
+    // One page left is none: its tiles are the dashboard.
+    let left = more.clone().without_tab(first);
+    assert_eq!(left.tabs, []);
+    assert_eq!(left.placed(0).len(), 1);
+    assert_eq!(more.without_tab(second), one, "as it was before");
+}
+
+#[test]
+fn a_page_is_renamed_moved_and_found() {
+    let (board, second) = Board::named("x").with_tab();
+    let first = board.tabs[0].id;
+    let board = board.tab_named(second, "Costs").tab_moved(second, false);
+    let names: Vec<&str> = board.tabs.iter().map(|t| &*t.name).collect();
+    assert_eq!(names, ["Costs", "Tab 1"]);
+    assert_eq!(
+        board.clone().tab_moved(second, false),
+        board,
+        "first already"
+    );
+    assert_eq!(board.clone().tab_moved(first, true), board, "last already");
+    assert_eq!((board.page(first), board.page(99)), (first, second));
+    assert_eq!(Board::named("y").page(7), 0);
+}
+
+#[test]
+fn a_tile_whose_page_is_gone_is_on_the_first() {
+    let (board, second) = Board::named("x").with_tab();
+    let mut board = board.with(second, ask(1), Chart::Columns);
+    board.tiles[0].tab = 42;
+    let mended = board.mended();
+    assert_eq!(mended.tiles[0].tab, mended.tabs[0].id);
+}
+
+fn ask(id: i64) -> Shows {
+    Shows::Question(Box::new(Shown::of(id)))
 }

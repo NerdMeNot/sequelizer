@@ -16,6 +16,7 @@ mod page;
 mod present;
 pub(super) mod put;
 mod side;
+mod tabs;
 mod tile;
 pub(super) mod window;
 
@@ -136,11 +137,11 @@ enum Answer {
 /// The SQL a tile stands for: its answer's, and the period before's.
 type Asked = (String, Option<String>);
 
-#[derive(Default)]
 struct TileAnswer {
     tile: u32,
     /// What was answered; none to have it read again.
     asked: Option<Asked>,
+    at: Instant,
     answer: Answer,
 }
 
@@ -168,6 +169,8 @@ enum Pop {
     By,
     /// What can be done with the dashboard.
     More,
+    /// What can be done with this page of it.
+    Tab(u32),
     /// What can be done with what was pressed on this tile, where it was.
     Offers(u32, Point<Pixels>, Offers),
 }
@@ -186,6 +189,8 @@ struct Open {
     /// None for one not kept yet.
     id: Option<i64>,
     board: Board,
+    /// The page of it that was asked for; `tab` is the one shown.
+    page: u32,
     /// What its filters hold just now.
     values: Values,
     /// The stretch of time every answer over time is gathered by, for now.
@@ -194,8 +199,6 @@ struct Open {
     every: Option<(u32, Task<()>)>,
     edit: Option<Box<Edit>>,
     answers: Vec<TileAnswer>,
-    /// When it was read last.
-    read_at: Option<Instant>,
     /// Being read now; what was shown stays until it comes.
     reading: Option<Task<()>>,
     pop: Option<Pop>,
@@ -373,6 +376,12 @@ impl Dashboards {
         Some((&open.board, rows.collect()))
     }
 
+    /// When tile `id` was answered last.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn when_read(&self, id: u32) -> Option<Instant> {
+        Some(self.open.as_ref()?.answer(id)?.at)
+    }
+
     // ---- What is kept ----
 
     /// Every dashboard of this database, by name.
@@ -526,7 +535,7 @@ impl Dashboards {
         if self.editing() && self.shown() == Some(id) {
             let Some(open) = &self.open else { return };
             // The one before is Undo's.
-            let next = self.with_by(open.board.clone(), question, by, cx);
+            let next = self.with_by(open.board.clone(), open.tab(), question, by, cx);
             self.change(|_| next, None, cx);
             self.questions_listed(cx);
             return;
@@ -534,8 +543,11 @@ impl Dashboards {
         let Some(kept) = self.list.iter().find(|d| d.id == id) else {
             return;
         };
+        // On the page a person sees next, where it was opened here.
+        let mut opened = self.open.iter().chain(&self.seen);
+        let tab = opened.find(|o| o.id == Some(id)).map_or(0, |o| o.page);
         // The store's own copy.
-        let board = self.with_by(kept.board.clone(), question, by, cx);
+        let board = self.with_by(kept.board.clone(), tab, question, by, cx);
         self.keep(
             move |store, _| store.save_dashboard(id, &board),
             |view, done, _| {
@@ -756,8 +768,8 @@ impl Dashboards {
         self.read(cx);
     }
 
-    /// Reads the tiles whose answers aren't to what they ask now, one
-    /// after another; what is shown stays until each comes. Tiles asking
+    /// Reads the tiles of the page shown whose answers aren't to what they
+    /// ask now, one after another; what is shown stays until each comes. Tiles asking
     /// the same are read once.
     fn read(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
@@ -765,7 +777,7 @@ impl Dashboards {
         };
         let mut wanted: Vec<(Asked, Vec<u32>)> = Vec::new();
         let mut unasked = Vec::new();
-        for tile in &open.board.tiles {
+        for tile in open.board.on(open.tab()) {
             let Some(asked) = tile
                 .shown()
                 .and_then(|shown| self.asked_by(open, shown, cx))
@@ -826,10 +838,6 @@ impl Dashboards {
             view.update(cx, |view, cx| {
                 if let Some(open) = view.opened(id) {
                     open.reading = None;
-                    // Offline, nothing was.
-                    if !open.answers.iter().any(TileAnswer::is_offline) {
-                        open.read_at = Some(Instant::now());
-                    }
                 }
                 cx.notify();
             })
@@ -939,16 +947,31 @@ impl Open {
         Self {
             id,
             board,
+            page: 0,
             values: Values::default(),
             by: None,
             every: None,
             edit: None,
             answers: Vec::new(),
-            read_at: None,
             reading: None,
             pop: None,
             trouble: None,
         }
+    }
+
+    /// The page of it that is shown.
+    fn tab(&self) -> u32 {
+        self.board.page(self.page)
+    }
+
+    /// When the page shown was read: its oldest answer's time.
+    fn read_at(&self) -> Option<Instant> {
+        self.board
+            .on(self.tab())
+            .filter_map(|tile| self.answer(tile.id))
+            .filter(|tile| !tile.is_offline() && !matches!(tile.answer, Answer::Nothing))
+            .map(|tile| tile.at)
+            .min()
     }
 
     /// The filter whose reach is being changed.
@@ -967,6 +990,7 @@ impl Open {
         let new = TileAnswer {
             tile,
             asked,
+            at: Instant::now(),
             answer,
         };
         match self.answers.iter_mut().find(|known| known.tile == tile) {

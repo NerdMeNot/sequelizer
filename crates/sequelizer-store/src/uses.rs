@@ -181,11 +181,13 @@ mod tests {
         store.change_question(question, &asks("SELECT 2")).unwrap();
         let tile = |id, down, shows| Tile {
             id,
+            tab: 0,
             spot: Spot::new(0, down, 4, 4),
             shows,
         };
         let board = Board {
             name: "Returns".into(),
+            tabs: Vec::new(),
             tiles: vec![
                 tile(1, 0, Shows::Question(Box::new(Shown::of(question)))),
                 tile(2, 4, Shows::Text("Read on Mondays".into())),

@@ -4,8 +4,8 @@
 
 use rusqlite::{Row, Transaction, params};
 use sequelizer_engine::chart::{Chart, Look};
-use sequelizer_engine::dashboard::grid::{Spot, settle};
-use sequelizer_engine::dashboard::{Board, Fed, Fills, Shown, Shows, Tile, least};
+use sequelizer_engine::dashboard::grid::Spot;
+use sequelizer_engine::dashboard::{Board, Fed, Fills, Shown, Shows, Tab, Tile, least};
 use sequelizer_engine::question::{Accepts, Blank};
 
 use crate::{Error, Result, Scope, Store};
@@ -35,18 +35,31 @@ impl Store {
             .map(|(id, name)| {
                 let board = Board {
                     name,
+                    tabs: self.tabs_of(id)?,
                     tiles: self.tiles_of(id)?,
                     filters: self.filters_of(id)?,
                 };
                 // A question deleted since took its tile along: the space
                 // closes up.
-                let placed = settle(&board.placed());
                 Ok(Dashboard {
                     id,
-                    board: board.arranged(&placed),
+                    board: board.mended(),
                 })
             })
             .collect()
+    }
+
+    fn tabs_of(&self, id: i64) -> Result<Vec<Tab>> {
+        Ok(self
+            .db
+            .prepare("SELECT tab, name FROM dashboard_tab WHERE dashboard = ?1 ORDER BY position")?
+            .query_map([id], |row| {
+                Ok(Tab {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn filters_of(&self, id: i64) -> Result<Vec<Blank>> {
@@ -75,9 +88,9 @@ impl Store {
         let mut tiles = self
             .db
             .prepare(
-                "SELECT tile, x, y, w, h, kind, words, question, name, chart, stands_above,
+                "SELECT tile, tab, x, y, w, h, kind, words, question, name, chart, stands_above,
                         line_at, line_word, before, hide_empty
-                 FROM dashboard_tile WHERE dashboard = ?1 ORDER BY y, x, tile",
+                 FROM dashboard_tile WHERE dashboard = ?1 ORDER BY tab, y, x, tile",
             )?
             .query_map([id], tile)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -141,6 +154,7 @@ impl Store {
             return Ok(false);
         }
         tx.execute("DELETE FROM dashboard_tile WHERE dashboard = ?1", [id])?;
+        tx.execute("DELETE FROM dashboard_tab WHERE dashboard = ?1", [id])?;
         tx.execute("DELETE FROM dashboard_filter WHERE dashboard = ?1", [id])?;
         write(&tx, id, board)?;
         tx.commit()?;
@@ -205,6 +219,7 @@ fn tile(row: &Row<'_>) -> rusqlite::Result<Tile> {
     let least = least(&shows, chart.unwrap_or(Chart::Figure));
     Ok(Tile {
         id: row.get("tile")?,
+        tab: row.get("tab")?,
         spot: spot.within(least),
         shows,
     })
@@ -228,6 +243,12 @@ fn write(tx: &Transaction<'_>, id: i64, board: &Board) -> Result<()> {
             filter.starts,
         ])?;
     }
+    let mut tabs = tx.prepare(
+        "INSERT INTO dashboard_tab (dashboard, tab, position, name) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (tab, position) in board.tabs.iter().zip(0_i64..) {
+        tabs.execute(params![id, tab.id, position, tab.name])?;
+    }
     board
         .tiles
         .iter()
@@ -247,8 +268,9 @@ fn write_tile(tx: &Transaction<'_>, id: i64, tile: &Tile) -> Result<()> {
         // A question deleted while the dashboard was being changed takes
         // its tile along.
         "INSERT INTO dashboard_tile (dashboard, tile, x, y, w, h, kind, words, question, name,
-                                     chart, stands_above, line_at, line_word, before, hide_empty)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
+                                     chart, stands_above, line_at, line_word, before, hide_empty,
+                                     tab)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
          WHERE ?9 IS NULL OR EXISTS (SELECT 1 FROM question WHERE id = ?9)",
         params![
             id,
@@ -267,6 +289,7 @@ fn write_tile(tx: &Transaction<'_>, id: i64, tile: &Tile) -> Result<()> {
             line.map_or("", |(_, word)| word),
             look.is_some_and(|look| look.before),
             shown.is_some_and(|shown| shown.hide_empty),
+            tile.tab,
         ],
     )?;
     let Some(shown) = shown.filter(|_| kept > 0) else {
@@ -352,10 +375,14 @@ mod tests {
         Board {
             filters: vec![since],
             ..Board::named("Returns")
-                .with(Shows::Question(Box::new(shown)), Chart::Columns)
-                .with(Shows::Question(Box::new(Shown::of(reasons))), Chart::Bars)
-                .with(Shows::Heading("Why".into()), Chart::Table)
-                .with(Shows::Text("Tests are left out.".into()), Chart::Table)
+                .with(0, Shows::Question(Box::new(shown)), Chart::Columns)
+                .with(
+                    0,
+                    Shows::Question(Box::new(Shown::of(reasons))),
+                    Chart::Bars,
+                )
+                .with(0, Shows::Heading("Why".into()), Chart::Table)
+                .with(0, Shows::Text("Tests are left out.".into()), Chart::Table)
         }
     }
 
@@ -397,6 +424,24 @@ mod tests {
         // Changed by someone who still saw them: those tiles aren't kept.
         assert!(store.save_dashboard(id, &board).unwrap());
         assert_eq!(store.dashboards(HERE).unwrap()[0].board, left);
+    }
+
+    #[test]
+    fn pages_are_kept_in_order_with_their_tiles() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (board, second) = returns(&mut store).with_tab();
+        let board = board
+            .tab_named(second, "Costs")
+            .tab_moved(second, false)
+            .with(second, Shows::Text("Per week".into()), Chart::Table);
+        let id = store.add_dashboard(HERE, &board).unwrap();
+        let kept = store.dashboards(HERE).unwrap().remove(0).board;
+        assert_eq!(kept.tabs, board.tabs);
+        assert_eq!((kept.on(second).count(), kept.tiles.len()), (1, 5));
+
+        let one = kept.without_tab(second);
+        assert!(store.save_dashboard(id, &one).unwrap());
+        assert_eq!(store.dashboards(HERE).unwrap()[0].board, one);
     }
 
     #[test]

@@ -25,11 +25,12 @@ const SHOWN: usize = 5;
 /// Words that name a time only with another word: "may" alone is a verb.
 const ALONE: [&str; 6] = ["today", "yesterday", "ytd", "qtd", "q1", "q4"];
 
-/// The glimpses of `question`, in the order its words come.
+/// The glimpses of `question`, in the order its words come: a word said
+/// again means what it did, and is shown once.
 #[must_use]
 pub fn glance(question: &str, ground: &Ground<'_>) -> Vec<Glimpse> {
     let typed: Vec<&str> = question.split_whitespace().collect();
-    let mut found = Vec::new();
+    let mut found: Vec<Glimpse> = Vec::new();
     let mut at = 0;
     while at < typed.len() && found.len() < SHOWN {
         let longest = (1..=3.min(typed.len() - at)).rev().find_map(|n| {
@@ -39,11 +40,13 @@ pub fn glance(question: &str, ground: &Ground<'_>) -> Vec<Glimpse> {
         });
         match longest {
             Some((n, words, means, sure)) => {
-                found.push(Glimpse {
-                    words: words.into(),
-                    means: means.into(),
-                    sure,
-                });
+                if found.iter().all(|g| normal(&g.words) != normal(&words)) {
+                    found.push(Glimpse {
+                        words: words.into(),
+                        means: means.into(),
+                        sure,
+                    });
+                }
                 at += n;
             }
             None => at += 1,
@@ -134,6 +137,14 @@ mod tests {
             ]
         );
         assert_eq!(glance("may I ask", &ground), Vec::new());
+
+        // Said again, in any form, it is shown once and takes one place.
+        let seen = glance(
+            "Orders by month. Group the orders by year, each order, orders, orders, orders, clothing",
+            &ground,
+        );
+        let said: Vec<&str> = seen.iter().map(|g| &*g.words).collect();
+        assert_eq!(said, ["Orders", "clothing"]);
     }
 
     #[test]

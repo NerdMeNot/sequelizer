@@ -10,12 +10,12 @@ use gpui::{
 use sequelizer_engine::{ConnectProblem, Engine, TlsMode};
 use sequelizer_store::PasswordFrom;
 
-use super::form::{Form, FormEvent, Key, Row, State, Tab};
+use super::form::{Form, FormEvent, Key, Row, State, Tab, Via};
 use super::steps;
 use crate::assets::Icon;
 use crate::field::TextField;
 use crate::theme::size::{
-    HAIR, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S6, TIGHT,
+    HAIR, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TIGHT,
 };
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
@@ -48,8 +48,12 @@ impl Render for Form {
         let column = div()
             .w(px(COLUMN))
             .flex_none()
-            .pt(px(if self.first { 72. } else { 28. }))
-            .pb(px(S6))
+            .pt(px(if self.first && !self.is_lake() {
+                72.
+            } else {
+                28.
+            }))
+            .pb(px(S1))
             .flex()
             .flex_col()
             .gap(px(GROUP))
@@ -64,8 +68,16 @@ impl Render for Form {
             .when(usable && (self.filled(cx) || self.heading.is_some()), |d| {
                 d.child(self.save_as(palette, cx))
             })
-            .children(self.steps(palette))
-            .when(usable, |d| d.child(self.foot(palette, cx)));
+            .children(self.steps(palette));
+        // Under the fields, and always in view however many there are.
+        let foot = usable.then(|| {
+            div()
+                .w(px(COLUMN))
+                .flex_none()
+                .pt(px(S4))
+                .pb(px(S6))
+                .child(self.foot(palette, cx))
+        });
         div()
             .id("connect-form")
             .key_context(CONTEXT)
@@ -79,11 +91,22 @@ impl Render for Form {
                 }
             }))
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .flex()
-            .justify_center()
-            .child(column)
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .id("connect-fields")
+                    .w_full()
+                    .flex_initial()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .justify_center()
+                    .child(column),
+            )
+            .children(foot)
     }
 }
 
@@ -176,7 +199,7 @@ impl Form {
             })
     }
 
-    /// The card: a tab for each way in, and the shown one's fields.
+    /// The card: a tab for each way in, and everything that one asks for.
     fn card(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let card = div()
             .rounded(px(RADIUS_LARGE))
@@ -195,8 +218,7 @@ impl Form {
                     ))),
             );
         }
-        let tunnelled = self.tunnelled(cx);
-        let tab = |which: Tab, name: &'static str, marked: bool| {
+        let tab = |which: Tab, name: &'static str| {
             let on = self.tab == which;
             div()
                 .id(name)
@@ -213,7 +235,6 @@ impl Form {
                         .hover(|s| s.text_color(rgb(palette.work_text)))
                 })
                 .child(name)
-                .when(marked, |d| d.child(dot(palette.accent, 6.)))
                 .on_click(cx.listener(move |form, _, window, cx| {
                     form.tab = which;
                     form.focus(window, cx);
@@ -227,22 +248,18 @@ impl Form {
             .px(px(CARD_PAD))
             .border_b_1()
             .border_color(rgb(palette.line))
-            .map(|d| {
+            .child(tab(
+                Tab::Url,
                 if self.is_lake() {
-                    d.child(tab(Tab::Url, "Lake address", false))
-                        .child(tab(Tab::Details, "Catalog", false))
-                        .child(tab(Tab::Files, "Files", false))
+                    "Paste an address"
                 } else {
-                    d.child(tab(Tab::Url, "Connection URL", false))
-                        .child(tab(Tab::Details, "Host and port", false))
-                        .child(tab(Tab::Ssh, "SSH tunnel", tunnelled))
-                }
-            });
+                    "Paste a URL"
+                },
+            ))
+            .child(tab(Tab::Details, "Fill it in"));
         let fields = match self.tab {
             Tab::Url => self.url_tab(body, palette, cx),
             Tab::Details => self.details_tab(body, palette, cx),
-            Tab::Ssh => self.ssh_tab(body, palette, cx),
-            Tab::Files => self.files_tab(body, palette, cx),
         };
         card.child(tabs).child(fields)
     }
@@ -253,12 +270,12 @@ impl Form {
         let (called, hint) = if self.is_lake() {
             (
                 "Lake address",
-                "What follows ATTACH: the ducklake: address, or the whole statement. None at hand? Use Catalog and Files.",
+                "What follows ATTACH: the ducklake: address, or the whole statement. None at hand? Fill it in.",
             )
         } else {
             (
                 "Connection URL",
-                "Copy it from your app’s settings or your cloud console. No URL? Use Host and port.",
+                "Copy it from your app’s settings or your cloud console. No URL? Fill it in.",
             )
         };
         let body = body.child(labeled(palette, called, None, &self.url, false));
@@ -281,7 +298,7 @@ impl Form {
                 .gap(px(S1))
                 .px(px(S2))
                 .rounded(px(RADIUS_SMALL))
-                .bg(rgb(palette.input))
+                .bg(rgb(palette.hover_side))
                 .small()
                 .child(div().flex_none().text_color(rgb(palette.muted)).child(name))
                 .child(div().min_w_0().truncate().mono().child(value))
@@ -316,7 +333,11 @@ impl Form {
             });
         body.child(parts)
             .when(!self.is_file(), |d| d.child(self.password_row(palette, cx)))
-            .when(self.is_lake(), |d| d.children(self.key_wanted(palette, cx)))
+            .when(!self.is_file() && self.tls != TlsMode::Off, |d| {
+                d.child(div().flex().child(Self::certificates_link(palette, cx)))
+                    .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+            })
+            .map(|d| self.last_part(d, palette, cx))
     }
 
     /// The password where the URL is: beside it, whether it is kept.
@@ -401,14 +422,51 @@ impl Form {
     /// Where it is, what it is called, who signs in, and encryption.
     fn details_tab(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         if !self.is_lake() {
-            return self.server_fields(body, palette, cx);
+            let body = self.server_fields(body, palette, cx);
+            return self.last_part(body, palette, cx);
         }
-        let body = body.child(self.lists_row(palette, cx));
-        if self.is_file() {
+        let body = body
+            .child(part("Catalog", "What lists the lake’s tables", palette))
+            .child(self.lists_row(palette, cx));
+        let body = if self.is_file() {
             self.catalog_file(body, palette, cx)
         } else {
             self.server_fields(body, palette, cx)
                 .child(self.schema_row(palette))
+        };
+        self.last_part(body, palette, cx)
+    }
+
+    /// What both ways in end with: how a lake's files are reached, or the
+    /// bastion in front of a server.
+    fn last_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+        let line = div().h(px(1.)).bg(rgb(palette.line));
+        if self.is_lake() {
+            let body =
+                body.child(line)
+                    .child(part("Files", "Where the lake’s rows are kept", palette));
+            return self.files_part(body, palette, cx);
+        }
+        let tunnelled = self.via == Via::Bastion;
+        let through = div()
+            .id("through-bastion")
+            .debug_selector(|| "through-bastion".to_owned())
+            .flex()
+            .items_center()
+            .gap(px(TIGHT))
+            .small()
+            .cursor_pointer()
+            .child(check_box(tunnelled, palette))
+            .child("Connect through an SSH bastion")
+            .on_click(cx.listener(move |form, _, _, cx| {
+                form.via = if tunnelled { Via::Direct } else { Via::Bastion };
+                form.edited(cx);
+            }));
+        let body = body.child(line).child(div().flex().child(through));
+        if tunnelled {
+            self.bastion_part(body, palette, cx)
+        } else {
+            body
         }
     }
 
@@ -437,20 +495,16 @@ impl Form {
                     .child("Encryption"),
             )
             .child(mode)
-            .child(
-                link("certificates", "Certificates…", palette).on_click(cx.listener(
-                    |form, _, _, cx| {
-                        form.certificates = !form.certificates;
-                        cx.notify();
-                    },
-                )),
-            );
+            .child(Self::certificates_link(palette, cx));
         body.child(row([
             (3., labeled(palette, "Host", None, &self.host, false)),
             (1., labeled(palette, "Port", None, &self.port, false)),
         ]))
         .child(row([
-            (1., labeled(palette, "Database", None, &self.database, false)),
+            (
+                1.,
+                labeled(palette, "Database", None, &self.database, false),
+            ),
             (1., labeled(palette, "User", None, &self.user, false)),
         ]))
         .child(row([
@@ -469,8 +523,19 @@ impl Form {
         ]))
         .children(refused.then(|| self.refused_words(palette, cx)))
         .child(encryption)
-        .when(self.certificates, |d| {
-            d.child(self.file_row(
+        .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+    }
+
+    fn certificates_link(palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        link("certificates", "Certificates…", palette).on_click(cx.listener(|form, _, _, cx| {
+            form.certificates = !form.certificates;
+            cx.notify();
+        }))
+    }
+
+    /// The files encryption may want, each chosen and copied in.
+    fn certificate_rows(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+        body.child(self.file_row(
                 Row::Ca,
                 "The server’s CA certificate",
                 self.ca.as_ref().map(|file| &*file.name),
@@ -494,7 +559,6 @@ impl Form {
                     "A CA certificate is for a server whose certificate this Mac doesn’t already trust; a client certificate only if the server asks for one. Both are copied into Sequelizer."
                 },
             ))
-        })
     }
 
     /// A file's row: what it is for, the file kept, and the way to choose
@@ -559,7 +623,7 @@ impl Form {
     }
 
     /// The bastion in front of the database, and how it is signed in to.
-    fn ssh_tab(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+    fn bastion_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let kept = !matches!(self.key, Key::Agent);
         let key = segmented(
             palette,
@@ -582,14 +646,20 @@ impl Form {
         };
         body.child(note(
             palette,
-            "For a database only reachable through a bastion. Its host and port on Host and port are as the bastion sees them.",
+            "The database’s own host and port are then as the bastion sees them.",
         ))
         .child(row([
             (3., labeled(palette, "Bastion", None, &self.bastion, false)),
-            (1., labeled(palette, "Port", None, &self.bastion_port, false)),
+            (
+                1.,
+                labeled(palette, "Port", None, &self.bastion_port, false),
+            ),
         ]))
         .child(row([
-            (1., labeled(palette, "SSH user", None, &self.ssh_user, false)),
+            (
+                1.,
+                labeled(palette, "SSH user", None, &self.ssh_user, false),
+            ),
             (
                 1.,
                 div()
@@ -812,6 +882,16 @@ const fn tls_word(tls: TlsMode) -> &'static str {
 }
 
 /// A field's name, over it; `aside` a quieter word after it.
+/// A part of the form's own heading, and what it is for.
+fn part(name: &'static str, what: &'static str, palette: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .child(div().semibold().child(name))
+        .child(div().small().text_color(rgb(palette.muted)).child(what))
+}
+
 pub(super) fn label(palette: &Palette, text: &'static str, aside: Option<&'static str>) -> Div {
     div()
         .flex()

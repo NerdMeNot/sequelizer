@@ -3619,6 +3619,82 @@ fn two_different_columns_are_not_asked_about_again(cx: &mut TestAppContext) {
     assert!(ledger.mark(&refunds, "apart:paid>amount").is_some());
 }
 
+/// The model names a value the question hasn't: told there is none, it
+/// writes the query again and the answer comes.
+#[gpui::test]
+fn a_query_that_names_a_value_nobody_gave_is_put_right(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("Write one read-only query") && !asked.contains("use no :v at all") {
+            "```sql\nSELECT count(*) FROM sales.refunds WHERE id >= :v1\n```".to_owned()
+        } else {
+            describes_the_shop(asked)
+        }
+    }
+    let (shell, _, cx) = shop_answered(
+        "sqz_window_unnamed",
+        sequelizer_engine::AiAccess::SuggestOnly,
+        reply,
+        cx,
+    );
+    shell.update_in(cx, Shell::open_converse);
+    asks(&shell, "How much sales?", cx);
+    until(cx, "the query, put right", |cx| {
+        cx.debug_bounds("ask-run").is_some()
+    });
+    assert!(cx.debug_bounds("ask-again").is_none());
+}
+
+/// Given up on, an answer isn't a dead end: it says so without our own
+/// words for things, and is asked again, in other words, or put right by
+/// hand; so it is once its conversation is opened again.
+#[gpui::test]
+fn an_answer_given_up_on_has_ways_on(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("Write one read-only query") {
+            "```sql\nSELECT carrier FROM sales.refunds\n```".to_owned()
+        } else {
+            describes_the_shop(asked)
+        }
+    }
+    let (shell, sent, cx) = shop_answered(
+        "sqz_window_gave_up",
+        sequelizer_engine::AiAccess::SuggestOnly,
+        reply,
+        cx,
+    );
+    shell.update_in(cx, Shell::open_converse);
+    asks(&shell, "How much sales?", cx);
+    until(cx, "the ways on", |cx| {
+        cx.debug_bounds("ask-again").is_some()
+    });
+    let tries = |sent: &std::sync::Mutex<Vec<String>>| {
+        let sent = sent.lock().unwrap();
+        sent.iter()
+            .filter(|asked| asked.contains("Write one read-only query"))
+            .count()
+    };
+    assert_eq!(tries(&sent), 3);
+
+    click("ask-again", cx);
+    until(cx, "three more tries", |cx| {
+        tries(&sent) == 6 && cx.debug_bounds("ask-again").is_some()
+    });
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    click("ask-reword", cx);
+    until(cx, "the question in the box", |cx| {
+        assistant.read_with(cx, |a, _| a.editing())
+    });
+    click("ask-tried", cx);
+    until(cx, "the query to put right", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .tabs
+                .iter()
+                .any(|tab| tab.editor.read(cx).text().contains("SELECT carrier"))
+        })
+    });
+}
+
 /// A guessed word is said beside the answer; agreeing asks and runs
 /// nothing again, and the next question reads the word that way.
 #[gpui::test]

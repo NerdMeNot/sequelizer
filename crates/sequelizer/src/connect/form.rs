@@ -2,9 +2,9 @@
 //! person types and picks, and what Connect and Test do with it. Drawn by
 //! `form_view.rs` and `save_as.rs`.
 //!
-//! The three ways in fill the same fields: a URL is read into them as it
-//! is typed, Host and port shows them, and SSH tunnel adds a bastion in
-//! front. Connect connects first and saves only once the server accepts
+//! There are two ways in, a tab each, and each is whole: an address, read
+//! into the fields as it is typed, or the fields themselves; what both need
+//! (the password, a lake's key, a bastion) is on both. Connect connects first and saves only once the server accepts
 //! it; a failure is taken again step by step in place, and nothing is
 //! saved. Passwords, passphrases and keys go from here to the IO thread
 //! and into the secrets only after the server accepts them. The store
@@ -48,14 +48,23 @@ pub enum FormEvent {
     EnvironmentAdded,
 }
 
-/// The ways to say where the database is; for a lake, its address, what
-/// lists its tables (`Details`) and its files.
+/// The two ways to say where the database is. Each is whole: whatever is
+/// needed is on the one shown, and never on the other (the person asked,
+/// 2026-12-25), so nobody has to put two tabs together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    /// Its address, pasted.
     Url,
+    /// Its parts, filled in.
     Details,
-    Ssh,
-    Files,
+}
+
+/// How the server is reached: ticked by the person, for one behind a
+/// bastion. What is typed of the bastion stays while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Via {
+    Direct,
+    Bastion,
 }
 
 /// The pickers of Save as.
@@ -194,7 +203,8 @@ pub struct Form {
     pub(super) certificates: bool,
     pub(super) ca: Option<KeptFile>,
     pub(super) client: Option<Client>,
-    /// The bastion's host; empty: no tunnel.
+    pub(super) via: Via,
+    /// The bastion's host.
     pub(super) bastion: Entity<TextField>,
     pub(super) bastion_port: Entity<TextField>,
     pub(super) ssh_user: Entity<TextField>,
@@ -303,10 +313,8 @@ impl Focusable for Form {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.tab {
             Tab::Url => self.url.read(cx).focus_handle(cx),
-            Tab::Files => self.first_lake_field().read(cx).focus_handle(cx),
-            Tab::Details if self.is_file() => self.first_lake_field().read(cx).focus_handle(cx),
+            Tab::Details if self.is_file() => self.lake.path.read(cx).focus_handle(cx),
             Tab::Details => self.host.read(cx).focus_handle(cx),
-            Tab::Ssh => self.bastion.read(cx).focus_handle(cx),
         }
     }
 }
@@ -378,6 +386,7 @@ impl Form {
         let (bastion, bastion_port, ssh_user, ssh_passphrase) =
             tunnel_fields(route, saved.is_some(), cx);
         let key = Key::of(route);
+        let via = route.map_or(Via::Direct, |_| Via::Bastion);
         let lake = LakeFields::new(saved, cx);
         let env_query = plain("", "Find or add an environment", cx);
 
@@ -449,6 +458,7 @@ impl Form {
             user,
             lake,
             password,
+            via,
             bastion,
             bastion_port,
             ssh_user,
@@ -542,6 +552,7 @@ impl Form {
         {
             let mut parts = rest.splitn(3, ':');
             let (host, port, key) = (parts.next(), parts.next(), parts.next());
+            self.via = Via::Bastion;
             self.ssh_user.update(cx, |f, cx| f.set_text(user, cx));
             self.bastion
                 .update(cx, |f, cx| f.set_text(host.unwrap_or_default(), cx));
@@ -790,21 +801,19 @@ impl Form {
         })
     }
 
-    /// Whether a bastion is typed: the connection goes through it.
-    pub(super) fn tunnelled(&self, cx: &App) -> bool {
-        !self.bastion.read(cx).text().trim().is_empty()
-    }
-
-    /// The bastion, when one is typed.
+    /// The bastion, when it goes through one.
     fn route(&self, cx: &App) -> Result<Option<Route>, Box<str>> {
-        if !self.tunnelled(cx) {
+        if self.via == Via::Direct {
             return Ok(None);
         }
         let host = self.bastion.read(cx).text().trim();
+        if host.is_empty() {
+            return Err("Fill in the bastion’s host, or untick the SSH bastion.".into());
+        }
         let port = guess::port(self.bastion_port.read(cx).text(), 22)?;
         let user = self.ssh_user.read(cx).text().trim();
         if user.is_empty() {
-            return Err("Fill in the SSH user, under SSH tunnel.".into());
+            return Err("Fill in the SSH user, under the bastion.".into());
         }
         let key = match &self.key {
             Key::Agent => SshKey::Agent,

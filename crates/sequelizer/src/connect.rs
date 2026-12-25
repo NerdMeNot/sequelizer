@@ -428,7 +428,7 @@ impl Connections {
     }
 }
 
-/// `SEQUELIZER_DEV_CONNECT=url|details|ssh[,environment[:<name>]|database]`:
+/// `SEQUELIZER_DEV_CONNECT=url|details[,environment[:<name>]|database]`:
 /// the form on that tab, with that picker open and `name` typed in Find
 /// or add. For screenshots, never in normal use.
 fn dev_show(form: &mut Form, cx: &mut Context<Form>) {
@@ -445,7 +445,6 @@ fn dev_show(form: &mut Form, cx: &mut Context<Form>) {
     };
     let tab = match tab {
         "details" => Tab::Details,
-        "ssh" => Tab::Ssh,
         _ => Tab::Url,
     };
     let menu = menu.and_then(|menu| match menu.split_once(':').unwrap_or((menu, "")) {

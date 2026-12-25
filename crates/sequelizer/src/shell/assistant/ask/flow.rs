@@ -13,7 +13,7 @@ use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, environment_of, taken_as};
+use super::{Asking, Grounds, Nothing, Phase, Ran, Session, Step, Tried, environment_of, taken_as};
 use crate::ai;
 use crate::charts::Listed;
 use crate::io::Io;
@@ -303,7 +303,9 @@ fn to_write(session: &Session, reading: &ask::Reading) -> String {
 
 /// Writes the query from the settled reading, fills in its values and
 /// has the planner check it; a refused query goes back with the planner's
-/// words, at most [`RETRIES`] times. Ends waiting for Run.
+/// words, at most [`RETRIES`] times, the last from a clean start: one that
+/// went wrong twice tends to go on as it was. Ends waiting for Run, or with
+/// ways on.
 pub(super) async fn write(
     this: &WeakEntity<Assistant>,
     session: &Session,
@@ -328,8 +330,12 @@ pub(super) async fn write(
     };
     let values: Vec<&str> = values.iter().map(AsRef::as_ref).collect();
     let mut conversation = asking(&request);
+    let mut tried = None;
     let mut last = String::new();
     for attempt in 0..=RETRIES {
+        if attempt == RETRIES {
+            conversation = asking(&format!("{request}\n\nAn earlier try went wrong. {last}"));
+        }
         let started = Instant::now();
         let (back, stepped) = one_shot(
             this,
@@ -353,19 +359,17 @@ pub(super) async fn write(
             .unwrap_or(&"Wrote it again");
         record(this, session, what, started, stepped.spend, cx).await;
         let Some(written) = ask::sql_of(&stepped.text) else {
-            last = "it didn't answer with a query".into();
-            conversation.ask(
-                "That isn't one read-only query. Answer with the query alone, in one ```sql block.",
-            );
+            last =
+                "That isn't one read-only query. Answer with the query alone, in one ```sql block."
+                    .into();
+            conversation.ask(&last);
             continue;
         };
         let sql = match ask::fill(&written, &values) {
             Ok(sql) => sql,
             Err(why) => {
-                last = why.to_string();
-                conversation.ask(&format!(
-                    "That can't be used: {why}. Write the query again, with the values as :v1, :v2."
-                ));
+                last = why.told(values.len());
+                conversation.ask(&last);
                 continue;
             }
         };
@@ -395,20 +399,32 @@ pub(super) async fn write(
                     }
                 })
                 .ok();
-                conversation.ask(&ask::fix_request(&written, &said));
-                last = said;
+                last = ask::fix_request(&written, &said);
+                conversation.ask(&last);
+                tried = Some(Tried {
+                    sql: sql.into(),
+                    said: error.into(),
+                });
             }
         }
     }
+    gave_up(this, tried, cx);
+    State::Done
+}
+
+/// No query that works came of it: said, with the last one the server
+/// refused for the person to put right.
+fn gave_up(this: &WeakEntity<Assistant>, tried: Option<Tried>, cx: &mut AsyncApp) {
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
             asking.phase = Phase::Failed;
-            asking.why = Some(format!("The query couldn't be put right: {last}").into());
+            // Kept with the thread and told to the model: no value in it.
+            asking.why = Some(super::GAVE_UP.into());
+            asking.tried = tried;
         }
         cx.notify();
     })
     .ok();
-    State::Done
 }
 
 /// Runs the checked query through the AI's read-only session, then has the

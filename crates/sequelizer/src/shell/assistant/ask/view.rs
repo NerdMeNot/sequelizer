@@ -20,7 +20,7 @@ pub(in crate::shell::assistant) use card::{
     asked, beside, card, card_name, foot, head, mark_of, title_of, unix,
 };
 
-use super::{Asking, Guess, Nothing, Phase, Step, taken_as};
+use super::{Asking, Guess, Nothing, Phase, Step, Tried, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::steps::{At, opened, step, strip, worked};
@@ -153,14 +153,87 @@ pub(in crate::shell::assistant) fn asking_view(
             .map(|ran| card::only_you(this, index, ran, palette)),
     )
     .children(asking.why.as_ref().map(|why| {
-        div()
-            .flex()
-            .items_start()
-            .gap(px(S1))
-            .text_color(rgb(palette.danger))
-            .child(icon(Icon::Alert, ICON_SMALL, palette.danger))
-            .child(div().flex_1().min_w_0().child(why.to_string()))
+        let ways = newest && assistant.may_retry();
+        stopped(this, index, (why, asking.tried.as_ref()), ways, palette)
     }))
+}
+
+/// Why it stopped, and the ways on: asked again, in other words, or the
+/// query as far as it got, to be put right by hand.
+fn stopped(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (why, tried): (&str, Option<&Tried>),
+    ways: bool,
+    palette: &Palette,
+) -> Div {
+    let (again, edit, open) = (
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+        WeakEntity::clone(this),
+    );
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+        // Shown text is owned by the element.
+        .child(div().flex_1().min_w_0().child(why.to_owned()));
+    let said = tried.map(|tried| {
+        div()
+            .small()
+            .text_color(rgb(palette.muted))
+            .child(format!("The database said: {}", tried.said))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .child(line)
+        .children(said)
+        .when(ways, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(S2))
+                    .child(
+                        Button::new(("ask-again", index), "Try again")
+                            .icon(Icon::Retry)
+                            .render(palette)
+                            .debug_selector(|| "ask-again".to_owned())
+                            .on_click(move |_, _, cx| {
+                                // The window closed meanwhile.
+                                again.update(cx, Assistant::try_again).ok();
+                            }),
+                    )
+                    .child(
+                        Button::new(("ask-reword", index), "Ask it another way")
+                            .icon(Icon::Edit)
+                            .render(palette)
+                            .debug_selector(|| "ask-reword".to_owned())
+                            .on_click(move |_, _, cx| {
+                                // The window closed meanwhile.
+                                edit.update(cx, Assistant::edit).ok();
+                            }),
+                    )
+                    .when(tried.is_some(), |d| {
+                        d.child(
+                            Button::new(("ask-tried", index), "Fix it in Query")
+                                .icon(Icon::Code)
+                                .render(palette)
+                                .debug_selector(|| "ask-tried".to_owned())
+                                .on_click(move |_, _, cx| {
+                                    open.update(cx, |assistant, cx| {
+                                        assistant.open_asked(index, cx);
+                                    })
+                                    // The window closed meanwhile.
+                                    .ok();
+                                }),
+                        )
+                    }),
+            )
+        })
 }
 
 /// Why nothing was found, what is there instead, and what to ask next.

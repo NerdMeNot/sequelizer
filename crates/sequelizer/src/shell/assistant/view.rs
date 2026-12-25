@@ -878,9 +878,12 @@ fn again_of(
 ) -> Option<Div> {
     let newest = index + 1 == assistant.turns.len();
     let may = assistant.may_retry();
-    let failed = matches!(turn.state, State::Failed { .. });
+    // One that failed has its ways on under it, in words.
+    let gave_up = turn.ask.as_ref().is_some_and(|asking| asking.why.is_some());
+    let failed = matches!(turn.state, State::Failed { .. }) || gave_up;
+    let edits = may && !gave_up;
     (newest && (may || turn.again.count() > 1) && !matches!(turn.state, State::Working(_)))
-        .then(|| super::again::again_controls(this, turn, palette, (may, may && !failed)))
+        .then(|| super::again::again_controls(this, turn, palette, ((may, edits), may && !failed)))
 }
 
 /// The person's question, on the right; outlined while it is asked another

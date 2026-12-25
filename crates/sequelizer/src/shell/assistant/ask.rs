@@ -94,6 +94,9 @@ impl Step {
     }
 }
 
+/// What is said once no query that works could be written.
+pub(super) const GAVE_UP: &str = "I couldn't write a query that works for this.";
+
 /// An answer that took this long is slow, and its card leads to Optimise.
 pub(super) const SLOW_MS: u64 = 1_000;
 
@@ -248,6 +251,8 @@ pub(super) struct Asking {
     pub(super) nothing: Option<Nothing>,
     /// Why it stopped, when it failed.
     pub(super) why: Option<Box<str>>,
+    /// The last query the server refused, once it was given up on.
+    pub(super) tried: Option<Tried>,
     /// A table's overview, when that was asked for: laid out by code.
     pub(super) overview: Option<Box<Profiled>>,
     /// Parts whose assumed meaning the person pressed to change: what
@@ -260,6 +265,14 @@ pub(super) struct Asking {
     pub(super) kept: Option<(i64, Box<str>)>,
     /// The dashboard that question is on, and its name.
     pub(super) board: Option<(i64, gpui::SharedString)>,
+}
+
+/// A query the server refused, and its own words: for the person alone,
+/// as both may hold a value.
+#[derive(Debug, Clone)]
+pub(super) struct Tried {
+    pub(super) sql: Box<str>,
+    pub(super) said: Box<str>,
 }
 
 /// Why an answer found nothing, and what could be asked instead.
@@ -318,6 +331,7 @@ impl Asking {
             year_open: false,
             nothing: None,
             why: None,
+            tried: None,
             overview: None,
             doubted: Vec::new(),
             guess: Guess::default(),
@@ -830,6 +844,7 @@ impl Assistant {
         asking.nothing = None;
         asking.summary.clear();
         asking.why = None;
+        asking.tried = None;
         self.settle_reading(cx);
     }
 

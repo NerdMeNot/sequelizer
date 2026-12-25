@@ -231,7 +231,7 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ),
         ConnectProblem::SshPassphraseNeeded => (
             "The key file needs its passphrase".into(),
-            "It is locked with one. Type it under SSH tunnel.",
+            "It is locked with one. Type it under the bastion.",
         ),
         ConnectProblem::SshPassphraseRefused => (
             "The passphrase doesn’t unlock the key file".into(),

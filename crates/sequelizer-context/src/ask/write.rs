@@ -19,7 +19,8 @@ const TABLES: usize = 6;
 pub const WRITE_RULES: &str = "\
 Write one read-only query that answers the person's question as it was read. \
 Use only the tables and columns given. Use the team's terms' SQL as written. \
-Write each value as its name, :v1, :v2 and so on, never as a literal: they are filled in afterwards. \
+A value the reading gives a name (:v1, :v2 and so on) is written as that name, never as a literal: it is filled in afterwards. \
+There are no other names: dates, numbers and anything else are written out as literals. \
 Leave out the rows the facts say to leave out. \
 A list of rows ends in LIMIT 100, or in the number the person names (the 20 newest: LIMIT 20); a total or a summary has no LIMIT. \
 Name each result column plainly, in a few words. \
@@ -144,6 +145,24 @@ impl std::fmt::Display for Unfilled {
                 write!(f, "it wrote the value {value} itself instead of its name")
             }
         }
+    }
+}
+
+impl Unfilled {
+    /// What the model is told to do about it, where the reading named
+    /// `count` values: a question with none is never told to name some.
+    #[must_use]
+    pub fn told(&self, count: usize) -> String {
+        let names = match count {
+            0 => "The reading names no values, so use no :v at all".to_owned(),
+            1 => "The only name is :v1".to_owned(),
+            count => format!("The only names are :v1 to :v{count}"),
+        };
+        format!(
+            "That can't be used: {self}. {names}. Write dates, numbers and anything else out as \
+             literals, as the reading gives them: '2026-10-01'. Answer with the query alone, in \
+             one ```sql block."
+        )
     }
 }
 
@@ -308,6 +327,18 @@ mod tests {
             fill("where n = 'Clothing'", &["Clothing"]),
             Err(Unfilled::Literal(_))
         ));
+    }
+
+    /// "How many flights a day this month?" has a date and no named value.
+    /// Told to write its values as `:v1`, the model did, three times.
+    #[test]
+    fn a_question_with_no_named_value_is_never_told_to_name_one() {
+        let why = fill("select 1 where day >= :v1", &[]).unwrap_err();
+        let told = why.told(0);
+        assert!(told.contains("use no :v at all"), "{told}");
+        assert!(told.contains("Write dates"), "{told}");
+        assert!(Unfilled::Unknown(3).told(2).contains(":v1 to :v2"));
+        assert!(WRITE_RULES.contains("dates, numbers and anything else are written out"));
     }
 
     #[test]

@@ -321,6 +321,7 @@ async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncApp) {
             let asking = turn.ask.as_mut()?;
             asking.phase = Phase::Running;
             asking.why = None;
+            asking.tried = None;
             cx.notify();
             Some((scope, reader, question, asking.sql.clone()?)) // outlives this look
         })
@@ -377,7 +378,9 @@ async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncApp) {
 
 /// An answer's query and its name, for the tab it opens in.
 pub(super) fn opened(turns: &[Turn], index: usize) -> Option<AssistantEvent> {
-    let sql = turns.get(index)?.ask.as_ref()?.sql.as_deref()?;
+    let asking = turns.get(index)?.ask.as_ref()?;
+    let tried = asking.tried.as_ref().map(|tried| &*tried.sql);
+    let sql = asking.sql.as_deref().or(tried)?;
     Some(AssistantEvent::OpenAnswer {
         name: SharedString::from(card_name(turns, index)),
         // The query tab keeps its own copy.

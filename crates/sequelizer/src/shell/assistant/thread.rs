@@ -256,6 +256,7 @@ impl Assistant {
                 // isn't the one the next question joins.
                 if let Some(turn) = assistant.turns.iter_mut().find(|turn| turn.id == turn_id) {
                     turn.again.kept_as = Some(row);
+                    turn.again.told = true;
                     assistant.thread = Some(thread);
                 }
                 assistant.recent = recent;

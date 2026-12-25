@@ -6,15 +6,15 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, prelude::*, px, rgb,
+    App, Context, Div, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    prelude::*, px,
 };
 use sequelizer_engine::Engine;
 use sequelizer_engine::lake::{LakeCatalog, LakePlace, ObjectStore, StoreKeys};
 use sequelizer_lake::{Pasted, PastedCatalog};
 use sequelizer_store::SavedConnection;
 
-use super::form::{Form, Tab, plain, secret};
+use super::form::{Form, plain, secret};
 use super::form_view::{check_box, label, labeled, note, row};
 use crate::db::LakeTarget;
 use crate::field::TextField;
@@ -41,7 +41,7 @@ enum Chosen {
 pub(super) struct LakeFields {
     pub(super) lists: Lists,
     /// The catalog's file, when it is one.
-    path: Entity<TextField>,
+    pub(super) path: Entity<TextField>,
     /// The PostgreSQL schema the lake's own tables are in.
     schema: Entity<TextField>,
     /// Whose keys the files are reached with; `None`: none are needed.
@@ -200,8 +200,6 @@ impl Form {
         self.soon = None;
         if self.engine != engine {
             self.engine = engine;
-            // Each has tabs of its own; the first is where to paste.
-            self.tab = Tab::Url;
             self.url.update(cx, |field, cx| {
                 field.set_placeholder(address_hint(engine));
                 cx.notify();
@@ -287,7 +285,6 @@ impl Form {
     /// asked next.
     pub(super) fn make_new_lake(&mut self, cx: &mut Context<Self>) {
         self.lake.make = true;
-        self.tab = Tab::Files;
         self.edited(cx);
     }
 
@@ -323,26 +320,21 @@ impl Form {
 
     /// What lists the lake's tables: the choice, over what it needs.
     pub(super) fn lists_row(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(TIGHT))
-            .child(label(palette, "What lists its tables", None))
-            .child(div().flex().child(segmented(
-                palette,
-                "lake-lists",
-                [
-                    (Lists::Postgres, "PostgreSQL", None),
-                    (Lists::DuckDb, "A DuckDB file", None),
-                    (Lists::Sqlite, "An SQLite file", None),
-                ],
-                self.lake.lists,
-                cx,
-                |form: &mut Self, lists, _, cx| {
-                    form.lake.lists = lists;
-                    form.edited(cx);
-                },
-            )))
+        div().flex().child(segmented(
+            palette,
+            "lake-lists",
+            [
+                (Lists::Postgres, "PostgreSQL", None),
+                (Lists::DuckDb, "A DuckDB file", None),
+                (Lists::Sqlite, "An SQLite file", None),
+            ],
+            self.lake.lists,
+            cx,
+            |form: &mut Self, lists, _, cx| {
+                form.lake.lists = lists;
+                form.edited(cx);
+            },
+        ))
     }
 
     /// The catalog's file, and what kind of company it can keep.
@@ -405,7 +397,7 @@ impl Form {
     }
 
     /// How the lake's files are reached, and making a new one.
-    pub(super) fn files_tab(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn files_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let store = segmented(
             palette,
             "lake-store",
@@ -439,7 +431,6 @@ impl Form {
                 .flex()
                 .flex_col()
                 .gap(px(TIGHT))
-                .child(label(palette, "The key to its files", None))
                 .child(div().flex().child(store)),
         )
         .children(self.lake.store.map(|_| {
@@ -536,34 +527,6 @@ impl Form {
         parts
     }
 
-    /// Said under the address when its files still want their key.
-    pub(super) fn key_wanted(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let store = self.lake.store?;
-        let empty = self.lake.key_id.read(cx).text().trim().is_empty();
-        empty.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .child(
-                    div()
-                        .small()
-                        .text_color(rgb(palette.muted))
-                        .child(format!("Its files are on {}.", store.display_name())),
-                )
-                .child(
-                    Button::new("add-store-key", "Add the key")
-                        .render(palette)
-                        .on_click(cx.listener(|form, _, window, cx| {
-                            form.tab = Tab::Files;
-                            form.focus(window, cx);
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        })
-    }
-
     /// `SEQUELIZER_DEV_STORE=<s3|r2|gcs>,<key id>,<secret>[,<region>[,<endpoint>]]`
     /// and `SEQUELIZER_DEV_MAKE=<where its files go>`: types a lake's key,
     /// and asks for a new lake. For development, never in normal use.
@@ -584,14 +547,6 @@ impl Form {
         if let Ok(files) = std::env::var("SEQUELIZER_DEV_MAKE") {
             self.lake.make = true;
             fill(&self.lake.files, Some(&files), cx);
-        }
-    }
-
-    pub(super) fn first_lake_field(&self) -> &Entity<TextField> {
-        match (self.tab, self.lake.store) {
-            (Tab::Files, Some(_)) => &self.lake.key_id,
-            (Tab::Files, None) => &self.lake.files,
-            _ => &self.lake.path,
         }
     }
 

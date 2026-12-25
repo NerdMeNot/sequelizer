@@ -58,14 +58,15 @@ fn reorder(shown: Turn, mut others: Vec<Turn>, from: usize, to: usize) -> Option
 
 impl Assistant {
     /// Whether the newest question may be asked again now: nothing is
-    /// being answered, and it was asked in this session.
+    /// being answered. One of a conversation opened again may be too: what
+    /// failed yesterday isn't a dead end today.
     pub(super) fn may_retry(&self) -> bool {
         self.answering.is_none()
             && self.place.is_some()
             && self
                 .turns
                 .last()
-                .is_some_and(|turn| !turn.earlier && !matches!(turn.state, State::Working(_)))
+                .is_some_and(|turn| !matches!(turn.state, State::Working(_)))
     }
 
     /// Asks the newest question again, as it was or in `words`: a new
@@ -226,7 +227,7 @@ pub(super) fn again_controls(
     this: &WeakEntity<Assistant>,
     turn: &Turn,
     palette: &Palette,
-    (may, retry): (bool, bool),
+    ((may, edits), retry): ((bool, bool), bool),
 ) -> Div {
     let (count, place) = (turn.again.count(), turn.again.place());
     div()
@@ -259,7 +260,7 @@ pub(super) fn again_controls(
             ))
         })
         .when(retry, |d| d.child(retry_button(this, turn.id, palette)))
-        .when(may, |d| d.child(edit_button(this, turn.id, palette)))
+        .when(edits, |d| d.child(edit_button(this, turn.id, palette)))
 }
 
 /// ‹ or ›: shows version `to`, greyed where there is none.

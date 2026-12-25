@@ -15,8 +15,9 @@ mod start;
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
-    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Render, SharedString,
-    Stateful, Styled, Subscription, Task, Window, anchored, deferred, div, prelude::*, px, rgb,
+    IntoElement, KeyBinding, ListAlignment, ListOffset, ListState, ParentElement, Render,
+    SharedString, Stateful, Styled, Subscription, Task, Window, actions, anchored, deferred, div,
+    prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
 
@@ -61,6 +62,17 @@ pub enum ConverseEvent {
     Slow,
     /// What the AI may do on this saved connection, as it is kept now.
     Access(AiAccess),
+}
+
+actions!(converse, [EarlierQuestion, LaterQuestion]);
+
+const CONTEXT: &str = "Converse";
+
+pub fn bind_keys(cx: &mut gpui::App) {
+    cx.bind_keys([
+        KeyBinding::new("alt-up", EarlierQuestion, Some(CONTEXT)),
+        KeyBinding::new("alt-down", LaterQuestion, Some(CONTEXT)),
+    ]);
 }
 
 pub struct ConverseView {
@@ -280,6 +292,25 @@ impl ConverseView {
             offset_in_item: px(0.),
         });
         cx.notify();
+    }
+
+    /// The question before the one at the top, or the one after; past the
+    /// last, the newest words are followed again.
+    fn step(&mut self, later: bool, cx: &mut Context<Self>) {
+        // The last ones may fit under one another: none of them is ever at
+        // the top, and the end is where they are.
+        if later && self.list.is_scrolled_to_end() == Some(true) {
+            self.follow(cx);
+            return;
+        }
+        let turns = self.assistant.read(cx).turns.len();
+        let top = self.list.logical_scroll_top();
+        let within = top.offset_in_item > px(1.);
+        match question_from((top.item_ix, within), later, turns) {
+            Some(turn) => self.show_turn(turn, cx),
+            None if later => self.follow(cx),
+            None => {}
+        }
     }
 
     /// The turns, each in the centred column.
@@ -528,6 +559,7 @@ impl ConverseView {
             .child(
                 div()
                     .id("converse-jump")
+                    .debug_selector(|| "converse-jump".to_owned())
                     .size(px(30.))
                     .flex()
                     .items_center()
@@ -734,6 +766,18 @@ fn column(most: f32) -> Div {
     div().w_full().max_w(px(most)).px(px(S6))
 }
 
+/// The question to go to from the one at the top, `within` it where its
+/// beginning is above the page.
+fn question_from((top, within): (usize, bool), later: bool, turns: usize) -> Option<usize> {
+    if later {
+        Some(top + 1).filter(|next| *next < turns)
+    } else if within {
+        Some(top)
+    } else {
+        top.checked_sub(1)
+    }
+}
+
 fn centred(column: Div) -> Div {
     div().w_full().flex().justify_center().child(column)
 }
@@ -805,6 +849,9 @@ impl Render for ConverseView {
         let open = self.controls.read(cx).is_open();
         let wide = window.viewport_size().width >= px(MADE_FROM);
         div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|view, _: &EarlierQuestion, _, cx| view.step(false, cx)))
+            .on_action(cx.listener(|view, _: &LaterQuestion, _, cx| view.step(true, cx)))
             .track_focus(&self.root)
             .relative()
             .size_full()
@@ -847,5 +894,21 @@ impl Render for ConverseView {
             .when(open, |d| {
                 d.child(div().id("controls-behind").absolute().inset_0().occlude())
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::question_from;
+
+    #[test]
+    fn questions_are_gone_through_one_at_a_time() {
+        // From the end of a long answer, first to its own question.
+        assert_eq!(question_from((2, true), false, 3), Some(2));
+        assert_eq!(question_from((2, false), false, 3), Some(1));
+        assert_eq!(question_from((0, false), false, 3), None);
+        assert_eq!(question_from((1, true), true, 3), Some(2));
+        assert_eq!(question_from((2, false), true, 3), None);
+        assert_eq!(question_from((0, false), true, 0), None);
     }
 }

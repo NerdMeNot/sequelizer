@@ -559,3 +559,23 @@ fn an_answer_is_changed_on_its_card(cx: &mut TestAppContext) {
     assert!(typed.starts_with("About "), "{typed}");
     assert_eq!(sent.lock().unwrap().len(), told, "no model was asked");
 }
+
+/// ⌥↑ and ⌥↓ go from question to question, and past the last the newest
+/// words are followed again.
+#[gpui::test]
+fn questions_are_stepped_through_by_keys(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_converse_step", cx);
+    for _ in 0..3 {
+        asks(&shell, "How much sales?", cx);
+        settled(&shell, cx);
+    }
+    cx.run_until_parked();
+    let left = |cx: &mut VisualTestContext| cx.debug_bounds("converse-jump").is_some();
+    assert!(!left(cx), "it follows the newest");
+    cx.simulate_keystrokes("alt-up");
+    cx.run_until_parked();
+    assert!(left(cx));
+    cx.simulate_keystrokes("alt-up alt-up alt-up alt-down alt-down alt-down");
+    cx.run_until_parked();
+    assert!(!left(cx), "back at the end");
+}

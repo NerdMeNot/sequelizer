@@ -108,6 +108,8 @@ pub use filters::bind_keys as bind_filter_keys;
 pub use finder::bind_keys as bind_finder_keys;
 pub use peek::bind_keys as bind_peek_keys;
 
+pub use assistant::converse::{EarlierQuestion, LaterQuestion};
+
 /// The explorer's actions, for the shortcuts window.
 pub mod explorer_actions {
     pub use super::explorer::{Dismiss, OpenSelected, PeekSelected, SelectNext, SelectPrevious};
@@ -191,6 +193,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     saved::bind_keys(cx);
     questions::bind_keys(cx);
+    assistant::converse::bind_keys(cx);
     dashboards::bind_keys(cx);
     optimise::bind_keys(cx);
     monitor::bind_keys(cx);

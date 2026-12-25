@@ -18,7 +18,7 @@ use crate::{editor, grid, shell};
 type Section = (&'static str, Vec<(&'static str, Box<dyn Action>)>);
 
 /// Everything worth a key, by where it works.
-fn sections() -> [Section; 6] {
+fn sections() -> [Section; 7] {
     [
         (
             "Connections and windows",
@@ -56,31 +56,13 @@ fn sections() -> [Section; 6] {
             ],
         ),
         (
-            "Editor",
+            "Converse",
             vec![
-                ("Run the statement", Box::new(editor::RunStatement)),
-                ("Run them all", Box::new(editor::RunAll)),
-                ("Explain the statement", Box::new(editor::Explain)),
-                ("Explain with actual times", Box::new(editor::ExplainRun)),
-                (
-                    "Edit the statement with the AI",
-                    Box::new(shell::EditWithAi),
-                ),
-                ("Save the SQL", Box::new(shell::SaveSql)),
-                ("Save it under a new name", Box::new(shell::SaveSqlAs)),
-                ("Stop it", Box::new(crate::Cancel)),
-                ("Completions", Box::new(editor::ShowCompletions)),
-                ("Comment or uncomment", Box::new(editor::ToggleComment)),
-                ("Select the next match", Box::new(editor::SelectNext)),
-                ("Add a cursor above", Box::new(editor::AddCursorAbove)),
-                ("Add a cursor below", Box::new(editor::AddCursorBelow)),
-                ("Select the line", Box::new(editor::SelectLine)),
-                ("Move the line up", Box::new(editor::MoveLineUp)),
-                ("Move the line down", Box::new(editor::MoveLineDown)),
-                ("Duplicate the line", Box::new(editor::DuplicateLine)),
-                ("Delete the line", Box::new(editor::DeleteLine)),
+                ("The question before", Box::new(shell::EarlierQuestion)),
+                ("The question after", Box::new(shell::LaterQuestion)),
             ],
         ),
+        ("Editor", editing()),
         (
             "Results",
             vec![
@@ -121,6 +103,32 @@ fn sections() -> [Section; 6] {
     ]
 }
 
+fn editing() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        ("Run the statement", Box::new(editor::RunStatement)),
+        ("Run them all", Box::new(editor::RunAll)),
+        ("Explain the statement", Box::new(editor::Explain)),
+        ("Explain with actual times", Box::new(editor::ExplainRun)),
+        (
+            "Edit the statement with the AI",
+            Box::new(shell::EditWithAi),
+        ),
+        ("Save the SQL", Box::new(shell::SaveSql)),
+        ("Save it under a new name", Box::new(shell::SaveSqlAs)),
+        ("Stop it", Box::new(crate::Cancel)),
+        ("Completions", Box::new(editor::ShowCompletions)),
+        ("Comment or uncomment", Box::new(editor::ToggleComment)),
+        ("Select the next match", Box::new(editor::SelectNext)),
+        ("Add a cursor above", Box::new(editor::AddCursorAbove)),
+        ("Add a cursor below", Box::new(editor::AddCursorBelow)),
+        ("Select the line", Box::new(editor::SelectLine)),
+        ("Move the line up", Box::new(editor::MoveLineUp)),
+        ("Move the line down", Box::new(editor::MoveLineDown)),
+        ("Duplicate the line", Box::new(editor::DuplicateLine)),
+        ("Delete the line", Box::new(editor::DeleteLine)),
+    ]
+}
+
 /// Whether `action` is the AI's: not offered while it is off.
 pub fn is_ai(action: &dyn Action) -> bool {
     let action = action.as_any();
@@ -128,6 +136,8 @@ pub fn is_ai(action: &dyn Action) -> bool {
         || action.is::<shell::EditWithAi>()
         || action.is::<shell::ShowConverse>()
         || action.is::<shell::NewConversation>()
+        || action.is::<shell::EarlierQuestion>()
+        || action.is::<shell::LaterQuestion>()
 }
 
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use gpui::{AsyncApp, Task, WeakEntity};
+use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Trouble};
 use sequelizer_context::ask::{self, Outcome};
 use sequelizer_engine::AiAccess;
@@ -19,8 +19,9 @@ use crate::charts::Listed;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
+use crate::shell::assistant::thinking::{Words, listen};
 use crate::shell::assistant::{
-    Asked, Assistant, State, Tables, fail, open_reader, record_spend, settings_for, withheld,
+    Asked, Assistant, State, Tables, Trace, fail, open_reader, record_spend, settings_for, withheld,
 };
 use crate::shell::questions::answer_of;
 use crate::units;
@@ -74,7 +75,15 @@ pub(in crate::shell::assistant) async fn begin(
     let earlier = Some(&*session.earlier).filter(|e| !e.is_empty());
     // With the tables added to it: they are part of what is asked.
     let request = ask::split_request(&session.question, earlier);
-    let (_, stepped) = one_shot(&session, ask::SPLIT_RULES, asking(&request), None, cx).await;
+    let (_, stepped) = one_shot(
+        this,
+        &session,
+        ask::SPLIT_RULES,
+        asking(&request),
+        Words::Unsaid,
+        cx,
+    )
+    .await;
     let stepped = match stepped {
         Ok(stepped) => stepped,
         Err(trouble) => {
@@ -209,7 +218,15 @@ async fn propose(
     .ok();
     let started = Instant::now();
     let request = ask::propose_request(&session.question, &missing, &ground);
-    let (_, stepped) = one_shot(session, ask::PROPOSE_RULES, asking(&request), None, cx).await;
+    let (_, stepped) = one_shot(
+        this,
+        session,
+        ask::PROPOSE_RULES,
+        asking(&request),
+        Words::Unsaid,
+        cx,
+    )
+    .await;
     let Ok(stepped) = stepped else {
         return (reading, None);
     };
@@ -312,7 +329,15 @@ pub(super) async fn write(
     let mut last = String::new();
     for attempt in 0..=RETRIES {
         let started = Instant::now();
-        let (back, stepped) = one_shot(session, ask::WRITE_RULES, conversation, None, cx).await;
+        let (back, stepped) = one_shot(
+            this,
+            session,
+            ask::WRITE_RULES,
+            conversation,
+            Words::Unsaid,
+            cx,
+        )
+        .await;
         conversation = back.unwrap_or_default();
         let stepped = match stepped {
             Ok(stepped) => stepped,
@@ -321,11 +346,9 @@ pub(super) async fn write(
                 return fail(trouble, settings);
             }
         };
-        let what = if attempt == 0 {
-            "Wrote the query"
-        } else {
-            "Wrote it again"
-        };
+        let what = ["Wrote the query"]
+            .get(attempt)
+            .unwrap_or(&"Wrote it again");
         record(this, session, what, started, stepped.spend, cx).await;
         let Some(written) = ask::sql_of(&stepped.text) else {
             last = "it didn't answer with a query".into();
@@ -657,17 +680,15 @@ async fn sum_up(
 ) -> State {
     set_phase(this, Phase::Summing, "Reading the rows…", cx);
     let started = Instant::now();
-    let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
-    let listening = listen(this, hearing, cx);
     let (_, stepped) = one_shot(
+        this,
         session,
         ask::SUMMARY_RULES,
         asking(request),
-        Some(heard),
+        Words::Summary,
         cx,
     )
     .await;
-    listening.await;
     let Ok(stepped) = stepped else {
         set_phase(this, Phase::Done, "", cx);
         return State::Done;
@@ -778,14 +799,25 @@ pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncA
     this.update(cx, Assistant::ask_queued).ok();
 }
 
-/// Sends one request on its own, with `rules` as the preamble and no tools.
+/// Sends one request on its own, with `rules` as the preamble and no
+/// tools: its thinking shown as it arrives, its `words` where they belong.
 async fn one_shot(
+    this: &WeakEntity<Assistant>,
     session: &Session,
     rules: &str,
     conversation: Conversation,
-    heard: Option<tokio::sync::mpsc::UnboundedSender<Box<str>>>,
-    cx: &AsyncApp,
+    words: Words,
+    cx: &mut AsyncApp,
 ) -> (Option<Conversation>, Result<Stepped, Trouble>) {
+    // What a step that failed was thinking isn't this one's.
+    this.update(cx, |assistant, _| {
+        if let Some(turn) = assistant.turns.last_mut() {
+            turn.thinking.clear();
+        }
+    })
+    .ok();
+    let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
+    let listening = listen(this, hearing, words, cx);
     let stepping = cx.update(|cx| {
         ai::step(
             cx.global::<Io>(),
@@ -793,10 +825,13 @@ async fn one_shot(
             session.vendor,
             conversation,
             (Arc::from(rules), Arc::from([])),
-            heard,
+            Some(heard),
         )
     });
-    stepping.await
+    let stepped = stepping.await;
+    // The sender is gone: what is left is drawn, then it ends.
+    listening.await;
+    stepped
 }
 
 /// A step done: on the trail, its cost on the turn and in the month's spend.
@@ -808,17 +843,14 @@ async fn record(
     spend: Spend,
     cx: &mut AsyncApp,
 ) {
-    let tokens = spend
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_add(spend.output_tokens.unwrap_or(0));
     this.update(cx, |assistant, _| {
         if let Some(turn) = assistant.turns.last_mut() {
             turn.spend = turn.spend.plus(spend);
+            let thought = std::mem::take(&mut turn.thinking);
             if let Some(asking) = turn.ask.as_mut() {
                 asking
                     .trail
-                    .push(Step::done(what, millis(started)).costing(tokens));
+                    .push(Step::done(what, millis(started)).thinking(&thought, spend));
             }
         }
     })
@@ -970,35 +1002,6 @@ async fn audit(session: &Session, sql: &str, outcome: &str, actor: Actor, cx: &A
     .await;
 }
 
-/// Draws the summary's words as they arrive, at most twenty times a second.
-fn listen(
-    this: &WeakEntity<Assistant>,
-    mut hearing: tokio::sync::mpsc::UnboundedReceiver<Box<str>>,
-    cx: &AsyncApp,
-) -> Task<()> {
-    const FRAME: std::time::Duration = std::time::Duration::from_millis(50);
-    let this = WeakEntity::clone(this);
-    cx.spawn(async move |cx| {
-        while let Some(first) = hearing.recv().await {
-            let mut heard = String::from(first);
-            while let Ok(more) = hearing.try_recv() {
-                heard.push_str(&more);
-            }
-            let drawn = this.update(cx, |assistant, cx| {
-                if let Some(asking) = assistant.asking_mut() {
-                    asking.summary.push_str(&heard);
-                }
-                assistant.scroll.scroll_to_bottom();
-                cx.notify();
-            });
-            if drawn.is_err() {
-                return;
-            }
-            cx.background_executor().timer(FRAME).await;
-        }
-    })
-}
-
 fn set_phase(this: &WeakEntity<Assistant>, phase: Phase, doing: &'static str, cx: &mut AsyncApp) {
     this.update(cx, |assistant, cx| {
         if let Some(asking) = assistant.asking_mut() {
@@ -1054,7 +1057,15 @@ fn found(reading: &ask::Reading) -> Vec<Step> {
 fn drop_asking(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) {
     this.update(cx, |assistant, _| {
         if let Some(turn) = assistant.turns.last_mut() {
-            turn.ask = None;
+            // What was done to find that out goes on being said.
+            let trail = turn.ask.take().map(|asking| asking.trail);
+            let done = trail.into_iter().flatten().map(|step| Trace::Thought {
+                said: "Read your question",
+                words: step.thought,
+                ms: step.ms,
+                spend: step.spend,
+            });
+            turn.trace.extend(done);
         }
         assistant.session = None;
     })

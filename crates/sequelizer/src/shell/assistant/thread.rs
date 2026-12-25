@@ -28,7 +28,7 @@ impl Turn {
     pub(super) fn kept(&self, name: String) -> ThreadTurn {
         ThreadTurn {
             question: self.question.clone(),
-            steps: self.trace.iter().map(step_of).collect(),
+            steps: self.trace.iter().filter_map(step_of).collect(),
             answer: self.kept_answer().into(),
             model: self.model.clone(),
             input_tokens: self.spend.input_tokens,
@@ -119,6 +119,7 @@ impl Turn {
             state: State::Done,
             spend: Spend {
                 input_tokens: kept.input_tokens,
+                cached_tokens: None,
                 output_tokens: kept.output_tokens,
                 cost_usd: kept.cost_usd,
             },
@@ -126,6 +127,7 @@ impl Turn {
             writes: Vec::new(),
             earlier: true,
             streaming: String::new(),
+            thinking: String::new(),
             ask,
             own,
             shown: 0,
@@ -146,7 +148,8 @@ impl Turn {
     }
 }
 
-fn step_of(trace: &Trace) -> ThreadStep {
+/// A step as a thread keeps it; the model's thinking isn't kept.
+fn step_of(trace: &Trace) -> Option<ThreadStep> {
     let step = |kind, name: &str, text: &str, said: &str, ok| ThreadStep {
         kind,
         name: name.into(),
@@ -154,7 +157,8 @@ fn step_of(trace: &Trace) -> ThreadStep {
         said: said.into(),
         ok,
     };
-    match trace {
+    Some(match trace {
+        Trace::Thought { .. } => return None,
         Trace::Remembered { table, note } => step(StepKind::Memory, table, note, "", true),
         Trace::Looked { tool, what } => step(StepKind::Look, tool, what, "", true),
         Trace::Ran { sql, said, ok, how } => {
@@ -165,7 +169,7 @@ fn step_of(trace: &Trace) -> ThreadStep {
             };
             step(kind, how.tool(), sql, said, *ok)
         }
-    }
+    })
 }
 
 fn trace_of(step: ThreadStep) -> Trace {
@@ -391,6 +395,7 @@ mod tests {
             state: State::Done,
             spend: Spend {
                 input_tokens: Some(10),
+                cached_tokens: None,
                 output_tokens: None,
                 cost_usd: Some(0.5),
             },
@@ -398,6 +403,7 @@ mod tests {
             writes: Vec::new(),
             earlier: false,
             streaming: String::new(),
+            thinking: String::new(),
             ask: None,
             shown: 0,
             began: std::time::Instant::now(),

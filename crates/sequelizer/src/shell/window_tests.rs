@@ -1499,7 +1499,22 @@ fn scripted_model(
             let asked = String::from_utf8(body).unwrap();
             let said = reply(&asked).replace('\\', "\\\\").replace('"', "\\\"");
             let said = said.replace('\n', "\\n");
+            let streams = asked.contains("\"stream\":true");
             log.lock().unwrap().push(asked);
+            if streams {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                     connection: close\r\n\r\n\
+                     data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\
+                     \"model\":\"none\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\
+                     \"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}],\
+                     \"usage\":{{\"prompt_tokens\":400,\"completion_tokens\":40,\
+                     \"total_tokens\":440}}}}\n\ndata: [DONE]\n\n"
+                )
+                .unwrap();
+                continue;
+            }
             let body = format!(
                 "{{\"id\":\"x\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"none\",\
                  \"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\
@@ -1520,7 +1535,14 @@ fn scripted_model(
 
 /// What the scripted model writes of the shop below.
 fn describes_the_shop(asked: &str) -> String {
-    if asked.contains("Work in what the person said") {
+    if asked.contains("How do refunds and orders relate?") {
+        // Read first: it isn't for figures. Then answered.
+        if asked.contains("into its parts") {
+            "data: no".to_owned()
+        } else {
+            "Each refund is for one order.".to_owned()
+        }
+    } else if asked.contains("Work in what the person said") {
         if asked.contains("amount is in cents") {
             "tables:\n  - sales.refunds\n".to_owned()
         } else {
@@ -1959,6 +1981,29 @@ fn a_table_says_ai_is_not_set_up_and_reads_nothing(cx: &mut TestAppContext) {
         cx.debug_bounds("table-describe").is_some()
     });
     assert!(cx.debug_bounds("ai-set-up").is_none());
+}
+
+/// The question is read first, then answered: two requests, each counted
+/// once against the month's limit.
+#[gpui::test]
+fn what_an_answer_costs_is_counted_once(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    let (shell, sent, cx) = shop_window("sqz_window_spend", AiAccess::Read, cx);
+    let assistant = shell.read_with(cx, |shell, _| shell.assistant.clone());
+    assistant.update(cx, |assistant, cx| {
+        assistant.ask("How do refunds and orders relate?", cx);
+    });
+    until(cx, "the answer", |cx| {
+        sent.lock().unwrap().len() == 2 && !assistant.read_with(cx, |a, _| a.busy())
+    });
+    let read = cx.update(|_, cx| {
+        cx.global::<Local>()
+            .ask(|store| store.ai_spend_since(std::time::UNIX_EPOCH).unwrap())
+    });
+    let spend = wait(read).unwrap();
+    let tokens: u64 = spend.by_job.iter().map(|job| job.tokens_in).sum();
+    assert_eq!(tokens, 800, "{spend:?}");
 }
 
 #[gpui::test]

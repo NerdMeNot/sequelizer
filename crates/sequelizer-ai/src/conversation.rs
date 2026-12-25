@@ -9,12 +9,25 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_core::Stream;
-use rig_core::completion::{CompletionRequest, ToolDefinition};
+use rig_core::completion::{
+    CacheRetention, CompletionRequest, CompletionResponse, FinishReason, OnUnsupported,
+    ToolDefinition,
+};
 use rig_core::message::{Message, ToolCall, ToolName, ToolResult, ToolResultContent};
 use rig_core::serde_json::{Map, Value, json};
 use rig_core::streaming::{Item, StreamEvent};
 
+use crate::thinking::Thinking;
 use crate::{Error, Gateway, Spend};
+
+/// What arrives while a reply streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard<'a> {
+    /// The model's thinking, as its provider tells it: often a summary.
+    Thought(&'a str),
+    /// The reply's own words.
+    Said(&'a str),
+}
 
 /// A tool the model may call. Every argument is text and required: the
 /// tools Sequelizer offers take a table's name or a query, nothing more.
@@ -86,6 +99,8 @@ pub struct Stepped {
     pub text: String,
     /// The tools it asked for, in order. Empty: the answer is complete.
     pub calls: Vec<Call>,
+    /// It ran into the reply's limit: what it said stops short.
+    pub cut: bool,
     pub spend: Spend,
 }
 
@@ -203,15 +218,23 @@ impl Conversation {
         self.history.is_empty()
     }
 
-    fn request(&self, turn: Turn<'_>) -> CompletionRequest {
+    fn request(&self, turn: Turn<'_>, thinking: Thinking) -> CompletionRequest {
         // Any message would do: the history replaces it. Cloning the
         // history copies pointers.
         let mut request = CompletionRequest::new(Message::user(""));
         request.chat_history.clone_from(&self.history);
-        request
+        let request = request
             .preamble(turn.preamble)
             .tools(turn.tools.iter().map(|tool| Arc::clone(&tool.definition)))
-            .max_tokens(Some(turn.max_tokens))
+            .max_tokens(Some(thinking.room_for(turn.max_tokens)));
+        if turn.tools.is_empty() {
+            return request;
+        }
+        // Each step sends what the one before did and a little more: kept
+        // by the provider, it costs a fraction. One that can't isn't asked.
+        request
+            .cache(CacheRetention::Short)
+            .on_unsupported(OnUnsupported::Ignore)
     }
 }
 
@@ -227,40 +250,63 @@ impl Gateway {
         if conversation.is_empty() {
             return Err(Error::Turn("nothing has been asked".into()));
         }
-        let response = self.model.call(conversation.request(turn)).await?;
+        let response = self
+            .model
+            .call(conversation.request(turn, self.thinking))
+            .await?;
         Self::stepped(conversation, response)
     }
 
-    /// As [`Self::step`], with the reply's words handed to `heard` as they
-    /// arrive, fragment by fragment, for the person to read while the rest
-    /// comes. What it returns is what `step` would: the whole reply.
+    /// As [`Self::step`], with the model's thinking and the reply's words
+    /// handed to `heard` as they arrive, fragment by fragment, for the
+    /// person to read while the rest comes. What it returns is what `step`
+    /// would: the whole reply.
     pub async fn step_streaming(
         &self,
         conversation: &mut Conversation,
         turn: Turn<'_>,
-        mut heard: impl FnMut(&str),
+        mut heard: impl FnMut(Heard<'_>),
     ) -> Result<Stepped, Error> {
         if conversation.is_empty() {
             return Err(Error::Turn("nothing has been asked".into()));
         }
-        let mut streamed = self.model.stream(conversation.request(turn))?;
+        let request = || conversation.request(turn, self.thinking);
+        let response = match self
+            .streamed(self.thinking.shown(request()), &mut heard)
+            .await
+        {
+            Err(error) if self.thinking.refused(&error) => {
+                self.streamed(request(), &mut heard).await?
+            }
+            streamed => streamed?,
+        };
+        Self::stepped(conversation, response)
+    }
+
+    async fn streamed(
+        &self,
+        request: CompletionRequest,
+        heard: &mut impl FnMut(Heard<'_>),
+    ) -> Result<CompletionResponse, Error> {
+        let mut streamed = self.model.stream(request)?;
         // An error ends the stream; `finish` then returns it.
         while let Some(Ok(item)) =
             std::future::poll_fn(|cx| Pin::new(&mut streamed).poll_next(cx)).await
         {
-            if let Item::Event(StreamEvent::Text { text, .. }) = item {
-                heard(&text);
+            match item {
+                Item::Event(StreamEvent::Text { text, .. }) => heard(Heard::Said(&text)),
+                Item::Event(StreamEvent::Reasoning { text, .. }) => heard(Heard::Thought(&text)),
+                _ => {}
             }
         }
-        let response = streamed.finish().await?;
-        Self::stepped(conversation, response)
+        Ok(streamed.finish().await?)
     }
 
     /// What one reply brings: its words, its calls and its cost; the reply
     /// joins the conversation.
     fn stepped(
         conversation: &mut Conversation,
-        response: rig_core::completion::CompletionResponse,
+        response: CompletionResponse,
     ) -> Result<Stepped, Error> {
         if let Some(error) = response.error {
             return Err(Error::Turn(error.into_boxed_str()));
@@ -275,11 +321,8 @@ impl Gateway {
         Ok(Stepped {
             text: response.text(),
             calls,
-            spend: Spend {
-                input_tokens: response.usage.input_tokens,
-                output_tokens: response.usage.output_tokens,
-                cost_usd: response.usage.cost.map(|cost| cost.total),
-            },
+            cut: response.finish_reason() == Some(FinishReason::Length),
+            spend: Spend::from(&response.usage),
         })
     }
 }
@@ -299,6 +342,7 @@ impl Spend {
         };
         Self {
             input_tokens: add_u(self.input_tokens, other.input_tokens),
+            cached_tokens: add_u(self.cached_tokens, other.cached_tokens),
             output_tokens: add_u(self.output_tokens, other.output_tokens),
             cost_usd: add_f(self.cost_usd, other.cost_usd),
         }
@@ -419,11 +463,12 @@ mod tests {
         let mut conversation = Conversation::new();
         conversation.ask("hi");
         let tools = [Tool::new("describe_table", "Columns", &[("table", "name")]).unwrap()];
-        let request = conversation.request(Turn {
+        let turn = Turn {
             preamble: "be brief",
             tools: &tools,
             max_tokens: 100,
-        });
+        };
+        let request = conversation.request(turn, Thinking::None);
         assert_eq!(request.chat_history.len(), 2);
         assert!(
             matches!(&*request.chat_history[0], Message::System { content } if content == "be brief")
@@ -436,16 +481,19 @@ mod tests {
     fn spend_adds_up_and_keeps_what_is_known() {
         let a = Spend {
             input_tokens: Some(10),
+            cached_tokens: Some(4),
             output_tokens: None,
             cost_usd: Some(0.5),
         };
         let b = Spend {
             input_tokens: Some(5),
+            cached_tokens: None,
             output_tokens: Some(3),
             cost_usd: None,
         };
         let sum = a.plus(b);
         assert_eq!(sum.input_tokens, Some(15));
+        assert_eq!(sum.cached_tokens, Some(4));
         assert_eq!(sum.output_tokens, Some(3));
         assert_eq!(sum.cost_usd, Some(0.5));
     }

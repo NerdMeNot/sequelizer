@@ -408,6 +408,11 @@ impl ConverseView {
             .pb(px(TIGHT))
             .child(add)
             .child(div().flex_1())
+            .children(
+                assistant
+                    .spent()
+                    .map(|spent| spent.mr(px(S1)).caption().text_color(rgb(palette.muted))),
+            )
             // Neither is known before the window is connected.
             .when(assistant.place.is_some(), |foot| {
                 foot.child(

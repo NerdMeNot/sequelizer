@@ -534,7 +534,11 @@ impl Assistant {
         let stop = self.busy() && !typed;
         composer_card(
             self.composer.clone(),
-            (self.scope_label("assistant-scope"), self.model_name()),
+            (
+                self.scope_label("assistant-scope"),
+                self.spent(),
+                self.model_name(),
+            ),
             Self::send_button(palette, (typed, stop), cx),
             focused,
             palette,
@@ -552,6 +556,31 @@ impl Assistant {
             .truncate()
             .tooltip(tip(promise(self.rules.as_ref()), None))
             .child(format!("{scope} · as your login"))
+    }
+
+    /// What the conversation has cost so far, beside its model.
+    pub(super) fn spent(&self) -> Option<gpui::Stateful<Div>> {
+        let spend = self
+            .turns
+            .iter()
+            .fold(sequelizer_ai::Spend::default(), |sum, turn| {
+                sum.plus(turn.spend)
+            });
+        let said = super::thinking::took(0, spend);
+        (!said.is_empty()).then(|| {
+            div()
+                .id("assistant-spent")
+                .flex_none()
+                .tabular()
+                .tooltip(tip(
+                    format!(
+                        "This conversation so far: {}",
+                        super::thinking::receipt(spend)
+                    ),
+                    None,
+                ))
+                .child(said)
+        })
     }
 
     /// The answers model's name, without its provider.
@@ -596,7 +625,13 @@ impl Assistant {
         }
         let answering = self.elapsed().map_or_else(
             || "Answering.".to_owned(),
-            |secs| format!("Answering, {secs} s."),
+            |secs| match self.turns.last().and_then(|turn| turn.spend.cost_usd) {
+                Some(cost) => format!(
+                    "Answering, {secs} s, {} so far.",
+                    super::thinking::usd(cost)
+                ),
+                None => format!("Answering, {secs} s."),
+            },
         );
         let status = match (self.busy(), queued) {
             (true, Some(_)) => {
@@ -918,8 +953,8 @@ fn said_so(this: &WeakEntity<Assistant>, turn: &Turn, palette: &Palette) -> Vec<
         .collect()
 }
 
-/// The steps an answer took, in one line: while it works, the newest
-/// step; once it ends, how long it worked and how many steps, opening to
+/// The steps an answer took: while it works, each as it is done; once it
+/// ends, one line with how long it worked and how many steps, opening to
 /// each.
 fn steps_view(
     this: &WeakEntity<Assistant>,
@@ -930,14 +965,25 @@ fn steps_view(
 ) -> Div {
     let steps = turn.trace.len();
     let counted = format!("{steps} step{}", if steps == 1 { "" } else { "s" });
+    // Every step as it is done: the last line under it is what goes on now.
     if matches!(turn.state, State::Working(_)) && !turn.steps_open {
-        return div().children(turn.trace.last().map(|trace| trace_row(trace, palette)));
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(TIGHT))
+            .children(turn.trace.iter().map(|trace| trace_row(trace, palette)));
     }
     let said = match (&turn.state, turn.took) {
         (State::Working(_), _) => format!("Working · {counted}"),
         (State::Stopped(_), _) => format!("Stopped · {counted}"),
         (_, Some(secs)) if secs > 0 => format!("Worked for {} · {counted}", units::secs_said(secs)),
         _ => counted,
+    };
+    let cost = super::thinking::took(0, turn.spend);
+    let said = if cost.is_empty() {
+        said
+    } else {
+        format!("{said} · {cost}")
     };
     let this = WeakEntity::clone(this);
     let open = turn.steps_open;
@@ -975,6 +1021,12 @@ fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
             let row = trace_row(trace, palette);
             match trace {
                 // The thread tab shows each statement whole.
+                Trace::Thought { words, .. } => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(HAIR))
+                    .child(row)
+                    .children(super::thinking::whole(words, palette)),
                 Trace::Ran { sql, .. } if wide => {
                     div().flex().flex_col().gap(px(HAIR)).child(row).child(
                         div()
@@ -1102,6 +1154,16 @@ fn words_view(text: &str, unsaid: usize, palette: &Palette) -> Div {
     markdown::view(text, unsaid, palette)
 }
 
+/// What a look in the catalog did, before what it looked at.
+fn looked_said(tool: &str) -> &'static str {
+    match tool {
+        "describe_table" => "Looked at",
+        "find_tables" => "Looked for",
+        "facts" => "Read what is known of",
+        _ => "Looked up",
+    }
+}
+
 fn trace_row(trace: &Trace, palette: &Palette) -> Div {
     let row = div()
         .flex()
@@ -1110,13 +1172,24 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
         .small()
         .text_color(rgb(palette.muted));
     match trace {
+        Trace::Thought {
+            said, ms, spend, ..
+        } => row
+            .child(icon(Icon::Sparkle, ICON_SMALL, palette.accent))
+            .child(div().flex_1().min_w_0().truncate().child(*said))
+            .child(
+                div()
+                    .flex_none()
+                    .tabular()
+                    .child(super::thinking::took(*ms, *spend)),
+            ),
         Trace::Remembered { table, note } => row
             .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
             .child(div().flex_none().mono().child("knew"))
             .child(div().min_w_0().truncate().child(format!("{table}: {note}"))),
         Trace::Looked { tool, what } => row
             .child(icon(Icon::Database, ICON_SMALL, palette.muted))
-            .child(div().flex_none().mono().child(*tool))
+            .child(div().flex_none().child(looked_said(tool)))
             .child(div().min_w_0().truncate().child(what.to_string())),
         Trace::Ran { sql, said, ok, how } => row
             .child(icon(
@@ -1642,7 +1715,15 @@ fn state_view(
         {
             div()
         }
-        State::Working(doing) => quiet.child(shimmer(("working", turn.id), *doing, palette)),
+        State::Working(doing) => quiet
+            .flex()
+            .flex_col()
+            .gap(px(TIGHT))
+            .child(shimmer(("working", turn.id), *doing, palette))
+            .children(
+                // Once it writes, the words say more than what led there.
+                super::thinking::now(&turn.thinking, palette).filter(|_| turn.streaming.is_empty()),
+            ),
         State::Stopped(why) => quiet.child(why.to_string()),
         State::Done => answer_bar(turn, queries, palette, this, newest).children(controls),
         State::Failed { trouble, settings } => {
@@ -1816,19 +1897,12 @@ pub(super) fn source_line(turn: &Turn, queries: usize) -> String {
         1 => format!("{knew}the catalog and 1 query"),
         n => format!("{knew}the catalog and {n} queries"),
     };
-    let tokens = turn
-        .spend
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_add(turn.spend.output_tokens.unwrap_or(0));
-    let cost = turn
-        .spend
-        .cost_usd
-        .map_or_else(String::new, |cost| format!(" · ${cost:.3}"));
-    format!(
-        "From {ran} · {model} · {} tokens{cost}",
-        units::compact(tokens)
-    )
+    let receipt = super::thinking::receipt(turn.spend);
+    if receipt.is_empty() {
+        format!("From {ran} · {model}")
+    } else {
+        format!("From {ran} · {model} · {receipt}")
+    }
 }
 
 /// The round send button: Send when something is typed, Stop while an
@@ -1867,7 +1941,7 @@ fn send_disc(
 /// it where questions go, the model and the send button.
 fn composer_card(
     input: impl IntoElement,
-    (scope, model): (impl IntoElement, SharedString),
+    (scope, spent, model): (impl IntoElement, Option<gpui::Stateful<Div>>, SharedString),
     button: impl IntoElement,
     focused: bool,
     palette: &Palette,
@@ -1885,6 +1959,7 @@ fn composer_card(
                 .caption()
                 .text_color(rgb(palette.muted))
                 .child(scope)
+                .children(spent)
                 .child(div().flex_none().child(model))
                 .child(button),
         )

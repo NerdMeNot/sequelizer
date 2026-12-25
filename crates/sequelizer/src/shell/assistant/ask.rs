@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
-use sequelizer_ai::Gateway;
+use sequelizer_ai::{Gateway, Spend};
 use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
 use sequelizer_context::atlas::Mark;
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
@@ -58,7 +58,9 @@ pub(super) enum Phase {
 pub(super) struct Step {
     pub(super) what: Box<str>,
     pub(super) ms: u64,
-    pub(super) tokens: u64,
+    pub(super) spend: Spend,
+    /// What the model thought on the way, as far as its provider tells it.
+    pub(super) thought: Box<str>,
     /// The server refused what was tried: `what` says why.
     pub(super) refused: bool,
 }
@@ -68,7 +70,8 @@ impl Step {
         Self {
             what: what.into(),
             ms,
-            tokens: 0,
+            spend: Spend::default(),
+            thought: Box::default(),
             refused: false,
         }
     }
@@ -80,8 +83,13 @@ impl Step {
         }
     }
 
-    pub(super) fn costing(self, tokens: u64) -> Self {
-        Self { tokens, ..self }
+    /// A step of the model's: what it thought and cost.
+    pub(super) fn thinking(self, thought: &str, spend: Spend) -> Self {
+        Self {
+            thought: thought.trim().into(),
+            spend,
+            ..self
+        }
     }
 }
 
@@ -323,15 +331,26 @@ impl Asking {
         let ms = self.trail.iter().map(|step| step.ms).sum::<u64>();
         let steps = u64::try_from(self.trail.len()).unwrap_or(u64::MAX);
         let steps = crate::units::count(steps, "step", "steps");
+        let cost = super::thinking::took(0, self.spend());
+        let cost = if cost.is_empty() {
+            cost
+        } else {
+            format!(" · {cost}")
+        };
         match (ms + 500) / 1_000 {
-            0 => steps,
-            secs => format!("Worked for {} · {steps}", crate::units::secs_said(secs)),
+            0 => format!("{steps}{cost}"),
+            secs => format!(
+                "Worked for {} · {steps}{cost}",
+                crate::units::secs_said(secs)
+            ),
         }
     }
 
-    /// Tokens spent on it so far.
-    pub(super) fn tokens(&self) -> u64 {
-        self.trail.iter().map(|step| step.tokens).sum()
+    /// What it has cost so far.
+    pub(super) fn spend(&self) -> Spend {
+        self.trail
+            .iter()
+            .fold(Spend::default(), |sum, step| sum.plus(step.spend))
     }
 }
 

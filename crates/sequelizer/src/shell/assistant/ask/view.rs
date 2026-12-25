@@ -24,12 +24,11 @@ use super::{Asking, Guess, Nothing, Phase, Step, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::steps::{At, opened, step, strip, worked};
-use crate::shell::assistant::{Assistant, settle};
+use crate::shell::assistant::{Assistant, settle, thinking};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, tip};
-use crate::units;
 
 /// How long a card takes to come in.
 const ENTER: Duration = Duration::from_millis(240);
@@ -73,12 +72,16 @@ pub(in crate::shell::assistant) fn asking_view(
     (newest, again): (bool, Option<Div>),
 ) -> Div {
     let key = index * 100;
+    let thought = assistant
+        .turns
+        .get(index)
+        .map_or("", |turn| &*turn.thinking);
     let shown = newest && !asking.working();
     let body = div()
         .flex()
         .flex_col()
         .gap(px(S3))
-        .child(steps(this, (index, asking), again, palette))
+        .child(steps(this, (index, asking, thought), again, palette))
         .when(newest && asking.phase == Phase::Choosing, |d| {
             d.child(enter(
                 ("ask-choose", key),
@@ -397,36 +400,47 @@ fn assumed(
 /// opens them, with the question's versions beside it.
 fn steps(
     this: &WeakEntity<Assistant>,
-    (index, asking): (usize, &Asking),
+    (index, asking, thought): (usize, &Asking, &str),
     again: Option<Div>,
     palette: &Palette,
 ) -> Div {
     if let Some(now) = super::waiting(asking.phase) {
         let done = asking.trail.iter().enumerate().map(|(at, done)| {
             let id = ("ask-step", index * 100 + at);
-            step(id, At::Done, done.what.to_string(), palette)
+            step(id, At::Done, done.what.to_string(), palette).child(
+                div()
+                    .flex_none()
+                    .small()
+                    .tabular()
+                    .text_color(rgb(palette.muted))
+                    .child(thinking::took(done.ms, done.spend)),
+            )
         });
         return div()
             .flex()
             .flex_col()
             .gap(px(TIGHT))
             .children(done)
-            .child(step(("ask-now", index), At::Now, now, palette));
+            .child(step(("ask-now", index), At::Now, now, palette))
+            .children(thinking::now(thought, palette));
     }
     let line = |step: &Step| {
-        let took = (step.ms > 0).then(|| {
-            let took = units::duration(Duration::from_millis(step.ms));
-            div().flex_none().child(took)
-        });
         div()
             .flex()
-            .gap(px(S3))
-            .when(step.refused, |d| d.text_color(rgb(palette.warning)))
-            .child(div().flex_1().min_w_0().child(step.what.to_string()))
-            .children(took)
+            .flex_col()
+            .gap(px(TIGHT))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S3))
+                    .when(step.refused, |d| d.text_color(rgb(palette.warning)))
+                    .child(div().flex_1().min_w_0().child(step.what.to_string()))
+                    .child(div().flex_none().child(thinking::took(step.ms, step.spend))),
+            )
+            .children(thinking::whole(&step.thought, palette))
     };
     let this = WeakEntity::clone(this);
-    let tokens = asking.tokens();
+    let receipt = thinking::receipt(asking.spend());
     div()
         .flex()
         .flex_col()
@@ -457,8 +471,8 @@ fn steps(
                 ("ask-trail-open", index),
                 opened(palette)
                     .children(asking.trail.iter().map(line))
-                    .when(tokens > 0, |d| {
-                        d.child(format!("{} tokens in all", units::compact(tokens)))
+                    .when(!receipt.is_empty(), |d| {
+                        d.child(format!("{receipt} in all"))
                     }),
             ))
         })

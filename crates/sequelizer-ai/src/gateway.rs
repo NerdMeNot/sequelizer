@@ -1,9 +1,10 @@
 use rig_core::DynModel;
 use rig_core::catalog::Catalog;
-use rig_core::completion::{CompletionRequest, CompletionResponse};
+use rig_core::completion::{CompletionRequest, CompletionResponse, Usage};
 use rig_core::operation::Completion;
 use rig_core::providers::registry::ConnectOptions;
 
+use crate::thinking::Thinking;
 use crate::{Credential, Error, ModelRef, Route};
 
 /// One request to the model. Borrows its text; the request rig sends is the
@@ -58,8 +59,22 @@ impl<'a> Ask<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Spend {
     pub input_tokens: Option<u64>,
+    /// How many of `input_tokens` the provider had kept from the request
+    /// before, at a fraction of their price.
+    pub cached_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
+}
+
+impl From<&Usage> for Spend {
+    fn from(usage: &Usage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            cached_tokens: usage.cached_input_tokens,
+            output_tokens: usage.output_tokens,
+            cost_usd: usage.cost.as_ref().map(|cost| cost.total),
+        }
+    }
 }
 
 /// The model's reply.
@@ -77,11 +92,7 @@ impl TryFrom<CompletionResponse> for Answer {
             Some(error) => Err(Error::Turn(error.into_boxed_str())),
             None => Ok(Self {
                 text: response.text(),
-                spend: Spend {
-                    input_tokens: response.usage.input_tokens,
-                    output_tokens: response.usage.output_tokens,
-                    cost_usd: response.usage.cost.map(|cost| cost.total),
-                },
+                spend: Spend::from(&response.usage),
             }),
         }
     }
@@ -92,6 +103,7 @@ impl TryFrom<CompletionResponse> for Answer {
 #[derive(Debug)]
 pub struct Gateway {
     pub(crate) model: DynModel<Completion>,
+    pub(crate) thinking: Thinking,
 }
 
 impl Gateway {
@@ -143,7 +155,10 @@ fn connect_catalog(
         None => options,
     };
     let model = Catalog::builtin().connect_with(reference.as_str(), options)?;
-    Ok(Gateway { model })
+    Ok(Gateway {
+        model,
+        thinking: Thinking::of(reference),
+    })
 }
 
 #[cfg(feature = "bedrock")]
@@ -161,6 +176,7 @@ fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
     };
     Gateway {
         model: builder.build().completion(&*route.model_id).erase(),
+        thinking: Thinking::None,
     }
 }
 

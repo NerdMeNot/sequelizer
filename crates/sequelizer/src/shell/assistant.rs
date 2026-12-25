@@ -29,6 +29,7 @@ mod settle;
 pub(super) use own::{Slow, changed_said};
 mod steps;
 mod table_card;
+mod thinking;
 mod thread;
 pub(in crate::shell) mod unset;
 mod view;
@@ -293,6 +294,14 @@ pub(super) enum Trace {
         ok: bool,
         how: How,
     },
+    /// A step of the model's own, which chose what to do next or wrote the
+    /// answer: its thinking, as far as its provider tells it.
+    Thought {
+        said: &'static str,
+        words: Box<str>,
+        ms: u64,
+        spend: Spend,
+    },
 }
 
 /// What the trace says of a timing the person refused: nothing ran.
@@ -392,6 +401,9 @@ pub(super) struct Turn {
     /// The words of the step being answered, as they arrive: joined to
     /// `answer` when the step ends. Never kept.
     streaming: String,
+    /// What the model is thinking in the step it is at: its step's once
+    /// that ends. Never kept.
+    thinking: String,
     /// Read in phases, when it asks for figures.
     ask: Option<ask::Asking>,
     /// When it was asked, and how long its answer took once it ended.
@@ -450,6 +462,33 @@ impl Turn {
         self.streaming.get(..self.shown).unwrap_or(&self.streaming)
     }
 
+    /// A step ended with `text`: its thinking and cost join the steps, its
+    /// words the answer.
+    fn end_step(&mut self, text: &str, last: bool, (started, spend): (Instant, Spend)) {
+        self.streaming.clear();
+        self.shown = 0;
+        self.spend = self.spend.plus(spend);
+        self.trace.push(Trace::Thought {
+            said: if last {
+                "Wrote the answer"
+            } else {
+                "Thought about what to look up"
+            },
+            words: std::mem::take(&mut self.thinking).trim().into(),
+            ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            spend,
+        });
+        if !text.trim().is_empty() {
+            if !self.answer.is_empty() {
+                self.answer.push_str("\n\n");
+            }
+            self.answer.push_str(text.trim());
+        }
+        if !last {
+            self.state = State::Working("Looking things up…");
+        }
+    }
+
     /// Words that arrived for a step that didn't end: they join the
     /// answer, so nothing read is taken away.
     fn keep_streamed(&mut self) {
@@ -476,6 +515,7 @@ impl Turn {
             writes: Vec::new(),
             earlier: false,
             streaming: String::new(),
+            thinking: String::new(),
             own: None,
             ask: None,
             shown: 0,
@@ -929,21 +969,10 @@ impl Assistant {
             turn.state =
                 State::Stopped("Stopped. The next question starts a new conversation.".into());
         });
-        // The task's own copy of the model's name: it outlives the turn's borrow.
-        let cost = self
-            .turns
-            .last()
-            .map(|turn| (turn.model.clone(), turn.spend));
-        let keeping = self.keep_turn(cx);
-        cx.spawn(async move |_, cx| {
-            if let Some(keeping) = keeping {
-                keeping.await;
-            }
-            if let Some((model, spend)) = cost {
-                record_spend(model, spend, cx).await;
-            }
-        })
-        .detach();
+        // Each step's cost was counted as it ended.
+        if let Some(keeping) = self.keep_turn(cx) {
+            cx.spawn(async move |_, _| keeping.await).detach();
+        }
         cx.emit(AssistantEvent::Kept);
         self.ask_queued(cx);
         cx.notify();
@@ -1959,28 +1988,23 @@ async fn answer(
     })
     .ok();
     let ended = steps(this, &asked, &gateway, question, cx).await;
-    let spend = this
-        .update(cx, |assistant, cx| {
-            let spend = assistant
-                .turn_mut()
-                .map_or_else(Spend::default, |turn| turn.spend);
-            let done = matches!(ended, State::Done);
-            assistant.update_turn(cx, |turn| {
-                turn.state = ended;
-                turn.took = Some(turn.began.elapsed().as_secs());
-            });
-            if done {
-                assistant.dev_keep(cx);
-            }
-            spend
-        })
-        .unwrap_or_default();
-    record_spend(asked.model, spend, cx).await;
-    // The footer's spend, read again now this answer's is counted.
-    this.update(cx, |assistant, cx| assistant.refresh(cx)).ok();
+    this.update(cx, |assistant, cx| {
+        let done = matches!(ended, State::Done);
+        assistant.update_turn(cx, |turn| {
+            turn.state = ended;
+            turn.took = Some(turn.began.elapsed().as_secs());
+        });
+        if done {
+            assistant.dev_keep(cx);
+        }
+        // The footer's spend, read again now this answer's is counted.
+        assistant.refresh(cx);
+    })
+    .ok();
 }
 
-/// What an answer cost, against the month's limit. Unrecorded, the limit
+/// What one step cost, against the month's limit: recorded once, as the
+/// step ends. Unrecorded, the limit
 /// would undercount; the answer stands either way.
 async fn record_spend(model: Box<str>, spend: Spend, cx: &AsyncApp) {
     cx.update(|cx| {
@@ -2117,6 +2141,7 @@ async fn steps(
         else {
             return State::Stopped("Stopped".into());
         };
+        let started = Instant::now();
         let (conversation, stepped) = send_step(this, asked, gateway, conversation, cx).await;
         let stepped = match stepped {
             Ok(stepped) => stepped,
@@ -2133,24 +2158,12 @@ async fn steps(
                 return fail(trouble, settings);
             }
         };
-        let calls = stepped.calls;
-        let text = stepped.text;
-        let spend = stepped.spend;
+        let (calls, text, spend) = (stepped.calls, stepped.text, stepped.spend);
+        record_spend(asked.model.clone(), spend, cx).await;
         let kept = this.update(cx, |assistant, cx| {
             assistant.conversation = conversation;
             assistant.update_turn(cx, |turn| {
-                turn.streaming.clear();
-                turn.shown = 0;
-                turn.spend = turn.spend.plus(spend);
-                if !text.trim().is_empty() {
-                    if !turn.answer.is_empty() {
-                        turn.answer.push_str("\n\n");
-                    }
-                    turn.answer.push_str(text.trim());
-                }
-                if !calls.is_empty() {
-                    turn.state = State::Working("Looking things up…");
-                }
+                turn.end_step(&text, calls.is_empty(), (started, spend));
             });
         });
         if kept.is_err() {
@@ -2168,6 +2181,9 @@ async fn steps(
                         .is_some_and(|turn| !turn.answer.trim().is_empty())
                 })
                 .unwrap_or(true);
+            if said && stepped.cut {
+                return State::Stopped(CUT.into());
+            }
             if said {
                 return State::Done;
             }
@@ -2204,6 +2220,10 @@ async fn steps(
         .into(),
     )
 }
+
+/// Said under an answer that ran into the longest a reply may be.
+const CUT: &str =
+    "It reached the longest an answer may be, so it stops short. Ask it to go on, or ask for less.";
 
 /// The turn's state if the month's limit is reached with more steps to
 /// go: the turn stops there, and the next question starts afresh (the
@@ -2258,7 +2278,7 @@ async fn send_step(
     Result<sequelizer_ai::Stepped, Trouble>,
 ) {
     let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
-    let listening = listen(this, hearing, cx);
+    let listening = thinking::listen(this, hearing, thinking::Words::Answer, cx);
     let stepping = cx.update(|cx| {
         ai::step(
             cx.global::<Io>(),
@@ -2274,36 +2294,6 @@ async fn send_step(
     // is left.
     listening.await;
     stepped
-}
-
-/// Draws a step's words as they arrive on `hearing`: whatever came since
-/// the last frame at once, at most twenty times a second. Ends when the
-/// step's sender is dropped.
-fn listen(
-    this: &WeakEntity<Assistant>,
-    mut hearing: tokio::sync::mpsc::UnboundedReceiver<Box<str>>,
-    cx: &AsyncApp,
-) -> Task<()> {
-    const FRAME: Duration = Duration::from_millis(50);
-    let this = WeakEntity::clone(this);
-    cx.spawn(async move |cx| {
-        while let Some(first) = hearing.recv().await {
-            let mut heard = String::from(first);
-            while let Ok(more) = hearing.try_recv() {
-                heard.push_str(&more);
-            }
-            let drawn = this.update(cx, |assistant, cx| {
-                assistant.update_turn(cx, |turn| {
-                    turn.streaming.push_str(&heard);
-                    turn.state = State::Working("Writing…");
-                });
-            });
-            if drawn.is_err() {
-                return;
-            }
-            cx.background_executor().timer(FRAME).await;
-        }
-    })
 }
 
 /// Runs one call: the catalog's tools here, the database's through the

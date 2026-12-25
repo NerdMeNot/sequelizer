@@ -29,11 +29,12 @@ mod job;
 mod local;
 mod providers;
 mod route;
+mod thinking;
 mod trouble;
 mod vendor;
 
 pub use check::{CHECK_PROMPT, Checked, check_model};
-pub use conversation::{Call, Conversation, Stepped, Tool, Turn};
+pub use conversation::{Call, Conversation, Heard, Stepped, Tool, Turn};
 pub use credential::Credential;
 pub use error::Error;
 pub use gateway::{Answer, Ask, Gateway, Spend};

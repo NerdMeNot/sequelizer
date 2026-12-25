@@ -180,6 +180,15 @@ pub fn check(
     }
 }
 
+/// What arrives while a reply streams, on its way to the window.
+#[derive(Debug)]
+pub enum Heard {
+    /// The model's thinking.
+    Thought(Box<str>),
+    /// The reply's words.
+    Said(Box<str>),
+}
+
 /// The longest one step of an answer may take: a slow model writing a long
 /// reply, not a stuck one.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -228,15 +237,15 @@ pub fn connect(
 
 /// Sends `conversation` once and hands it back with what the model said.
 /// The conversation travels to the IO thread and back: no copy of it is
-/// kept while the step runs. With `heard`, the reply streams: its words
-/// are sent there as they arrive.
+/// kept while the step runs. With `heard`, the reply streams: the
+/// model's thinking and its words are sent there as they arrive.
 pub fn step(
     io: &Io,
     gateway: &Arc<Gateway>,
     vendor: &'static str,
     conversation: Conversation,
     (preamble, tools): (Arc<str>, Arc<[Tool]>),
-    heard: Option<UnboundedSender<Box<str>>>,
+    heard: Option<UnboundedSender<Heard>>,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     step_within(
         io,
@@ -257,7 +266,7 @@ pub fn step_within(
     vendor: &'static str,
     conversation: Conversation,
     (preamble, tools): (Arc<str>, Arc<[Tool]>),
-    heard: Option<UnboundedSender<Box<str>>>,
+    heard: Option<UnboundedSender<Heard>>,
     max_tokens: u64,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     let gateway = Arc::clone(gateway);
@@ -275,7 +284,14 @@ pub fn step_within(
                         .step_streaming(&mut conversation, turn, |fragment| {
                             // A panel closed mid-answer reads no more; the
                             // step still ends, to be counted.
-                            heard.send(fragment.into()).ok();
+                            heard
+                                .send(match fragment {
+                                    sequelizer_ai::Heard::Thought(words) => {
+                                        Heard::Thought(words.into())
+                                    }
+                                    sequelizer_ai::Heard::Said(words) => Heard::Said(words.into()),
+                                })
+                                .ok();
                         })
                         .await
                 }

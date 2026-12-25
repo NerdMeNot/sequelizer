@@ -3,9 +3,9 @@
 //! reply's words arrive fragment by fragment, and the step ends with the
 //! whole reply, as an unstreamed one would.
 
-use sequelizer_ai::{Conversation, Tool, Turn};
+use sequelizer_ai::{Conversation, Heard, Tool, Turn};
 
-use server::{gateway, serve_once};
+use server::{gateway, sent_to, serve_once};
 
 #[cfg(test)]
 mod server {
@@ -51,6 +51,26 @@ mod server {
         (address, serving)
     }
 
+    /// The body `model` is sent, whatever comes of it.
+    pub async fn sent_to(model: &str, tools: &[sequelizer_ai::Tool]) -> String {
+        let (address, serving) = serve_once(&["[DONE]"]);
+        let route = Route::Catalog(ModelRef::parse(model).unwrap());
+        let gateway = Gateway::connect_at(&route, Credential::key("k"), Some(&address)).unwrap();
+        let mut conversation = sequelizer_ai::Conversation::new();
+        conversation.ask("How are orders doing?");
+        let turn = sequelizer_ai::Turn {
+            preamble: "Answer briefly.",
+            tools,
+            max_tokens: 200,
+        };
+        // Nothing answers it: only what was sent matters.
+        gateway
+            .step_streaming(&mut conversation, turn, |_| {})
+            .await
+            .unwrap_err();
+        serving.join().unwrap()
+    }
+
     pub fn gateway(address: &str) -> Gateway {
         let route = Route::Catalog(ModelRef::parse("ollama/qwen3:8b").unwrap());
         Gateway::connect_at(&route, Credential::None, Some(address)).unwrap()
@@ -76,14 +96,16 @@ async fn a_streamed_reply_arrives_in_fragments_and_ends_whole() {
         max_tokens: 200,
     };
     let stepped = gateway
-        .step_streaming(&mut conversation, turn, |fragment| {
-            heard.push(fragment.to_owned());
+        .step_streaming(&mut conversation, turn, |fragment| match fragment {
+            Heard::Said(words) => heard.push(words.to_owned()),
+            Heard::Thought(_) => panic!("it didn't think"),
         })
         .await
         .unwrap();
     assert_eq!(heard, ["Most orders ", "are **delivered**."]);
     assert_eq!(stepped.text, "Most orders are **delivered**.");
     assert!(stepped.calls.is_empty());
+    assert!(!stepped.cut);
     assert_eq!(stepped.spend.input_tokens, Some(120));
     assert_eq!(stepped.spend.output_tokens, Some(9));
     assert_eq!(conversation.len(), 2, "the reply joined the conversation");
@@ -144,4 +166,55 @@ async fn a_stream_cut_short_is_an_error() {
     assert!(stepped.is_err(), "{stepped:?}");
     assert_eq!(conversation.len(), 1, "nothing joined the conversation");
     serving.join().unwrap();
+}
+
+#[tokio::test]
+async fn thinking_is_heard_apart_from_the_reply_and_a_cut_reply_says_so() {
+    let (address, serving) = serve_once(&[
+        r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"qwen3:8b","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"Orders has "},"finish_reason":null}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"qwen3:8b","choices":[{"index":0,"delta":{"reasoning":"a status."},"finish_reason":null}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"qwen3:8b","choices":[{"index":0,"delta":{"content":"Most are"},"finish_reason":null}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"qwen3:8b","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#,
+        "[DONE]",
+    ]);
+    let gateway = gateway(&address);
+    let mut conversation = Conversation::new();
+    conversation.ask("How are orders doing?");
+    let (mut thought, mut said) = (String::new(), String::new());
+    let turn = Turn {
+        preamble: "Answer briefly.",
+        tools: &[],
+        max_tokens: 200,
+    };
+    let stepped = gateway
+        .step_streaming(&mut conversation, turn, |heard| match heard {
+            Heard::Thought(words) => thought.push_str(words),
+            Heard::Said(words) => said.push_str(words),
+        })
+        .await
+        .unwrap();
+    assert_eq!(thought, "Orders has a status.");
+    assert_eq!(said, "Most are");
+    assert_eq!(stepped.text, "Most are", "thinking isn't part of the reply");
+    assert!(stepped.cut);
+    serving.join().unwrap();
+}
+
+#[tokio::test]
+async fn each_provider_is_asked_to_show_its_thinking() {
+    let claude = sent_to("anthropic/claude-sonnet-5-5", &[]).await;
+    assert!(claude.contains(r#""display":"summarized""#), "{claude}");
+    assert!(claude.contains(r#""max_tokens":8200"#), "{claude}");
+    assert!(!claude.contains("cache_control"), "one request: {claude}");
+    let openai = sent_to("openai/gpt-5", &[]).await;
+    assert!(openai.contains(r#""summary":"auto""#), "{openai}");
+    let gemini = sent_to("gcp.gemini/gemini-2.5-pro", &[]).await;
+    assert!(gemini.contains(r#""includeThoughts":true"#), "{gemini}");
+}
+
+#[tokio::test]
+async fn a_conversation_with_tools_is_kept_by_the_provider_between_steps() {
+    let tools = [Tool::new("find_tables", "Finds tables.", &[("words", "words")]).unwrap()];
+    let claude = sent_to("anthropic/claude-sonnet-5-5", &tools).await;
+    assert!(claude.contains("cache_control"), "{claude}");
 }

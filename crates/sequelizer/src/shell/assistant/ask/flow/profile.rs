@@ -10,8 +10,9 @@ use sequelizer_context::Name;
 use sequelizer_context::ask::overview::{self, MONTHS_SHOWN, OVERVIEW_RULES, Overview};
 use sequelizer_pg::table_overview;
 
-use super::{asking, failed, listen, millis, one_shot, read_for, record, set_phase};
+use super::{asking, failed, millis, one_shot, read_for, record, set_phase};
 use crate::shell::assistant::ask::{Phase, Profiled, Session, Step};
+use crate::shell::assistant::thinking::Words;
 use crate::shell::assistant::{Assistant, State};
 
 /// Why each read is audited.
@@ -94,10 +95,15 @@ pub(in crate::shell::assistant) async fn overview(
     set_phase(this, Phase::Summing, "Looking at what stands out…", cx);
     let started = Instant::now();
     let request = format!("The question: {}\n\n{told}", session.question);
-    let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
-    let listening = listen(this, hearing, cx);
-    let (_, stepped) = one_shot(session, OVERVIEW_RULES, asking(&request), Some(heard), cx).await;
-    listening.await;
+    let (_, stepped) = one_shot(
+        this,
+        session,
+        OVERVIEW_RULES,
+        asking(&request),
+        Words::Summary,
+        cx,
+    )
+    .await;
     match stepped {
         Ok(stepped) => {
             record(

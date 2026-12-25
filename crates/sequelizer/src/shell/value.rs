@@ -12,8 +12,10 @@ use gpui::{
     Render, Stateful, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Catalog;
+use sequelizer_context::ask::bounds::Bounds;
 use sequelizer_context::ask::period::Stretch;
-use sequelizer_engine::question::{Accepts, Blank};
+use sequelizer_engine::filter::Family;
+use sequelizer_engine::question::{Accepts, Blank, called};
 use sequelizer_engine::result::{Cell, Page};
 
 use self::listing::Listing;
@@ -43,6 +45,10 @@ pub(super) struct ValuePicker {
     left_out: bool,
     /// Whether leaving values out can be picked.
     may_leave_out: bool,
+    /// What it held as the panel opened.
+    held: Value,
+    /// What the list's column holds, which says what else can be typed.
+    family: Family,
     known: Known,
     _events: Subscription,
     reading: Option<Task<()>>,
@@ -80,6 +86,14 @@ struct Line<'a> {
     gone: bool,
 }
 
+/// What is typed, taken as more than one value.
+struct Way {
+    said: String,
+    value: Value,
+    /// Return takes it before a value of the list.
+    goes_first: bool,
+}
+
 /// How long typing rests before the server is asked.
 const RESTS: Duration = Duration::from_millis(180);
 
@@ -108,7 +122,20 @@ impl ValuePicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let first = value.all().first().map_or("", |v| v);
+        let family = blank.from.as_deref().and_then(|from| {
+            let (table, column) = source_in(catalog, from)?;
+            let columns = &catalog.get(&table)?.columns;
+            let column = columns.iter().find(|known| known.name == column)?;
+            Some(Family::of(&column.type_name))
+        });
+        let family = family.unwrap_or(Family::Other);
         let (typed, chosen, placeholder) = match blank.accepts {
+            Accepts::List if matches!(value, Value::Holds(_) | Value::Range(_)) => {
+                (first, Vec::new(), "Find a value")
+            }
+            Accepts::List if family == Family::Number => {
+                ("", value.all().to_vec(), "A value, 10 to 50, over 100")
+            }
             Accepts::List => ("", value.all().to_vec(), "Find a value"),
             Accepts::Date => (first, Vec::new(), "Last month, 2025, Mar 2025, 2026-10-05"),
             Accepts::Number => (first, Vec::new(), "A number"),
@@ -129,7 +156,14 @@ impl ValuePicker {
         field.read(cx).focus_handle(cx).focus(window, cx);
         let listing = listing.filter(|_| blank.accepts == Accepts::List);
         let reading = match &listing {
-            Some(listing) => Self::read(listing, "", Duration::ZERO, cx),
+            Some(listing) => {
+                let held = if matches!(value, Value::Holds(_)) {
+                    first
+                } else {
+                    ""
+                };
+                Self::read(listing, held, Duration::ZERO, cx)
+            }
             None => Self::read_common(&blank, catalog, connection, cx),
         };
         Self {
@@ -138,6 +172,8 @@ impl ValuePicker {
             chosen,
             left_out: matches!(value, Value::AllBut(_)),
             may_leave_out: false,
+            held: value.clone(), // the filter keeps its own
+            family,
             known: listing.map_or_else(
                 || Known::Common(Vec::new()),
                 |listing| Known::Listed {
@@ -294,6 +330,8 @@ impl ValuePicker {
                     (false, false) => Value::Many(chosen),
                 };
                 self.picked(value, cx);
+            } else if let Some(way) = self.way(&typed).filter(|way| way.goes_first) {
+                self.picked(way.value, cx);
             } else {
                 // A name typed is the value it names; the first found
                 // where that leaves one.
@@ -312,6 +350,42 @@ impl ValuePicker {
             } else {
                 Value::One(typed)
             }));
+        }
+    }
+
+    /// What is typed taken as more than one value: a range of numbers,
+    /// those that hold it, or every one found by it where they have names.
+    fn way(&self, typed: &str) -> Option<Way> {
+        // Where only values can be picked, or some are left out, it isn't.
+        if typed.is_empty() || self.left_out || !self.may_leave_out {
+            return None;
+        }
+        let (choices, whole): (&[Choice], bool) = match &self.known {
+            Known::Listed { choices, more, .. } => (choices, !more && self.reading.is_none()),
+            Known::Common(_) => (&[], false),
+        };
+        if choices.iter().any(|choice| choice.called.is_some()) {
+            let found = choices.iter().filter(|choice| choice.holds(typed));
+            // The filter's own copies.
+            let found: Vec<Box<str>> = found.map(|choice| choice.value.clone()).collect();
+            return (whole && found.len() > 1).then(|| Way {
+                said: format!("All {} with \u{201c}{typed}\u{201d}", found.len()),
+                value: Value::Many(found),
+                goes_first: false,
+            });
+        }
+        match self.family {
+            Family::Number => Bounds::said(typed).map(|range| Way {
+                said: called(&range.says()),
+                value: Value::Range(range.says().into()),
+                goes_first: true,
+            }),
+            Family::Text => Some(Way {
+                said: format!("Any that holds \u{201c}{typed}\u{201d}"),
+                value: Value::Holds(typed.into()),
+                goes_first: whole && self.named(typed).is_none(),
+            }),
+            _ => None,
         }
     }
 
@@ -358,7 +432,7 @@ impl ValuePicker {
             .into_any_element()
         });
         let times = TIMES.into_iter().map(|time| {
-            let called = sequelizer_engine::question::called(time);
+            let called = called(time);
             value_row(time, called, typed.eq_ignore_ascii_case(time), palette)
                 .debug_selector(move || format!("time-{time}"))
                 .children(comes_to(time).map(aside))
@@ -432,19 +506,34 @@ impl ValuePicker {
             .filter(|value| !listed(value))
             .map(|value| bare(value))
             .collect();
+        let way = self.way(typed);
+        let is_range = way
+            .as_ref()
+            .is_some_and(|w| matches!(w.value, Value::Range(_)));
         let new = (!typed.is_empty() && self.reading.is_none() && self.named(typed).is_none())
             .then(|| bare(typed))
+            .filter(|_| !is_range)
             .filter(|_| !listed(typed) && !self.chosen.iter().any(|v| **v == *typed));
-        let nothing = lines.is_empty() && own.is_empty() && new.is_none();
+        let nothing = lines.is_empty() && own.is_empty() && new.is_none() && way.is_none();
+        let way = way.map(|way| {
+            value_row("value-way", way.said, way.value == self.held, palette)
+                .debug_selector(|| "value-way".to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    // The line may be pressed again.
+                    view.picked(way.value.clone(), cx);
+                }))
+                .into_any_element()
+        });
         let all = own.into_iter().chain(lines).chain(new);
-        all.filter(|line| {
-            holds(line.value, typed) || line.called.is_some_and(|called| holds(called, typed))
-        })
-        .enumerate()
-        .map(|(at, line)| self.value_line(at, &line, palette, cx))
-        .chain(nothing.then(|| self.nothing(palette)))
-        .chain(self.further(palette))
-        .collect()
+        let lines = all
+            .filter(|line| {
+                holds(line.value, typed) || line.called.is_some_and(|called| holds(called, typed))
+            })
+            .enumerate()
+            .map(|(at, line)| self.value_line(at, &line, palette, cx))
+            .chain(nothing.then(|| self.nothing(palette)))
+            .chain(self.further(palette).filter(|_| !is_range));
+        way.into_iter().chain(lines).collect()
     }
 
     fn value_line(

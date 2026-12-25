@@ -183,7 +183,11 @@ impl Dashboards {
 /// again where it does.
 fn filtering(filter: &Blank, value: &str, now: &Value) -> Offer {
     let said = short(value);
-    let already = matches!(now.all(), [one] if **one == *value);
+    let already = match now {
+        Value::One(one) => **one == *value,
+        Value::Many(many) => matches!(many.as_slice(), [one] if **one == *value),
+        _ => false,
+    };
     let (said, value) = if already {
         (format!("Stop filtering by {said}"), None)
     } else {

@@ -3,6 +3,7 @@
 //! that comes of them. No drawing and nothing read.
 
 use gpui::SharedString;
+use sequelizer_context::ask::bounds::{Bound, Bounds};
 use sequelizer_context::ask::period::{Day, Stretch};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::chart::Look;
@@ -26,6 +27,10 @@ pub(in crate::shell) enum Value {
     Many(Vec<Box<str>>),
     /// Anything but these.
     AllBut(Vec<Box<str>>),
+    /// Any whose text holds this.
+    Holds(Box<str>),
+    /// The numbers in this range, as [`Bounds::said`] reads it.
+    Range(Box<str>),
 }
 
 impl Value {
@@ -45,7 +50,7 @@ impl Value {
     pub(in crate::shell) fn all(&self) -> &[Box<str>] {
         match self {
             Self::Any => &[],
-            Self::One(one) => std::slice::from_ref(one),
+            Self::One(one) | Self::Holds(one) | Self::Range(one) => std::slice::from_ref(one),
             Self::Many(many) | Self::AllBut(many) => many,
         }
     }
@@ -173,6 +178,8 @@ enum Ready<'a> {
     Within(Option<String>, String),
     Each(&'a [Box<str>]),
     AllBut(&'a [Box<str>]),
+    Holds(&'a str),
+    Between(Bounds),
 }
 
 impl Sheet {
@@ -348,6 +355,10 @@ impl Sheet {
                 Ready::Within(from, until) => Given::Within(from.as_deref(), until),
                 Ready::Each(values) => Given::Each(values),
                 Ready::AllBut(values) => Given::AllBut(values),
+                Ready::Holds(text) => Given::Holds(text),
+                Ready::Between(range) => {
+                    Given::Between(range.low.as_ref().map(edge), range.high.as_ref().map(edge))
+                }
             })
         };
         blanks::fill_noting(dialect, sql, given).map_err(|wrong| {
@@ -391,7 +402,7 @@ impl Sheet {
         })?;
         let holds = match self.value(blank) {
             Value::One(text) => Stretch::said(&text, today)?,
-            Value::Any | Value::Many(_) | Value::AllBut(_) => return None,
+            _ => return None,
         };
         if let Some(before) = holds.before() {
             let before = Stretch::from(before);
@@ -543,7 +554,7 @@ impl Sheet {
                 let after = held.until.or_else(|| Some(held.from?.plus_days(1)))?;
                 Some(after.iso())
             }
-            Value::Any | Value::Many(_) | Value::AllBut(_) => None,
+            _ => None,
         };
         let name = self.free_name(&filter.name);
         let holds = if reach.until {
@@ -771,6 +782,10 @@ pub(in crate::shell) fn source_typed(catalog: &Catalog, typed: &str) -> Option<S
     found.next().is_none().then_some(first)
 }
 
+fn edge(bound: &Bound) -> (&str, bool) {
+    (&bound.number, bound.with)
+}
+
 /// A stretch as its blank takes it.
 fn days_of(held: &Stretch) -> Ready<'static> {
     match (held.from, held.until) {
@@ -792,10 +807,17 @@ fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, M
             Err(Missing::Value(called()))
         };
     }
-    if matches!(value, Value::AllBut(_)) {
-        return Ok(Ready::AllBut(all));
-    }
     let first = all.first().map_or("", |v| &**v);
+    match value {
+        Value::AllBut(_) => return Ok(Ready::AllBut(all)),
+        Value::Holds(_) => return Ok(Ready::Holds(first)),
+        Value::Range(_) => {
+            let range = Bounds::said(first).map(Ready::Between);
+            let wrong = || format!("{} takes a range, such as 10 to 50.", called());
+            return range.ok_or_else(|| Missing::Wrong(wrong().into()));
+        }
+        Value::Any | Value::One(_) | Value::Many(_) => {}
+    }
     Ok(match blank.accepts {
         Accepts::Number => Ready::Number(first),
         Accepts::Text => Ready::Text(first),
@@ -824,6 +846,7 @@ pub(in crate::shell) fn value_said(blank: &Blank, value: &Value, today: Day) -> 
             (_, Some(held)) if typed.matches('-').count() > 1 => held.days(today),
             _ => called(typed),
         },
+        ([part], _) if matches!(value, Value::Holds(_)) => format!("holds \u{201c}{part}\u{201d}"),
         ([one], _) if left_out => format!("not {one}"),
         ([one], _) => one.to_string(),
         ([first, rest @ ..], _) if left_out => format!("not {first} or {} more", rest.len()),

@@ -14,6 +14,7 @@ use super::column::Role;
 use super::drill::first_said;
 use super::pick::Pop;
 use super::reader::{MOST_ASKED, OFFLINE};
+use super::sheet::Value;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
 use crate::charts::{self, Ways};
@@ -910,8 +911,13 @@ impl Questions {
             .blanks
             .iter()
             .map(|blank| {
-                let starts = match sheet.value(blank).all() {
-                    [one] => one.clone(),
+                // It starts at a value: not at all but one, or a range.
+                let starts = match sheet.value(blank) {
+                    Value::One(one) => one,
+                    Value::Many(many) => match <[_; 1]>::try_from(many) {
+                        Ok([one]) => one,
+                        Err(_) => blank.starts.clone(),
+                    },
                     _ => blank.starts.clone(),
                 };
                 Blank {

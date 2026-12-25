@@ -431,6 +431,16 @@ fn a_filter_on_a_column_reaches_every_tile_that_has_it(cx: &mut TestAppContext) 
         [1, 1, 1],
         "{before:?}"
     );
+    // A range typed where a value goes is one, and the pill says so.
+    click("over-order_id", cx);
+    cx.simulate_input("5 to 3");
+    until(cx, "the range to pick", |cx| {
+        cx.debug_bounds("value-way").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    let ranged = read(&view, 3, cx);
+    // Three refunds, of two statuses.
+    assert_eq!([1, 2, 3].map(|id| rows(&ranged, id)), [2, 3, 3]);
 
     // Told to leave one alone, it shows everything again.
     click("dashboard-edit", cx);
@@ -444,6 +454,43 @@ fn a_filter_on_a_column_reaches_every_tile_that_has_it(cx: &mut TestAppContext) 
         view.read_with(cx, |view, _| !view.editing())
     });
     assert_eq!(rows(&read(&view, 3, cx), 2), rows(&before, 2));
+}
+
+/// Part of a text typed where a value goes holds every row with it in.
+#[gpui::test]
+fn a_filter_takes_part_of_a_text(cx: &mut TestAppContext) {
+    const NOTES: &str = "SELECT id, note FROM sales.orders ORDER BY id";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_holds", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, NOTES, "Notes", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    cx.simulate_input("Orders");
+    click("put-1", cx);
+    let all = read(&view, 1, cx);
+    click("dashboard-filters", cx);
+    click("filter-add", cx);
+    cx.simulate_input("note");
+    click("add-on-sales.orders.note", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    let mut hold = |part: &str| {
+        click("over-note", cx);
+        // What it holds already is in the box, to be typed over.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(part);
+        until(cx, "the way to pick", |cx| {
+            cx.debug_bounds("value-way").is_some()
+        });
+        click("value-way", cx);
+        read(&view, 1, cx)
+    };
+    assert_eq!(hold("KER-z"), all, "in any case");
+    assert_eq!(hold("nowhere")[0].1, 0);
+    assert_eq!(hold("%")[0].1, 0, "a sign is itself");
 }
 
 /// Every answer over time by one stretch, for now; the page alone; and

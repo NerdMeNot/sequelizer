@@ -46,7 +46,14 @@ pub enum Given<'a> {
     Each(&'a [Box<str>]),
     /// Everything but these, a row with none among them.
     AllBut(&'a [Box<str>]),
+    /// Any whose text holds this, ignoring case.
+    Holds(&'a str),
+    /// From one number to another, an end left open where there is none.
+    Between(Option<Edge<'a>>, Option<Edge<'a>>),
 }
+
+/// An end of a range: the number, and whether it is in it.
+pub type Edge<'a> = (&'a str, bool);
 
 /// Why a blank couldn't be filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +507,20 @@ fn written<'g>(
                 (span(c.from, c.until), all_but)
             }
             (Given::AllBut(_), _) => return Err(Unfilled::NotLeftOut(name.into())),
+            // Whether it is empty is all that is asked here too.
+            (Given::Holds(text), _) if asks_null => (sig.range.clone(), one(Given::Text(text))?),
+            (Given::Between(Some((edge, _)), _) | Given::Between(_, Some((edge, _))), _)
+                if asks_null =>
+            {
+                (sig.range.clone(), one(Given::Number(edge))?)
+            }
+            (Given::Holds(_) | Given::Between(..), Some(c)) if c.picks => {
+                let column = span(c.from, c.operator.start);
+                let column = sql.get(column).unwrap_or_default().trim_end();
+                let held = held_so(rules, name, column, value)?;
+                let not = if c.not { "NOT " } else { "" };
+                (span(c.from, c.until), format!("{not}({held})"))
+            }
             (Given::Within(from, until), Some(c)) => {
                 let column = span(c.from, c.operator.start);
                 let column = sql.get(column).unwrap_or_default();
@@ -516,7 +537,7 @@ fn written<'g>(
                 };
                 (span(c.from, c.until), within)
             }
-            (Given::Each(_) | Given::Within(..), _) => {
+            (Given::Each(_) | Given::Within(..) | Given::Holds(_) | Given::Between(..), _) => {
                 return Err(Unfilled::OnlyOne(name.into()));
             }
             (value, _) => (sig.range.clone(), one(value)?),
@@ -524,6 +545,30 @@ fn written<'g>(
         written.push(change);
     }
     Ok(written)
+}
+
+/// `column` held to part of a text, or to a range.
+fn held_so(rules: &Rules, name: &str, column: &str, value: Given<'_>) -> Result<String, Unfilled> {
+    match value {
+        Given::Holds(text) => Ok((rules.writes.contains)(column, &(rules.writes.text)(text))),
+        Given::Between(low, high) => {
+            let edge = |edge: Option<Edge<'_>>, sign: &str| {
+                edge.map(|(number, with)| {
+                    let same = if with { "=" } else { "" };
+                    let number = literal(rules, name, Given::Number(number))?;
+                    Ok(format!("{column} {sign}{same} {number}"))
+                })
+                .transpose()
+            };
+            let edges = [edge(low, ">")?, edge(high, "<")?];
+            let edges: Vec<String> = edges.into_iter().flatten().collect();
+            if edges.is_empty() {
+                return Err(Unfilled::Needed(name.into()));
+            }
+            Ok(edges.join(" AND "))
+        }
+        _ => Err(Unfilled::OnlyOne(name.into())),
+    }
 }
 
 /// `text` with each range written over, in order.
@@ -561,7 +606,12 @@ fn literal(rules: &Rules, name: &str, value: Given<'_>) -> Result<String, Unfill
             (rules.writes.day)(&(rules.writes.text)(text.trim()))
         }
         Given::Day(text) | Given::Text(text) => (rules.writes.text)(text),
-        Given::Nothing | Given::Each(_) | Given::AllBut(_) | Given::Within(..) => "NULL".to_owned(),
+        Given::Nothing
+        | Given::Each(_)
+        | Given::AllBut(_)
+        | Given::Within(..)
+        | Given::Holds(_)
+        | Given::Between(..) => "NULL".to_owned(),
     })
 }
 

@@ -11,6 +11,7 @@
 //! `tab:<name>` (shows that page, or makes it), `undo` and `done`, which writes the store.
 
 use gpui::{Context, Window};
+use sequelizer_context::ask::bounds::Bounds;
 use sequelizer_engine::dashboard::Board;
 use sequelizer_engine::dashboard::grid::{Spot, place};
 use sequelizer_engine::question::{Accepts, Step};
@@ -181,6 +182,10 @@ impl Dashboards {
         let day = filters.any(|f| *f.name == *name && f.accepts == Accepts::Date);
         let value = if day {
             Value::One(value.into())
+        } else if let Some(range) = Bounds::said(value) {
+            Value::Range(range.says().into())
+        } else if let Some(part) = value.strip_prefix('~') {
+            Value::Holds(part.into())
         } else {
             Value::Many(value.split(',').map(Into::into).collect())
         };

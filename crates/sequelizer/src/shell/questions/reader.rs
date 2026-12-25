@@ -118,7 +118,7 @@ impl Reader {
         match value {
             Value::Many(values) => value_said(blank, &Value::Many(named(values)), today()),
             Value::AllBut(values) => value_said(blank, &Value::AllBut(named(values)), today()),
-            Value::Any | Value::One(_) => value_said(blank, value, today()),
+            _ => value_said(blank, value, today()),
         }
     }
 

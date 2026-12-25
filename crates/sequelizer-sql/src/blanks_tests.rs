@@ -333,3 +333,37 @@ fn values_can_be_left_out() {
         Err(Unfilled::NotLeftOut("why".into()))
     );
 }
+
+#[test]
+fn part_of_a_text_and_a_range_are_held_to() {
+    let holds = |sql: &str| fill(PG, sql, |_| Some(Given::Holds("o'k%")));
+    let sql = holds("SELECT 1 FROM r WHERE r.reason = :why AND r.id > 1").unwrap();
+    assert!(sql.contains("r.reason") && sql.contains("o''k"), "{sql}");
+    assert!(
+        !sql.contains("= :why") && sql.ends_with(" AND r.id > 1"),
+        "{sql}"
+    );
+    let not = holds("SELECT 1 FROM r WHERE reason <> :why").unwrap();
+    assert!(not.contains("WHERE NOT ("), "{not}");
+
+    let between = |low, high| {
+        let sql = "SELECT 1 FROM r WHERE delay = :late OR TRUE";
+        fill(PG, sql, |_| Some(Given::Between(low, high)))
+    };
+    assert_eq!(
+        between(Some(("-10", true)), Some(("50", false))).unwrap(),
+        "SELECT 1 FROM r WHERE (delay >= (-10) AND delay < 50) OR TRUE"
+    );
+    assert_eq!(
+        between(Some(("100", false)), None).unwrap(),
+        "SELECT 1 FROM r WHERE (delay > 100) OR TRUE"
+    );
+    // A range is numbers and nothing else.
+    assert_eq!(
+        between(Some(("1; DROP", true)), None),
+        Err(Unfilled::NotANumber("late".into()))
+    );
+    assert_eq!(between(None, None), Err(Unfilled::Needed("late".into())));
+    // Where nothing is compared, there is nothing to hold.
+    assert_eq!(holds("SELECT :why"), Err(Unfilled::OnlyOne("why".into())));
+}

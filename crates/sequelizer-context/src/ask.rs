@@ -19,6 +19,7 @@
 //! [`glance`] reads a question while it is typed, by lookups alone.
 //! No IO: the app does the sending, the planning and the running.
 
+pub mod bounds;
 pub mod carried;
 pub mod doubt;
 pub mod glance;

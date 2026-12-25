@@ -2,10 +2,10 @@
 //! pairs of numbers.
 
 use gpui::{
-    Bounds, Div, ParentElement, PathBuilder, Pixels, Point, SharedString, Styled, Window, canvas,
-    div, point, prelude::*, px, relative, rgb, rgba,
+    App, Bounds, Div, ParentElement, PathBuilder, Pixels, Point, SharedString, Styled, TextAlign,
+    Window, canvas, div, point, prelude::*, px, relative, rgb, rgba,
 };
-use sequelizer_engine::chart::axis::Axis;
+use sequelizer_engine::chart::axis::{Axis, fitting};
 use sequelizer_engine::chart::{Chart, Series};
 
 use super::{Drawn, ink, legend, said, value_at};
@@ -13,13 +13,13 @@ use crate::theme::Palette;
 use crate::theme::size::{RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::tip;
-use crate::units::{figure, fraction_of, px_of};
+use crate::units::{figure, fraction_of, px_of, scaled};
 
 /// The room under the marks for their names.
 const LABELS: f32 = 26.;
 /// The widest a column is.
 const COLUMN: f32 = 28.;
-/// The most names under a chart.
+/// The most words under a chart, each under its mark.
 const NAMED: usize = 10;
 /// The most marks whose own figures are written over them.
 const WRITTEN: usize = 40;
@@ -35,7 +35,7 @@ pub(super) fn share(place: f64) -> f32 {
 pub(super) fn scale_width(axis: &Axis) -> f32 {
     let longest = axis
         .ticks()
-        .map(|(value, _)| figure(value).chars().count())
+        .map(|(value, _)| scaled(value).chars().count())
         .max()
         .unwrap_or(1);
     px_of(longest).mul_add(7., S3)
@@ -63,7 +63,7 @@ pub(super) fn ruled(axis: Axis, palette: &Palette) -> impl Iterator<Item = Div> 
                     .caption()
                     .tabular()
                     .text_color(rgb(ink))
-                    .child(figure(value)),
+                    .child(scaled(value)),
             )
     })
 }
@@ -152,6 +152,48 @@ pub(super) fn painted(strokes: Vec<Stroke>) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+/// Names along the bottom, as many as the width they are drawn in holds,
+/// each under the middle of its mark, in the text style around them.
+pub(super) fn named(names: Vec<SharedString>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, cx| write(&names, bounds, window, cx),
+    )
+    .size_full()
+}
+
+fn write(names: &[SharedString], bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let tall = window.line_height();
+    let room = f32::from(bounds.size.width);
+    let slot = room / px_of(names.len().max(1));
+    // Near enough to choose by, with nothing shaped that isn't drawn.
+    let wide = |name: &str| px_of(name.chars().count()) * f32::from(size) * 0.58;
+    for (at, name) in fitting(names, room, wide) {
+        let run = style.to_run(name.len());
+        let line = window.text_system().shape_line(
+            SharedString::from(name.to_owned()), // a part of the name
+            size,
+            &[run],
+            None,
+        );
+        let drawn = f32::from(line.width());
+        let left = (px_of(at) + 0.5).mul_add(slot, -drawn / 2.);
+        let left = left.min(room - drawn).max(0.);
+        // A name that can't be painted is only left out.
+        line.paint(
+            bounds.origin + point(px(left), px(0.)),
+            tall,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .ok();
+    }
 }
 
 /// A colour at a share of itself, over whatever is behind.
@@ -431,32 +473,29 @@ impl Drawn {
         )
     }
 
-    /// The marks' names: one of every few, so they never touch.
+    /// The marks' names. A few words each have their own mark's width;
+    /// days and numbers in order are named one of every few.
     fn names(&self, palette: &Palette) -> Div {
-        let every = self.labels.len().div_ceil(NAMED).max(1);
-        div()
+        let row = div()
             .h(px(LABELS))
-            .flex()
+            .pt(px(S2))
             .caption()
             .tabular()
-            .text_color(rgb(palette.muted))
-            .children(self.labels.iter().enumerate().map(|(at, label)| {
-                div()
-                    .flex_1()
-                    .h_full()
-                    .relative()
-                    .flex()
-                    .justify_center()
-                    .when(at.is_multiple_of(every), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(S2))
-                                .whitespace_nowrap()
-                                .child(label.clone()),
-                        )
-                    })
-            }))
+            .text_color(rgb(palette.muted));
+        let in_order = |name: &SharedString| name.starts_with(|c: char| c.is_ascii_digit());
+        if self.labels.len() > NAMED || self.labels.iter().any(in_order) {
+            // Shared strings, kept by what paints them.
+            return row.child(named(self.labels.clone()));
+        }
+        row.flex().children(self.labels.iter().map(|label| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(S1 / 2.))
+                .truncate()
+                .text_center()
+                .child(label.clone())
+        }))
     }
 
     /// Two numbers a row, one across and one up.
@@ -506,7 +545,7 @@ impl Drawn {
                         .ml(px(-40.))
                         .flex()
                         .justify_center()
-                        .child(figure(value)),
+                        .child(scaled(value)),
                 )
         });
         let named = |text: &str| {

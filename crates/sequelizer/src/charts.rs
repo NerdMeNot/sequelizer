@@ -82,7 +82,7 @@ impl Drawn {
             _ => None,
         };
         Self {
-            headline: headline(&plot, read.measure().as_deref()),
+            headline: headline(&plot, chart, read.measure().as_deref()),
             labels: labels.into_iter().map(SharedString::from).collect(),
             chart,
             plot,
@@ -116,7 +116,7 @@ impl Drawn {
             }
             (Plot::Along { marks, series }, Chart::Share) => parts::share((marks, series), palette),
             (Plot::Along { marks, series }, Chart::Funnel) => {
-                parts::funnel((marks, series), palette)
+                parts::funnel((marks, series), height, palette)
             }
             (Plot::Along { series, .. }, _) => self.along(id, series, height, palette),
             (Plot::Figure { name, now, .. }, Chart::Goal) => {
@@ -138,7 +138,7 @@ impl Drawn {
                     values,
                 },
                 _,
-            ) => parts::heatmap(id, (across, down), values, palette),
+            ) => parts::heatmap(id, (across, down), values, height, palette),
             (Plot::Pairs { across, up, points }, _) => {
                 self.scatter(id, (across, up), points, height, palette)
             }
@@ -225,8 +225,9 @@ pub fn likely(listed: &Listed, now: Chart) -> Vec<Chart> {
 
 /// The whole of a chart in one figure, where adding it up says something:
 /// one measure, over time or by name; `measure` names it where it is told
-/// apart into several series, whose parts make the whole.
-fn headline(plot: &Plot, measure: Option<&str>) -> Option<SharedString> {
+/// apart into several series, whose parts make the whole. A funnel's steps
+/// are the same people again: how many of the first are left at the last.
+fn headline(plot: &Plot, chart: Chart, measure: Option<&str>) -> Option<SharedString> {
     let Plot::Along { series, .. } = plot else {
         return None;
     };
@@ -236,6 +237,16 @@ fn headline(plot: &Plot, measure: Option<&str>) -> Option<SharedString> {
     };
     if !adds_up(name) {
         return None;
+    }
+    if chart == Chart::Funnel {
+        let steps = &series.first()?.values;
+        let (first, last) = (steps.first().copied()??, steps.last().copied()??);
+        let name = if name == "count" {
+            String::new()
+        } else {
+            format!(" {}", said(name))
+        };
+        return Some(format!("{} of {}{name}", figure(last), figure(first)).into());
     }
     let total: f64 = series.iter().flat_map(|s| s.values.iter().flatten()).sum();
     let name = match name {
@@ -305,6 +316,11 @@ mod tests {
         assert_eq!(
             drawn(&["week", "average_basket"], weeks, &columns).headline,
             None
+        );
+        let steps: &[&[&str]] = &[&["Basket", "3410"], &["Address", "2006"], &["Paid", "1204"]];
+        assert_eq!(
+            drawn(&["step", "people"], steps, &Look::of(Chart::Funnel)).headline,
+            Some("1,204 of 3,410 people".into())
         );
         // Told apart by reason, the parts make the same whole.
         let parts: &[&[&str]] = &[

@@ -178,6 +178,17 @@ pub fn figure(value: f64) -> String {
     )
 }
 
+/// A round figure on a chart's scale, short: "800", "50K", "2.5M".
+pub fn scaled(value: f64) -> String {
+    let (by, unit) = match value.abs() {
+        size if size >= 1e9 => (1e9, "B"),
+        size if size >= 1e6 => (1e6, "M"),
+        size if size >= 1e4 => (1e3, "K"),
+        _ => return figure(value),
+    };
+    format!("{}{unit}", (value / by * 100.).round() / 100.)
+}
+
 /// A share of rows, 0 to 1, as the filter's values show it: a tenth of a
 /// percent below ten ("6.4 %"), whole above ("78 %").
 pub fn percent(share: f32) -> String {

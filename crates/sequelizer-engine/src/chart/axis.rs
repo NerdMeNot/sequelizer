@@ -135,9 +135,95 @@ pub fn moments<'a>(texts: impl IntoIterator<Item = &'a str> + Clone) -> Vec<Stri
         .collect()
 }
 
+/// The least room between two names under a chart.
+const BETWEEN: f32 = 8.;
+
+/// The names there is `room` for, one of every few, each with its place in
+/// `names`: none touches the next. A day's month is said only where it
+/// changes (`26 Oct`, `2 Nov`, `9`). `wide` says how wide a name is drawn:
+/// in the middle of its place, or as near it as the edges let it be.
+#[must_use]
+pub fn fitting<S: AsRef<str>>(
+    names: &[S],
+    room: f32,
+    wide: impl Fn(&str) -> f32,
+) -> Vec<(usize, &str)> {
+    // Counts stay far below where an `f32` stops being exact.
+    let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    let slot = room / count(names.len().max(1));
+    let least = wide("0") + BETWEEN;
+    let left = |(at, name): (usize, &str)| {
+        let middle = (count(at) + 0.5) * slot;
+        (middle - wide(name) / 2.).min(room - wide(name)).max(0.)
+    };
+    let fits = |shown: &[(usize, &str)]| {
+        shown.windows(2).all(|two| match two {
+            [one, next] => left(*one) + wide(one.1) + BETWEEN <= left(*next),
+            _ => true,
+        })
+    };
+    (1..=names.len())
+        // Not even a single letter each fits any closer.
+        .skip_while(|every| count(*every) * slot < least)
+        .map(|every| said_once(names, every))
+        .find(|shown| fits(shown))
+        .unwrap_or_default()
+}
+
+/// One of `every` name, a day's month left out where the one before says it.
+fn said_once<S: AsRef<str>>(names: &[S], every: usize) -> Vec<(usize, &str)> {
+    let day = |name: &str| name.bytes().all(|b| b.is_ascii_digit());
+    let mut month = "";
+    names
+        .iter()
+        .map(AsRef::as_ref)
+        .enumerate()
+        .step_by(every)
+        .map(|(at, name)| match name.split_once(' ') {
+            Some((first, of)) if day(first) && of == month => (at, first),
+            Some((_, of)) => {
+                month = of;
+                (at, name)
+            }
+            None => (at, name),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_under_a_chart_never_touch() {
+        let wide = |name: &str| f32::from(u8::try_from(name.chars().count()).unwrap()) * 6.;
+        let weeks = ["5 Oct", "12 Oct", "19 Oct", "26 Oct", "2 Nov", "9 Nov"];
+        let said = |room| {
+            fitting(&weeks, room, wide)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(said(240.), ["5 Oct", "12", "19", "26", "2 Nov", "9"]);
+        assert_eq!(said(120.), ["5 Oct", "19", "2 Nov"], "one of every two");
+        assert_eq!(said(40.), ["5 Oct"], "one alone always fits");
+        assert_eq!(said(0.), Vec::<&str>::new());
+        assert_eq!(fitting(&[""; 0], 100., wide), []);
+        // The first is moved in from the edge, towards the next.
+        let days: Vec<String> = (12..=30).map(|day| format!("{day} Nov")).collect();
+        let shown = fitting(&days, 160., wide);
+        let second = shown[1].0;
+        assert!(
+            shown[0].1 == "12 Nov" && second * 160 / 19 >= 40,
+            "{shown:?}"
+        );
+        // Two days at different times are different names.
+        let times = ["16 Nov 09:30", "16 Nov 10:30"];
+        assert_eq!(fitting(&times, 400., wide), [(0, times[0]), (1, times[1])]);
+        let many: Vec<String> = (0..2_000).map(|n| n.to_string()).collect();
+        let shown = fitting(&many, 200., wide);
+        assert!((3..=12).contains(&shown.len()), "{}", shown.len());
+    }
 
     fn ticks(values: &[f64]) -> Vec<f64> {
         let axis = Axis::of(values.iter().copied());

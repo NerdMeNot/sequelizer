@@ -1,6 +1,8 @@
 //! Questions in its window: the section's hold, what its events do, and
 //! the box that saves one over whichever page asked.
 
+use std::rc::Rc;
+
 use gpui::{
     Context, Entity, Focusable as _, ParentElement as _, SharedString, Styled as _, Subscription,
     Window, div, prelude::*, px,
@@ -13,6 +15,7 @@ use sequelizer_store::{NewQuestion, Question};
 
 use super::reader::{self, Reader};
 use super::save::{Found, QuestionSheet, QuestionSheetEvent};
+use super::sheet::Sheet;
 use super::{Faster, KeptFrom, Questions, QuestionsEvent};
 use crate::assets::Icon;
 use crate::shell::table::TableView;
@@ -141,7 +144,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            QuestionsEvent::OpenQuery { sql, title } => {
+            QuestionsEvent::OpenQuery {
+                sql,
+                title,
+                question: Some((id, places)),
+            } => {
+                let question = (*id, Rc::clone(places));
+                self.open_question_sql(question, sql, title, window, cx);
+            }
+            QuestionsEvent::OpenQuery {
+                sql,
+                title,
+                question: None,
+            } => {
                 self.new_tab(sql, window, cx);
                 if let Some(tab) = self.tabs.last_mut() {
                     // A title is a cheap shared string.
@@ -191,9 +206,9 @@ impl Shell {
     fn question_kept(&mut self, id: i64, folder: &str, from: &KeptFrom, cx: &mut Context<Self>) {
         match from {
             KeptFrom::Questions => {}
-            KeptFrom::Query(number) => {
+            KeptFrom::Query(number, places) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.number == *number) {
-                    tab.question = Some(id);
+                    tab.is_question(id, Rc::clone(places), cx);
                 }
             }
             KeptFrom::Table(view) => {
@@ -222,7 +237,7 @@ impl Shell {
         let folders: Vec<(i64, Box<str>)> = all.iter().map(|q| (q.id, q.folder.clone())).collect();
         let gone = |id: i64| folders.iter().all(|(one, _)| *one != id);
         for tab in &mut self.tabs {
-            tab.question = tab.question.filter(|id| !gone(*id));
+            tab.question = tab.question.take().filter(|question| !gone(question.id));
             if let Some(view) = tab.object.as_ref().and_then(ObjectTab::table)
                 && view.read(cx).question().is_some_and(gone)
             {
@@ -312,6 +327,8 @@ impl Shell {
         }
         let back = Self::leave_question;
         match came {
+            Way::Answer(_) if !self.conversation_led_here() => None,
+            Way::Finding(..) if !self.optimise_led_here() => None,
             Way::Answer(came) => self.way_back(came, palette, cx, back),
             Way::Finding(_, sql) => {
                 let in_use = self.questions.view.read(cx).in_use(*id) == Some(sql);
@@ -356,7 +373,7 @@ impl Shell {
             came: CameFrom::Query,
             look,
         };
-        let from = KeptFrom::Query(tab.number);
+        let from = KeptFrom::Query(tab.number, Rc::default());
         self.save_as_question(found, from, window, cx);
     }
 
@@ -435,6 +452,16 @@ impl Shell {
                 QuestionSheetEvent::Save(new) => {
                     // The store's own copy.
                     let (new, from) = (NewQuestion::clone(new), from.clone());
+                    // Its values became filters there: where, for the tab.
+                    let from = match from {
+                        KeptFrom::Query(number, _) => {
+                            // The sheet's own: it goes with this look at it.
+                            let sheet = Sheet::new(new.asks.clone(), Look::default());
+                            let kept = sheet.as_kept(shell.source.dialect, super::today());
+                            KeptFrom::Query(number, kept.unwrap_or_default().1.into())
+                        }
+                        from => from,
+                    };
                     let folder = new.folder.clone(); // said where it was saved
                     view.update(cx, |view, cx| {
                         view.save_new(

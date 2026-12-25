@@ -325,6 +325,6 @@ pub(super) fn said(about: &About) -> SharedString {
     match &about.from {
         Origin::Tile(OnBoard { on, .. }) => format!("{}, on {on}", about.name).into(),
         // A cheap shared string.
-        Origin::Query | Origin::Question(_) => about.name.clone(),
+        Origin::Query(_) | Origin::Question(_) => about.name.clone(),
     }
 }

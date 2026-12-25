@@ -355,7 +355,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<gpui::Div> {
         let (id, came) = self.dashboards.came.as_ref()?;
-        if self.dashboards.view.read(cx).shown() != Some(*id) {
+        if self.dashboards.view.read(cx).shown() != Some(*id) || !self.conversation_led_here() {
             return None;
         }
         self.way_back(came, palette, cx, Self::leave_dashboard)

@@ -3,7 +3,7 @@
 //! that comes of them. No drawing and nothing read.
 
 use gpui::SharedString;
-use sequelizer_context::ask::period::Day;
+use sequelizer_context::ask::period::{Day, Stretch};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::chart::Look;
 use sequelizer_engine::filter::{Family, Test};
@@ -11,8 +11,10 @@ use sequelizer_engine::question::{
     Accepts, Against, Asks, Blank, Built, Col, Holds, Joined, Only, Step, called,
 };
 use sequelizer_sql::behind::{self, Behind};
-use sequelizer_sql::blanks::{self, Given, Unfilled};
+use sequelizer_sql::blanks::{self, Filled, Given, Unfilled};
 use sequelizer_sql::{Dialect, build, quote_name_in};
+
+use crate::editor::Source;
 
 /// What a filter holds just now.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -165,6 +167,8 @@ enum Ready<'a> {
     Number(&'a str),
     Text(&'a str),
     Day(String),
+    /// From the first, up to but not on the second.
+    Within(Option<String>, String),
     Each(&'a [Box<str>]),
 }
 
@@ -258,14 +262,41 @@ impl Sheet {
         sheet
     }
 
-    /// `sql` with the filters' values; `shifted` moves one day by so many.
+    /// `sql` with the filters' values, the blank `moved` names holding that
+    /// stretch instead.
     fn fill(
         &self,
         dialect: Dialect,
         sql: &str,
         today: Day,
-        shifted: Option<(&str, i64)>,
+        moved: Option<(&str, &Stretch)>,
     ) -> Result<String, Missing> {
+        let (sql, _) = self.fill_noting(dialect, sql, today, moved)?;
+        Ok(sql)
+    }
+
+    /// The question's own SQL, filled in, and where its filters are; as it
+    /// is written while one of them needs a value. `None` with anything
+    /// added to it for now, which isn't the question's.
+    pub(in crate::shell) fn as_kept(
+        &self,
+        dialect: Dialect,
+        today: Day,
+    ) -> Option<(String, Box<[Filled]>)> {
+        let plain = self.extras.is_empty() && self.by.is_none() && self.sorted.is_none();
+        plain.then(|| {
+            self.fill_noting(dialect, &self.asks.sql, today, None)
+                .unwrap_or_else(|_| (self.asks.sql.to_string(), Box::default()))
+        })
+    }
+
+    fn fill_noting(
+        &self,
+        dialect: Dialect,
+        sql: &str,
+        today: Day,
+        moved: Option<(&str, &Stretch)>,
+    ) -> Result<(String, Box<[Filled]>), Missing> {
         let values: Vec<(&Blank, Value)> = self
             .asks
             .blanks
@@ -275,15 +306,11 @@ impl Sheet {
         let ready: Vec<(&str, Ready<'_>)> = values
             .iter()
             .map(|(blank, value)| {
-                let ready = ready(blank, value, today)?;
-                let moved = match (ready, shifted) {
-                    (Ready::Day(iso), Some((name, days))) if *blank.name == *name => {
-                        let day = Day::said(&iso, today).map(|d| d.plus_days(days));
-                        Ready::Day(day.map_or(iso, Day::iso))
-                    }
-                    (ready, _) => ready,
+                let ready = match moved {
+                    Some((name, to)) if *blank.name == *name => days_of(to),
+                    _ => ready(blank, value, today)?,
                 };
-                Ok((&*blank.name, moved))
+                Ok((&*blank.name, ready))
             })
             .collect::<Result<_, Missing>>()?;
         let given = |name: &str| {
@@ -293,10 +320,11 @@ impl Sheet {
                 Ready::Number(text) => Given::Number(text),
                 Ready::Text(text) => Given::Text(text),
                 Ready::Day(iso) => Given::Day(iso),
+                Ready::Within(from, until) => Given::Within(from.as_deref(), until),
                 Ready::Each(values) => Given::Each(values),
             })
         };
-        blanks::fill(dialect, sql, given).map_err(|wrong| {
+        blanks::fill_noting(dialect, sql, given).map_err(|wrong| {
             let named = |name: &str| {
                 let blank = self.blank(name);
                 SharedString::from(
@@ -332,10 +360,17 @@ impl Sheet {
             let (table, column) = f.column?;
             (blank.accepts == Accepts::Date).then_some((blank, table, column))
         })?;
-        let since = match self.value(blank) {
-            Value::One(text) => Day::said(&text, today)?,
+        let holds = match self.value(blank) {
+            Value::One(text) => Stretch::said(&text, today)?,
             Value::Any | Value::Many(_) => return None,
         };
+        if let Some(before) = holds.before() {
+            let before = Stretch::from(before);
+            return self
+                .fill(dialect, &sql, today, Some((&blank.name, &before)))
+                .ok();
+        }
+        let since = holds.from?;
         // Whole weeks, so a week's days stand against the same days.
         let days = (today.days_since(since) + 1).max(1);
         let days = days + (7 - days % 7) % 7;
@@ -357,7 +392,8 @@ impl Sheet {
             },
         };
         let ended = blanks::narrowed(dialect, &sql, &ends.condition(dialect)?)?;
-        self.fill(dialect, &ended, today, Some((&blank.name, -days)))
+        let from = Stretch::since(since.plus_days(-days));
+        self.fill(dialect, &ended, today, Some((&blank.name, &from)))
             .ok()
     }
 
@@ -473,7 +509,11 @@ impl Sheet {
         let timely = filter.accepts == Accepts::Date;
         // The day it goes up to is one of them.
         let past = || match &value {
-            Value::One(day) => Some(Day::said(day, today)?.plus_days(1).iso()),
+            Value::One(day) => {
+                let held = Stretch::said(day, today)?;
+                let after = held.until.or_else(|| Some(held.from?.plus_days(1)))?;
+                Some(after.iso())
+            }
             Value::Any | Value::Many(_) => None,
         };
         let name = self.free_name(&filter.name);
@@ -527,6 +567,44 @@ impl Sheet {
         };
         blanks::numbered(&base, |tried| self.blank(tried).is_some())
     }
+}
+
+/// `asks` with `sql` in place of its own, each filter where `places` has
+/// it filled in (at its start, where nobody noted), and what the filters
+/// that have no place in it any more are called.
+pub(in crate::shell) fn asking_instead(
+    asks: Asks,
+    sql: &str,
+    places: Option<Box<[Filled]>>,
+    source: &Source,
+    today: Day,
+) -> (Asks, Box<[Filled]>, Vec<String>) {
+    let mut sheet = Sheet::new(asks, Look::default());
+    let places = places
+        .or_else(|| Some(sheet.as_kept(source.dialect, today)?.1))
+        .unwrap_or_default();
+    let had: Vec<(Box<str>, String)> = sheet
+        .asks
+        .blanks
+        .iter()
+        .map(|blank| (blank.name.clone(), blank.called.to_string())) // told after it is gone
+        .collect();
+    let (back, _) = blanks::with_blanks_back(source.dialect, sql, &places);
+    sheet.asks.sql = back.into();
+    // What was picked no longer writes this SQL.
+    sheet.asks.built = None;
+    let path: Vec<&str> = source.search_path.iter().map(|schema| &**schema).collect();
+    sheet.read_blanks(source.dialect, &source.catalog, &path);
+    let lost = had
+        .into_iter()
+        .filter(|(name, _)| sheet.blank(name).is_none())
+        .map(|(_, called)| called)
+        .collect();
+    let left = places.into_iter();
+    let left = left
+        .filter(|place| sheet.blank(&place.name).is_some())
+        .collect();
+    (sheet.asks, left, lost)
 }
 
 /// `sql` with the time its rows are gathered by cut to `step` instead.
@@ -658,6 +736,15 @@ pub(in crate::shell) fn source_typed(catalog: &Catalog, typed: &str) -> Option<S
     found.next().is_none().then_some(first)
 }
 
+/// A stretch as its blank takes it.
+fn days_of(held: &Stretch) -> Ready<'static> {
+    match (held.from, held.until) {
+        (from, Some(until)) => Ready::Within(from.map(Day::iso), until.iso()),
+        (Some(from), None) => Ready::Day(from.iso()),
+        (None, None) => Ready::Nothing,
+    }
+}
+
 fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, Missing> {
     // Drawn words own their text.
     let called = || SharedString::from(blank.called.to_string());
@@ -674,13 +761,15 @@ fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, M
     Ok(match blank.accepts {
         Accepts::Number => Ready::Number(first),
         Accepts::Text => Ready::Text(first),
-        Accepts::Date => Ready::Day(
-            Day::said(first, today)
-                .ok_or_else(|| {
-                    Missing::Wrong(format!("{} takes a date, such as 2026-10-05.", called()).into())
-                })?
-                .iso(),
-        ),
+        Accepts::Date => days_of(&Stretch::said(first, today).ok_or_else(|| {
+            Missing::Wrong(
+                format!(
+                    "{} takes a time, such as last month, 2025 or 2026-10-05.",
+                    called()
+                )
+                .into(),
+            )
+        })?),
         Accepts::List => Ready::Each(all),
     })
 }
@@ -690,10 +779,12 @@ pub(in crate::shell) fn value_said(blank: &Blank, value: &Value, today: Day) -> 
     match (value.all(), blank.accepts) {
         ([], _) if blank.may_be_empty => "Any".to_owned(),
         ([], _) => "Needed".to_owned(),
-        ([day], Accepts::Date) => Day::said(day, today).map_or_else(
-            || day.to_string(),
-            |day| format!("{} {}", day.short(), day.year),
-        ),
+        ([typed], Accepts::Date) => match (Day::said(typed, today), Stretch::said(typed, today)) {
+            (Some(day), _) if &**typed != "yesterday" => format!("{} {}", day.short(), day.year),
+            // Two dates are said as dates; the rest in the words typed.
+            (_, Some(held)) if typed.matches('-').count() > 1 => held.days(today),
+            _ => called(typed),
+        },
         ([one], _) => one.to_string(),
         ([first, rest @ ..], _) => format!("{first} and {} more", rest.len()),
     }

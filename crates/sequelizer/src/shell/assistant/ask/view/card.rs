@@ -14,7 +14,7 @@ use super::figures::figures;
 use crate::assets::Icon;
 use crate::charts;
 use crate::motion::Refresh;
-use crate::shell::assistant::about::Onto;
+use crate::shell::assistant::about::{Onto, Origin};
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
 use crate::shell::assistant::own::slow;
 use crate::shell::assistant::steps::strip;
@@ -369,7 +369,7 @@ pub(super) fn answer(
     this: &WeakEntity<Assistant>,
     (index, name): (usize, String),
     (asking, ran): (&Asking, &Ran),
-    (dialect, on_tile, looks): (sequelizer_sql::Dialect, bool, bool),
+    (dialect, about, looks): (sequelizer_sql::Dialect, Option<&Origin>, bool),
     palette: &Palette,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
@@ -409,10 +409,18 @@ pub(super) fn answer(
         )
         .child(body)
         .children(withheld)
-        .child(if on_tile && asking.board.is_none() {
-            tile_foot(this, index, (asking, ran, shown), looks, palette)
-        } else {
-            answer_foot(this, index, (asking, ran, shown), looks, palette)
+        .child(match about {
+            Some(Origin::Tile(_)) if asking.board.is_none() => {
+                tile_foot(this, index, (asking, ran, shown), looks, palette)
+            }
+            _ => {
+                let home = match about.filter(|_| asking.kept.is_none()) {
+                    Some(Origin::Question(_)) => Some("Use it in the question"),
+                    Some(Origin::Query(Some(_))) => Some("Use it in the query"),
+                    _ => None,
+                };
+                answer_foot(this, (index, home), (asking, ran, shown), looks, palette)
+            }
         })
 }
 
@@ -667,14 +675,34 @@ fn gauged(said: String, ink: u32) -> Div {
 /// long it took.
 fn answer_foot(
     this: &WeakEntity<Assistant>,
-    index: usize,
+    (index, home): (usize, Option<&'static str>),
     (asking, ran, shown): (&Asking, &Ran, Face),
     looks: bool,
     palette: &Palette,
 ) -> Div {
     let keep = WeakEntity::clone(this);
     let kept = asking.kept.as_ref().map(|(id, _)| *id);
+    let home = home.map(|label| {
+        let this = WeakEntity::clone(this);
+        Button::new(("ask-home", index), label)
+            .kind(Kind::Primary)
+            .icon(Icon::Back)
+            .render(palette)
+            .debug_selector(move || format!("ask-home-{index}"))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |assistant, cx| {
+                    if let Some(turn) = assistant.turns.get(index) {
+                        cx.emit(AssistantEvent::Home(turn.id));
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+            })
+    });
+    // Its own place first: then a dashboard is a step further.
+    let elsewhere = home.is_none();
     foot(palette)
+        .children(home)
         .child(open_button(this, index, palette))
         .child(
             save_button(("ask-keep", index), kept)
@@ -694,13 +722,7 @@ fn answer_foot(
                     .ok();
                 }),
         )
-        .child(put_button(
-            this,
-            index,
-            asking.board.as_ref(),
-            kept,
-            palette,
-        ))
+        .children(elsewhere.then(|| put_button(this, index, asking.board.as_ref(), kept, palette)))
         .child(took_said(this, index, (asking, ran, shown), looks, palette))
 }
 

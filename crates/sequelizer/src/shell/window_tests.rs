@@ -10,6 +10,7 @@ use sequelizer_store::Scope;
 mod converse;
 mod dashboards;
 mod monitor;
+mod moving;
 mod offline;
 mod optimise;
 mod questions;
@@ -4277,10 +4278,14 @@ fn a_tab_opened_from_a_conversation_leads_back_to_it(cx: &mut TestAppContext) {
     // Gone back once: the bar has said what it had to.
     assert!(shell.read_with(cx, |s, _| s.tabs.iter().all(|tab| tab.came.is_none())));
 
-    // ⌘[ with nothing to go back to stays; ⌘N, from a tab, is a new one.
+    // A tab nothing opened leads back to where the person was, and forward
+    // again; ⌘N, from a tab, is a new one.
     cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab("", window, cx)));
     cx.run_until_parked();
     cx.dispatch_action(super::GoBack);
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.converse_shown()));
+    cx.dispatch_action(super::GoForward);
     cx.run_until_parked();
     assert!(!shell.read_with(cx, |s, _| s.converse_shown()));
     cx.dispatch_action(super::NewConversation);

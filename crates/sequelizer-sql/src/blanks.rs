@@ -40,6 +40,8 @@ pub enum Given<'a> {
     Number(&'a str),
     /// `2026-10-05`, or a moment in it.
     Day(&'a str),
+    /// A stretch of days: from the first on, up to but not on the second.
+    Within(Option<&'a str>, &'a str),
     /// One or more of a list.
     Each(&'a [Box<str>]),
 }
@@ -316,6 +318,19 @@ fn column_named<'c>(statement: &Statement<'c>, from: usize) -> Option<(&'c Table
     Some((table, column))
 }
 
+/// A place a blank was filled in, as it was and as it was written, so the
+/// blank can go back there once the SQL around it has changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filled {
+    pub name: Box<str>,
+    /// `refunded_at >= :since`.
+    was: Box<str>,
+    /// The tokens written there, between those just before and after.
+    wrote: Box<[Box<str>]>,
+    lead: bool,
+    tail: bool,
+}
+
 /// `sql` with each blank's value written in its place; `given` answers
 /// for each by its name.
 pub fn fill<'g>(
@@ -323,6 +338,113 @@ pub fn fill<'g>(
     sql: &str,
     given: impl Fn(&str) -> Option<Given<'g>>,
 ) -> Result<String, Unfilled> {
+    Ok(replaced(sql, &written(dialect, sql, given)?))
+}
+
+/// [`fill`], and where each blank was.
+pub fn fill_noting<'g>(
+    dialect: Dialect,
+    sql: &str,
+    given: impl Fn(&str) -> Option<Given<'g>>,
+) -> Result<(String, Box<[Filled]>), Unfilled> {
+    let written = written(dialect, sql, given)?;
+    let sigs = with_blanks(dialect, sql);
+    let texts = |text: &str| -> Vec<Box<str>> {
+        let sigs = with_blanks(dialect, text);
+        sigs.iter().map(|sig| sig.text.into()).collect()
+    };
+    let filled = written.iter().filter_map(|(range, new)| {
+        let within = |sig: &&Sig<'_>| range.start <= sig.range.start && sig.range.end <= range.end;
+        let name = sigs.iter().filter(within).find_map(blank)?;
+        // The rest of its comparison, so a value found twice is told apart.
+        let at = sigs
+            .iter()
+            .position(|sig| within(&sig) && blank(sig).is_some())?;
+        let place = compared(&sigs, at);
+        let start = place
+            .as_ref()
+            .and_then(|c| sigs.get(c.from))
+            .map_or(range.start, |sig| sig.range.start.min(range.start));
+        let end = place
+            .and_then(|c| sigs.get(c.until.checked_sub(1)?))
+            .map_or(range.end, |sig| sig.range.end.max(range.end));
+        // A neighbour that is a blank too is written over itself.
+        let known = |sig: &&Sig<'_>| blank(sig).is_none();
+        let before = sigs
+            .iter()
+            .rfind(|sig| sig.range.end <= start)
+            .filter(known);
+        let after = sigs.iter().find(|sig| sig.range.start >= end).filter(known);
+        let around = |from: usize, until: usize| sql.get(from..until).unwrap_or_default();
+        let inner = format!(
+            "{}{new}{}",
+            around(start, range.start),
+            around(range.end, end)
+        );
+        let lead = before.map(|sig| Box::from(sig.text));
+        let tail = after.map(|sig| Box::from(sig.text));
+        Some(Filled {
+            name: name.into(),
+            was: around(start, end).into(),
+            lead: lead.is_some(),
+            tail: tail.is_some(),
+            wrote: lead.into_iter().chain(texts(&inner)).chain(tail).collect(),
+        })
+    });
+    let filled = filled.collect();
+    Ok((replaced(sql, &written), filled))
+}
+
+/// `sql`, changed since its blanks were filled in, with each blank where
+/// it was; and the names of those whose place is no longer there, or could
+/// be more than one.
+#[must_use]
+pub fn with_blanks_back<'f>(
+    dialect: Dialect,
+    sql: &str,
+    filled: &'f [Filled],
+) -> (String, Vec<&'f str>) {
+    let sigs = with_blanks(dialect, sql);
+    let same = |sig: &Sig<'_>, text: &str| {
+        sig.text == text || (sig.kind != TokenKind::String && sig.text.eq_ignore_ascii_case(text))
+    };
+    let mut lost = Vec::new();
+    let mut back: Vec<(Range<usize>, String)> = Vec::new();
+    for (index, one) in filled.iter().enumerate() {
+        let places: Vec<&[Sig<'_>]> = sigs
+            .windows(one.wrote.len().max(1))
+            .filter(|sigs| {
+                sigs.iter()
+                    .zip(&one.wrote)
+                    .all(|(sig, text)| same(sig, text))
+            })
+            .collect();
+        // Several left empty read alike: they are in the order they were.
+        let alike = |other: &&Filled| other.wrote == one.wrote;
+        let all = filled.iter().filter(alike).count();
+        let nth = filled.iter().take(index).filter(alike).count();
+        let place = places.get(nth).filter(|_| places.len() == all);
+        let inner = place.and_then(|sigs| {
+            let from = sigs.get(usize::from(one.lead))?.range.start;
+            let end = sigs.len().checked_sub(1 + usize::from(one.tail))?;
+            Some(from..sigs.get(end)?.range.end)
+        });
+        match inner {
+            Some(range) => back.push((range, one.was.to_string())),
+            None if lost.contains(&&*one.name) => {}
+            None => lost.push(&*one.name),
+        }
+    }
+    back.sort_by_key(|(range, _)| range.start);
+    (replaced(sql, &back), lost)
+}
+
+/// What is written where, for each blank in `sql`, in order.
+fn written<'g>(
+    dialect: Dialect,
+    sql: &str,
+    given: impl Fn(&str) -> Option<Given<'g>>,
+) -> Result<Vec<(Range<usize>, String)>, Unfilled> {
     let rules = rules(dialect);
     let sigs = with_blanks(dialect, sql);
     let mut written: Vec<(Range<usize>, String)> = Vec::new();
@@ -356,12 +478,30 @@ pub fn fill<'g>(
                     format!("{word} ({})", listed.join(", ")),
                 )
             }
-            (Given::Each(_), _) => return Err(Unfilled::OnlyOne(name.into())),
+            (Given::Within(from, until), Some(c)) => {
+                let column = span(c.from, c.operator.start);
+                let column = sql.get(column).unwrap_or_default();
+                let operator = sigs.get(c.operator.start).map_or("", |s| s.text);
+                let day = |day: &str| one(Given::Day(day));
+                let under = format!("{column} < {}", day(until)?);
+                let within = match (operator, from) {
+                    // `<= :until`: how far it goes is all it is asked.
+                    ("<" | "<=", _) | (">=" | "=", None) => under,
+                    (">=" | "=", Some(from)) => {
+                        format!("({column} >= {} AND {under})", day(from)?)
+                    }
+                    _ => return Err(Unfilled::OnlyOne(name.into())),
+                };
+                (span(c.from, c.until), within)
+            }
+            (Given::Each(_) | Given::Within(..), _) => {
+                return Err(Unfilled::OnlyOne(name.into()));
+            }
             (value, _) => (sig.range.clone(), one(value)?),
         };
         written.push(change);
     }
-    Ok(replaced(sql, &written))
+    Ok(written)
 }
 
 /// `text` with each range written over, in order.
@@ -399,7 +539,7 @@ fn literal(rules: &Rules, name: &str, value: Given<'_>) -> Result<String, Unfill
             (rules.writes.day)(&(rules.writes.text)(text.trim()))
         }
         Given::Day(text) | Given::Text(text) => (rules.writes.text)(text),
-        Given::Nothing | Given::Each(_) => "NULL".to_owned(),
+        Given::Nothing | Given::Each(_) | Given::Within(..) => "NULL".to_owned(),
     })
 }
 

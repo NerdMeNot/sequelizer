@@ -27,6 +27,8 @@ mod write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use sequelizer_sql::blanks::Filled;
+
 use super::uses::opened;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
@@ -73,7 +75,13 @@ pub fn bind_keys(cx: &mut App) {
 /// What the window does for Questions.
 pub(super) enum QuestionsEvent {
     /// This SQL in a query tab, called so.
-    OpenQuery { sql: String, title: SharedString },
+    OpenQuery {
+        sql: String,
+        title: SharedString,
+        /// The question it is, and where its filters are, where that is
+        /// all it is.
+        question: Option<(i64, Rc<[Filled]>)>,
+    },
     /// A new conversation, about this question where there is one.
     Ask(Option<Box<About>>),
     /// The conversation a question came from.
@@ -95,13 +103,32 @@ pub(super) enum QuestionsEvent {
     Kept(i64, Box<str>, KeptFrom),
 }
 
+/// SQL for a question to ask from here on.
+#[derive(Clone)]
+pub(super) struct Taken {
+    pub sql: Box<str>,
+    /// Where its filters were filled in; worked out where nobody knows.
+    pub places: Option<Rc<[Filled]>>,
+    /// The person knows it loses a filter.
+    pub sure: bool,
+}
+
+pub(super) enum Replaced {
+    /// It asks it now, its filters filled in here.
+    Done(Box<[Filled]>),
+    /// Nothing is changed: it would lose these filters, by what they are
+    /// called.
+    Loses(String),
+}
+
 /// Where "Save as question" was pressed.
 #[derive(Clone)]
 pub(super) enum KeptFrom {
     /// Here: the question is shown once it is kept.
     Questions,
-    /// The query tab of this number.
-    Query(u32),
+    /// The query tab of this number, and where the filters it was kept
+    /// with are in its SQL.
+    Query(u32, Rc<[Filled]>),
     /// A table's Data.
     Table(WeakEntity<super::table::TableView>),
     /// The answer of the turn with this id.
@@ -676,6 +703,23 @@ impl Questions {
         cx.notify();
     }
 
+    /// Shows question `to` as it was left, or the shelf it is on. One being
+    /// changed stays: leaving it takes its Cancel.
+    pub(super) fn go_to(&mut self, to: Option<i64>, cx: &mut Context<Self>) {
+        if self.shown() == to {
+            return;
+        }
+        if self.open.as_ref().is_some_and(|open| open.changing()) {
+            return;
+        }
+        if let Some(id) = to {
+            self.show(id, cx);
+        } else {
+            self.open = None;
+            cx.notify();
+        }
+    }
+
     /// Shows question `id` and answers it.
     pub(super) fn show(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(question) = self.list.iter().find(|q| q.id == id) else {
@@ -792,6 +836,58 @@ impl Questions {
             },
             cx,
         );
+    }
+
+    /// Has question `id` ask what was `taken`, as a new version, its
+    /// filters put back in it. `None` where it couldn't, which its page says.
+    pub(super) fn replace_sql(
+        &self,
+        id: i64,
+        taken: Taken,
+        cx: &Context<Self>,
+    ) -> impl Future<Output = Option<Replaced>> + use<> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let source = self.source.clone(); // the store's thread outlives this
+        let Taken { sql, places, sure } = taken;
+        // Its own copy: `Rc` stays on this thread.
+        let places: Option<Box<[Filled]>> = places.map(|places| (*places).into());
+        let now = today();
+        self.keep(
+            move |store, _| {
+                let Some(asks) = store.question_asks(id)? else {
+                    return Ok(None);
+                };
+                let (asks, places, lost) = sheet::asking_instead(asks, &sql, places, &source, now);
+                if !sure && !lost.is_empty() {
+                    return Ok(Some(Replaced::Loses(lost.join(" and "))));
+                }
+                store.change_question(id, &asks)?;
+                Ok(Some(Replaced::Done(places)))
+            },
+            move |view, done, cx| {
+                let done = match done {
+                    Ok(done) => done,
+                    Err(reason) => {
+                        view.trouble(reason);
+                        None
+                    }
+                };
+                if matches!(done, Some(Replaced::Done(_))) {
+                    view.forget_preview(id);
+                    if view
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.is(id) && !open.changing())
+                    {
+                        view.read_versions(id, true, cx);
+                    }
+                }
+                // The window closed meanwhile.
+                tell.send(done).ok();
+            },
+            cx,
+        );
+        async move { told.await.ok().flatten() }
     }
 
     /// The SQL of the version in use, on the page of question `id`.

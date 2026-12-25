@@ -201,6 +201,9 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let came = self.monitor.came.as_ref()?;
+        if !self.conversation_led_here() {
+            return None;
+        }
         self.way_back(came, palette, cx, Self::leave_monitor)
     }
 
@@ -222,7 +225,10 @@ impl Shell {
             Some(_) => "From Monitor. Ran just now.".to_owned(),
             None => "From Monitor. Nothing has run.".to_owned(),
         };
-        let back = Self::open_monitor;
+        let back = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            shell.returning();
+            shell.open_monitor(window, cx);
+        };
         Some(came::bar_back(Icon::Pulse, said.into(), palette, cx, back))
     }
 

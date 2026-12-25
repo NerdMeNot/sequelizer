@@ -70,6 +70,17 @@ pub(super) struct Lost {
     tries: Task<()>,
 }
 
+impl Moving {
+    /// As a window opens on `link`.
+    pub(super) fn of(link: &Link) -> Self {
+        Self {
+            since: matches!(link, Link::Open { .. }).then(SystemTime::now),
+            offline: matches!(link, Link::Offline { .. }),
+            ..Self::default()
+        }
+    }
+}
+
 impl Shell {
     /// Waits, without polling, for `connection`'s socket to end; then, if
     /// it is still the window's connection, says so and reconnects.

@@ -9,9 +9,9 @@ use super::Shell;
 use super::assistant::changed_said;
 use crate::assets::Icon;
 use crate::editor::SqlEditor;
+use crate::theme::Palette;
 use crate::theme::size::{ICON, LIST, PAGE, S2, S3, TOOLBAR};
 use crate::theme::ty::Type as _;
-use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
 
 /// The longest question the bar repeats, in characters.
@@ -128,7 +128,7 @@ impl Shell {
     }
 
     /// Back to the conversation the tab in front came from.
-    fn back_to_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn back_to_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let came = self
             .tabs
             .get_mut(self.active)
@@ -141,6 +141,7 @@ impl Shell {
     /// Back to a conversation: the one it was, whatever has been opened in
     /// Converse since.
     pub(super) fn back_to(&mut self, came: &CameFrom, window: &mut Window, cx: &mut Context<Self>) {
+        self.returning();
         self.open_converse(window, cx);
         if let Some(thread) = came.thread
             && self.assistant.read(cx).thread() != Some(thread)
@@ -148,51 +149,6 @@ impl Shell {
             self.assistant
                 .update(cx, |assistant, cx| assistant.open_thread(thread, cx));
             self.converse_afresh(window, cx);
-        }
-    }
-
-    /// Back where what is shown was opened from (⌘[): what the bar over it
-    /// leads to. Nowhere, with no bar.
-    pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let palette = theme::palette(cx);
-        if self.questions_shown() {
-            let view = &self.questions.view;
-            if view.read(cx).is_looking_into() {
-                view.update(cx, super::questions::Questions::back);
-            } else if self.question_came_bar(palette, cx).is_some() {
-                self.leave_question(window, cx);
-            }
-        } else if self.dashboards_shown() {
-            if self.dashboard_came_bar(palette, cx).is_some() {
-                self.leave_dashboard(window, cx);
-            }
-        } else if self.optimise_shown() {
-            if self.slow_bar(palette, cx).is_some() {
-                self.back_from_slow(window, cx);
-            }
-        } else if self.monitor_shown() {
-            if self.monitor_came_bar(palette, cx).is_some() {
-                self.leave_monitor(window, cx);
-            }
-        } else if !self.converse_shown() {
-            self.go_back_from_tab(window, cx);
-        }
-    }
-
-    /// The same, for the tab in front: its first bar's way.
-    fn go_back_from_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        if tab.came.is_some() && self.ai_on(cx) {
-            self.back_to_conversation(window, cx);
-        } else if tab.from.is_some() {
-            self.back_to_optimise(window, cx);
-        } else if tab.ends.is_some() {
-            self.open_monitor(window, cx);
-        } else if let Some(name) = tab.comments.clone() {
-            // Its own copy: the tab may be left.
-            self.show_meaning_of(&name, window, cx);
         }
     }
 

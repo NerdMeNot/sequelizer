@@ -22,6 +22,9 @@ use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, icon_button, tip};
 use crate::units;
 
+/// Room for the window's own three buttons, and a little after.
+const LIGHTS: f32 = 72.;
+
 /// A tab is no wider than this; its title is cut to fit.
 const TAB_MAX: f32 = 200.;
 
@@ -54,7 +57,14 @@ impl Shell {
             .text_color(rgb(palette.title_text))
             // The same width either side, so the name sits in the middle;
             // the system draws its buttons over the first.
-            .child(div().flex_1().flex_basis(px(0.)))
+            .child(
+                div()
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .flex()
+                    .pl(px(LIGHTS))
+                    .children(self.arrows(palette, cx)),
+            )
             .child(self.place(window, palette, cx))
             .child(
                 div()

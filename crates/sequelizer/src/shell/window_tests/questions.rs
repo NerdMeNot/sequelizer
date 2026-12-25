@@ -29,6 +29,7 @@ fn answer(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Vec<String>>
 /// changing its SQL makes it another query again.
 #[gpui::test]
 fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
+    cx.update(crate::editor::bind_keys);
     let (shell, _sent, cx) = shop_converse("sqz_window_q_query", cx);
     let sql = "SELECT status, count(*) AS refunds FROM sales.refunds\n\
                WHERE amount >= 10.5 GROUP BY 1 ORDER BY 1";
@@ -41,7 +42,8 @@ fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
             tab.running.is_none() && tab.shown().read(cx).columns().is_some()
         })
     });
-    let kept = |cx: &VisualTestContext| shell.read_with(cx, |s, _| s.active_tab()?.question);
+    let kept =
+        |cx: &VisualTestContext| shell.read_with(cx, |s, _| s.active_tab()?.question.clone());
     click("save-question", cx);
     // Its rows named it: "Refunds by status".
     click("sheet-save", cx);
@@ -74,11 +76,19 @@ fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
         })
     });
 
-    // Typed over, the tab is a query like any other.
+    // Typed over, the tab offers the question what was changed, which has
+    // none of it until then; taken back, there is nothing to offer.
     cx.update(|window, cx| shell.update(cx, |s, cx| s.show_tab(s.active, window, cx)));
     cx.run_until_parked();
     cx.simulate_input(" ");
-    assert_eq!(kept(cx), None);
+    assert!(kept(cx).unwrap().changed);
+    view.read_with(cx, |view, _| {
+        let asks = view.in_use(view.all()[0].id).unwrap();
+        assert!(!asks.ends_with(' '), "{asks}");
+    });
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert!(!kept(cx).unwrap().changed);
 }
 
 /// A table's rows, filtered, are kept as a question that can still be

@@ -215,6 +215,11 @@ impl Assistant {
         self.thread
     }
 
+    /// The thread shown, or the one being read to be shown.
+    pub fn thread_shown(&self) -> Option<i64> {
+        self.opening.or(self.thread)
+    }
+
     /// Keeps the newest turn, if it came to an answer, starting a thread
     /// for it if the panel has none yet. Resolves once it is written.
     pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {

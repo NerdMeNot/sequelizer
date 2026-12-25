@@ -7,7 +7,7 @@ use gpui::{
     Render, Stateful, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Catalog;
-use sequelizer_context::ask::period::Day;
+use sequelizer_context::ask::period::Stretch;
 use sequelizer_engine::question::{Accepts, Blank};
 
 use super::filters::{EDITOR, FIND, LIST, holds, mark, row, value_row};
@@ -38,14 +38,16 @@ pub(super) struct ValuePicker {
 
 impl EventEmitter<ValuePicked> for ValuePicker {}
 
-/// Days a date filter is often set to, said so they move with today.
-const DAYS: [&str; 6] = [
-    "7 days ago",
-    "30 days ago",
-    "90 days ago",
-    "start of this month",
-    "start of this year",
-    "1 year ago",
+/// The times a filter is often set to, said so they move with today.
+const TIMES: [&str; 8] = [
+    "last 7 days",
+    "last 30 days",
+    "last 90 days",
+    "this month",
+    "last month",
+    "this quarter",
+    "this year",
+    "last year",
 ];
 
 impl ValuePicker {
@@ -61,7 +63,7 @@ impl ValuePicker {
         let first = value.all().first().map_or("", |v| v);
         let (typed, chosen, placeholder) = match blank.accepts {
             Accepts::List => ("", value.all().to_vec(), "Find a value"),
-            Accepts::Date => (first, Vec::new(), "2026-10-05"),
+            Accepts::Date => (first, Vec::new(), "Last month, 2025, Mar 2025, 2026-10-05"),
             Accepts::Number => (first, Vec::new(), "A number"),
             Accepts::Text => (first, Vec::new(), "Text"),
         };
@@ -120,6 +122,12 @@ impl ValuePicker {
             } else {
                 self.choose_value(&typed, cx);
             }
+        } else if self.blank.accepts == Accepts::Date
+            && !typed.is_empty()
+            && Stretch::said(&typed, today()).is_none()
+        {
+            // It says so itself, under what is typed: nothing is asked.
+            cx.notify();
         } else {
             cx.emit(ValuePicked(if typed.is_empty() {
                 Value::Any
@@ -145,27 +153,43 @@ impl ValuePicker {
         cx.notify();
     }
 
-    fn days(typed: &str, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        DAYS.into_iter()
-            .map(|day| {
-                let falls =
-                    Day::said(day, today()).map(|day| format!("{} {}", day.short(), day.year));
-                let called = sequelizer_engine::question::called(day);
-                value_row(day, called, typed == day, palette)
-                    .child(
-                        div()
-                            .flex_none()
-                            .caption()
-                            .tabular()
-                            .text_color(rgb(palette.muted))
-                            .children(falls),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(ValuePicked(Value::One(day.into())));
-                    }))
-                    .into_any_element()
-            })
-            .collect()
+    /// What is typed comes to, then the times often picked.
+    fn times(typed: &str, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let now = today();
+        let comes_to = |text: &str| Stretch::said(text, now).map(|held| held.days(now));
+        let aside = |text: String| {
+            div()
+                .flex_none()
+                .caption()
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(text)
+        };
+        let listed = |text: &str| {
+            let mut times = TIMES.iter();
+            times.any(|time| time.eq_ignore_ascii_case(text))
+        };
+        let own = (!typed.is_empty() && !listed(typed)).then(|| {
+            let line = row().px(px(S2)).debug_selector(|| "time-typed".to_owned());
+            match comes_to(typed) {
+                Some(days) => line.child(aside(days)),
+                None => line.child(aside(
+                    "Not a time yet. Try 2025, or 2025-01-01 to 2025-03-31.".to_owned(),
+                )),
+            }
+            .into_any_element()
+        });
+        let times = TIMES.into_iter().map(|time| {
+            let called = sequelizer_engine::question::called(time);
+            value_row(time, called, typed.eq_ignore_ascii_case(time), palette)
+                .debug_selector(move || format!("time-{time}"))
+                .children(comes_to(time).map(aside))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ValuePicked(Value::One(time.into())));
+                }))
+                .into_any_element()
+        });
+        own.into_iter().chain(times).collect()
     }
 
     /// A list's values: those ticked that statistics don't hold, the
@@ -219,7 +243,7 @@ impl Render for ValuePicker {
         let typed = self.field.read(cx).text().trim();
         let list = match self.blank.accepts {
             Accepts::List => self.values(typed, palette, cx),
-            Accepts::Date => Self::days(typed, palette, cx),
+            Accepts::Date => Self::times(typed, palette, cx),
             Accepts::Text | Accepts::Number => Vec::new(),
         };
         let any = self.blank.may_be_empty.then(|| {

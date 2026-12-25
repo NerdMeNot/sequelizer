@@ -112,6 +112,9 @@ pub enum AssistantEvent {
     /// Put the answer of the turn with this id on the dashboard its
     /// conversation is about: in the tile's place, or beside it.
     OnTile(u64, Onto),
+    /// Put the answer of the turn with this id where it was asked from: its
+    /// question, or its query tab.
+    Home(u64),
     /// Add this SQL below what the query tab in front holds.
     AddSql(Box<str>),
     /// Hide the panel.

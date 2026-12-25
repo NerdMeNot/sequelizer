@@ -249,3 +249,68 @@ fn a_literal_names_the_column_it_is_held_against() {
     assert_eq!(of(sql, "NO").unwrap(), "sales.orders.country");
     assert_eq!(of(sql, "SE"), None);
 }
+
+#[test]
+fn a_stretch_of_days_holds_both_its_ends() {
+    let given = |_: &str| Some(Given::Within(Some("2013-01-01"), "2014-01-01"));
+    let filled = |sql: &str| fill(Dialect::Postgres, sql, given);
+    for (sql, wanted) in [
+        (
+            "SELECT 1 FROM r WHERE r.at >= :time AND x",
+            "SELECT 1 FROM r WHERE (r.at >= DATE '2013-01-01' AND r.at < DATE '2014-01-01') AND x",
+        ),
+        (
+            "SELECT 1 FROM r WHERE at = :time",
+            "SELECT 1 FROM r WHERE (at >= DATE '2013-01-01' AND at < DATE '2014-01-01')",
+        ),
+        (
+            "SELECT 1 FROM r WHERE at <= :time",
+            "SELECT 1 FROM r WHERE at < DATE '2014-01-01'",
+        ),
+    ] {
+        assert_eq!(filled(sql).as_deref(), Ok(wanted));
+    }
+    // Half a stretch is never put in as if it were the whole.
+    for sql in [
+        "SELECT 1 FROM r WHERE :time <= at",
+        "SELECT 1 FROM r WHERE at <> :time",
+        "SELECT 1 FROM r WHERE at BETWEEN :time AND now()",
+    ] {
+        assert_eq!(filled(sql), Err(Unfilled::OnlyOne("time".into())));
+    }
+}
+
+#[test]
+fn blanks_go_back_where_they_were_in_sql_changed_since() {
+    let sql = "SELECT count(*) FROM r WHERE at >= :since AND shop = :shop AND kind = :kind \
+               AND (x IN (:x) OR y > :least)";
+    let given = |name: &str| {
+        Some(match name {
+            "since" => Given::Within(Some("2013-01-01"), "2014-01-01"),
+            "least" => Given::Number("4"),
+            _ => Given::Nothing,
+        })
+    };
+    let (filled, places) = fill_noting(Dialect::Postgres, sql, given).unwrap();
+    let back = |text: &str| {
+        let (sql, lost) = with_blanks_back(Dialect::Postgres, text, &places);
+        (sql, lost.join(","))
+    };
+    assert_eq!(back(&filled), (sql.to_owned(), String::new()));
+    // Set out another way, with more in it.
+    let changed = filled
+        .replace("count(*)", "shop, count(*)")
+        .replace(" WHERE ", "\n where ")
+        + " GROUP BY 1";
+    let wanted = sql
+        .replace("count(*)", "shop, count(*)")
+        .replace(" WHERE ", "\n where ")
+        + " GROUP BY 1";
+    assert_eq!(back(&changed), (wanted, String::new()));
+    // A value changed by hand is no longer the filter's: it is said.
+    let (_, lost) = back(&filled.replace("2013-01-01", "2012-01-01"));
+    assert_eq!(lost, "since");
+    // One of two empty filters taken out: which is left can't be told.
+    let (_, lost) = back(&filled.replacen(" AND TRUE", "", 1));
+    assert!(lost.contains("shop") && lost.contains("kind"), "{lost}");
+}

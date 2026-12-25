@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gpui::{Context, Div, SharedString, WeakEntity, div, prelude::*, px, rgb};
 
+use sequelizer_sql::blanks::Filled;
 use sequelizer_store::{AboutFrom, ThreadAbout};
 
 use super::{Assistant, AssistantEvent, Turn};
@@ -22,8 +23,9 @@ const SQL_CHARS: usize = 4_000;
 /// Where a query asked about is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// A query tab, or a finding of Optimise.
-    Query,
+    /// The query tab of this number, while it is open; a finding of
+    /// Optimise has none.
+    Query(Option<u32>),
     /// The question with this id.
     Question(i64),
     Tile(OnBoard),
@@ -45,6 +47,8 @@ pub struct About {
     pub from: Origin,
     /// As it was run, its filters filled in.
     pub sql: Box<str>,
+    /// Where a question's filters are in it, so they may go back.
+    pub places: Option<Rc<[Filled]>>,
 }
 
 /// Where an answer about a tile goes on its dashboard.
@@ -66,13 +70,18 @@ impl About {
             name: name.into(),
             from,
             sql: sql.get(..end).unwrap_or(sql).into(),
+            places: None,
         })
+    }
+
+    pub fn with_places(self, places: Option<Rc<[Filled]>>) -> Self {
+        Self { places, ..self }
     }
 
     /// As the store keeps it with its question.
     pub(super) fn kept(&self) -> ThreadAbout {
         let from = match &self.from {
-            Origin::Query => AboutFrom::Query,
+            Origin::Query(_) => AboutFrom::Query,
             Origin::Question(id) => AboutFrom::Question(*id),
             Origin::Tile(tile) => AboutFrom::Tile {
                 board: tile.board,
@@ -90,7 +99,7 @@ impl About {
 
     pub(super) fn from_kept(kept: ThreadAbout) -> Self {
         let from = match kept.from {
-            AboutFrom::Query => Origin::Query,
+            AboutFrom::Query => Origin::Query(None),
             AboutFrom::Question(id) => Origin::Question(id),
             AboutFrom::Tile {
                 board,
@@ -108,12 +117,13 @@ impl About {
             name: String::from(kept.name).into(),
             from,
             sql: kept.sql,
+            places: None,
         }
     }
 
     pub(super) const fn mark(&self) -> Icon {
         match self.from {
-            Origin::Query => Icon::Code,
+            Origin::Query(_) => Icon::Code,
             Origin::Question(_) => Icon::Question,
             Origin::Tile(_) => Icon::Overview,
         }
@@ -122,7 +132,7 @@ impl About {
     /// Under its name: "Tile on Returns, since 22 Oct 2026".
     fn said(&self) -> String {
         match &self.from {
-            Origin::Query => "A query".to_owned(),
+            Origin::Query(_) => "A query".to_owned(),
             Origin::Question(_) => "A question you saved".to_owned(),
             Origin::Tile(OnBoard { on, since, .. }) => since.as_ref().map_or_else(
                 || format!("Tile on {on}"),
@@ -135,7 +145,7 @@ impl About {
     /// sent.
     pub(super) fn told(&self, query_text: bool) -> String {
         let kind = match self.from {
-            Origin::Query => "the query",
+            Origin::Query(_) => "the query",
             Origin::Question(_) => "the saved question",
             Origin::Tile(_) => "the dashboard tile",
         };
@@ -162,6 +172,11 @@ impl Assistant {
         turns.iter().rev().find_map(|turn| turn.about.as_ref())
     }
 
+    /// What the turn with this id is about.
+    pub fn about_of(&self, id: u64) -> Option<&Rc<About>> {
+        self.about_at(self.turns.iter().position(|turn| turn.id == id)?)
+    }
+
     /// The tile the answer of the turn with this id could take the place
     /// of.
     pub fn tile_of(&self, id: u64) -> Option<&OnBoard> {
@@ -171,7 +186,7 @@ impl Assistant {
     pub(super) fn tile_at(&self, index: usize) -> Option<&OnBoard> {
         match &self.about_at(index)?.from {
             Origin::Tile(tile) => Some(tile),
-            Origin::Query | Origin::Question(_) => None,
+            Origin::Query(_) | Origin::Question(_) => None,
         }
     }
 }
@@ -258,9 +273,9 @@ mod tests {
         let told = about(Origin::Question(3)).told(true);
         assert!(told.contains("the saved question “Reasons for a refund”"));
         assert!(told.contains("SELECT 1;"));
-        assert!(!about(Origin::Query).told(false).contains("SELECT"));
-        assert!(About::new("Empty", Origin::Query, " \n ").is_none());
-        let long = About::new("Long", Origin::Query, &"é".repeat(5_000)).unwrap();
+        assert!(!about(Origin::Query(None)).told(false).contains("SELECT"));
+        assert!(About::new("Empty", Origin::Query(None), " \n ").is_none());
+        let long = About::new("Long", Origin::Query(None), &"é".repeat(5_000)).unwrap();
         assert_eq!(long.sql.chars().count(), SQL_CHARS);
     }
 }

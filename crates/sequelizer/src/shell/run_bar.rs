@@ -9,6 +9,7 @@ use gpui::{
 };
 use sequelizer_engine::plan::Explain;
 
+use super::links::AsQuestion;
 use super::{Link, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
@@ -89,15 +90,12 @@ impl Shell {
                 bar.child(
                     // As wide either way: nothing moves once it is saved.
                     div().flex_none().w(px(SAVE)).flex().justify_end().child(
-                        save_button("save-question", tab.question)
+                        question_button(tab.question.as_ref())
                             .disabled(blank)
                             .render(palette)
                             .debug_selector(|| "save-question".to_owned())
                             .on_click(cx.listener(|shell, _, window, cx| {
-                                match shell.active_tab().and_then(|tab| tab.question) {
-                                    Some(id) => shell.show_question(id, window, cx),
-                                    None => shell.save_tab_as_question(window, cx),
-                                }
+                                shell.save_or_show_question(window, cx);
                             })),
                     ),
                 )
@@ -403,6 +401,17 @@ impl Shell {
                 |shell, panel, _, cx| shell.show_panel(panel, cx),
             )),
         ))
+    }
+}
+
+/// A query tab's: the same, or, its SQL changed since, to give the question
+/// what was changed.
+fn question_button(question: Option<&AsQuestion>) -> Button {
+    match question {
+        Some(question) if question.changed => Button::new("save-question", "Update question")
+            .icon(Icon::Question)
+            .kind(Kind::Secondary),
+        _ => save_button("save-question", question.map(|question| question.id)),
     }
 }
 

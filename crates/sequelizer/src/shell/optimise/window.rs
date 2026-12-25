@@ -171,7 +171,11 @@ impl Shell {
             }
             OptimiseEvent::Ask(title, sql) => {
                 // A cheap shared string.
-                self.ask_about_this(About::new(title.clone(), Origin::Query, sql), window, cx);
+                self.ask_about_this(
+                    About::new(title.clone(), Origin::Query(None), sql),
+                    window,
+                    cx,
+                );
             }
             OptimiseEvent::Faster(key) => {
                 let view = &self.optimise.view;
@@ -400,6 +404,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.returning();
         self.open_optimise(window, cx);
         self.optimise
             .view
@@ -414,6 +419,7 @@ impl Shell {
         let from = self.active_tab().and_then(|tab| tab.from.as_ref());
         let made = from.is_some_and(|from| from.ran.is_some());
         let key = from.and_then(|from| from.key.clone()); // looked up as it is shown
+        self.returning();
         self.open_optimise(window, cx);
         self.optimise.view.update(cx, |view, cx| match key {
             Some(key) if !made => view.show_finding(&key, cx),

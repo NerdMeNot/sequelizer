@@ -352,6 +352,16 @@ impl SqlEditor {
         self.apply_changes(cx);
     }
 
+    /// Replaces `range` with `text`, as one undoable edit.
+    pub fn replace_part(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.editor
+            .set_selections(vec![Selection::new(range.start, range.end)]);
+        self.editor.type_text(text);
+        // The app's own change: no `Edited`.
+        self.apply_changes(cx);
+    }
+
     /// Adds `text` after everything already written, a blank line
     /// between, as one undoable edit, with the cursor at its end. Nothing
     /// that was there changes, but a `;` to end its last statement.

@@ -27,6 +27,7 @@ mod history;
 mod import;
 mod lake;
 mod left_off;
+mod links;
 mod meaning;
 mod misfit;
 mod monitor;
@@ -44,6 +45,7 @@ mod saved;
 mod schema;
 mod sections;
 mod table;
+mod trail;
 mod txn;
 mod uses;
 mod value;
@@ -135,6 +137,7 @@ actions!(
         ShowConverse,
         NewConversation,
         GoBack,
+        GoForward,
         ShowQuestions,
         ShowDashboards,
         ShowOptimise,
@@ -160,6 +163,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-n", NewConversation, None),
         KeyBinding::new("cmd-[", GoBack, None),
+        KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
@@ -221,6 +225,8 @@ pub struct Shell {
     next_tab: u32,
     /// How many times a tab was shown: each showing's stamp.
     shows: u64,
+    /// Where the person has been, to go back.
+    trail: trail::Trail,
     /// What a new tab's editor completes from: the sample, then the open
     /// connection's catalog.
     source: Source,
@@ -376,8 +382,8 @@ pub(super) struct QueryTab {
     /// The saved SQL the tab holds, once saved or opened from Saved: ⌘S
     /// saves it again under its name, the tab's title.
     saved: Option<i64>,
-    /// The question it was kept as, until its SQL changes.
-    question: Option<i64>,
+    /// The question it is: opened from, or kept as.
+    question: Option<links::AsQuestion>,
     /// SQL carried here from another environment's window.
     arrived: Option<carried::Arrived>,
     /// The conversation it was opened from.
@@ -854,11 +860,7 @@ impl Shell {
             _switched: switched,
             pending: None,
             pending_compare: None,
-            moving: moving::Moving {
-                since: matches!(link, Link::Open { .. }).then(SystemTime::now),
-                offline: matches!(link, Link::Offline { .. }),
-                ..moving::Moving::default()
-            },
+            moving: moving::Moving::of(&link),
             editing: None,
             dev_edit: None,
             assistant,
@@ -903,6 +905,7 @@ impl Shell {
             active: 0,
             next_tab: 1,
             shows: 0,
+            trail: trail::Trail::default(),
             source: unread_source(),
             link,
             cursor_owner: None,
@@ -1067,7 +1070,7 @@ impl Shell {
                 }
                 EditorEvent::Edited => {
                     if let Some(tab) = shell.tabs.iter_mut().find(|tab| tab.number == number) {
-                        tab.question = None;
+                        tab.hold_against_question(editor.read(cx));
                     }
                     shell.keep_if_preview(number, cx);
                     shell.refresh_tray(cx);
@@ -2606,6 +2609,7 @@ impl Shell {
                 AssistantEvent::OnTile(turn, onto) => {
                     shell.answer_on_tile(*turn, *onto, window, cx);
                 }
+                AssistantEvent::Home(turn) => shell.answer_home(*turn, window, cx),
                 AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
                 AssistantEvent::Expand | AssistantEvent::AllConversations => {
                     shell.open_converse(window, cx);
@@ -2748,7 +2752,7 @@ impl Shell {
             return;
         };
         let sql = tab.editor.read(cx).slice(0..TRAY_BYTES);
-        let about = About::new(tab.name(), Origin::Query, sql);
+        let about = About::new(tab.name(), Origin::Query(Some(tab.number)), sql);
         self.ask_about_this(about, window, cx);
     }
 
@@ -2759,7 +2763,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ask_about(None, window, cx);
+        if self.assistant.read(cx).busy() && self.ai_on(cx) {
+            // An answer is being written: it isn't stopped for this, which
+            // goes with the question asked after it.
+            self.open_converse(window, cx);
+        } else {
+            self.ask_about(None, window, cx);
+        }
         if about.is_some() && self.converse_shown() {
             self.assistant
                 .update(cx, |assistant, cx| assistant.set_about(about, cx));
@@ -2768,10 +2778,13 @@ impl Shell {
 
     /// Shows what a question was about, with the way back to it.
     fn open_about(&mut self, about: &About, window: &mut Window, cx: &mut Context<Self>) {
-        match &about.from {
-            Origin::Tile(tile) => self.dashboard_of(tile, window, cx),
-            Origin::Question(id) => self.question_by_answer(*id, window, cx),
-            Origin::Query => self.opened_by_answer(None, window, cx, |shell, window, cx| {
+        match about.from {
+            Origin::Tile(ref tile) => self.dashboard_of(tile, window, cx),
+            Origin::Question(id) => self.question_by_answer(id, window, cx),
+            Origin::Query(Some(number)) if self.tab_index(number).is_some() => {
+                self.show_tab_number(number, window, cx);
+            }
+            Origin::Query(_) => self.opened_by_answer(None, window, cx, |shell, window, cx| {
                 shell.new_tab(&about.sql, window, cx);
             }),
         }
@@ -4320,6 +4333,9 @@ impl Shell {
         .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
             shell.go_back(window, cx);
         }))
+        .on_action(cx.listener(|shell, _: &GoForward, window, cx| {
+            shell.go_forward(window, cx);
+        }))
     }
 
     fn assistant_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
@@ -4805,6 +4821,7 @@ impl Render for Shell {
             cx.defer_in(window, Self::open_waiting);
         }
         let palette = theme::palette(cx);
+        self.note_place(cx);
         self.leave_room_for_bars(palette, cx);
         if self.misfit.is_some() && !self.finding && !self.focus.is_focused(window) {
             // Nothing is typed into a tab the page covers.

@@ -305,6 +305,114 @@ impl Period {
     }
 }
 
+/// What a time filter holds: from a day on, up to one, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stretch {
+    pub from: Option<Day>,
+    /// The first day after it.
+    pub until: Option<Day>,
+    so_far: bool,
+}
+
+impl From<Period> for Stretch {
+    fn from(period: Period) -> Self {
+        Self {
+            from: Some(period.from),
+            until: Some(period.until),
+            so_far: period.so_far,
+        }
+    }
+}
+
+impl Stretch {
+    /// From `day` on.
+    #[must_use]
+    pub const fn since(day: Day) -> Self {
+        Self {
+            from: Some(day),
+            until: None,
+            so_far: false,
+        }
+    }
+
+    /// `last 30 days`, `last month`, `2013`, `2013-07`, `q2 2013`,
+    /// `2025-01-01 to 2025-03-31`, `before 2020-01-01`. A day alone, however it
+    /// is said, is from that day on, but for `yesterday`, which is over.
+    #[must_use]
+    pub fn said(text: &str, today: Day) -> Option<Self> {
+        let text = text.trim().to_lowercase();
+        let day = |text: &str| Day::said(text, today);
+        let both = |from: Option<Day>, until: Option<Day>| Self {
+            from,
+            until,
+            so_far: false,
+        };
+        let parted = [" to ", " \u{2013} ", " - ", "..", " until "];
+        let ends = parted.iter().find_map(|by| text.split_once(by));
+        if let Some((from, last)) = ends.and_then(|(a, b)| Some((day(a)?, day(b)?))) {
+            return (from <= last).then(|| both(Some(from), Some(last.plus_days(1))));
+        }
+        if let Some(last) = ["until ", "up to "]
+            .iter()
+            .find_map(|w| text.strip_prefix(w))
+        {
+            return Some(both(None, Some(day(last)?.plus_days(1))));
+        }
+        if let Some(first) = text.strip_prefix("before ") {
+            return Some(both(None, Some(day(first)?)));
+        }
+        if let Some(from) = text.strip_prefix("since ").and_then(day) {
+            return Some(both(Some(from), None));
+        }
+        if let Some(from) = day(&text).filter(|_| text != "yesterday") {
+            return Some(both(Some(from), None));
+        }
+        if let Some(from) = month_written(&text) {
+            return Some(both(Some(from), Some(from.plus_months(1))));
+        }
+        let (When::Settled(period) | When::YearUnknown(period)) = when(&text, today, Some(1))?;
+        Some(Self {
+            from: Some(period.from),
+            until: Some(period.until),
+            so_far: period.so_far,
+        })
+    }
+
+    /// The one just before, as long, where it has both ends.
+    #[must_use]
+    pub fn before(&self) -> Option<Period> {
+        let whole = Period {
+            from: self.from?,
+            until: self.until?,
+            so_far: self.so_far,
+        };
+        Some(whole.before())
+    }
+
+    /// The days it comes to: "1 Jan 2013 \u{2013} 31 Dec 2013".
+    #[must_use]
+    pub fn days(&self, today: Day) -> String {
+        let one = |day: Day| format!("{} {}", day.short(), day.year);
+        match (self.from, self.until) {
+            (Some(from), Some(until)) => Period {
+                from,
+                until,
+                so_far: self.so_far,
+            }
+            .said(today),
+            (Some(from), None) => format!("Since {}", one(from)),
+            (None, Some(until)) => format!("Until {}", one(until.plus_days(-1))),
+            (None, None) => "Any".to_owned(),
+        }
+    }
+}
+
+/// `2013-07`, by its first day.
+fn month_written(text: &str) -> Option<Day> {
+    let (year, month) = text.split_once('-').filter(|(year, _)| is_year(year))?;
+    Day::new(year.parse().ok()?, month.parse().ok()?, 1)
+}
+
 /// What a time in a question comes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum When {
@@ -482,6 +590,53 @@ fn month_named(name: &str, year: Option<i32>, today: Day) -> Option<Day> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stretch_of_time_is_said_in_any_way_people_do() {
+        let today = Day::new(2026, 3, 31).unwrap();
+        let said = |text: &str| {
+            let found = Stretch::said(text, today)?;
+            let iso = |day: Option<Day>| day.map_or_else(|| "\u{2026}".to_owned(), Day::iso);
+            Some(format!("{}..{}", iso(found.from), iso(found.until)))
+        };
+        for (text, wanted) in [
+            ("2013", "2013-01-01..2014-01-01"),
+            ("2013-07", "2013-07-01..2013-08-01"),
+            ("july 2013", "2013-07-01..2013-08-01"),
+            ("Q2 2013", "2013-04-01..2013-07-01"),
+            ("Last 7 days", "2026-03-25..2026-04-01"),
+            ("last month", "2026-02-01..2026-03-01"),
+            ("last year", "2025-01-01..2026-01-01"),
+            ("2025-01-01 to 2025-03-31", "2025-01-01..2025-04-01"),
+            ("yesterday", "2026-03-30..2026-03-31"),
+            // As a date alone always was.
+            ("2026-01-05", "2026-01-05..\u{2026}"),
+            ("30 days ago", "2026-03-01..\u{2026}"),
+            ("since 2026-01-05", "2026-01-05..\u{2026}"),
+            ("until 2026-01-05", "\u{2026}..2026-01-06"),
+            ("before 2026-01-05", "\u{2026}..2026-01-05"),
+        ] {
+            assert_eq!(said(text).as_deref(), Some(wanted), "{text}");
+        }
+        for text in [
+            "",
+            "soon",
+            "2013-13",
+            "2025-03-31 to 2025-01-01",
+            "2025-01-01 to x",
+        ] {
+            assert_eq!(said(text), None, "{text}");
+        }
+        let year = Stretch::said("2013", today).unwrap();
+        assert_eq!(year.before().unwrap().from.iso(), "2012-01-01");
+        assert_eq!(year.days(today), "1 Jan 2013 \u{2013} 31 Dec 2013");
+        assert!(
+            Stretch::said("2013-01-01", today)
+                .unwrap()
+                .before()
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_day_is_said_from_today_or_written() {
         let today = Day::new(2026, 3, 31).unwrap();

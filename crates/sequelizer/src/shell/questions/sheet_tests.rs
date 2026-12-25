@@ -211,3 +211,27 @@ fn a_list_s_source_is_found_whatever_its_names_hold() {
     assert_eq!(source_in(&catalog, &source), Some((name, "c.d".into())));
     assert_eq!(source_in(&catalog, "x.y.z"), None);
 }
+
+#[test]
+fn a_time_filter_holds_a_whole_period() {
+    let mut sheet = sheet();
+    let sql = |sheet: &Sheet| sheet.sql(PG, today()).unwrap();
+    let all = "SELECT count(*) FROM sales.refunds WHERE ";
+    sheet.set_value("reason", Value::One("late".into()));
+    sheet.set_value("since", Value::One("last month".into()));
+    let held = |from: &str, until: &str| {
+        format!(
+            "{all}(refunded_at >= DATE '{from}' AND refunded_at < DATE '{until}') AND reason = 'late'"
+        )
+    };
+    assert_eq!(sql(&sheet), held("2026-11-01", "2026-12-01"));
+    // The period before a month is the month before it.
+    let before = sheet.before(PG, &catalog(), &["public"], today());
+    assert_eq!(before, Some(held("2026-10-01", "2026-11-01")));
+
+    let blank = sheet.blank("since").unwrap().clone();
+    let said = |text: &str| value_said(&blank, &Value::One(text.into()), today());
+    assert_eq!(said("last month"), "Last month");
+    assert_eq!(said("2026-10-05"), "5 Oct 2026");
+    assert_eq!(said("2025-01-01 to 2025-03-31"), "1 Jan 2025 – 31 Mar 2025");
+}

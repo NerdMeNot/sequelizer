@@ -189,6 +189,7 @@ impl Questions {
         .when(!looks, |d| {
             d.child(
                 button("question-query", "Open in Query", Icon::Code, palette)
+                    .debug_selector(|| "question-query".to_owned())
                     .on_click(cx.listener(|view, _, _, cx| view.open_in_query(cx))),
             )
         })
@@ -843,15 +844,29 @@ impl Questions {
 
     fn open_in_query(&self, cx: &mut Context<Self>) {
         if let Some((title, sql)) = self.filled() {
-            cx.emit(QuestionsEvent::OpenQuery { sql, title });
+            let open = self.open.as_ref().filter(|open| !open.changing());
+            let kept = open.and_then(|open| {
+                let (_, places) = open.sheet.as_kept(self.source.dialect, today())?;
+                Some((open.kept.as_ref()?.id, places.into()))
+            });
+            cx.emit(QuestionsEvent::OpenQuery {
+                sql,
+                title,
+                question: kept,
+            });
         }
     }
 
     fn ask_about(&self, cx: &mut Context<Self>) {
-        let origin = self.shown().map_or(Origin::Query, Origin::Question);
+        let origin = self.shown().map_or(Origin::Query(None), Origin::Question);
         let about = self
             .filled()
-            .and_then(|(name, sql)| About::new(name, origin, &sql));
+            .and_then(|(name, sql)| About::new(name, origin, &sql))
+            .map(|about| {
+                let open = self.open.as_ref();
+                let kept = open.and_then(|open| open.sheet.as_kept(self.source.dialect, today()));
+                about.with_places(kept.map(|(_, places)| places.into()))
+            });
         cx.emit(QuestionsEvent::Ask(about.map(Box::new)));
     }
 

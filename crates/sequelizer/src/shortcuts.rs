@@ -39,6 +39,7 @@ fn sections() -> [Section; 6] {
                 ("New query tab", Box::new(shell::NewTab)),
                 ("New conversation", Box::new(shell::NewConversation)),
                 ("Back where you came from", Box::new(shell::GoBack)),
+                ("Forward again", Box::new(shell::GoForward)),
                 ("Close tab", Box::new(shell::CloseTab)),
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),

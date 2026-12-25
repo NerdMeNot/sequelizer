@@ -356,6 +356,7 @@ fn view_menu(ai: bool, lake: bool) -> Menu {
         MenuItem::action("Go to Anything…", shell::GoToObject),
         MenuItem::action("Commands…", shell::Commands),
         MenuItem::action("Back Where You Came From", shell::GoBack),
+        MenuItem::action("Forward Again", shell::GoForward),
         MenuItem::action("Show or Hide the List", shell::ToggleList),
         MenuItem::action("Saved SQL", shell::ShowSaved),
         MenuItem::action("Database", shell::ShowDatabase),

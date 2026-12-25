@@ -704,10 +704,14 @@ impl Assistant {
     /// The window's connection, when it opens or changes database: what
     /// was asked about the old one no longer applies.
     pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
-        self.place = Some(place);
+        let first = self.place.replace(place).is_none();
         self.catalog = Arc::default();
         self.tables = Tables::Reading;
-        self.forget(cx);
+        // A conversation read before the window connected stays, and what
+        // was asked in it goes once the tables are read.
+        if !first {
+            self.forget(cx);
+        }
         self.load_recent(cx);
         self.load_values(cx);
     }
@@ -1301,11 +1305,10 @@ impl Assistant {
     }
 
     fn ask_about(&mut self, queued: Queued, cx: &mut Context<Self>) -> bool {
-        if self.place.is_none() {
-            return false;
-        }
+        // Offline, it waits for the connection.
         // A query running counts: what it finds is written to the newest turn.
-        if self.busy()
+        if self.place.is_none()
+            || self.busy()
             || self.conversation.is_none()
             || self.opening.is_some()
             || matches!(self.tables, Tables::Reading)

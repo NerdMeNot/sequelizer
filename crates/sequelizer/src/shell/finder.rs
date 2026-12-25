@@ -421,14 +421,6 @@ impl Finder {
         }
     }
 
-    /// The saved connection `id`, if ⌘P read it.
-    pub(super) fn place(&self, id: i64) -> Option<&SavedConnection> {
-        self.places
-            .iter()
-            .map(|p| &p.saved)
-            .find(|saved| saved.id == id)
-    }
-
     /// Looks for what is typed among the tables cached for this
     /// database's other environments, once typing pauses. Nothing
     /// connects: the store has their catalogs from when they were open.

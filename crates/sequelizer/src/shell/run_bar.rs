@@ -66,7 +66,7 @@ impl Shell {
                 )
                 .child(Self::optimise_button(tab, running || blank, palette, cx))
             })
-            .children(self.link_note(palette, cx))
+            .children(self.link_note(palette))
             .children(self.transaction_marker(running, palette, cx))
             .child(div().flex_1())
             .when(connected && self.ai_on(cx), |bar| {
@@ -139,8 +139,8 @@ impl Shell {
             }))
     }
 
-    /// Why nothing can run yet, with the way to put it right.
-    fn link_note(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+    /// Why nothing can run yet.
+    fn link_note(&self, palette: &Palette) -> Option<Div> {
         let note = div()
             .flex()
             .items_center()
@@ -150,10 +150,9 @@ impl Shell {
         match &self.link {
             Link::Open { .. } => None,
             Link::Connecting { .. } => Some(note.child("Connecting…")),
-            Link::Failed { .. } => Some(
+            Link::Offline { .. } => Some(
                 note.child(icon(Icon::Alert, ICON, palette.amber))
-                    .child("Not connected")
-                    .child(self.connect_again(palette, cx)),
+                    .child("Not connected"),
             ),
         }
     }

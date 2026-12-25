@@ -12,6 +12,7 @@ use sequelizer_engine::question::{Blank, CameFrom};
 
 use super::column::Role;
 use super::pick::Pop;
+use super::reader::OFFLINE;
 use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
@@ -480,6 +481,12 @@ impl Questions {
                 format!("{called} needs a value"),
                 Some("Fill it in above to see the answer.".into()),
                 palette.work_text,
+            ),
+            Answer::Failed(why) if *why == OFFLINE => said(
+                "Not read yet".to_owned(),
+                // The reason is a cheap shared string.
+                Some(why.clone()),
+                palette.muted,
             ),
             Answer::Failed(why) => said(
                 "It couldn\u{2019}t be answered".to_owned(),

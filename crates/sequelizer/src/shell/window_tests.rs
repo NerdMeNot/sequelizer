@@ -10,6 +10,7 @@ use sequelizer_store::Scope;
 mod converse;
 mod dashboards;
 mod monitor;
+mod offline;
 mod optimise;
 mod questions;
 

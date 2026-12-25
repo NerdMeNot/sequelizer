@@ -1,15 +1,16 @@
 //! A saved connection, shown: what it is and where it goes, its password
-//! asked here when it isn't kept, the database's other environments, and
-//! Connect, Edit, Duplicate and Forget. A password typed here is tried
-//! first; if the server turns the connection down, the steps say where,
-//! in place.
+//! asked here once the server wants it, the database's other environments,
+//! and Connect, Edit, Duplicate and Forget. It is connected to here, with
+//! Cancel meanwhile, and its window opens only once the server answers; if
+//! it doesn't, the card says why in plain words, and what is saved there
+//! can be opened without it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, AsyncApp, ClipboardItem, Context, Div, Entity, IntoElement,
-    ParentElement as _, SharedString, Stateful, Styled as _, Subscription, Task, WeakEntity,
-    Window, div, prelude::*, px, rgb,
+    App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context, Div, Entity,
+    Focusable as _, IntoElement, ParentElement as _, SharedString, Stateful, Styled as _,
+    Subscription, Task, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::{AiAccess, ConnectProblem, TlsMode};
 use sequelizer_store::{
@@ -18,7 +19,7 @@ use sequelizer_store::{
 
 use super::form_view::{check_box, label, note};
 use super::steps::{self, Check, CheckEvent, Who};
-use super::{Ask, Connections};
+use super::{Ask, Connections, plainly};
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::db::{self, Connection, Credentials, Password, Target};
@@ -27,14 +28,16 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::settings::ON_OFF;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type;
 use crate::ui::{Button, Kind, dot, icon, icon_button, segmented, tip};
 use crate::units;
-use crate::windows::{self, Opening};
+use crate::windows::{self, Opening, Then};
 
 /// The saved view's column: wider than the form's, for two columns of facts.
 const WIDE: f32 = 840.;
+/// Connect's width, "Show window" being the longest it says.
+const CONNECT: f32 = 136.;
 /// How many recent statements the card lists.
 const RECENT: u32 = 5;
 
@@ -45,26 +48,45 @@ enum State {
         who: Who,
         _task: Task<()>,
     },
-    /// It didn't connect: taken step by step, in place.
+    /// It didn't connect, and `why`. Where the steps say more than that,
+    /// they are taken one by one, in place.
     Failed {
-        check: Entity<Check>,
-        _events: Subscription,
-        _follow: Subscription,
+        why: SharedString,
+        steps: Option<Steps>,
     },
     /// Something else went wrong, and this says what.
     Problem(SharedString),
 }
 
+struct Steps {
+    check: Entity<Check>,
+    _events: Subscription,
+    _follow: Subscription,
+}
+
+/// What this Mac keeps of the one shown.
+#[derive(Default)]
+struct Here {
+    /// What was last run on it, newest first.
+    recent: Vec<HistoryEntry>,
+    /// Whether anything saved there can be opened without connecting.
+    work: bool,
+}
+
 /// The shown connection's card.
 pub(super) struct Card {
-    /// Its password, typed here when it isn't kept.
+    /// Its password, typed here once the server wants it.
     password: Entity<TextField>,
+    /// The server wants the password, or turned the last one down: asked
+    /// for on the card, and never before.
+    wanted: Option<ConnectProblem>,
+    /// What its window is to show once it opens.
+    then: Then,
     /// Keep the password typed, once the server accepts it.
     remember: bool,
     /// Forget was pressed: asked about in place.
     forgetting: bool,
-    /// What was last run on it, newest first.
-    recent: Vec<HistoryEntry>,
+    here: Here,
     /// Its address was copied: the button says so until another is shown.
     copied: bool,
     state: State,
@@ -74,9 +96,14 @@ impl Card {
     pub(super) const fn new(password: Entity<TextField>) -> Self {
         Self {
             password,
+            wanted: None,
+            then: Then::AsLeft,
             remember: false,
             forgetting: false,
-            recent: Vec::new(),
+            here: Here {
+                recent: Vec::new(),
+                work: false,
+            },
             copied: false,
             state: State::Idle,
         }
@@ -85,9 +112,11 @@ impl Card {
     /// Another connection is shown: nothing of the last one stays.
     pub(super) fn reset(&mut self, cx: &mut App) {
         self.password.update(cx, |field, cx| field.set_text("", cx));
+        self.wanted = None;
+        self.then = Then::AsLeft;
         self.remember = false;
         self.forgetting = false;
-        self.recent.clear();
+        self.here = Here::default();
         self.copied = false;
         self.state = State::Idle;
     }
@@ -104,14 +133,22 @@ impl Card {
         matches!(self.state, State::Connecting { .. })
     }
 
-    /// Whether the last try was turned down for its password.
-    fn refused(&self, cx: &App) -> bool {
-        match &self.state {
-            State::Failed { check, .. } => matches!(
-                check.read(cx).problem(),
-                Some(ConnectProblem::PasswordRefused | ConnectProblem::PasswordNeeded)
-            ),
-            _ => false,
+    /// Whether it says why the last try failed.
+    pub(super) const fn stopped(&self) -> bool {
+        matches!(self.state, State::Failed { .. } | State::Problem(_))
+    }
+
+    /// Its window shows `then` once it opens.
+    pub(super) fn hold(&mut self, then: Then) {
+        self.then = then;
+    }
+
+    /// Cancel: the connection being made is let go, and what was to be
+    /// shown on it.
+    pub(super) fn stop(&mut self) {
+        if self.connecting() {
+            self.state = State::Idle;
+            self.then = Then::AsLeft;
         }
     }
 }
@@ -136,37 +173,105 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
 }
 
 impl Connections {
-    /// Connect, on the card: a password typed here is tried here; else the
-    /// connection's window opens and connects with what is kept.
-    pub(super) fn connect_shown(&mut self, cx: &mut Context<Self>) {
+    /// Connect, on the card: its window opens once the server answers. One
+    /// that has a window already is brought forward.
+    pub(super) fn connect_shown(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.card.connecting() {
             return;
         }
         let Some(saved) = self.selected_connection() else {
             return;
         };
-        // The window, or the attempt, keeps its own copy of the settings.
-        let saved = saved.clone();
-        let typed: Box<str> = self.card.password.read(cx).text().into();
-        let asked = saved.password == PasswordFrom::Ask && !self.open.contains(&saved.id);
-        if !asked || typed.is_empty() {
-            cx.defer(move |cx| windows::open_saved(saved, None, cx));
+        if self.open.contains(&saved.id) {
+            let id = saved.id;
+            let then = std::mem::take(&mut self.card.then);
+            cx.defer(move |cx| windows::open_saved(id, then, cx));
             return;
         }
-        let target = windows::target_of(&saved);
-        let who = Who::of(&target);
-        let remember = self.card.remember;
-        let task = cx.spawn(async move |page, cx| {
-            attempt(saved, target, typed, remember, page, cx).await;
-        });
+        // The attempt keeps its own copy of the settings.
+        let saved = saved.clone();
+        let typed = self.card.password.read(cx).text();
+        let attempt = Attempt {
+            typed: (self.card.wanted.is_some() && !typed.is_empty()).then(|| typed.into()),
+            // One kept until now goes on being kept.
+            keep: self.card.remember || saved.password == PasswordFrom::System,
+            saved,
+        };
+        let who = Who::of(&windows::target_of(&attempt.saved));
+        let task = cx.spawn_in(window, async move |page, cx| attempt.make(page, cx).await);
         self.card.state = State::Connecting { who, _task: task };
         cx.notify();
     }
 
-    /// It didn't connect: taken step by step, in place.
-    fn card_failed(&mut self, target: Target, credentials: Credentials, cx: &mut Context<Self>) {
+    /// It didn't connect: why, with the password asked for if that is what
+    /// is missing, else the steps where they say more.
+    fn card_failed(
+        &mut self,
+        (problem, why): (ConnectProblem, String),
+        target: Target,
+        credentials: Credentials,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let password = matches!(
+            problem,
+            ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
+        );
+        self.card.wanted = password.then_some(problem);
+        let said = matches!(
+            problem,
+            ConnectProblem::Unreachable
+                | ConnectProblem::UnknownHost
+                | ConnectProblem::TimedOut
+                | ConnectProblem::NoSuchDatabase
+        );
+        let steps = (!password && !said).then(|| Self::steps(target, credentials, window, cx));
+        self.card.state = State::Failed {
+            why: why.into(),
+            steps,
+        };
+        if password {
+            let field = self.card.password.read(cx).focus_handle(cx);
+            window.focus(&field, cx);
+            self.dev_password(window, cx);
+        }
+        // `SEQUELIZER_DEV_OFFLINE=1` presses Open without connecting a
+        // second after it failed. For development, never in normal use.
+        if std::env::var_os("SEQUELIZER_DEV_OFFLINE").is_some() {
+            cx.spawn_in(window, async move |page, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                // The window closed meanwhile.
+                page.update_in(cx, |page, window, cx| page.open_offline(window, cx))
+                    .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// `SEQUELIZER_DEV_ASKED=<password>` types it once it is asked for, and
+    /// presses Connect. For development, never in normal use.
+    fn dev_password(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
+        if !typed.is_empty() && self.card.wanted == Some(ConnectProblem::PasswordNeeded) {
+            self.card
+                .password
+                .update(cx, |field, cx| field.set_text(&typed, cx));
+            self.connect_shown(window, cx);
+        }
+    }
+
+    /// The connection taken again step by step, to say where it stops.
+    fn steps(
+        target: Target,
+        credentials: Credentials,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Steps {
         let check = cx.new(|cx| Check::start(target, credentials, cx));
-        let events = cx.subscribe(&check, |page, _, event: &CheckEvent, cx| {
+        let events = cx.subscribe_in(&check, window, |page, _, event: &CheckEvent, window, cx| {
             let CheckEvent::Trust {
                 host,
                 port,
@@ -180,14 +285,39 @@ impl Connections {
             });
             // The store's jobs run in order: the next try reads it.
             page.card.state = State::Idle;
-            page.connect_shown(cx);
+            page.connect_shown(window, cx);
         });
         let follow = cx.observe(&check, |_, _, cx| cx.notify());
-        self.card.state = State::Failed {
+        Steps {
             check,
             _events: events,
             _follow: follow,
+        }
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn type_password(&self, text: &str, cx: &mut Context<Self>) {
+        self.card
+            .password
+            .update(cx, |field, cx| field.set_text(text, cx));
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn password_refused(&self) -> bool {
+        self.card.wanted == Some(ConnectProblem::PasswordRefused) && self.card.stopped()
+    }
+
+    /// Open without connecting: this window becomes its workspace, offline.
+    fn open_offline(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The window keeps its own copy of the settings.
+        let Some(saved) = self.selected_connection().cloned() else {
+            return;
         };
+        let then = std::mem::take(&mut self.card.then);
+        self.card.state = State::Idle;
+        self.card.wanted = None;
+        let here = window.window_handle().downcast();
+        cx.defer(move |cx| windows::open_from(here, Opening::Offline { saved }, then, cx));
         cx.notify();
     }
 
@@ -257,17 +387,25 @@ impl Connections {
         cx: &Context<Self>,
     ) -> Div {
         let open = self.open.contains(&saved.id);
-        // A window that is open has its password already.
-        let asks = saved.password == PasswordFrom::Ask && !open;
-        let refused = self.card.refused(cx);
-        let password = asks.then(|| self.password_box(saved, refused, palette, cx));
+        let wanted = self.card.wanted.filter(|_| !open);
+        let password = wanted.map(|problem| self.password_box(saved, problem, palette, cx));
         let outcome = match &self.card.state {
             State::Idle => None,
             State::Connecting { who, .. } => {
                 Some(steps::connecting(who, palette).into_any_element())
             }
-            // An entity handle is a cheap reference.
-            State::Failed { check, .. } => Some(check.clone().into_any_element()),
+            // The password's box says why itself.
+            State::Failed { .. } if wanted.is_some() => None,
+            State::Failed { why, steps } => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S3))
+                    .child(down(why, palette))
+                    // An entity handle is a cheap reference.
+                    .children(steps.as_ref().map(|steps| steps.check.clone()))
+                    .into_any_element(),
+            ),
             // A cheap reference to the text.
             State::Problem(why) => Some(
                 div()
@@ -277,12 +415,16 @@ impl Connections {
                     .into_any_element(),
             ),
         };
+        let failed = matches!(self.card.state, State::Failed { .. });
+        let offline = (!open && failed && wanted.is_none() && self.card.here.work)
+            .then(|| Self::without_connecting(palette, cx));
         column
             .child(self.head(saved, palette))
             .child(self.tiles(saved, palette, cx))
             .child(self.address(saved, open, palette, cx))
             .children(password)
             .children(outcome)
+            .children(offline)
             .child(details(saved, palette))
             .children(ai_switch::in_app(cx).then(|| ai_row(saved, palette, cx)))
             .child(self.recent(palette, cx))
@@ -421,10 +563,10 @@ impl Connections {
     ) -> Div {
         let busy = self.card.connecting();
         let connect = if busy {
-            "Connecting…"
+            "Cancel"
         } else if open {
             "Show window"
-        } else if matches!(self.card.state, State::Failed { .. }) {
+        } else if matches!(self.card.state, State::Failed { .. }) && self.card.wanted.is_none() {
             "Try again"
         } else {
             "Connect"
@@ -471,26 +613,58 @@ impl Connections {
             );
         div().flex().items_center().gap(px(S2)).child(strip).child(
             Button::new("connect-saved", connect)
-                .kind(Kind::Primary)
-                .disabled(busy)
+                .kind(if busy { Kind::Secondary } else { Kind::Primary })
                 .render(palette)
+                .debug_selector(|| "connect-saved".to_owned())
                 .h(px(40.))
-                .px(px(20.))
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(|page, _, _, cx| page.connect_shown(cx)))
-                }),
+                // As wide whatever it says: the address beside it stays.
+                .w(px(CONNECT))
+                .justify_center()
+                .on_click(cx.listener(|page, _, window, cx| {
+                    if page.card.connecting() {
+                        page.card.stop();
+                        cx.notify();
+                    } else {
+                        page.connect_shown(window, cx);
+                    }
+                })),
         )
+    }
+
+    /// The way to what is saved there while its server doesn't answer.
+    fn without_connecting(palette: &Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S2))
+            .child(
+                Button::new("open-offline", "Open without connecting")
+                    .small()
+                    .render(palette)
+                    .debug_selector(|| "open-offline".to_owned())
+                    .on_click(cx.listener(|page, _, window, cx| page.open_offline(window, cx))),
+            )
+            .child(
+                div()
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child("Your saved queries, questions and conversations, until it’s back."),
+            )
     }
 
     /// Its password, asked here, and whether to keep it from now on.
     fn password_box(
         &self,
         saved: &SavedConnection,
-        refused: bool,
+        problem: ConnectProblem,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
+        let refused = problem == ConnectProblem::PasswordRefused;
+        let why = plainly(problem, &windows::target_of(saved), "");
+        let kept = saved.password == PasswordFrom::System;
         div()
+            .debug_selector(|| "saved-password".to_owned())
             .flex()
             .flex_col()
             .gap(px(S3))
@@ -511,33 +685,42 @@ impl Connections {
                     // An entity handle is a cheap reference.
                     .child(self.card.password.clone()),
             )
-            .children(refused.then(|| {
-                div().small().text_color(rgb(palette.danger)).child(format!(
-                    "The server turned this password down for {}.",
-                    saved.user
-                ))
-            }))
             .child(
                 div()
-                    .id("remember-saved")
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
                     .small()
-                    .cursor_pointer()
-                    .child(check_box(self.card.remember, palette))
-                    .child("Remember it on this Mac")
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.card.remember = !page.card.remember;
-                        cx.notify();
-                    })),
+                    .text_color(rgb(if refused {
+                        palette.danger
+                    } else {
+                        palette.muted
+                    }))
+                    .child(why),
             )
+            .when(kept, |d| {
+                d.child(note(palette, "It is kept on this Mac once it works."))
+            })
+            .when(!kept, |d| {
+                d.child(
+                    div()
+                        .id("remember-saved")
+                        .flex()
+                        .items_center()
+                        .gap(px(S2))
+                        .small()
+                        .cursor_pointer()
+                        .child(check_box(self.card.remember, palette))
+                        .child("Remember it on this Mac")
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.card.remember = !page.card.remember;
+                            cx.notify();
+                        })),
+                )
+            })
     }
 
     /// What was last run there: one pressed opens it there, unrun.
     fn recent(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let now = now();
-        let rows = self.card.recent.iter().enumerate().map(|(at, entry)| {
+        let rows = self.card.here.recent.iter().enumerate().map(|(at, entry)| {
             let when = u64::try_from(entry.ran_at)
                 .map_or_else(|_| String::new(), |ran| units::ago(now, ran));
             let found = match (&entry.error, entry.rows) {
@@ -583,9 +766,9 @@ impl Connections {
                         .text_color(rgb(palette.muted))
                         .child(when),
                 )
-                .on_click(cx.listener(move |page, _, _, cx| page.pick_up_at(at, cx)))
+                .on_click(cx.listener(move |page, _, window, cx| page.pick_up_at(at, window, cx)))
         });
-        let empty = self.card.recent.is_empty().then(|| {
+        let empty = self.card.here.recent.is_empty().then(|| {
             div().px(px(S3)).child(note(
                 palette,
                 "Nothing run here yet. What you run shows up here, to pick up where you left off.",
@@ -730,30 +913,36 @@ impl Connections {
         cx.notify();
     }
 
-    /// What was last run on the one shown, read for its card.
+    /// What was last run on the one shown and whether anything is saved
+    /// there, read for its card.
     pub(super) fn load_recent(&self, cx: &Context<Self>) {
         let Some(saved) = self.selected_connection() else {
             return;
         };
         // The scope's names, copied for the store's thread.
         let (id, name, database) = (saved.id, saved.name.clone(), saved.database.clone());
+        let (group, talks) = (saved.group.id, ai_switch::on(Some(id), cx));
         let reading = cx.global::<Local>().ask(move |store| {
-            store.history(
-                Scope {
-                    connection: &name,
-                    database: &database,
-                },
-                None,
-                RECENT,
-            )
+            let here = Scope {
+                connection: &name,
+                database: &database,
+            };
+            let team = Scope {
+                connection: &sequelizer_store::database_key(group),
+                database: "",
+            };
+            Ok::<_, sequelizer_store::Error>(Here {
+                recent: store.history(here, None, RECENT)?,
+                work: store.has_work(id, team, here, talks)?,
+            })
         });
         cx.spawn(async move |page, cx| {
-            let Some(Ok(recent)) = reading.await else {
+            let Some(Ok(here)) = reading.await else {
                 return;
             };
             page.update(cx, |page, cx| {
                 if page.selected == Some(id) {
-                    page.card.recent = recent;
+                    page.card.here = here;
                     cx.notify();
                 }
             })
@@ -764,14 +953,17 @@ impl Connections {
 
     /// A recent statement, pressed: its connection's window, with the
     /// statement in a new tab, unrun.
-    fn pick_up_at(&self, index: usize, cx: &mut Context<Self>) {
-        let (Some(saved), Some(entry)) = (self.selected_connection(), self.card.recent.get(index))
-        else {
+    fn pick_up_at(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.card.here.recent.get(index) else {
             return;
         };
-        // The window keeps its own copies of the settings and the text.
-        let (saved, sql) = (saved.clone(), entry.sql.clone());
-        cx.defer(move |cx| windows::open_saved(saved, Some(sql), cx));
+        // The window keeps its own copy of the text.
+        let then = Then::Write {
+            sql: entry.sql.clone(),
+            from: None,
+        };
+        self.card.hold(then);
+        self.connect_shown(window, cx);
     }
 }
 
@@ -949,51 +1141,95 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// One press of Connect with a password typed on the card: connects, and
-/// only then keeps the password if asked to, and opens the window.
-async fn attempt(
+/// Why it didn't connect, where the person pressed Connect.
+fn down(why: &SharedString, palette: &Palette) -> Div {
+    div()
+        .debug_selector(|| "saved-down".to_owned())
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .px(px(S4))
+        .py(px(S3))
+        .rounded(px(RADIUS_LARGE))
+        .bg(rgb(palette.pending))
+        .text_color(rgb(palette.warning))
+        .child(icon(Icon::Alert, ICON, palette.warning))
+        // A cheap reference to the text.
+        .child(div().flex_1().min_w_0().child(why.clone()))
+}
+
+/// One press of Connect.
+struct Attempt {
     saved: SavedConnection,
-    target: Target,
-    typed: Box<str>,
-    remember: bool,
-    page: WeakEntity<Connections>,
-    cx: &mut AsyncApp,
-) {
-    let ready = cx.update(|cx| windows::prepared(target, cx));
-    let target = ready.await;
-    // A copy for each try: the typed password, the rest as kept.
-    let credentials = || Credentials {
-        password: Password::Given((*typed).into()),
-        ..Credentials::of(&saved)
-    };
-    // The target goes to the IO thread; the check may need it again.
-    let opening =
-        cx.update(|cx| Connection::open(cx.global::<Io>(), target.clone(), credentials()));
-    let Ok(connection) = opening.await else {
-        let credentials = credentials();
-        page.update(cx, |page, cx| page.card_failed(target, credentials, cx))
-            .ok();
-        return;
-    };
-    let saved = if remember {
-        remembered(saved, typed, cx).await
-    } else {
-        saved
-    };
-    page.update(cx, |page, cx| {
-        page.card.reset(cx);
-        let opening = Opening::Open {
-            saved,
-            connection: Box::new(connection),
-            new: false,
+    /// The password typed on the card, once the server wanted it.
+    typed: Option<Box<str>>,
+    /// Keep it, once the server accepts it.
+    keep: bool,
+}
+
+impl Attempt {
+    /// Connects, and only then keeps the password if asked to and turns
+    /// the window into the connection's. Dropped, it is cancelled.
+    async fn make(self, page: WeakEntity<Connections>, cx: &mut AsyncWindowContext) {
+        let Self { saved, typed, keep } = self;
+        let Ok(ready) = cx.update(|_, cx| windows::prepared(windows::target_of(&saved), cx)) else {
+            return;
         };
-        cx.defer(move |cx| {
-            windows::open_work(opening, cx);
-            windows::saved_changed(cx);
-        });
-        cx.notify();
-    })
-    .ok();
+        let target = ready.await;
+        // A copy for each try: the typed password, the rest as kept.
+        let credentials = || {
+            let kept = Credentials::of(&saved);
+            match &typed {
+                Some(typed) => Credentials {
+                    password: Password::Given(typed.clone()),
+                    ..kept
+                },
+                None => kept,
+            }
+        };
+        // The target goes to the IO thread; the steps may need it again.
+        let going = target.clone();
+        let Ok(opening) =
+            cx.update(|_, cx| Connection::open(cx.global::<Io>(), going, credentials()))
+        else {
+            return;
+        };
+        let connection = match opening.await {
+            Ok(connection) => connection,
+            Err(error) => {
+                let problem = error.connect_problem();
+                let why = plainly(problem, &target, &error.to_string());
+                let credentials = credentials();
+                page.update_in(cx, |page, window, cx| {
+                    page.card_failed((problem, why), target, credentials, window, cx);
+                })
+                // The window closed meanwhile.
+                .ok();
+                return;
+            }
+        };
+        let saved = match typed {
+            Some(typed) if keep => remembered(saved, typed, cx).await,
+            _ => saved,
+        };
+        page.update_in(cx, |page, window, cx| {
+            let then = std::mem::take(&mut page.card.then);
+            page.card.reset(cx);
+            let opening = Opening::Open {
+                saved,
+                connection: Box::new(connection),
+                new: false,
+            };
+            let here = window.window_handle().downcast();
+            cx.defer(move |cx| {
+                windows::open_from(here, opening, then, cx);
+                windows::saved_changed(cx);
+            });
+            cx.notify();
+        })
+        // The window closed meanwhile: the connection goes with it.
+        .ok();
+    }
 }
 
 /// `saved`, its password kept from now on. If either the store or the

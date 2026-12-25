@@ -24,7 +24,7 @@ use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot};
-use crate::windows;
+use crate::windows::{self, Then};
 
 /// What the view asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +283,7 @@ impl DatabaseView {
                     Button::new(("open-environment", at), "Open")
                         .small()
                         .render(palette)
-                        .on_click(cx.listener(move |view, _, _, cx| view.open(id, cx)))
+                        .on_click(cx.listener(move |_, _, _, cx| Self::open(id, cx)))
                         .into_any_element()
                 }))
         });
@@ -297,15 +297,8 @@ impl DatabaseView {
     }
 
     /// Opens (or brings forward) member `id`'s window.
-    fn open(&self, id: i64, cx: &Context<Self>) {
-        let Read::Ready(ready) = &self.read else {
-            return;
-        };
-        if let Some(member) = ready.members.iter().find(|m| m.saved.id == id) {
-            // The window keeps its own copy of the settings.
-            let saved = member.saved.clone();
-            windows::open_saved(saved, None, cx);
-        }
+    fn open(id: i64, cx: &mut Context<Self>) {
+        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
     }
 
     fn drift_card(ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {

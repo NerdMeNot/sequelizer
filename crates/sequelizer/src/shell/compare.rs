@@ -36,7 +36,8 @@ use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, menu_panel, menu_row};
-use crate::{units, windows};
+use crate::units;
+use crate::windows::{self, Then};
 
 /// How many of a table's newest rows each side reads.
 const NEWEST: u32 = 8;
@@ -417,19 +418,19 @@ impl CompareView {
             .map(|s| Box::<str>::from(&*s.saved.environment.name));
         for side in &self.sides {
             // Each window keeps its own copies.
-            let saved = side.saved.clone();
-            match &self.what {
+            let then = match &self.what {
                 What::Table { schema, name } => {
-                    let table = (schema.clone(), name.clone());
-                    cx.defer(move |cx| windows::open_saved_at(saved, Pending::Table(table), cx));
+                    Then::See(Pending::Table((schema.clone(), name.clone())))
                 }
                 // This window already has it.
-                What::Query(_) if saved.id == self.here => {}
-                What::Query(sql) => {
-                    let (sql, from) = (Some(sql.clone()), from.clone());
-                    cx.defer(move |cx| windows::open_saved_from(saved, sql, from, cx));
-                }
-            }
+                What::Query(_) if side.saved.id == self.here => continue,
+                What::Query(sql) => Then::Write {
+                    sql: sql.clone(),
+                    from: from.clone(),
+                },
+            };
+            let id = side.saved.id;
+            cx.defer(move |cx| windows::open_saved(id, then, cx));
         }
     }
 

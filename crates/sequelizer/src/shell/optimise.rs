@@ -352,12 +352,17 @@ impl Optimise {
 
     // ---- Reading ----
 
-    /// Opened: read, unless it was in the last hour.
+    /// Opened: read, unless it was in the last hour. A server that didn't
+    /// count its queries then may have been told to since, so that is
+    /// looked at each time.
     pub(super) fn read_if_old(&mut self, cx: &mut Context<Self>) {
         let fresh = self
             .read_at
             .is_some_and(|at| at.elapsed().as_secs() < 3_600);
-        if self.reading.is_none() && !(fresh && matches!(self.got, Got::Found(_))) {
+        let counted = self
+            .found()
+            .is_some_and(|found| found.counts == Counts::Yes);
+        if self.reading.is_none() && !(fresh && counted) {
             self.read(cx);
         }
     }
@@ -601,6 +606,12 @@ impl Optimise {
     pub(super) fn tried(&self) -> Option<bool> {
         let (_, outcome) = self.outcomes.last()?;
         Some(outcome.helped())
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn counts_queries(&self) -> bool {
+        self.found()
+            .is_some_and(|found| found.counts == Counts::Yes)
     }
 
     /// Whether nothing is being read, tried or compared.

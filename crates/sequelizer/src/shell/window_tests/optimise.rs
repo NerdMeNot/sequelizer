@@ -85,6 +85,28 @@ fn indexes(database: &str, cx: &mut VisualTestContext) -> String {
     })
 }
 
+/// The page that says how to have queries counted goes once they are: the
+/// person ran its SQL in Query and came back.
+#[gpui::test]
+fn optimise_looks_again_once_queries_are_counted(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_counting";
+    let (shell, _sent, cx) = shop_converse(NAME, cx);
+    let view = shell.read_with(cx, |s, _| Entity::clone(&s.optimise.view));
+    click("rail-optimise", cx);
+    idle(&view, cx);
+    assert!(!view.read_with(cx, |view, _| view.counts_queries()));
+
+    click("rail-query", cx);
+    cx.update(|_, cx| {
+        let setup = open(cx.global::<Io>(), NAME);
+        wait(setup.run("CREATE EXTENSION pg_stat_statements", 1)).unwrap();
+    });
+    click("rail-optimise", cx);
+    until(cx, "it looks again", |cx| {
+        view.read_with(cx, |view, _| view.counts_queries())
+    });
+}
+
 #[gpui::test]
 fn an_index_is_found_tried_run_and_followed(cx: &mut TestAppContext) {
     const NAME: &str = "sqz_window_optimise";

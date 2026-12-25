@@ -34,6 +34,9 @@ pub(in crate::shell) struct Reader {
     state: State,
 }
 
+/// Why nothing is read while the window isn't connected.
+pub(in crate::shell) const OFFLINE: &str = "It is read once you\u{2019}re connected.";
+
 impl Reader {
     /// The window is on another connection: the session is opened afresh
     /// when next asked for.
@@ -118,6 +121,12 @@ impl Reader {
         cx: &mut AsyncApp,
     ) -> Result<Connection, SharedString> {
         let gone = || SharedString::from("The connection is closed.");
+        if !reader
+            .read_with(cx, |reader, _| reader.like.is_some())
+            .unwrap_or_default()
+        {
+            return Err(OFFLINE.into());
+        }
         match reader.update(cx, Self::session).map_err(|_| gone())? {
             Ok(session) if session.has_ended() => {
                 // Ended while nobody was reading: opened again, once.

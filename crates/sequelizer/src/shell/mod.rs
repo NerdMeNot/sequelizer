@@ -64,7 +64,7 @@ use sequelizer_store::{Environment, SavedConnection, Scope};
 use crate::Cancel;
 use crate::ai_switch;
 use crate::assets::Icon;
-use crate::connect::Ask;
+use crate::connect::{Ask, plainly};
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::frame::{Closing, PageEvent};
@@ -73,7 +73,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette, size};
-use crate::windows::{self, Opening};
+use crate::windows::{self, Opening, Then};
 use arrived::{ArrivedEvent, ArrivedView};
 use assistant::about::{About, Origin};
 use assistant::converse::{ConverseEvent, ConverseView};
@@ -323,7 +323,7 @@ pub struct Shell {
 }
 
 /// What another window asked to see in this one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
     /// A table, by its schema and name.
     Table((Box<str>, Box<str>)),
@@ -692,16 +692,21 @@ enum Link {
     Connecting {
         label: Box<str>,
         saved: Option<i64>,
+        /// Where it is going, to be offline there if it doesn't answer.
+        target: Target,
         _task: Task<()>,
     },
     Open {
         label: Box<str>,
         connection: Box<Connection>,
     },
-    Failed {
+    /// Not connected: it didn't answer, was lost and couldn't be got back,
+    /// or was opened without connecting. What is saved is all there.
+    Offline {
         label: Box<str>,
-        message: Box<str>,
-        /// Where it tried, so Reconnect tries the same place again.
+        /// Why, in plain words; none when nothing was tried.
+        why: Option<SharedString>,
+        /// Where it goes, so Connect tries the same place.
         target: Target,
     },
 }
@@ -711,6 +716,21 @@ impl Link {
         match self {
             Self::Open { connection, .. } => Some(connection),
             _ => None,
+        }
+    }
+
+    /// Whose work is kept: the connection's name and the database, known
+    /// before it is connected.
+    fn scope(&self) -> Scope<'_> {
+        let (label, database) = match self {
+            Self::Open { label, connection } => (label, connection.database()),
+            Self::Connecting { label, target, .. } | Self::Offline { label, target, .. } => {
+                (label, &*target.database)
+            }
+        };
+        Scope {
+            connection: label,
+            database,
         }
     }
 }
@@ -797,6 +817,7 @@ impl Shell {
             pending_compare: None,
             moving: moving::Moving {
                 since: matches!(link, Link::Open { .. }).then(SystemTime::now),
+                offline: matches!(link, Link::Offline { .. }),
                 ..moving::Moving::default()
             },
             editing: None,
@@ -869,7 +890,7 @@ impl Shell {
         shell.place_assistant(cx);
         shell.place_questions(cx);
         shell.load_siblings(cx);
-        shell.asked = shell.ask_field(cx);
+        shell.dev_offline(window, cx);
         shell
     }
 
@@ -951,6 +972,22 @@ impl Shell {
                     Some(saved),
                     Some(new),
                 )
+            }
+            Opening::Offline { saved } => {
+                let link = Link::Offline {
+                    // The window's own copy of the name.
+                    label: saved.name.clone(),
+                    why: None,
+                    target: windows::target_of(&saved),
+                };
+                let (_, saved_sql, history) = lists;
+                let Scope {
+                    connection,
+                    database,
+                } = link.scope();
+                saved_sql.update(cx, |list, cx| list.load(connection, database, cx));
+                history.update(cx, |list, cx| list.load(connection, database, cx));
+                (link, Some(saved), None)
             }
         }
     }
@@ -1143,15 +1180,23 @@ impl Shell {
         saved: Option<i64>,
         cx: &Context<Self>,
     ) -> Link {
-        // Kept to reconnect with, if this attempt fails.
+        // Kept to connect with again, if this attempt fails.
         let kept = target.clone();
-        let opening = Connection::open(cx.global::<Io>(), target, credentials);
+        // Its bastion's trusted keys and its TLS files, as they are now.
+        let ready = windows::prepared(target, cx);
         let task = cx.spawn(async move |this, cx| {
+            let target = ready.await;
+            let opening = cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials));
             let opened = opening.await;
             this.update(cx, |shell, cx| {
                 // Superseded by another connect in the meantime.
-                let (label, saved) = match &shell.link {
-                    Link::Connecting { label, saved, .. } => (label.clone(), *saved),
+                let (label, saved, target) = match &shell.link {
+                    Link::Connecting {
+                        label,
+                        saved,
+                        target,
+                        ..
+                    } => (label.clone(), *saved, target.clone()),
                     _ => return,
                 };
                 shell.cursor_owner = None;
@@ -1159,51 +1204,47 @@ impl Shell {
                 shell.txn.ended();
                 // ⌘P's results point into the old database's listing.
                 shell.finding = false;
-                shell.link =
-                    match opened {
-                        Ok(connection) => {
-                            // A saved password, now kept, isn't asked for again.
-                            if shell.saved.as_ref().is_some_and(|s| {
-                                s.password == sequelizer_store::PasswordFrom::System
-                            }) {
-                                shell.asked = None;
-                            }
-                            let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
-                            Self::opened(&connection, &label, saved, lists, cx);
-                            shell.moving.since = Some(SystemTime::now());
-                            // Open tables are read again from the new database.
-                            for tab in &mut shell.tabs {
-                                if let Some(object) = &tab.object {
-                                    object.reload(&connection, cx);
-                                    if object.is_arrived() {
-                                        // The tab's own copy of the name.
-                                        tab.title = Some(connection.database().to_owned().into());
-                                    }
+                shell.link = match opened {
+                    Ok(connection) => {
+                        shell.asked = None;
+                        shell.moving.offline = false;
+                        let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
+                        Self::opened(&connection, &label, saved, lists, cx);
+                        shell.moving.since = Some(SystemTime::now());
+                        // Open tables are read again from the new database.
+                        for tab in &mut shell.tabs {
+                            if let Some(object) = &tab.object {
+                                object.reload(&connection, cx);
+                                if object.is_arrived() {
+                                    // The tab's own copy of the name.
+                                    tab.title = Some(connection.database().to_owned().into());
                                 }
                             }
-                            Link::Open {
-                                label,
-                                connection: Box::new(connection),
-                            }
                         }
-                        Err(error) => {
-                            shell.explorer.update(cx, Explorer::clear);
-                            // A saved password not kept yet (or no longer
-                            // right): asked for here, and kept once it works.
-                            let wanted = matches!(
-                                error.connect_problem(),
-                                ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
-                            );
-                            if wanted && shell.asked.is_none() {
-                                shell.asked = shell.password_field(true, cx);
-                            }
-                            Link::Failed {
-                                label,
-                                message: error.to_string().into(),
-                                target: kept,
-                            }
+                        Link::Open {
+                            label,
+                            connection: Box::new(connection),
                         }
-                    };
+                    }
+                    Err(error) => {
+                        shell.explorer.update(cx, Explorer::clear);
+                        let problem = error.connect_problem();
+                        // The password is asked for in the bar, only
+                        // where that is what is missing.
+                        shell.asked = matches!(
+                            problem,
+                            ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
+                        )
+                        .then(|| shell.password_field(cx))
+                        .flatten();
+                        let why = plainly(problem, &target, &error.to_string());
+                        Link::Offline {
+                            label,
+                            why: Some(why.into()),
+                            target,
+                        }
+                    }
+                };
                 shell.watch_anew(cx);
                 shell.changes_anew(cx);
                 shell.place_assistant(cx);
@@ -1220,9 +1261,6 @@ impl Shell {
                 {
                     shell.toggle_card(cx);
                 }
-                if std::env::var_os("SEQUELIZER_DEV_ASKED").is_some() {
-                    shell.connect_asked(cx);
-                }
                 cx.notify();
             })
             .ok();
@@ -1230,6 +1268,7 @@ impl Shell {
         Link::Connecting {
             label,
             saved,
+            target: kept,
             _task: task,
         }
     }
@@ -1749,7 +1788,7 @@ impl Shell {
         let label = match &self.link {
             Link::Open { label, .. }
             | Link::Connecting { label, .. }
-            | Link::Failed { label, .. } => {
+            | Link::Offline { label, .. } => {
                 // The page's own copy.
                 Box::clone(label)
             }
@@ -2366,33 +2405,22 @@ impl Shell {
                 self.open_object(schema, name, *kind, *beside, *beside, window, cx);
             }
             FinderEvent::Typed => {
-                if let Link::Open {
-                    label, connection, ..
-                } = &self.link
-                {
-                    let scope = Scope {
-                        connection: label,
-                        database: connection.database(),
-                    };
-                    finder.update(cx, |finder, cx| {
+                finder.update(cx, |finder, cx| {
+                    if let Some(connection) = self.link.connection() {
                         finder.search_mentions(connection, cx);
-                        finder.search_elsewhere(cx);
-                        finder.recall(scope, cx);
-                    });
-                }
+                    }
+                    finder.search_elsewhere(cx);
+                    finder.recall(self.link.scope(), cx);
+                });
             }
             FinderEvent::GoTo(id) => {
                 let here = self.saved.as_ref().is_some_and(|s| s.id == *id);
-                // The other window keeps its own copy of the settings.
-                let other = finder.read(cx).place(*id).cloned();
-                match other {
-                    Some(other) if !here => {
-                        cx.defer(move |cx| windows::open_saved(other, None, cx));
-                    }
-                    _ => {
-                        let active = self.active;
-                        self.show_tab(active, window, cx);
-                    }
+                if here {
+                    let active = self.active;
+                    self.show_tab(active, window, cx);
+                } else {
+                    let id = *id;
+                    cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
                 }
             }
             FinderEvent::GoToTab { window: at, number } => {
@@ -2405,12 +2433,10 @@ impl Shell {
                 cx.notify();
             }
             FinderEvent::GoToTable { id, schema, name } => {
-                // The other window keeps its own copies.
-                let other = finder.read(cx).place(*id).cloned();
-                let table = (schema.clone(), name.clone());
-                if let Some(other) = other {
-                    cx.defer(move |cx| windows::open_saved_at(other, Pending::Table(table), cx));
-                }
+                // The other window keeps its own copy of the name.
+                let table = Pending::Table((schema.clone(), name.clone()));
+                let id = *id;
+                cx.defer(move |cx| windows::open_saved(id, Then::See(table), cx));
             }
             FinderEvent::Command(index) => {
                 let active = self.active;
@@ -3131,21 +3157,12 @@ impl Shell {
         self.find(text, Mode::Go, window, cx);
     }
 
-    /// Shows ⌘P or ⌘K with `text` typed, once connected. ⌘K starts with
-    /// the statements run lately.
+    /// Shows ⌘P or ⌘K with `text` typed. ⌘K starts with the statements run
+    /// lately. Offline, what is saved is found.
     fn find(&mut self, text: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Link::Open {
-            label, connection, ..
-        } = &self.link
-        else {
-            return;
-        };
         self.finding = true;
         let ai = self.ai_on(cx);
-        let scope = Scope {
-            connection: label,
-            database: connection.database(),
-        };
+        let scope = self.link.scope();
         self.finder.update(cx, |finder, cx| {
             finder.open(text, mode, ai, window, cx);
             finder.recall(scope, cx);
@@ -3287,35 +3304,19 @@ impl Shell {
         }
     }
 
-    /// The password field of a connection that asks each time.
-    fn ask_field(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
-        self.password_field(false, cx)
-    }
-
-    /// The password field: for a connection that asks each time, or, when
-    /// `refused`, for one whose saved password the server wanted and
-    /// didn't get (none kept yet, or a changed one), which keeps it.
+    /// The password field, once the server wanted one it didn't get: for a
+    /// saved connection, whose password is kept if it is one that is.
     fn password_field(
         &self,
-        refused: bool,
         cx: &mut Context<Self>,
     ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
         use sequelizer_store::PasswordFrom;
-        let from = self.saved.as_ref().map(|s| &s.password);
-        let placeholder = match from {
-            Some(PasswordFrom::Ask) => "Password, not kept",
-            Some(PasswordFrom::System) if refused => "Password, kept for next time",
-            _ => return None,
+        let placeholder = match self.saved.as_ref()?.password {
+            PasswordFrom::Ask => "Password, not kept",
+            PasswordFrom::System => "Password, kept for next time",
         };
         let field = cx.new(|cx| {
-            // `SEQUELIZER_DEV_ASKED=<password>` types it, and Connect is
-            // pressed once the first attempt fails.
-            let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
-
-            crate::field::TextField::new(&typed, cx)
+            crate::field::TextField::new("", cx)
                 .secret()
                 .with_placeholder(placeholder)
         });
@@ -3330,7 +3331,7 @@ impl Shell {
     /// Connects with the password just typed: used once, or for a saved
     /// password, kept once the server accepts it.
     pub(super) fn connect_asked(&mut self, cx: &mut Context<Self>) {
-        let (Link::Failed { label, target, .. }, Some(saved), Some((field, _))) =
+        let (Link::Offline { label, target, .. }, Some(saved), Some((field, _))) =
             (&self.link, &self.saved, &self.asked)
         else {
             return;
@@ -3360,15 +3361,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// Tries the failed connection again, where it tried before.
+    /// Connects a window that isn't: where its connection goes now (it may
+    /// have been edited), to the database it was on.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
-        let (Link::Failed { label, target, .. }, Some(credentials)) =
+        let (Link::Offline { label, target, .. }, Some(credentials)) =
             (&self.link, self.credentials())
         else {
             return;
         };
-        // The new attempt's own copies: the failed link is replaced.
-        let (target, label) = (target.clone(), label.clone());
+        // The new attempt's own copies: the link is replaced.
+        let label = label.clone();
+        let target = match self.where_connected() {
+            Some(place) => Target {
+                database: target.database.clone(),
+                ..place
+            },
+            None => target.clone(),
+        };
         let saved = self.saved.as_ref().map(|s| s.id);
         self.link = Self::connect(target, credentials, label, saved, cx);
         cx.notify();
@@ -3777,7 +3786,7 @@ impl Shell {
     pub fn label(&self) -> SharedString {
         match &self.link {
             Link::Connecting { label, .. }
-            | Link::Failed { label, .. }
+            | Link::Offline { label, .. }
             | Link::Open { label, .. } => SharedString::from(label.to_string()),
         }
     }
@@ -4462,30 +4471,27 @@ impl Shell {
         cx.notify();
     }
 
-    /// Reads the open connection's conversations again.
+    /// Reads the connection's conversations again.
     fn load_conversations(&self, cx: &mut Context<Self>) {
-        if let Link::Open {
-            label, connection, ..
-        } = &self.link
-        {
-            let database = connection.database();
-            let shown = self.assistant.read(cx).thread();
-            self.conversations.update(cx, |list, cx| {
-                list.set_shown(shown, cx);
-                list.load(label, database, cx);
-            });
-        }
+        let Scope {
+            connection,
+            database,
+        } = self.link.scope();
+        let shown = self.assistant.read(cx).thread();
+        self.conversations.update(cx, |list, cx| {
+            list.set_shown(shown, cx);
+            list.load(connection, database, cx);
+        });
     }
 
     /// Reads the open connection's history again.
     fn load_history(&self, cx: &mut Context<Self>) {
-        if let Link::Open {
-            label, connection, ..
-        } = &self.link
-        {
-            let database = connection.database();
-            self.history.update(cx, |h, cx| h.load(label, database, cx));
-        }
+        let Scope {
+            connection,
+            database,
+        } = self.link.scope();
+        self.history
+            .update(cx, |list, cx| list.load(connection, database, cx));
     }
 
     /// Moves the divider to the mouse, while it is held.
@@ -4499,7 +4505,8 @@ impl Shell {
         }
         // Everything above and below the editor and results.
         let came = self.active_tab().is_some_and(|tab| tab.came.is_some()) && self.ai_on(cx);
-        let top = size::TITLE_BAR + size::TABS + if came { size::TOOLBAR } else { 0. };
+        let bars = f32::from(u8::from(came) + u8::from(self.is_offline()));
+        let top = size::TITLE_BAR + size::TABS + bars * size::TOOLBAR;
         let bottom = f32::from(window.viewport_size().height) - size::STATUS - size::RUN_BAR;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
@@ -4683,6 +4690,7 @@ impl Render for Shell {
             .flex_col()
             .body()
             .child(self.title_bar(window, palette, cx))
+            .children(self.offline_bar(palette, cx))
             .child(self.middle(work, palette, cx))
             .child(self.status_bar(palette, cx))
             .child(self.peek.clone())

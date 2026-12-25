@@ -17,6 +17,7 @@ use super::side::listens_chip;
 use super::{Answer, Dashboards, Open, Pop, Read};
 use crate::assets::Icon;
 use crate::charts;
+use crate::shell::questions::reader::OFFLINE;
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, RADIUS_LARGE, S1, S3, S4};
 use crate::theme::ty::Type as _;
@@ -292,6 +293,7 @@ impl Dashboards {
                 "Not read yet".to_owned()
             }),
             Some(Answer::Needs(called)) => said(format!("{called} needs a value.")),
+            Some(Answer::Failed(why)) if *why == OFFLINE => said("Not read yet".to_owned()),
             Some(Answer::Failed(why)) => ground().child(
                 div()
                     .small()

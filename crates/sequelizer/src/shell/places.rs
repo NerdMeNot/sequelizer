@@ -19,7 +19,7 @@ use crate::theme::Palette;
 use crate::theme::size::{ICON, ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
 use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_rule, tip};
-use crate::windows;
+use crate::windows::{self, Then};
 
 /// The menu's width.
 const MENU: f32 = 300.;
@@ -80,12 +80,7 @@ impl Shell {
         if self.saved.as_ref().is_some_and(|s| s.id == id) {
             return;
         }
-        let Some(saved) = self.places.saved.iter().find(|s| s.id == id) else {
-            return;
-        };
-        // The workspace keeps its own copy of the settings.
-        let saved = saved.clone();
-        cx.defer(move |cx| windows::open_saved(saved, None, cx));
+        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
     }
 
     /// What the window holds: the database's name, its environment, and

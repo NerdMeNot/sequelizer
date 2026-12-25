@@ -9,16 +9,16 @@ use sequelizer_engine::Surface;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{Asks, CameFrom};
 use sequelizer_sql::build;
-use sequelizer_store::{NewQuestion, Question, SavedConnection};
+use sequelizer_store::{NewQuestion, Question};
 
 use super::reader::{self, Reader};
 use super::save::{Found, QuestionSheet, QuestionSheetEvent};
 use super::{Faster, KeptFrom, Questions, QuestionsEvent};
 use crate::assets::Icon;
 use crate::shell::table::TableView;
-use crate::shell::{Link, ObjectTab, Pending, Shell, came};
+use crate::shell::{ObjectTab, Pending, Shell, came};
 use crate::theme::Palette;
-use crate::windows;
+use crate::windows::{self, Then};
 
 /// What led to a question.
 enum Way {
@@ -84,17 +84,19 @@ impl Shell {
 
     /// Tells Questions which database the window is on.
     pub(in crate::shell) fn place_questions(&self, cx: &mut Context<Self>) {
-        let Link::Open { label, connection } = &self.link else {
-            return;
-        };
-        let key = self.knowledge_key(label, connection.database());
+        let scope = self.link.scope();
+        let key = self.knowledge_key(scope.connection, scope.database);
         let id = self.saved.as_ref().map(|saved| saved.id);
-        // A handle on the connection's queue, and the reader's own copy of
-        // where it goes.
-        let (like, saved) = (crate::db::Connection::clone(connection), self.saved.clone());
-        self.questions
-            .reader
-            .update(cx, |reader, _| reader.set_like(like, saved));
+        let first = self.link.connection().is_some_and(|connection| {
+            // A handle on the connection's queue, and the reader's own copy
+            // of where it goes.
+            let (like, saved) = (crate::db::Connection::clone(connection), self.saved.clone());
+            self.questions.reader.update(cx, |reader, _| {
+                let first = reader.window().is_none();
+                reader.set_like(like, saved);
+                first
+            })
+        });
         let place = key.clone(); // each section keeps its own
         self.dashboards
             .view
@@ -102,6 +104,13 @@ impl Shell {
         self.questions
             .view
             .update(cx, |view, cx| view.set_place(key, id, cx));
+        if first {
+            // What was opened without a connection is read now.
+            self.questions.view.update(cx, Questions::connected);
+            self.dashboards
+                .view
+                .update(cx, crate::shell::dashboards::Dashboards::connected);
+        }
         self.place_optimise(cx);
         self.place_monitor(cx);
     }
@@ -161,9 +170,9 @@ impl Shell {
             }
             QuestionsEvent::Put(id, on) => self.put_question(*id, &(*on).into(), window, cx),
             QuestionsEvent::Elsewhere(id, saved) => {
-                // The other window's own copy; opened once this is drawn.
-                let (saved, id) = (SavedConnection::clone(saved), *id);
-                cx.defer(move |cx| windows::open_saved_at(saved, Pending::Question(id), cx));
+                // Opened once this is drawn.
+                let (saved, then) = (saved.id, Then::See(Pending::Question(*id)));
+                cx.defer(move |cx| windows::open_saved(saved, then, cx));
             }
             QuestionsEvent::Dashboard(id) => self.show_dashboard(*id, window, cx),
             QuestionsEvent::Listed => self.questions_listed(cx),

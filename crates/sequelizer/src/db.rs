@@ -134,7 +134,8 @@ pub enum Password {
     /// The one an open connection signed in with, asked of its task: a
     /// second connection as the same login reads no Keychain item again.
     Like(Spare, Secret),
-    /// Asked of the person each time: until it is typed there is none.
+    /// Asked of the person each time, once the server wants it: until it is
+    /// typed there is none.
     Ask,
 }
 
@@ -896,16 +897,12 @@ pub(crate) async fn read_password(
     password: Password,
 ) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
     Ok(match password {
-        Password::None => (None, None),
+        // One that is asked for isn't until the server wants it: a server
+        // that is down, or lets the login in without one, needs none.
+        Password::None | Password::Ask => (None, None),
         Password::Given(password) => (Some(password), None),
         Password::Remember { account, password } => (Some(password), Some(account)),
         Password::Like(spare, which) => (spare.secret(which).await?, None),
-        Password::Ask => {
-            return Err(Error::Password(
-                "this connection asks for its password each time: type it above, then Connect"
-                    .into(),
-            ));
-        }
         Password::Keychain(account) => {
             let read = tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
             let stored = read

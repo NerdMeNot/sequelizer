@@ -136,7 +136,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             label: label.into(),
             saved: None,
         };
-        windows::open_work(opening, cx);
+        windows::open_work(opening, None, cx);
     } else {
         windows::show_launcher(dev_ask(), cx);
     }
@@ -228,7 +228,7 @@ fn dev_ask() -> Ask {
     std::env::var("SEQUELIZER_DEV_SAVED")
         .ok()
         .and_then(|id| id.parse().ok())
-        .map_or(Ask::List, Ask::Open)
+        .map_or(Ask::List, |id| Ask::Open(id, windows::Then::AsLeft))
 }
 
 /// The app's own shortcuts, which work in every window.

@@ -19,7 +19,7 @@ use crate::theme::Palette;
 use crate::theme::size::{RADIUS_LARGE, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot};
-use crate::windows;
+use crate::windows::{self, Then};
 
 /// The card's width.
 const WIDTH: f32 = 440.;
@@ -119,11 +119,11 @@ impl Shell {
             .filter(|sql| !sql.is_empty())
             // The other window's tab owns its copy.
             .map(Box::<str>::from);
-        // That window keeps its own copies of the settings and of where
-        // the SQL came from.
-        let other = other.clone();
+        let id = other.id;
+        // Its tab says where the SQL came from.
         let from = self.environment().map(|e| Box::<str>::from(&*e.name));
-        cx.defer(move |cx| windows::open_saved_from(other, sql, from, cx));
+        let then = sql.map_or(Then::AsLeft, |sql| Then::Write { sql, from });
+        cx.defer(move |cx| windows::open_saved(id, then, cx));
         cx.notify();
     }
 

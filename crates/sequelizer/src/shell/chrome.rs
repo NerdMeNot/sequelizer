@@ -152,7 +152,7 @@ impl Shell {
             .children(self.came_bar(palette, cx))
             .child(div().flex_1().min_h_0().w_full().map(|area| {
                 if unread && self.link.connection().is_none() {
-                    area.child(self.not_open(palette, cx))
+                    area.child(self.not_open(palette))
                 } else if let Some(object) = &tab.object {
                     area.child(object.element())
                 } else {
@@ -246,12 +246,15 @@ impl Shell {
             })
     }
 
-    /// Run, or Cancel while running; then what Run will do, or why it
-    /// can't.
-    /// Where the database's page will be: connecting, or why it couldn't,
-    /// with what to press.
-    fn not_open(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let (_, said) = self.connection_state(palette);
+    /// Where the database's page or an object's will be, until it can be
+    /// read.
+    fn not_open(&self, palette: &Palette) -> Div {
+        let said = if self.is_offline() {
+            "Its tables show here once you’re connected. The queries, questions and \
+             conversations you saved are in the sections at the left."
+        } else {
+            "Connecting…"
+        };
         div()
             .size_full()
             .px(px(20.))
@@ -264,33 +267,6 @@ impl Shell {
             .text_color(rgb(palette.work_text))
             .child(div().headline().child(self.label()))
             .child(div().body().text_color(rgb(palette.muted)).child(said))
-            .when(matches!(self.link, Link::Failed { .. }), |d| {
-                d.child(self.connect_again(palette, cx))
-            })
-    }
-
-    /// Not connected: Reconnect, or for a connection that asks for its
-    /// password each time, the field to type it in and Connect.
-    pub(super) fn connect_again(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        match &self.asked {
-            Some((field, _)) => div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .child(div().w(px(220.)).child(field.clone()))
-                .child(
-                    Button::new("connect-asked", "Connect")
-                        .kind(Kind::Primary)
-                        .render(palette)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.connect_asked(cx))),
-                ),
-            None => div().child(
-                Button::new("reconnect", "Reconnect")
-                    .kind(Kind::Secondary)
-                    .render(palette)
-                    .on_click(cx.listener(|shell, _, _, cx| shell.reconnect(cx))),
-            ),
-        }
     }
 
     /// Connection health, then the active tab's last run and the cursor.
@@ -311,9 +287,8 @@ impl Shell {
                     connection.version()
                 ),
             ),
-            (Link::Failed { message, .. }, None) => {
-                (palette.danger, format!("Couldn’t connect: {message}"))
-            }
+            // The bar at the top says why.
+            (Link::Offline { .. }, None) => (palette.warning, "Not connected".to_owned()),
         }
     }
 

@@ -6,6 +6,8 @@
 use sequelizer_engine::{ConnectProblem, Hue, Protection};
 use sequelizer_store::Environment;
 
+use crate::db::Target;
+
 /// The environment a connection to `database` on `host` is put in: guessed
 /// from its names, the person's first of that kind (the one its names
 /// name, if any); else the first shared one.
@@ -107,6 +109,43 @@ pub fn port(text: &str, default: u16) -> Result<u16, String> {
     }
     text.parse()
         .map_err(|_| format!("The port is a number from 1 to 65535, not {text:?}."))
+}
+
+/// Why connecting to `target` failed, in a sentence or two anyone can
+/// act on. `message` is the driver's own, for what it alone can say.
+pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> String {
+    // Through a bastion, that is what this Mac reaches for.
+    let (host, port) = target
+        .route
+        .as_ref()
+        .map_or((&target.host, target.port), |r| (&r.host, r.port));
+    match problem {
+        ConnectProblem::UnknownHost => format!(
+            "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
+        ),
+        ConnectProblem::Unreachable if target.route.is_some() => {
+            format!("Nothing is answering at {host}:{port}. Is the bastion running?")
+        }
+        ConnectProblem::Unreachable => {
+            format!("Nothing is answering at {host}:{port}. Is the database running?")
+        }
+        ConnectProblem::TimedOut => format!(
+            "{host}:{port} didn’t answer in time. A firewall may be in the way, or you may need a VPN."
+        ),
+        ConnectProblem::PasswordNeeded => {
+            format!("The database wants a password for {}.", target.user)
+        }
+        ConnectProblem::PasswordRefused => format!(
+            "The database turned this password down for {}.",
+            target.user
+        ),
+        ConnectProblem::NoSuchDatabase => format!(
+            "The server answers, but it has no database called {}.",
+            target.database
+        ),
+        ConnectProblem::Other => message.to_owned(),
+        _ => format!("{}.", explain(problem).0),
+    }
 }
 
 /// What to say about a failed connect: a headline and what to try. The

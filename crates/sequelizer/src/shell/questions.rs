@@ -38,7 +38,7 @@ use sequelizer_sql::put_back;
 use sequelizer_store::{KeptAs, NewQuestion, Question, SavedConnection, Scope, Version};
 
 use self::absent::Absent;
-use self::reader::{MOST, Reader};
+use self::reader::{MOST, OFFLINE, Reader};
 use self::sheet::{Missing, Sheet};
 use super::assistant::about::{About, Origin};
 use super::dashboards::Dashboards;
@@ -317,6 +317,28 @@ impl Questions {
         self.choosing = None;
         self.shelf = Shelf::All;
         self.load(cx);
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn waits_for_connection(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| matches!(&open.answer, Answer::Failed(why) if *why == OFFLINE))
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn is_answered(&self) -> bool {
+        let open = self.open.as_ref();
+        open.is_some_and(|open| matches!(open.answer, Answer::Read(_)))
+    }
+
+    /// The window connected, having opened without: the question open is
+    /// asked now, if it couldn't be.
+    pub(super) fn connected(&mut self, cx: &mut Context<Self>) {
+        let waits = |open: &Open| matches!(&open.answer, Answer::Failed(why) if *why == OFFLINE);
+        if self.open.as_deref().is_some_and(waits) {
+            self.run(cx);
+        }
     }
 
     pub(super) fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {

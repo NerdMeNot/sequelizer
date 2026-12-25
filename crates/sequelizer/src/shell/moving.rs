@@ -24,7 +24,7 @@ use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
 
 use super::{Link, Shell, dev_target};
 use crate::assets::Icon;
-use crate::connect::Ask;
+use crate::connect::{Ask, plainly};
 use crate::db::{Connection, Credentials, Target};
 use crate::grid::ResultGrid;
 use crate::io::Io;
@@ -53,6 +53,9 @@ pub(super) struct Moving {
     pub(super) card: Option<Box<[SharedString]>>,
     /// When the connection opened, for the card.
     pub(super) since: Option<SystemTime>,
+    /// The window isn't connected, and wasn't before it began to be again:
+    /// the bar over it stays until it is.
+    pub(super) offline: bool,
 }
 
 /// A connection that dropped, while it is tried again.
@@ -161,7 +164,14 @@ impl Shell {
                             error.connect_problem(),
                             ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
                         );
-                        last = Some(error.to_string());
+                        last = shell
+                            .read_with(cx, |shell, _| {
+                                let target = shell.where_connected()?;
+                                let problem = error.connect_problem();
+                                Some(plainly(problem, &target, &error.to_string()))
+                            })
+                            // The window closed meanwhile.
+                            .unwrap_or_default();
                         if refused {
                             break;
                         }
@@ -196,7 +206,7 @@ impl Shell {
 
     /// Where the window connects: its saved connection's place, else the
     /// place it was opened at.
-    fn where_connected(&self) -> Option<Target> {
+    pub(super) fn where_connected(&self) -> Option<Target> {
         match (&self.saved, &self.unsaved_target) {
             (Some(saved), _) => Some(windows::target_of(saved)),
             // The new attempt's own copy.
@@ -232,8 +242,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// Every try failed: an ordinary failed connection, with Reconnect.
-    fn gave_up(&mut self, error: Option<&str>, cx: &mut Context<Self>) {
+    /// Every try failed, the last for `why`: the window is offline, with
+    /// Connect.
+    fn gave_up(&mut self, why: Option<&str>, cx: &mut Context<Self>) {
         let lost = self.moving.lost.take();
         let (Link::Open { label, .. }, Some(target)) = (&self.link, self.where_connected()) else {
             return;
@@ -242,16 +253,19 @@ impl Shell {
             .as_ref()
             .and_then(|lost| lost.at.as_deref())
             .map_or_else(String::new, |at| format!(" at {at}"));
-        let message = format!(
-            "lost{at}, and reconnecting failed: {}",
-            error.unwrap_or("the server didn't answer")
+        let why = format!(
+            "Lost the connection{at}. {}",
+            why.unwrap_or("The server didn’t answer.")
         );
-        self.link = Link::Failed {
+        // On the database it was on, which may not be the one saved.
+        let database = self.link.scope().database.into();
+        self.link = Link::Offline {
             // The failed link's own copy of the name.
             label: label.clone(),
-            message: message.into(),
-            target,
+            why: Some(why.into()),
+            target: Target { database, ..target },
         };
+        self.moving.offline = true;
         cx.notify();
     }
 
@@ -327,6 +341,134 @@ impl Shell {
         )
     }
 
+    /// Whether the window goes on without a connection, or is getting one
+    /// after that.
+    pub(super) const fn is_offline(&self) -> bool {
+        self.moving.offline
+    }
+
+    /// Across the top of a window that isn't connected: that it isn't and
+    /// why, that what is saved is here, and Connect, with the password
+    /// asked for only where the server wanted it.
+    pub(super) fn offline_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        if !self.is_offline() {
+            return None;
+        }
+        let connecting = matches!(self.link, Link::Connecting { .. });
+        let said = match &self.link {
+            Link::Connecting { target, .. } => {
+                format!("Connecting to {}:{}…", target.host, target.port)
+            }
+            Link::Offline { why: Some(why), .. } => {
+                format!("{why} Your saved work is here; the rest waits.")
+            }
+            Link::Offline { why: None, .. } | Link::Open { .. } => {
+                "You’re offline. Your saved work is here; what needs the database waits.".to_owned()
+            }
+        };
+        let saved = self.saved.as_ref().map(|saved| saved.id);
+        let button = if connecting {
+            Button::new("offline-cancel", "Cancel").small()
+        } else {
+            Button::new("offline-connect", "Connect")
+                .kind(Kind::Primary)
+                .small()
+        };
+        Some(
+            div()
+                .debug_selector(|| "offline-bar".to_owned())
+                .flex_none()
+                .h(px(TOOLBAR))
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .px(px(S4))
+                .bg(rgb(palette.pending))
+                .text_color(rgb(palette.warning))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .body()
+                .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
+                .child(div().flex_1().min_w_0().truncate().child(said))
+                .children(saved.map(|id| {
+                    Button::new("offline-edit", "Edit connection")
+                        .small()
+                        .kind(Kind::Quiet)
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            Self::show_launcher(Ask::Edit(id), cx);
+                        }))
+                }))
+                .children(
+                    self.asked
+                        .as_ref()
+                        .filter(|_| !connecting)
+                        .map(|(field, _)| {
+                            // An entity handle is a cheap reference.
+                            div().w(px(220.)).child(field.clone())
+                        }),
+                )
+                .child(
+                    button
+                        .render(palette)
+                        .debug_selector(|| "offline-connect".to_owned())
+                        .on_click(cx.listener(|shell, _, _, cx| shell.connect_pressed(cx))),
+                ),
+        )
+    }
+
+    /// `SEQUELIZER_DEV_OFFLINE=converse|dashboards|questions`: that
+    /// section, with what is newest there opened, in a window opened
+    /// without connecting. For development, never in normal use.
+    pub(super) fn dev_offline(&self, window: &gpui::Window, cx: &Context<Self>) {
+        let section = std::env::var("SEQUELIZER_DEV_OFFLINE").unwrap_or_default();
+        if !self.is_offline() || section.len() < 2 {
+            return;
+        }
+        cx.spawn_in(window, async move |shell, cx| {
+            // Once the store's lists are read.
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            shell
+                .update_in(cx, |shell, window, cx| match &*section {
+                    "converse" => shell.open_converse(window, cx),
+                    "dashboards" => {
+                        let view = shell.dashboards.view.read(cx);
+                        let first = view.tiles(cx).next().map(|(on, ..)| on.id);
+                        if let Some(id) = first {
+                            shell.show_dashboard(id, window, cx);
+                        }
+                    }
+                    _ => {
+                        let first = shell.questions.view.read(cx).all().first().map(|q| q.id);
+                        if let Some(id) = first {
+                            shell.show_question(id, window, cx);
+                        }
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The bar's button: Connect, with the password typed if one was
+    /// wanted; or, while it is connecting, Cancel.
+    fn connect_pressed(&mut self, cx: &mut Context<Self>) {
+        if let Link::Connecting { label, target, .. } = &self.link {
+            // Replacing the link lets the attempt go.
+            self.link = Link::Offline {
+                label: label.clone(),
+                why: None,
+                target: target.clone(),
+            };
+            cx.notify();
+        } else if self.asked.is_some() {
+            self.connect_asked(cx);
+        } else {
+            self.reconnect(cx);
+        }
+    }
+
     // ---- The connection card ----
 
     /// Opens or closes the card over the status bar.
@@ -397,7 +539,7 @@ impl Shell {
             (_, Some(_)) => ("Reconnecting…", palette.amber),
             (Link::Open { .. }, None) => ("Connected", palette.ok),
             (Link::Connecting { .. }, None) => ("Connecting…", palette.amber),
-            (Link::Failed { .. }, None) => ("Not connected", palette.danger),
+            (Link::Offline { .. }, None) => ("Not connected", palette.danger),
         };
         div()
             .flex()
@@ -560,7 +702,7 @@ impl Shell {
                 let database: Box<str> = connection.database().into();
                 self.switch_database(&database, cx);
             }
-            Link::Failed { .. } => self.reconnect(cx),
+            Link::Offline { .. } => self.reconnect(cx),
             Link::Connecting { .. } => {}
         }
     }

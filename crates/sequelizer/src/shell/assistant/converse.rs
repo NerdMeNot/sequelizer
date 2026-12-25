@@ -410,16 +410,19 @@ impl ConverseView {
             .pb(px(S1 + 2.))
             .child(add)
             .child(div().flex_1())
-            .child(
-                assistant
-                    .reach(palette)
-                    .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
-            )
-            .child(
-                assistant
-                    .model_button(palette)
-                    .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
-            )
+            // Neither is known before the window is connected.
+            .when(assistant.place.is_some(), |foot| {
+                foot.child(
+                    assistant
+                        .reach(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
+                )
+                .child(
+                    assistant
+                        .model_button(palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
+                )
+            })
             .children(self.panel(cx));
         // An entity handle is a cheap reference.
         let input = assistant.composer.clone();
@@ -485,8 +488,9 @@ impl ConverseView {
             // Entity handles are cheap references.
             return page(column(STARTING).child(setup.clone()));
         }
+        let connected = assistant.place.is_some();
         let title = assistant.place.as_ref().map_or_else(
-            || "Connect to a database to ask about it.".to_owned(),
+            || "Connect to ask about this database.".to_owned(),
             |place| format!("What do you want to know about {}?", place.database),
         );
         page(
@@ -496,7 +500,8 @@ impl ConverseView {
                 .gap(px(S4))
                 .child(div().greeting().child(title))
                 .child(self.composer(window, cx))
-                .child(self.starting(palette, cx)),
+                // What they ask about is read once it is connected.
+                .when(connected, |page| page.child(self.starting(palette, cx))),
         )
     }
 

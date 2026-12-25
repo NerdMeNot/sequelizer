@@ -21,7 +21,7 @@ use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{icon, icon_button, tip};
-use crate::windows::{self, Opening};
+use crate::windows::{self, Opening, Then};
 
 mod files;
 mod form;
@@ -33,6 +33,8 @@ mod steps;
 
 pub use form_view::bind_keys;
 
+pub use guess::plainly;
+
 use form::{Database, Form, FormEvent, Menu, Tab};
 
 /// What the window is asked to show.
@@ -43,8 +45,8 @@ pub enum Ask {
     /// A new connection; with a URL, typed into the URL tab.
     New(Option<Box<str>>),
     Edit(i64),
-    /// Select it and open its window.
-    Open(i64),
+    /// Select it, connect to it, and show this in its window.
+    Open(i64, Then),
 }
 
 /// The list's width beside the form.
@@ -98,11 +100,14 @@ impl std::fmt::Debug for Connections {
 impl Connections {
     pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
         let password = cx.new(|cx| TextField::new("", cx).secret());
-        let password_events =
-            cx.subscribe(&password, |page, _, event: &FieldEvent, cx| match event {
+        let password_events = cx.subscribe_in(
+            &password,
+            window,
+            |page, _, event: &FieldEvent, window, cx| match event {
                 FieldEvent::Changed => page.card.typed(cx),
-                FieldEvent::Submit => page.connect_shown(cx),
-            });
+                FieldEvent::Submit => page.connect_shown(window, cx),
+            },
+        );
         let page = Self {
             focus: cx.focus_handle(),
             saved: None,
@@ -221,11 +226,12 @@ impl Connections {
         let find = |id: i64| saved.iter().find(|s| s.id == id).cloned();
         match ask {
             Ask::List => {}
-            Ask::Open(id) => {
-                if let Some(saved) = find(id) {
+            Ask::Open(id, then) => {
+                if saved.iter().any(|s| s.id == id) {
                     self.close_form(window, cx);
                     self.select(Some(id), cx);
-                    cx.defer(move |cx| windows::open_saved(saved, None, cx));
+                    self.card.hold(then);
+                    self.connect_shown(window, cx);
                 }
             }
             Ask::New(url) => self.open_form(None, false, window, cx, |form, cx| {
@@ -309,6 +315,8 @@ impl Connections {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Form, &mut Context<Form>),
     ) {
+        // A connection being made would take the window from the form.
+        self.card.stop();
         // The form keeps its own list to pick from while it is open.
         let environments = self.environments.clone();
         let databases = self.databases();
@@ -362,9 +370,9 @@ impl Connections {
                     connection: connection.clone(),
                     new: *new,
                 };
-                cx.defer(move |cx| {
-                    windows::open_work(opening, cx);
-                });
+                // This window becomes its own.
+                let here = window.window_handle().downcast();
+                cx.defer(move |cx| windows::open_from(here, opening, Then::AsLeft, cx));
                 self.form = None;
                 self.focus.focus(window, cx);
                 Self::reload(Some(saved.id), window, cx);
@@ -392,7 +400,19 @@ impl Connections {
     /// closing would lose.
     pub fn busy(&self) -> bool {
         let first = self.saved.as_ref().is_none_or(Vec::is_empty);
-        (self.form.is_some() && !first) || self.card.connecting()
+        (self.form.is_some() && !first)
+            || self.card.connecting()
+            || matches!(self.pending, Some(Ask::Open(..)))
+    }
+
+    /// Whether it is busy, or says why a connection couldn't be made.
+    pub fn in_use(&self) -> bool {
+        self.busy() || self.card.stopped()
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub const fn connecting(&self) -> bool {
+        self.card.connecting()
     }
 
     /// Reads the saved list again, keeping the selection.

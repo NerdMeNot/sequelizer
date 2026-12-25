@@ -2,8 +2,8 @@
 //! completely, as an IDE's window holds one project; a window holding none
 //! is Connections, where they are made and kept. Opening a saved
 //! connection that already has a window brings that window forward;
-//! otherwise it gets a window of its own, and a Connections window that
-//! was only waiting closes. Settings comes over the window in front.
+//! otherwise a Connections window connects to it and becomes its window
+//! once the server answers. Settings comes over the window in front.
 //!
 //! The windows' handles are app state, changed only from the UI thread
 //! through `cx.update_global`; each drops out when GPUI says it closed.
@@ -42,6 +42,41 @@ pub enum Opening {
         connection: Box<Connection>,
         new: bool,
     },
+    /// Without connecting, for what is saved there: its server doesn't
+    /// answer. The window says so, and connects once it is told to.
+    Offline { saved: SavedConnection },
+}
+
+/// What a saved connection's window shows once it is open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Then {
+    /// As it was left.
+    #[default]
+    AsLeft,
+    /// This statement in a new tab, unrun. Carried from the environment
+    /// `from`, its tab says so, and on a protected environment its first
+    /// run waits for the database's name.
+    Write {
+        sql: Box<str>,
+        from: Option<Box<str>>,
+    },
+    /// A table or a question another window asked to see here.
+    See(Pending),
+}
+
+impl Then {
+    fn show(self, shell: &InWindow<Shell>, cx: &mut App) {
+        let shown = shell.update(cx, |shell, window, cx| match self {
+            Self::AsLeft => {}
+            Self::Write { sql, from } => match from {
+                Some(from) => shell.carry_in(&sql, from, window, cx),
+                None => shell.new_tab(&sql, window, cx),
+            },
+            Self::See(what) => shell.open_when_connected(what, cx),
+        });
+        // A window closed meanwhile has nothing to show.
+        shown.ok();
+    }
 }
 
 impl Opening {
@@ -54,7 +89,7 @@ impl Opening {
                 saved: None,
                 ..
             } => Some(target.clone()),
-            Self::Connect { .. } | Self::Open { .. } => None,
+            Self::Connect { .. } | Self::Open { .. } | Self::Offline { .. } => None,
         }
     }
 
@@ -64,7 +99,7 @@ impl Opening {
                 Some(saved) => Some(saved.id),
                 None => None,
             },
-            Self::Open { saved, .. } => Some(saved.id),
+            Self::Open { saved, .. } | Self::Offline { saved } => Some(saved.id),
         }
     }
 }
@@ -286,40 +321,6 @@ pub fn connection_of(saved: i64, cx: &App) -> Option<Connection> {
     handle.read(cx).ok()?.connection(cx)
 }
 
-/// Opens (or brings forward) `saved`'s window, with `what` opened in it
-/// once it is connected: a table ⌘P found on another environment, a
-/// question that can't be answered on this one.
-pub fn open_saved_at(saved: SavedConnection, what: Pending, cx: &mut App) {
-    let id = saved.id;
-    if let Some(handle) = find(cx, |frame, _| frame.saved() == Some(id)) {
-        in_frame(handle, cx, |frame, _, cx| frame.open_pending(what, cx));
-        return;
-    }
-    let credentials = Credentials::of(&saved);
-    let target = target_of(&saved);
-    let label = saved.name.clone();
-    let ready = prepared(target, cx);
-    cx.spawn(async move |cx| {
-        let target = ready.await;
-        let opening = Opening::Connect {
-            target,
-            credentials: Box::new(credentials),
-            label,
-            saved: Some(saved),
-        };
-        let Some(shell) = cx.update(|cx| open_work(opening, cx)) else {
-            return;
-        };
-        // A window closed meanwhile has nothing to open.
-        shell
-            .update(cx, |shell, _, cx| {
-                shell.open_when_connected(what, cx);
-            })
-            .ok();
-    })
-    .detach();
-}
-
 /// What every other open window holds, in the order they opened: all but
 /// the one holding the workspace `this`.
 pub fn others(this: gpui::EntityId, cx: &App) -> Vec<gpui::SharedString> {
@@ -453,26 +454,40 @@ pub fn show_launcher(ask: Ask, cx: &mut App) {
 }
 
 /// The workspace for `opening`: the window its saved connection already
-/// has, brought forward, or a window of its own. A Home window left idle
-/// by it closes (one in the middle of a form stays).
-pub fn open_work(opening: Opening, cx: &mut App) -> Option<InWindow<Shell>> {
+/// has, brought forward; else the Connections window `at` it was opened
+/// from, which becomes it; else a window of its own. Any other
+/// Connections window left idle by it closes (one in the middle of
+/// something stays).
+pub fn open_work(
+    opening: Opening,
+    at: Option<WindowHandle<Frame>>,
+    cx: &mut App,
+) -> Option<InWindow<Shell>> {
     let saved = opening.saved_id();
     let existing = saved.and_then(|id| find(cx, |frame, _| frame.saved() == Some(id)));
-    let fresh = existing.is_none();
-    let frame = match existing {
-        Some(frame) => frame,
-        None => new_frame(cx)?,
+    let here = at.filter(|at| at.read(cx).is_ok_and(Frame::is_home));
+    let (frame, fresh) = match (existing, here) {
+        (Some(frame), _) => (frame, false),
+        (None, Some(frame)) => (frame, true),
+        (None, None) => (new_frame(cx)?, true),
     };
-    let view = in_frame(frame, cx, |frame, window, cx| {
+    let act = |frame: &mut Frame, window: &mut Window, cx: &mut Context<Frame>| {
         frame.open_work(opening, window, cx)
-    })?;
+    };
+    let view = if here == Some(frame) {
+        // It is where the person pressed Connect, a while ago by now:
+        // whatever they have gone to meanwhile stays in front.
+        frame.update(cx, act).ok()?
+    } else {
+        in_frame(frame, cx, act)?
+    };
     if fresh {
         let idle: Vec<_> = frames(cx)
             .into_iter()
             .filter(|f| *f != frame)
             .filter(|f| {
                 f.read(cx)
-                    .is_ok_and(|home| home.is_home() && !home.busy(cx))
+                    .is_ok_and(|home| home.is_home() && !home.in_use(cx))
             })
             .collect();
         cx.defer(move |cx| {
@@ -487,49 +502,33 @@ pub fn open_work(opening: Opening, cx: &mut App) -> Option<InWindow<Shell>> {
     Some(InWindow { frame, view })
 }
 
-/// Opens a saved connection's workspace, with its password from the
-/// Keychain and its bastion's trusted keys from the store.
-///
-/// With `statement`, the workspace then opens it in a new tab, unrun: a
-/// statement picked from "Pick up where you left off".
-pub fn open_saved(saved: SavedConnection, statement: Option<Box<str>>, cx: &App) {
-    open_saved_from(saved, statement, None, cx);
+/// [`open_work`], from the Connections window `at`, with `then` shown in
+/// it.
+pub fn open_from(at: Option<WindowHandle<Frame>>, opening: Opening, then: Then, cx: &mut App) {
+    if let Some(shell) = open_work(opening, at, cx) {
+        then.show(&shell, cx);
+    }
 }
 
-/// [`open_saved`], with `statement` carried from the window of the
-/// environment `from`: its tab says so, and on a protected environment
-/// its first run waits for the database's name.
-pub fn open_saved_from(
-    saved: SavedConnection,
-    statement: Option<Box<str>>,
-    from: Option<Box<str>>,
-    cx: &App,
-) {
-    let credentials = Credentials::of(&saved);
-    let target = target_of(&saved);
-    let label = saved.name.clone();
-    let ready = prepared(target, cx);
-    cx.spawn(async move |cx| {
-        let target = ready.await;
-        let opening = Opening::Connect {
-            target,
-            credentials: Box::new(credentials),
-            label,
-            saved: Some(saved),
-        };
-        let opened = cx.update(|cx| open_work(opening, cx));
-        let (Some(shell), Some(sql)) = (opened, statement) else {
-            return;
-        };
-        // A window closed meanwhile has no tab to open.
-        shell
-            .update(cx, |shell, window, cx| match from {
-                Some(from) => shell.carry_in(&sql, from, window, cx),
-                None => shell.new_tab(&sql, window, cx),
-            })
-            .ok();
-    })
-    .detach();
+/// Opens saved connection `id` with `then` shown: its window brought
+/// forward if it has one. Else it is connected to in a Connections
+/// window, which becomes its workspace only once the server answers, and
+/// says why in plain words if it doesn't.
+pub fn open_saved(id: i64, then: Then, cx: &mut App) {
+    if let Some(frame) = find(cx, |frame, _| frame.saved() == Some(id)) {
+        let view = in_frame(frame, cx, Frame::show_work);
+        if let Some(view) = view.flatten() {
+            then.show(&InWindow { frame, view }, cx);
+        }
+        return;
+    }
+    // One in the middle of something else is left to it.
+    let free = find(cx, |frame, cx| frame.is_home() && !frame.busy(cx));
+    if let Some(handle) = free.or_else(|| new_frame(cx)) {
+        in_frame(handle, cx, |frame, window, cx| {
+            frame.show_home(Ask::Open(id, then), window, cx);
+        });
+    }
 }
 
 /// Where a saved connection is, owned for the IO thread. The trusted keys

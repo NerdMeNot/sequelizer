@@ -33,6 +33,38 @@ pub struct Kept {
 const THREADS: u32 = 200;
 
 impl Store {
+    /// Whether anything a person made is kept for saved connection `id`:
+    /// a question or a dashboard of `team`'s database; saved SQL, a query
+    /// left open or (where `conversations` can be read) a conversation of
+    /// its own, kept under `here`. It can be reached without connecting.
+    pub fn has_work(
+        &self,
+        id: i64,
+        team: Scope<'_>,
+        here: Scope<'_>,
+        conversations: bool,
+    ) -> Result<bool> {
+        let found = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM question WHERE connection = ?1 AND database = ?2)
+                 OR EXISTS (SELECT 1 FROM dashboard WHERE connection = ?1 AND database = ?2)
+                 OR EXISTS (SELECT 1 FROM saved_sql WHERE connection = ?3 AND database = ?4)
+                 OR (?5 AND EXISTS (SELECT 1 FROM thread
+                                    WHERE connection = ?3 AND database = ?4))
+                 OR EXISTS (SELECT 1 FROM open_tab
+                            WHERE connection = ?6 AND kind = 'query' AND trim(sql) <> '')",
+            params![
+                team.connection,
+                team.database,
+                here.connection,
+                here.database,
+                conversations,
+                id
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(found)
+    }
+
     /// The questions and dashboards of `team`'s database, by name, then the
     /// newest conversations of the connection `here`.
     pub fn kept(&self, team: Scope<'_>, here: Scope<'_>) -> Result<Vec<Kept>> {
@@ -204,6 +236,33 @@ mod tests {
             "not an older version, nor a read that failed"
         );
         assert_eq!(store.kept(HERE, TEAM).unwrap(), []);
+    }
+
+    #[test]
+    fn work_kept_for_a_database_is_known_of_without_connecting() {
+        let store = Store::open_in_memory().unwrap();
+        let has = |store: &Store, talks| store.has_work(1, TEAM, HERE, talks).unwrap();
+        assert!(!has(&store, true));
+
+        // A conversation counts only where it can be read.
+        store
+            .start_thread(HERE, "Refunds?", SystemTime::now())
+            .unwrap();
+        assert!(has(&store, true));
+        assert!(!has(&store, false));
+
+        store.save_sql(HERE, "Refunds", "SELECT 1").unwrap();
+        assert!(has(&store, false));
+        assert!(!store.has_work(1, TEAM, TEAM, false).unwrap(), "not its");
+
+        let mut store = Store::open_in_memory().unwrap();
+        let new = NewQuestion {
+            name: "Refunds".into(),
+            asks: asks("SELECT 1"),
+            ..NewQuestion::default()
+        };
+        store.save_question(TEAM, &new).unwrap();
+        assert!(has(&store, false));
     }
 
     #[test]

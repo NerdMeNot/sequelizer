@@ -32,7 +32,7 @@ use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
 use self::edit::Edit;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
-use super::questions::reader::Reader;
+use super::questions::reader::{OFFLINE, Reader};
 use super::questions::sheet::{Missing, Sheet, Value, Values, value_said};
 use super::questions::{Answered, Questions, absent, answer_of, today};
 use super::value::ValuePicker;
@@ -124,6 +124,13 @@ struct TileAnswer {
     /// What was answered; none to have it read again.
     asked: Option<Asked>,
     answer: Answer,
+}
+
+impl TileAnswer {
+    /// Whether it waits for the window to be connected.
+    fn is_offline(&self) -> bool {
+        matches!(&self.answer, Answer::Failed(why) if *why == OFFLINE)
+    }
 }
 
 /// The small panel open over the page.
@@ -262,6 +269,19 @@ impl Dashboards {
         self.open = None;
         self.seen.clear();
         self.keep(|_, _| Ok(()), |_, _, _| {}, cx);
+    }
+
+    /// The window connected, having opened without: the tiles that
+    /// couldn't be read are.
+    pub(super) fn connected(&mut self, cx: &mut Context<Self>) {
+        for open in self.open.iter_mut().chain(&mut self.seen) {
+            for tile in &mut open.answers {
+                if tile.is_offline() {
+                    tile.asked = None;
+                }
+            }
+        }
+        self.read(cx);
     }
 
     pub(super) fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -750,7 +770,10 @@ impl Dashboards {
             view.update(cx, |view, cx| {
                 if let Some(open) = view.opened(id) {
                     open.reading = None;
-                    open.read_at = Some(Instant::now());
+                    // Offline, nothing was.
+                    if !open.answers.iter().any(TileAnswer::is_offline) {
+                        open.read_at = Some(Instant::now());
+                    }
                 }
                 cx.notify();
             })

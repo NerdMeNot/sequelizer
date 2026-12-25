@@ -17,7 +17,7 @@ use gpui::{
 use crate::assets::Icon;
 use crate::connect::{Ask, Connections};
 use crate::settings::{self, Settings};
-use crate::shell::{Pending, Shell};
+use crate::shell::Shell;
 use crate::theme::size::{S3, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -134,6 +134,29 @@ impl Frame {
         self.home.read(cx).busy()
     }
 
+    /// Whether Home shows something the person has yet to read: it is
+    /// busy, or says why a connection couldn't be made.
+    pub fn in_use(&self, cx: &App) -> bool {
+        self.home.read(cx).in_use()
+    }
+
+    #[cfg(all(test, feature = "server-tests"))]
+    pub const fn home(&self) -> &Entity<Connections> {
+        &self.home
+    }
+
+    /// The workspace this window holds, shown.
+    pub fn show_work(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Shell>> {
+        // Entity handles are cheap references.
+        let shell = self.shell()?.clone();
+        self.go(Page::Work, window, cx);
+        Some(shell)
+    }
+
     /// The workspace for `opening`, in this window: the one it holds if it
     /// is the same saved connection, else a new one. Only a Home window is
     /// given a new connection (`windows::open_work` sees to it).
@@ -236,13 +259,6 @@ impl Frame {
         )
     }
 
-    /// Opens `table` in this window's workspace once it is connected.
-    pub fn open_pending(&self, what: Pending, cx: &mut Context<Self>) {
-        if let Some(shell) = self.shell() {
-            shell.update(cx, |shell, cx| shell.open_when_connected(what, cx));
-        }
-    }
-
     /// Shows the workspace's tab numbered `number`.
     pub fn show_tab(&self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shell) = self.shell() {
@@ -278,6 +294,9 @@ impl Frame {
         if crate::windows::count(cx) > 1 {
             window.remove_window();
         } else {
+            // When it was last used may have changed since it was read.
+            self.home
+                .update(cx, |_, cx| Connections::reread(window, cx));
             self.go(Page::Home, window, cx);
         }
     }

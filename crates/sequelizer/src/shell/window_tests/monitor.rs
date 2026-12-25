@@ -210,7 +210,7 @@ fn monitor_is_there_before_the_server_answers(cx: &mut TestAppContext) {
     };
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
     until(cx, "it refused", |cx| {
-        shell.read_with(cx, |s, _| matches!(s.link, Link::Failed { .. }))
+        shell.read_with(cx, |s, _| matches!(s.link, Link::Offline { .. }))
     });
     // Converse joins the rail once its switch is read, over Monitor.
     until(cx, "the AI switch", |cx| cx.read(crate::ai_switch::in_app));

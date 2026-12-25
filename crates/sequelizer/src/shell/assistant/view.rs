@@ -598,6 +598,9 @@ impl Assistant {
                 "It goes on by itself: work on, or start another conversation.".to_owned()
             }
             (true, None) => format!("{answering} Type your next question: it waits for this one."),
+            (false, Some(_)) if self.place.is_none() => {
+                "Your question is asked once you\u{2019}re connected.".to_owned()
+            }
             (false, Some(_)) if self.reading_tables() => {
                 "Reading this database's tables first; then your question is asked.".to_owned()
             }

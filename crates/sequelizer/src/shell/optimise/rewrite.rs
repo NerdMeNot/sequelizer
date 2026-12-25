@@ -557,7 +557,7 @@ fn version(
         .child(
             div()
                 .px(px(S4))
-                .py(px(S2 + S1))
+                .py(px(S3))
                 .flex()
                 .items_center()
                 .border_b_1()

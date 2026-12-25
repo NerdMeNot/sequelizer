@@ -45,7 +45,6 @@ const ICONS: &[(&str, &str)] = &[
     icon!("bookmark.svg"),
     icon!("scales.svg"),
     icon!("sparkle.svg"),
-    icon!("wrench.svg"),
     icon!("history.svg"),
     icon!("trash.svg"),
     icon!("arrow-up.svg"),
@@ -117,7 +116,6 @@ pub enum Icon {
     Scales,
     Sparkle,
     /// The settings.
-    Wrench,
     /// The rail's History: statements run before.
     History,
     /// Delete one thing from a list.
@@ -207,7 +205,6 @@ impl Icon {
             Self::Bookmark => "icons/bookmark.svg",
             Self::Scales => "icons/scales.svg",
             Self::Sparkle => "icons/sparkle.svg",
-            Self::Wrench => "icons/wrench.svg",
             Self::History => "icons/history.svg",
             Self::Trash => "icons/trash.svg",
             Self::ArrowUp => "icons/arrow-up.svg",
@@ -337,7 +334,6 @@ mod tests {
             Icon::Bookmark,
             Icon::Scales,
             Icon::Sparkle,
-            Icon::Wrench,
             Icon::History,
             Icon::Trash,
             Icon::ArrowUp,

@@ -1195,7 +1195,10 @@ fn a_table_reads_no_rows_until_data_is_shown(cx: &mut TestAppContext) {
         view.load(&connection, cx);
     });
     let started = std::time::Instant::now();
-    while view.read_with(cx, |v, _| v.table().is_none()) {
+    assert!(view.read_with(cx, |v, _| v.reading()));
+    while view.read_with(cx, |v, _| v.reading()) {
+        // Read again under what is shown: the page is never blank meanwhile.
+        assert!(view.read_with(cx, |v, _| v.table().is_some()));
         assert!(started.elapsed().as_secs() < 10, "the table never came");
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(5));

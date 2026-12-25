@@ -30,7 +30,9 @@ use crate::io::Io;
 use crate::licences::Licences;
 use crate::local::Local;
 use crate::shortcuts::Shortcuts;
-use crate::theme::size::{ICON, LIST, LIST_ROW, PAGE, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{
+    ICON, LIST, LIST_ROW, PAGE, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6, TIGHT,
+};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, badge, icon};
@@ -890,7 +892,7 @@ fn labelled(
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .child(
             div()
                 .small()
@@ -967,7 +969,7 @@ fn pick_row(
         .flex()
         .items_center()
         .gap(px(S3))
-        .py(px(6.))
+        .py(px(TIGHT))
         .px(px(S1))
         .rounded(px(RADIUS))
         .small()
@@ -1323,7 +1325,7 @@ impl Settings {
                 .map_or_else(String::new, |page| format!("Get one at {page}. "))
         );
         card(palette)
-            .child(div().headline().child(sequelizer_ai::display_name(vendor)))
+            .child(div().heading().child(sequelizer_ai::display_name(vendor)))
             .when_some(ai::key_in_environment(vendor).filter(|_| needs_key), |d, env| {
                 d.child(note(
                     palette,
@@ -1463,7 +1465,6 @@ impl Settings {
                 "Check again"
             },
         )
-        .small()
         .disabled(running)
         .render(palette)
         .on_click(cx.listener(move |settings, _, _, cx| {
@@ -1545,7 +1546,6 @@ impl Settings {
             .when(replaces, |d| {
                 d.child(
                     Button::new("key-replace", "Replace")
-                        .small()
                         .render(palette)
                         .on_click(cx.listener(|settings, _, window, cx| {
                             settings.replacing = true;
@@ -1559,7 +1559,6 @@ impl Settings {
             })
             .child(
                 Button::new("key-remove", "Remove")
-                    .small()
                     .render(palette)
                     .on_click(cx.listener(move |_, _, window, cx| {
                         Self::remove(vendor, window, cx);
@@ -1690,7 +1689,7 @@ impl Settings {
                 div()
                     .flex()
                     .gap(px(S3))
-                    .py(px(6.))
+                    .py(px(TIGHT))
                     .border_b_1()
                     .border_color(rgb(palette.line))
                     .small()

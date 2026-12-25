@@ -16,7 +16,7 @@ use crate::assets::Icon;
 use crate::field::TextField;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, ICON_BUTTON, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{ICON, ICON_BUTTON, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, icon_button, segmented};
 
@@ -433,14 +433,12 @@ impl Settings {
             .child(div().w(px(180.)).child(self.environments.rename.clone()))
             .child(
                 Button::new("env-rename-keep", "Rename")
-                    .small()
                     .render(palette)
                     .on_click(cx.listener(|settings, _, _, cx| settings.finish_rename(cx))),
             )
             .child(
                 Button::new("env-rename-cancel", "Cancel")
                     .kind(Kind::Quiet)
-                    .small()
                     .render(palette)
                     .on_click(cx.listener(|settings, _, _, cx| {
                         settings.environments.renaming = None;
@@ -474,7 +472,6 @@ impl Settings {
             .child(div().w(px(220.)).child(self.environments.add.clone()))
             .child(
                 Button::new("env-add", "Add")
-                    .small()
                     .disabled(self.environments.add.read(cx).text().trim().is_empty())
                     .render(palette)
                     .debug_selector(|| "env-add".to_owned())
@@ -483,7 +480,6 @@ impl Settings {
             .child(
                 Button::new("env-add-cancel", "Cancel")
                     .kind(Kind::Quiet)
-                    .small()
                     .render(palette)
                     .on_click(cx.listener(|settings, _, _, cx| {
                         settings.environments.adding = false;
@@ -527,7 +523,7 @@ impl Settings {
                         .items_center()
                         .gap(px(S2))
                         .child(dot(palette.hue(Hue::Red), 8.))
-                        .child(div().headline().child(SharedString::from(format!(
+                        .child(div().title().child(SharedString::from(format!(
                             "Make {name} {}?",
                             to.display_name().to_lowercase()
                         )))),
@@ -558,7 +554,7 @@ impl Settings {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .child(
                             div()
                                 .small()

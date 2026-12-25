@@ -301,7 +301,7 @@ impl Meaning {
             .py(px(S4))
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .child(self.fitting_head(&here, palette, cx))
             .when(!fitting.lines.different.is_empty(), |d| {
                 d.child(different(&fitting.lines.different, &here, palette, cx))
@@ -334,7 +334,7 @@ impl Meaning {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().headline().child(format!("How {here} differs")))
+                    .child(div().heading().child(format!("How {here} differs")))
                     .child(div().body().text_color(rgb(palette.muted)).child(format!(
                         "What is written about {} is used here too, unless {here}\u{2019}s own data disagrees.",
                         self.place.database

@@ -16,6 +16,7 @@ mod io;
 mod licences;
 mod local;
 mod markdown;
+mod motion;
 mod secrets;
 mod settings;
 mod shell;
@@ -138,7 +139,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         };
         windows::open_work(opening, None, cx);
     } else {
-        windows::show_launcher(dev_ask(), cx);
+        windows::launch(dev_ask(), cx);
     }
     // SEQUELIZER_DEV_SHORTCUTS: Settings › Shortcuts at start, for
     // screenshots.
@@ -269,11 +270,14 @@ fn launch(ask: Ask, cx: &mut App) {
 }
 
 /// Runs `act` on the window in front, if there is one.
-fn with_window(cx: &mut App, act: impl FnOnce(&mut Window)) {
-    if let Some(front) = cx.active_window() {
-        // A window closing meanwhile has nothing left to act on.
-        front.update(cx, |_, window, _| act(window)).ok();
-    }
+fn with_window(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
+    // Once the key that asked is over: until then the window is in use.
+    cx.defer(|cx| {
+        if let Some(front) = cx.active_window() {
+            // A window closing meanwhile has nothing left to act on.
+            front.update(cx, |_, window, _| act(window)).ok();
+        }
+    });
 }
 
 /// The View menu: the places a window shows, Converse among them only

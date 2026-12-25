@@ -14,7 +14,7 @@ use sequelizer_engine::{Reference, TableDetails};
 use super::{TableEvent, TableView};
 use crate::shell::flat::nothing;
 use crate::theme::Palette;
-use crate::theme::size::{PAGE, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{PAGE, RADIUS_LARGE, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{button_shadow, tip};
 use crate::units;
@@ -228,7 +228,7 @@ impl TableView {
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .rounded(px(RADIUS_LARGE))
             .bg(rgb(palette.raised))
             .border_1()

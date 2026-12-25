@@ -951,7 +951,7 @@ impl Render for Dashboards {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(rgb(palette.tree))
+                    .bg(rgb(palette.page))
                     .text_color(rgb(palette.work_text))
                     .pt(px(self.room))
                     .child(page),

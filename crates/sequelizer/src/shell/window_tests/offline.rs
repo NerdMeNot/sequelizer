@@ -247,3 +247,46 @@ fn a_slow_connection_can_be_cancelled(cx: &TestAppContext) {
     assert!(shell(window, cx).is_none());
     drop(silent);
 }
+
+/// Settings opens over the window it is asked for in, from everything
+/// that asks: a press and a key both happen inside the window they change,
+/// which can only be done once they are over.
+#[gpui::test]
+fn settings_opens_from_the_rail_a_key_and_set_up_ai(cx: &TestAppContext) {
+    let (window, cx) = opening(target().port, false, Then::AsLeft, cx);
+    cx.update(|_, cx| {
+        crate::bind_app(cx);
+        crate::frame::bind_keys(cx);
+    });
+    let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
+    until(cx, "the password is asked for", |cx| {
+        cx.debug_bounds("saved-password").is_some()
+    });
+    home.update(cx, |home, cx| home.type_password("sqz", cx));
+    cx.run_until_parked();
+    click("connect-saved", cx);
+    until(cx, "its window", |cx| shell(window, cx).is_some());
+    let in_settings = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("settings-general").is_some()
+    };
+    let back = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        assert!(!in_settings(cx), "gone back");
+    };
+    assert!(!in_settings(cx));
+
+    click("rail-settings", cx);
+    assert!(in_settings(cx), "from the rail");
+    back(cx);
+    cx.simulate_keystrokes("cmd-,");
+    assert!(in_settings(cx), "from its key");
+    back(cx);
+
+    cx.dispatch_action(crate::shell::ShowConverse);
+    until(cx, "Converse says nobody answers", |cx| {
+        cx.debug_bounds("ai-set-up").is_some()
+    });
+    click("ai-set-up", cx);
+    assert!(in_settings(cx), "from Set up AI");
+}

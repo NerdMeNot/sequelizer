@@ -20,7 +20,7 @@ use crate::shell::questions::list::chart_icon;
 use crate::shell::questions::look::labelled;
 use crate::shell::questions::sheet::value_said;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON, ICON_SMALL, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{CONTROL, ICON, ICON_SMALL, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, icon_button, segmented};
 use crate::units::{count, figure};
@@ -415,7 +415,7 @@ impl Dashboards {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .child(div().medium().child("Shown as"))
                 .children(rows),
         )
@@ -648,7 +648,7 @@ impl Dashboards {
             div()
                 .id(("filter", at))
                 .h(px(CONTROL - 2.))
-                .px(px(10.))
+                .px(px(S3))
                 .flex()
                 .items_center()
                 .rounded(px(RADIUS))
@@ -780,7 +780,7 @@ pub(super) fn listens_chip(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .border_1()
         .cursor_pointer();

@@ -16,7 +16,7 @@ use gpui::{
 use sequelizer_editor::{Editor, Motion, Settings};
 
 use crate::assets::Icon;
-use crate::theme::size::{RADIUS, S2};
+use crate::theme::size::{CONTROL, RADIUS, S2};
 use crate::theme::{self, ty};
 use crate::ui::icon;
 
@@ -52,10 +52,10 @@ actions!(
 );
 
 const CONTEXT: &str = "TextField";
-pub const HEIGHT: f32 = 32.0;
+pub const HEIGHT: f32 = CONTROL;
 /// A field's icon, beside text of the body size.
 const ICON_FIELD: f32 = 14.;
-const PAD: f32 = 10.0;
+const PAD: f32 = 8.0;
 /// A secret's stand-in for each character.
 const DOT: char = '•';
 
@@ -419,7 +419,7 @@ impl Render for TextField {
                             color: rgba(palette.focus).into(),
                             offset: point(px(0.), px(0.)),
                             blur_radius: px(0.),
-                            spread_radius: px(3.),
+                            spread_radius: px(2.),
                         }])
                     })
             })
@@ -503,7 +503,7 @@ impl Element for FieldElement {
             underline: None,
             strikethrough: None,
         };
-        let font_size = px(if view.mono { ty::DATA } else { ty::BODY });
+        let font_size = px(if view.mono { ty::DATA } else { ty::SMALL });
         let line = window
             .text_system()
             .shape_line(text, font_size, &[run], None);

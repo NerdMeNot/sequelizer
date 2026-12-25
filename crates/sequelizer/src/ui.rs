@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::theme::size::{
-    CONTROL, CONTROL_SMALL, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
+    CONTROL, CONTROL_SMALL, HAIR, ICON, ICON_BUTTON, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3,
+    TIGHT,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -138,7 +139,7 @@ impl Button {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .px(px(if self.small { S2 } else { S3 }))
             .rounded(px(RADIUS))
             .small()
@@ -217,7 +218,7 @@ pub fn keys_chip(keys: impl Into<SharedString>, palette: &Palette, on_loud: bool
 pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_none()
-        .px(px(6.))
+        .px(px(TIGHT))
         .rounded(px(RADIUS_SMALL))
         .border_1()
         .border_color(rgb(color))
@@ -236,8 +237,8 @@ pub fn environment_pill(name: impl Into<SharedString>, hue: u32, palette: &Palet
     div()
         .flex_none()
         .px(px(S2))
-        .py(px(2.))
-        .rounded_full()
+        .py(px(HAIR))
+        .rounded(px(RADIUS_SMALL))
         .bg(ground.blend(tint.opacity(0.18)))
         .caption()
         .medium()
@@ -301,7 +302,7 @@ impl Render for Tip {
             .ui()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .px(px(S2))
             .py(px(S1))
             .rounded(px(RADIUS))
@@ -430,8 +431,8 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
         .id(id)
         .flex()
         .flex_none()
-        .gap(px(2.))
-        .p(px(2.))
+        .gap(px(HAIR))
+        .p(px(HAIR))
         .rounded(px(RADIUS))
         .bg(rgb(palette.hover_side))
         .children(
@@ -448,9 +449,9 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .rounded(px(RADIUS - 1.))
+                        .gap(px(TIGHT))
+                        .px(px(S3))
+                        .rounded(px(RADIUS_SMALL))
                         .cursor_pointer()
                         .small()
                         .medium()

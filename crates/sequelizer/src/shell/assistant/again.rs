@@ -12,7 +12,7 @@ use super::{Assistant, State, Turn};
 use crate::assets::Icon;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, S1};
+use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, S1};
 use crate::theme::ty::Type as _;
 use crate::ui::{icon, tip};
 
@@ -232,7 +232,7 @@ pub(super) fn again_controls(
     div()
         .flex()
         .items_center()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .when(count > 1, |d| {
             d.child(step_button(
                 this,

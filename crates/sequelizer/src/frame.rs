@@ -16,6 +16,7 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::connect::{Ask, Connections};
+use crate::motion::arrive;
 use crate::settings::{self, Settings};
 use crate::shell::Shell;
 use crate::theme::size::{S3, TITLE_BAR};
@@ -368,7 +369,7 @@ impl Frame {
                         .on_click(cx.listener(|frame, _, window, cx| frame.go_back(window, cx))),
                 ),
             )
-            .child(div().semibold().child(title))
+            .child(div().body().semibold().child(title))
             .child(div().flex_1())
     }
 }
@@ -391,6 +392,6 @@ impl Render for Frame {
             .on_action(cx.listener(|frame, _: &GoBack, window, cx| frame.go_back(window, cx)))
             .bg(rgb(palette.work))
             .child(self.bar(palette, cx))
-            .child(div().flex_1().min_h_0().children(page))
+            .child(arrive("settings", div().flex_1().min_h_0().children(page)))
     }
 }

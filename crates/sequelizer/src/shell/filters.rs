@@ -17,7 +17,9 @@ use sequelizer_engine::filter::{Family, Filter, Test, TestKind, Unit};
 use crate::assets::Icon;
 use crate::db::{Connection, RowsPlan, TableSource};
 use crate::field::{FieldEvent, TextField};
-use crate::theme::size::{CONTROL, DATA_BAR, PAGE, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{
+    CONTROL, DATA_BAR, HAIR, PAGE, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3,
+};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, popover_shadow};
@@ -611,7 +613,7 @@ impl FilterBar {
                 div()
                     .id(("filter-remove", at))
                     .debug_selector(move || format!("filter-remove-{at}"))
-                    .p(px(2.))
+                    .p(px(HAIR))
                     .rounded(px(RADIUS_SMALL))
                     .hover(|s| s.bg(rgb(palette.hover)))
                     .child(icon(Icon::Close, 12., palette.muted))

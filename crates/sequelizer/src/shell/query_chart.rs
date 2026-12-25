@@ -148,7 +148,7 @@ impl Render for QueryChart {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .headline()
+                                .figure()
                                 .tabular()
                                 .child(headline),
                         )

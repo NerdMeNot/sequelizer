@@ -71,6 +71,7 @@ use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::local::Local;
+use crate::motion::arrive;
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette, size};
 use crate::windows::{self, Opening, Then};
@@ -1156,7 +1157,7 @@ impl Shell {
 
     /// Shows the Connections window, asked to show `ask`.
     fn show_launcher(ask: Ask, cx: &mut Context<Self>) {
-        cx.defer(move |cx| windows::show_launcher(ask, cx));
+        windows::show_launcher(ask, cx);
     }
 
     /// The connection's environment, when it is a saved one; it decides
@@ -4413,31 +4414,38 @@ impl Shell {
         if self.converse_shown() {
             // Entity handles are cheap references.
             let view = self.converse.view.clone();
-            return row.child(div().flex_1().min_w_0().h_full().child(view));
+            return row.child(arrive(
+                "converse",
+                div().flex_1().min_w_0().h_full().child(view),
+            ));
         }
         if self.dashboards_shown() {
             // Entity handles are cheap references.
             let view = self.dashboards.view.clone();
             let bar = self.dashboard_came_bar(palette, cx);
-            return row.child(came::over_page(bar, self.list_open, view));
+            let page = came::over_page(bar, self.list_open, view);
+            return row.child(arrive("dashboards", page));
         }
         if self.optimise_shown() {
             // An entity handle is a cheap reference.
             let view = self.optimise.view.clone();
             let bar = self.slow_bar(palette, cx);
-            return row.child(came::over_page(bar, self.list_open, view));
+            let page = came::over_page(bar, self.list_open, view);
+            return row.child(arrive("optimise", page));
         }
         if self.monitor_shown() {
             // An entity handle is a cheap reference.
             let view = self.monitor.view.clone();
             let bar = self.monitor_came_bar(palette, cx);
-            return row.child(came::over_page(bar, self.list_open, view));
+            let page = came::over_page(bar, self.list_open, view);
+            return row.child(arrive("monitor", page));
         }
         if self.questions_shown() {
             // Entity handles are cheap references.
             let view = self.questions.view.clone();
             let bar = self.question_came_bar(palette, cx);
-            return row.child(came::over_page(bar, self.list_open, view));
+            let page = came::over_page(bar, self.list_open, view);
+            return row.child(arrive("questions", page));
         }
         let row = row
             .when(self.list_open, |row| row.child(self.list(palette, cx)))

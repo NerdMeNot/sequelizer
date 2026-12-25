@@ -9,7 +9,7 @@ use super::enter;
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::ask::{Asking, taken_as};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{HAIR, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind};
 
@@ -40,7 +40,7 @@ pub(super) fn choices(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S2 + 2.))
+                    .gap(px(S2))
                     .child(div().prose().child(which(part, meanings)))
                     .child(div().flex().flex_wrap().gap(px(S2)).children(cards))
                     .when(asking.year_open && part.role == Role::Time, |d| {
@@ -95,8 +95,8 @@ fn choice(
         .debug_selector(move || format!("ask-pick-{part}-{pick}"))
         .flex_1()
         .min_w(px(CHOICE))
-        .px(px(S3 + 2.))
-        .py(px(S2 + 2.))
+        .px(px(S3))
+        .py(px(S2))
         .flex()
         .flex_col()
         .gap(px(S1 / 2.))
@@ -178,7 +178,7 @@ fn months(this: &WeakEntity<Assistant>, palette: &Palette) -> impl IntoElement {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(2.))
+                    .gap(px(HAIR))
                     .children((1..=12u8).map(|month| {
                         let this = WeakEntity::clone(this);
                         let name = sequelizer_context::facts::month_name(month).unwrap_or_default();

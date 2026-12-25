@@ -31,7 +31,7 @@ pub(super) fn figures(figures: &[(Box<str>, Box<str>)], (ran, palette): (&Ran, &
             div()
                 .flex()
                 .flex_col()
-                .child(div().headline().tabular().child(shown))
+                .child(div().figure().child(shown))
                 .child(heading(&said(name), palette))
                 .children(change.map(|c| heading(&c, palette).tabular()))
         }))

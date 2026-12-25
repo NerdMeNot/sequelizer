@@ -15,7 +15,7 @@ use crate::shell::assistant::steps::{At, step, strip};
 use crate::shell::assistant::{Assistant, AssistantEvent, State, Turn};
 use crate::shell::meaning::{Finished, mine_label, says_otherwise};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 use crate::units;
@@ -100,7 +100,7 @@ fn steps(turn: &Turn, described: &Describing, palette: &Palette) -> Option<Div> 
         div()
             .flex()
             .flex_col()
-            .gap(px(S1 + 2.))
+            .gap(px(TIGHT))
             .child(step(
                 ("describe-tables", turn.id),
                 At::Done,
@@ -189,7 +189,7 @@ fn card(
                         .gap(px(S4 * 2.))
                         .children(figures.into_iter().map(|(figure, what)| {
                             div()
-                                .child(div().headline().tabular().child(figure))
+                                .child(div().figure().child(figure))
                                 .child(div().small().text_color(rgb(palette.muted)).child(what))
                         })),
                 )

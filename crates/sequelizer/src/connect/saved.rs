@@ -28,7 +28,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::settings::ON_OFF;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{HAIR, ICON, PAGE, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type;
 use crate::ui::{Button, Kind, dot, icon, icon_button, segmented, tip};
 use crate::units;
@@ -361,11 +361,11 @@ impl Connections {
         let column = div()
             .w(px(WIDE))
             .flex_none()
-            .pt(px(28.))
-            .pb(px(24.))
+            .pt(px(S6))
+            .pb(px(S6))
             .flex()
             .flex_col()
-            .gap(px(20.));
+            .gap(px(PAGE));
         let column = match self.selected_connection() {
             Some(saved) => self.card(saved, column, palette, cx),
             None => column,
@@ -460,7 +460,7 @@ impl Connections {
                     .flex_col()
                     .child(
                         div()
-                            .headline()
+                            .heading()
                             .truncate()
                             .child(SharedString::from(saved.group.name.to_string())),
                     )
@@ -507,7 +507,7 @@ impl Connections {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .child(dot(palette.hue(member.environment.hue), 8.))
                         .child(div().min_w_0().medium().truncate().child(name)),
                 )
@@ -540,7 +540,7 @@ impl Connections {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .child(icon(Icon::Plus, 12., palette.muted))
                     .child("Add environment"),
             )
@@ -605,7 +605,7 @@ impl Connections {
                     .child(url(saved)),
             )
             .child(
-                div().flex_none().pr(px(6.)).child(
+                div().flex_none().pr(px(TIGHT)).child(
                     icon_button("copy-address", copy, copy_color, palette)
                         .tooltip(tip("Copy the address, without its password", None))
                         .on_click(cx.listener(|page, _, _, cx| page.copy_shown(cx))),
@@ -668,14 +668,14 @@ impl Connections {
             .flex()
             .flex_col()
             .gap(px(S3))
-            .p(px(20.))
+            .p(px(PAGE))
             .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(palette.line))
             .child(label(palette, "Password", None))
             .child(
                 div()
-                    .rounded(px(7.))
+                    .rounded(px(RADIUS))
                     .border_1()
                     .border_color(if refused {
                         rgb(palette.danger).into()
@@ -819,7 +819,6 @@ impl Connections {
                 )))
                 .child(
                     Button::new("keep-saved", "Keep it")
-                        .small()
                         .render(palette)
                         .on_click(cx.listener(|page, _, _, cx| {
                             page.card.forgetting = false;
@@ -828,7 +827,6 @@ impl Connections {
                 )
                 .child(
                     Button::new("forget-saved", "Forget")
-                        .small()
                         .render(palette)
                         .text_color(rgb(palette.danger))
                         .on_click(cx.listener(|page, _, _, cx| page.forget_shown(cx))),
@@ -837,7 +835,6 @@ impl Connections {
         line.child(
             Button::new("edit-saved", "Edit")
                 .icon(Icon::Edit)
-                .small()
                 .render(palette)
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.show(Ask::Edit(id), window, cx);
@@ -846,7 +843,6 @@ impl Connections {
         .child(
             Button::new("duplicate-saved", "Duplicate")
                 .icon(Icon::Copy)
-                .small()
                 .render(palette)
                 .on_click(cx.listener(|page, _, window, cx| page.duplicate_shown(window, cx))),
         )
@@ -856,7 +852,6 @@ impl Connections {
             d.child(
                 Button::new("ask-forget", "Forget…")
                     .icon(Icon::Trash)
-                    .small()
                     .render(palette)
                     .text_color(rgb(palette.danger))
                     .on_click(cx.listener(|page, _, _, cx| {
@@ -984,7 +979,7 @@ fn ai_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Connections>)
         .flex()
         .items_center()
         .gap(px(S4))
-        .px(px(20.))
+        .px(px(PAGE))
         .py(px(S3))
         .rounded(px(RADIUS_LARGE))
         .border_1()
@@ -1063,7 +1058,7 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
     div()
         .flex()
         .gap(px(S6))
-        .px(px(20.))
+        .px(px(PAGE))
         .py(px(S4))
         .rounded(px(RADIUS_LARGE))
         .border_1()
@@ -1103,7 +1098,7 @@ fn tile(palette: &Palette, on: bool) -> Div {
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .px(px(S3))
         .rounded(px(RADIUS_LARGE))
         .border_1()

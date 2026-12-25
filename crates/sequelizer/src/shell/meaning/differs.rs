@@ -15,7 +15,7 @@ use sequelizer_context::fits::{self, Choice, Difference, Seen};
 use super::data::Known;
 use super::fit::Fit;
 use crate::assets::Icon;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{ICON_SMALL, PAGE, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
@@ -189,7 +189,7 @@ impl Differs {
             .id("meaning-differs")
             .occlude()
             .w(px(DIALOG))
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S3))
@@ -370,7 +370,7 @@ impl Fits {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .small()
                 .text_color(rgb(palette.muted))
                 .child(icon(which, ICON_SMALL, palette.muted))

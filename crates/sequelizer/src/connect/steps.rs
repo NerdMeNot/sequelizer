@@ -16,7 +16,7 @@ use super::guess::explain;
 use crate::assets::Icon;
 use crate::db::{self, Credentials, Target};
 use crate::io::Io;
-use crate::theme::size::{RADIUS, S1, S2, S4};
+use crate::theme::size::{RADIUS, S1, S2, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
@@ -374,7 +374,7 @@ impl Render for Check {
         };
         frame(palette, self.who.bastion.is_some())
             .children(rows.iter().map(|line| row(line, palette)))
-            .children(after.map(|after| div().pt(px(S1)).pl(px(26.)).child(after)))
+            .children(after.map(|after| div().pt(px(S1)).pl(px(S6)).child(after)))
     }
 }
 
@@ -407,8 +407,8 @@ fn frame(palette: &Palette, tunnelled: bool) -> Div {
         .flex_col()
         .gap(px(BETWEEN))
         .px(px(S4))
-        .py(px(10.))
-        .rounded(px(RADIUS + 2.))
+        .py(px(S2))
+        .rounded(px(RADIUS))
         .bg(rgb(palette.input))
         .small()
 }
@@ -449,7 +449,7 @@ fn row(line: &Line, palette: &Palette) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(10.))
+        .gap(px(S2))
         .text_color(rgb(ink))
         .child(mark)
         .child(

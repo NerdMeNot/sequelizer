@@ -31,10 +31,11 @@ use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::ResultGrid;
+use crate::motion::{Refresh, soon};
 use crate::theme::size::{PAGE, PAGE_TABS, RADIUS_LARGE, S2, S3, S4, S6};
 use crate::theme::ty::{self, Type as _};
 use crate::theme::{self, Palette};
-use crate::ui::{Button, icon_button, tip};
+use crate::ui::Button;
 use crate::units;
 
 /// What the view asks of the shell.
@@ -149,6 +150,8 @@ pub(super) struct ObjectView {
     rows_read: bool,
     security_invoker: bool,
     read: Read,
+    /// Being read again, under what is shown.
+    again: Option<Task<()>>,
     /// What is known of a view, once the window has it.
     meaning: Option<(Entity<TableMeaning>, Subscription)>,
     /// The definition or source, read-only: select and copy.
@@ -213,6 +216,7 @@ impl ObjectView {
             rows_read: false,
             security_invoker,
             read: Read::Missing,
+            again: None,
             meaning: None,
             editor,
         }
@@ -236,7 +240,11 @@ impl ObjectView {
             })
             .ok();
         });
-        self.read = Read::Reading { _task: task };
+        if matches!(self.read, Read::Ready(_)) {
+            self.again = Some(task);
+        } else {
+            self.read = Read::Reading { _task: task };
+        }
         cx.notify();
     }
 
@@ -247,9 +255,14 @@ impl ObjectView {
             _ => None,
         };
         self.editor.update(cx, |editor, cx| {
-            editor.replace_all(text.as_deref().unwrap_or_default(), cx);
-            editor.go_to_line(0, cx);
+            let text = text.as_deref().unwrap_or_default();
+            // Read again and the same: it stays where it was being read.
+            if *editor.text() != *text {
+                editor.replace_all(text, cx);
+                editor.go_to_line(0, cx);
+            }
         });
+        self.again = None;
         self.read = read;
         self.read_rows(cx);
         cx.notify();
@@ -299,7 +312,7 @@ impl ObjectView {
 
     /// Reads what is shown again: on Data its rows too.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.read, Read::Reading { .. }) {
+        if !self.reading() {
             self.rows_read = false;
             cx.emit(ObjectEvent::Refresh);
         }
@@ -364,7 +377,7 @@ impl ObjectView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ObjectEvent::Ask))),
                 )
             })
-            .when(!self.tabbed(), |d| d.child(self.again(palette, cx)));
+            .when(!self.tabbed(), |d| d.child(self.refresh_button(cx)));
         if !self.tabbed() {
             return head;
         }
@@ -386,19 +399,17 @@ impl ObjectView {
                             .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
                     }))
                     .child(div().flex_1())
-                    .child(self.again(palette, cx)),
+                    .child(self.refresh_button(cx)),
             )
     }
 
     const fn reading(&self) -> bool {
-        matches!(self.read, Read::Reading { .. })
+        matches!(self.read, Read::Reading { .. }) || self.again.is_some()
     }
 
-    fn again(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        icon_button("refresh-object", Icon::Retry, palette.muted, palette)
-            .when(self.reading(), |d| d.opacity(0.5))
-            .debug_selector(|| "refresh-object".to_owned())
-            .tooltip(tip("Read it again", None))
+    fn refresh_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        Refresh::new("refresh-object", "Read it again")
+            .busy(self.reading())
             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
     }
 
@@ -424,12 +435,17 @@ impl ObjectView {
 
     /// Reading, missing or failed: said in a card where the screen goes.
     fn not_ready(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        let (title, words, retry) = match &self.read {
-            Read::Ready(_) | Read::Reading { .. } => (
-                String::new(),
-                "Reading its details from the catalog…".to_owned(),
-                false,
-            ),
+        let (title, words, retry): (String, String, bool) = match &self.read {
+            Read::Ready(_) | Read::Reading { .. } => {
+                let words = div()
+                    .body()
+                    .text_color(rgb(palette.muted))
+                    .child("Reading its details from the catalog…");
+                return div()
+                    .px(px(PAGE))
+                    .py(px(S4))
+                    .child(soon("object-reading", words));
+            }
             Read::Missing => (
                 format!("{} isn’t there any more", self.name),
                 "It was dropped or renamed since. The database’s page has what is there now."
@@ -583,7 +599,7 @@ impl Render for ObjectView {
                     div()
                         .flex_none()
                         .px(px(PAGE))
-                        .py(px(10.))
+                        .py(px(S2))
                         .flex()
                         .justify_end()
                         .child(Self::buttons(&screen, At::Ddl, palette, cx)),

@@ -16,7 +16,7 @@ use crate::assets::Icon;
 use crate::connect::{Ask, engine_mark};
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS, S1, S2};
+use crate::theme::size::{HAIR, ICON, ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
 use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_rule, tip};
 use crate::windows::{self, Then};
@@ -240,7 +240,7 @@ fn database(
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .children(named)
         .children(
             members

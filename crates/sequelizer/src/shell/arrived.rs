@@ -23,11 +23,15 @@ use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
+use crate::motion::{Refresh, soon};
 use crate::shell::meaning::{Meaning, MeaningEvent, Stage};
-use crate::theme::size::{CARD_HEAD, CARD_ROW, ICON, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{
+    CARD_HEAD, CARD_ROW, HAIR, ICON, ICON_SMALL, PAGE, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2,
+    S3, S4, TIGHT,
+};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, dot, icon, icon_button, popover_shadow, tip};
+use crate::ui::{Button, Kind, dot, icon, popover_shadow};
 use crate::units;
 
 /// What the page asks the workspace to do.
@@ -556,8 +560,8 @@ impl ArrivedView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .child(div().headline().truncate().child(self.database.clone()))
+                    .gap(px(HAIR))
+                    .child(div().heading().truncate().child(self.database.clone()))
                     .child(
                         div()
                             .body()
@@ -583,8 +587,8 @@ impl ArrivedView {
             .children(self.what_changed(palette, cx))
             .children(self.describes(palette, cx))
             .child(
-                icon_button("page-refresh", Icon::Retry, palette.muted, palette)
-                    .tooltip(tip("Read its tables again", None))
+                Refresh::new("page-refresh", "Read its tables again")
+                    .busy(self.again.is_some() || matches!(self.read, Read::Reading { .. }))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Refresh))),
             )
     }
@@ -632,7 +636,7 @@ impl ArrivedView {
     fn body(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         match &self.read {
             Read::Waiting | Read::Reading { .. } => {
-                vec![muted("Reading its tables…", palette).into_any_element()]
+                vec![soon("page-reading", muted("Reading its tables…", palette)).into_any_element()]
             }
             Read::Failed(why) => {
                 vec![muted(&format!("Couldn't read its tables: {why}"), palette).into_any_element()]
@@ -877,7 +881,7 @@ impl ArrivedView {
         div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(S2))
             .child(
                 div()
                     .size(px(20.))
@@ -885,7 +889,7 @@ impl ArrivedView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(10.))
+                    .rounded_full()
                     .bg(rgb(palette.ok))
                     .child(icon(Icon::Check, 12., palette.work)),
             )
@@ -895,7 +899,7 @@ impl ArrivedView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(HAIR))
                     .child(
                         div().flex().gap(px(S1)).child("Saved as").child(
                             // Drawn from the page's own copy.
@@ -1064,11 +1068,11 @@ impl Render for ArrivedView {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(20.))
+                .px(px(PAGE))
                 .py(px(S4))
                 .flex()
                 .flex_col()
-                .gap(px(14.))
+                .gap(px(S3))
                 .child(self.header(palette, cx))
                 .children(meaning)
                 .children(self.body(palette, cx)),
@@ -1114,10 +1118,10 @@ fn pill(environment: &Environment, palette: &Palette) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(5.))
-        .px(px(8.))
+        .gap(px(TIGHT))
+        .px(px(S2))
         .h(px(22.))
-        .rounded(px(11.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
@@ -1306,7 +1310,7 @@ fn bar(share: f32, readable: bool, first: bool, palette: &Palette) -> Div {
         div()
             .h(px(7.))
             .min_w(px(2.))
-            .rounded_r(px(S1))
+            .rounded_r(px(RADIUS_SMALL))
             .bg(rgb(match (readable, first) {
                 (false, _) => palette.border,
                 (true, true) => palette.accent,

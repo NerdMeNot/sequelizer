@@ -17,6 +17,7 @@ use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
 use crate::charts;
+use crate::motion::{Refresh, soon};
 use crate::shell::assistant::about::{About, Origin};
 use crate::shell::dashboards::put::{board_row, new_row, tiles};
 use crate::theme::Palette;
@@ -140,7 +141,8 @@ impl Questions {
                             )),
                     )
                     .child(
-                        button("question-refresh", "Refresh", Icon::Retry, palette)
+                        Refresh::new("question-refresh", "Ask it again")
+                            .busy(open.reading.is_some())
                             .on_click(cx.listener(|view, _, _, cx| view.run(cx))),
                     ),
             )
@@ -473,9 +475,14 @@ impl Questions {
                 .into_any_element()
         };
         match &open.answer {
-            Answer::Nothing if open.reading.is_some() => {
-                said("Reading\u{2026}".to_owned(), None, palette.muted)
-            }
+            Answer::Nothing if open.reading.is_some() => soon(
+                "question-reading",
+                div()
+                    .py(px(S6))
+                    .text_color(rgb(palette.muted))
+                    .child("Reading\u{2026}"),
+            )
+            .into_any_element(),
             Answer::Nothing => div().into_any_element(),
             Answer::Needs(called) => said(
                 format!("{called} needs a value"),
@@ -538,9 +545,13 @@ impl Questions {
                     .flex()
                     .items_center()
                     .gap(px(S2))
-                    .child(div().flex_1().min_w_0().truncate().when(whole, |d| {
-                        d.child(div().headline().tabular().child(headline))
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(whole, |d| d.child(div().figure().child(headline))),
+                    )
                     .when(!matches!(open.side, Side::Look(_)), |d| {
                         d.child(Self::switch(read, palette, cx))
                     }),
@@ -884,7 +895,7 @@ fn pill_ground(id: impl Into<gpui::ElementId>, palette: &Palette) -> Stateful<Di
         .id(id)
         .h(px(CONTROL))
         .max_w(px(320.))
-        .px(px(S2 + 2.))
+        .px(px(S2))
         .flex()
         .items_center()
         .gap(px(S2 - 2.))

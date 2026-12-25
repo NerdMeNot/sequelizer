@@ -28,7 +28,7 @@ use crate::delimited::ImportFile;
 use crate::field::TextField;
 use crate::theme;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind as ButtonKind, menu_panel, menu_row, popover_shadow};
 use crate::units;
@@ -670,7 +670,7 @@ impl Render for Import {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(HAIR))
                     .child(div().title().semibold().child(title))
                     .child(
                         div()
@@ -975,7 +975,7 @@ impl Import {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .p(px(S3))
                 .rounded(px(RADIUS))
                 .border_1()

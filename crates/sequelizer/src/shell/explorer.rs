@@ -30,12 +30,13 @@ use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{ICON_SMALL, LIST, LIST_ROW, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::motion::Refresh;
+use crate::theme::size::{
+    HAIR, ICON_SMALL, LIST, LIST_ROW, RADIUS, RADIUS_SMALL, S1, S2, S3, S4, TIGHT,
+};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{
-    backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, popover_shadow, segmented, tip,
-};
+use crate::ui::{backdrop, icon, menu_panel, menu_row, menu_rule, popover_shadow, segmented, tip};
 use crate::units;
 
 actions!(
@@ -1343,7 +1344,7 @@ fn menu_caption(text: &str, palette: &Palette) -> AnyElement {
     div()
         .px(px(S2))
         .pt(px(S2))
-        .pb(px(2.))
+        .pb(px(HAIR))
         .caption()
         .semibold()
         .text_color(rgb(palette.muted))
@@ -1441,7 +1442,7 @@ fn menu_item(
 
 impl Explorer {
     /// The filter, and reading the catalog again beside it.
-    fn head(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn head(&self, cx: &Context<Self>) -> impl IntoElement {
         let reading = self.reading.is_some();
         div()
             .flex_none()
@@ -1460,10 +1461,8 @@ impl Explorer {
                     .child(self.filter.clone()),
             )
             .child(
-                icon_button("refresh-explorer", Icon::Retry, palette.muted, palette)
-                    .debug_selector(|| "refresh-explorer".to_owned())
-                    .when(reading, |d| d.opacity(0.5))
-                    .tooltip(tip("Read the catalog again", None))
+                Refresh::new("refresh-explorer", "Read the catalog again")
+                    .busy(reading)
                     .on_click(cx.listener(|explorer, _, _, cx| {
                         if explorer.reading.is_none() {
                             cx.emit(ExplorerEvent::Refresh);
@@ -1826,7 +1825,7 @@ impl Explorer {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .child(icon(which, MARK, palette.muted))
                         .child(
                             div()
@@ -1926,7 +1925,7 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .text_color(rgb(palette.tree_text))
-            .child(self.head(palette, cx))
+            .child(self.head(cx))
             .when(matches!(self.state, State::Ready), |d| {
                 d.child(self.kinds_switch(window, palette, cx))
                     .child(self.scope(window, palette, cx))

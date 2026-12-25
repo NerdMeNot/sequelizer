@@ -112,7 +112,7 @@ impl Shell {
             )
             .child(
                 div()
-                    .lead()
+                    .prose()
                     .text_color(rgb(palette.muted))
                     .child(format!("It was added as {} of {group}, {matching}", here.name)),
             )

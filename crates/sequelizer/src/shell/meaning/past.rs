@@ -17,7 +17,7 @@ use super::steps::{self, Steps, Undone};
 use super::{Meaning, MeaningEvent};
 use crate::shell::uses::Sort;
 use crate::theme::Palette;
-use crate::theme::size::{CARD_ROW, S1, S2, S3, S4};
+use crate::theme::size::{CARD_ROW, PAGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind};
 use crate::units;
@@ -195,11 +195,11 @@ impl Meaning {
             .id("meaning-past")
             .size_full()
             .overflow_y_scroll()
-            .px(px(20.))
+            .px(px(PAGE))
             .py(px(S4))
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .child(
                 div()
                     .flex_none()
@@ -210,7 +210,7 @@ impl Meaning {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().headline().child("History"))
+                            .child(div().heading().child("History"))
                             // What a press came to takes this line's place:
                             // nothing moves.
                             .child(

@@ -13,6 +13,7 @@ use sequelizer_engine::optimise::time_said;
 use super::figures::figures;
 use crate::assets::Icon;
 use crate::charts;
+use crate::motion::Refresh;
 use crate::shell::assistant::about::Onto;
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
 use crate::shell::assistant::own::slow;
@@ -20,7 +21,7 @@ use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
 use crate::shell::run_bar::save_button;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{HAIR, ICON, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, button_shadow, icon, icon_button, tip};
 use crate::units;
@@ -55,7 +56,7 @@ pub(in crate::shell::assistant) fn head(mark: Icon, name: String, palette: &Pale
     div()
         .h(px(HEAD))
         .pl(px(S4))
-        .pr(px(S2 + 2.))
+        .pr(px(S2))
         .flex()
         .items_center()
         .gap(px(S2))
@@ -69,7 +70,7 @@ pub(in crate::shell::assistant) fn foot(palette: &Palette) -> Div {
         .px(px(S3))
         .flex()
         .items_center()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .border_t_1()
         .border_color(rgb(palette.line))
 }
@@ -167,12 +168,8 @@ fn kept_foot(
     let ago = units::ago(unix(SystemTime::now()), unix(read_at));
     row.child(beside(format!("Read {ago}"), palette.muted))
         .child(
-            Button::new(("ask-again", index), "Refresh")
-                .kind(Kind::Quiet)
-                .icon(Icon::Retry)
-                .disabled(assistant.is_reading_again())
-                .render(palette)
-                .debug_selector(move || format!("ask-again-{index}"))
+            Refresh::new(format!("ask-again-{index}"), "Read it again")
+                .busy(assistant.is_reading_again())
                 .on_click(move |_, _, cx| {
                     // The window closed meanwhile.
                     again
@@ -253,7 +250,7 @@ fn sql_lines(
     let more = WeakEntity::clone(this);
     div()
         .px(px(S3))
-        .py(px(S2 + 2.))
+        .py(px(S2))
         .rounded(px(RADIUS))
         .small()
         .border_1()
@@ -441,7 +438,7 @@ fn face_switch(
     div()
         .flex_none()
         .flex()
-        .p(px(2.))
+        .p(px(HAIR))
         .rounded(px(RADIUS))
         .bg(rgb(palette.hover_side))
         .children(faces.iter().enumerate().map(|(at, &face)| {
@@ -457,7 +454,7 @@ fn face_switch(
                 .id(("ask-face", index * 10 + at))
                 .debug_selector(move || format!("ask-face-{index}-{name}"))
                 .h(px(22.))
-                .px(px(S2 + 2.))
+                .px(px(S2))
                 .flex()
                 .items_center()
                 .rounded(px(RADIUS_SMALL))
@@ -617,7 +614,7 @@ fn gauged(said: String, ink: u32) -> Div {
         .rounded(px(RADIUS_SMALL))
         .flex()
         .items_center()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .tabular()
         .text_color(rgb(ink))
         .child(icon(Icon::Gauge, ICON, ink))

@@ -14,7 +14,7 @@ use crate::assets::Icon;
 use crate::shell::flat::{card, nothing};
 use crate::shell::optimise::page::page;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, S1, S2, S3, S4, S6};
+use crate::theme::size::{HAIR, ICON, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 use crate::units::{count, going_on};
@@ -45,7 +45,7 @@ pub(super) fn figure_card(
         .py(px(S3))
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .child(
             div()
                 .small()
@@ -61,8 +61,7 @@ pub(super) fn figure_card(
                 .child(
                     div()
                         .flex_none()
-                        .headline()
-                        .tabular()
+                        .figure()
                         .text_color(rgb(ink))
                         .child(figure.into()),
                 )
@@ -145,7 +144,7 @@ fn waiters(now: &Now, chain: &Chain, palette: &Palette) -> impl Iterator<Item = 
             .pl(px(step * (S4 + S1)))
             .flex()
             .items_baseline()
-            .gap(px(S2 + 2.))
+            .gap(px(S2))
             .child(div().mono().tabular().child(pid.to_string()))
             .child(
                 div()
@@ -328,7 +327,7 @@ impl Monitor {
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(px(S2 + 2.))
+                    .gap(px(S2))
                     .child(div().mono().tabular().child(pid.to_string()))
                     .child(div().flex_none().child(who))
                     .children(ran.map(|ran| div().min_w_0().truncate().mono().child(ran))),
@@ -477,7 +476,7 @@ impl Monitor {
         });
         let head = div()
             .px(px(S4))
-            .py(px(S2 + S1))
+            .py(px(S3))
             .flex()
             .items_center()
             .child(div().flex_1().semibold().child(title))

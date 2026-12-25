@@ -19,7 +19,7 @@ use super::{
 use crate::assets::Icon;
 use crate::settings::Page;
 use crate::theme::size::{
-    ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TABS,
+    HAIR, ICON, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, TABS, TIGHT,
 };
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
@@ -258,7 +258,7 @@ impl Assistant {
                             .max_w_full()
                             .h(px(22.))
                             .pl(px(S2))
-                            .pr(px(2.))
+                            .pr(px(HAIR))
                             .flex()
                             .items_center()
                             .gap(px(S1))
@@ -444,7 +444,7 @@ impl Assistant {
             .pb(px(S3))
             .flex()
             .flex_col()
-            .gap(px(S1 + 2.))
+            .gap(px(TIGHT))
             .child(self.over_composer(palette, cx))
             .child(self.composer_box(palette, window, cx))
     }
@@ -456,7 +456,7 @@ impl Assistant {
         div()
             .flex()
             .flex_col()
-            .gap(px(S1 + 2.))
+            .gap(px(TIGHT))
             .when(self.editing(), |d| {
                 d.child(super::again::editing_line(&cx.entity().downgrade(), palette))
             })
@@ -635,7 +635,7 @@ impl Assistant {
                         .items_center()
                         .gap(px(S1))
                         .px(px(S2))
-                        .py(px(2.))
+                        .py(px(HAIR))
                         .rounded(px(RADIUS_SMALL))
                         .bg(rgb(palette.chip))
                         .child(
@@ -716,7 +716,7 @@ pub(super) fn turn_view(
         .group(turn_group(turn.id))
         .flex()
         .flex_col()
-        .gap(px(S2 + 2.))
+        .gap(px(S2))
         .children(
             turn.about
                 .as_ref()
@@ -862,7 +862,7 @@ fn question_row(
             .max_w(px(if wide { 560. } else { 300. }))
             .px(px(S3))
             .py(px(S2))
-            .rounded(px(RADIUS_LARGE + 4.))
+            .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(if editing {
                 palette.accent
@@ -943,7 +943,7 @@ fn steps_view(
     div()
         .flex()
         .flex_col()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .child(worked(
             ("steps", index),
             said,
@@ -969,13 +969,13 @@ fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .children(turn.trace.iter().map(|trace| {
             let row = trace_row(trace, palette);
             match trace {
                 // The thread tab shows each statement whole.
                 Trace::Ran { sql, .. } if wide => {
-                    div().flex().flex_col().gap(px(2.)).child(row).child(
+                    div().flex().flex_col().gap(px(HAIR)).child(row).child(
                         div()
                             .ml(px(S4))
                             .px(px(S2))
@@ -1046,7 +1046,7 @@ fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> impl
         .px(px(S3))
         .flex()
         .items_center()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(palette.line))
@@ -1105,7 +1105,7 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
     let row = div()
         .flex()
         .items_center()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .small()
         .text_color(rgb(palette.muted));
     match trace {
@@ -1212,7 +1212,7 @@ fn sql_block(
                 .h(px(30.))
                 .flex()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .bg(rgb(palette.stripe))
                 .border_b_1()
                 .border_color(rgb(palette.line))
@@ -1739,7 +1739,7 @@ fn failure_view(
     div()
         .flex()
         .flex_col()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .child(
             trouble_strip(said.into(), palette)
                 .children(settings.map(|page| {
@@ -1873,15 +1873,15 @@ fn composer_card(
     palette: &Palette,
 ) -> Div {
     composer_frame(focused, palette)
-        .child(div().px(px(S3)).pt(px(S2 + 2.)).pb(px(2.)).child(input))
+        .child(div().px(px(S3)).pt(px(S2)).pb(px(HAIR)).child(input))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(S2))
                 .pl(px(S3))
-                .pr(px(S1 + 2.))
-                .pb(px(S1 + 2.))
+                .pr(px(TIGHT))
+                .pb(px(TIGHT))
                 .caption()
                 .text_color(rgb(palette.muted))
                 .child(scope)

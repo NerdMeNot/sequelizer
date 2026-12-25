@@ -20,7 +20,7 @@ use super::sheet::Sheet;
 use crate::assets::Icon;
 use crate::editor::Source;
 use crate::field::{FieldEvent, TextField};
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, popover_shadow, segmented};
@@ -300,7 +300,7 @@ impl QuestionSheet {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(S1 + 2.))
+                            .gap(px(TIGHT))
                             .text_color(rgb(quiet))
                             .child(icon(Icon::Plus, 12., quiet))
                             .child("New folder"),

@@ -38,9 +38,12 @@ use crate::assets::Icon;
 use crate::db::{Connection, TableRead};
 use crate::editor::{Source, SqlEditor};
 use crate::grid::{ResultEvent, ResultGrid};
+use crate::motion::{Refresh, arrive, soon};
 use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::shell::run_bar::save_button;
-use crate::theme::size::{FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6, TOOLBAR};
+use crate::theme::size::{
+    FLAT_ROW, ICON_SMALL, PAGE, PAGE_TABS, S1, S2, S3, S4, S6, TIGHT, TOOLBAR,
+};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
@@ -235,6 +238,10 @@ pub(super) struct TableView {
     /// table opens on Structure, and no row is read until Data is asked
     /// for.
     waiting: Option<Connection>,
+    /// Being read again, under what is shown.
+    again: Option<Task<()>>,
+    /// Profile's statistics being read again, the same way.
+    profiling: Option<Task<()>>,
     /// The column the person was sent to see: its line in Structure is
     /// tinted, and scrolled to once the columns are read.
     at: Option<Box<str>>,
@@ -501,6 +508,8 @@ impl TableView {
             // screenshots. For development, never in normal use.
             dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
             waiting: None,
+            again: None,
+            profiling: None,
             at: None,
             scroll: ScrollHandle::new(),
             _uses: cx.observe(&uses, |_, _, cx| cx.notify()),
@@ -526,6 +535,7 @@ impl TableView {
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
+                view.again = None;
                 view.read = match read {
                     Ok(Some(table)) => Read::Ready(Box::new(table)),
                     Ok(None) => Read::Missing,
@@ -544,15 +554,21 @@ impl TableView {
                     view.build_ddl(cx);
                 }
                 // Statistics are read again only when Profile shows.
-                view.profile = Profiled::NotRead;
                 if view.shown == Sub::Profile {
                     view.read_profile(&connection, cx);
+                } else {
+                    view.profile = Profiled::NotRead;
                 }
                 cx.notify();
             })
             .ok();
         });
-        self.read = Read::Reading { _task: task };
+        // What is shown stays until the new read comes: no flash.
+        if matches!(self.read, Read::Ready(_)) {
+            self.again = Some(task);
+        } else {
+            self.read = Read::Reading { _task: task };
+        }
         cx.notify();
     }
 
@@ -756,6 +772,7 @@ impl TableView {
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
             view.update(cx, |view, cx| {
+                view.profiling = None;
                 view.profile = match read {
                     Ok(profile) => Profiled::Ready(Box::new(profile)),
                     Err(error) => Profiled::Failed(error.to_string().into()),
@@ -764,7 +781,11 @@ impl TableView {
             })
             .ok();
         });
-        self.profile = Profiled::Reading { _task: task };
+        if matches!(self.profile, Profiled::Ready(_)) {
+            self.profiling = Some(task);
+        } else {
+            self.profile = Profiled::Reading { _task: task };
+        }
         cx.notify();
     }
 
@@ -774,9 +795,12 @@ impl TableView {
             return;
         };
         self.ddl.editor.update(cx, |editor, cx| {
-            editor.replace_all(&script.text, cx);
-            // Read from the top, not where replacing left the cursor.
-            editor.go_to_line(0, cx);
+            // Read again and the same: it stays where it was being read.
+            if *editor.text() != *script.text {
+                editor.replace_all(&script.text, cx);
+                // Read from the top, not where replacing left the cursor.
+                editor.go_to_line(0, cx);
+            }
         });
         self.ddl.script = Some(script);
     }
@@ -876,15 +900,16 @@ impl TableView {
             .child(div().flex_1())
             // Data has its own, beside when its rows were read.
             .children((!self.has_data_bar()).then(|| {
-                icon_button("refresh-table", Icon::Retry, palette.muted, palette)
-                    .when(self.reading(), |d| d.opacity(0.5))
-                    .tooltip(tip("Read the table again", None))
+                Refresh::new("refresh-table", "Read the table again")
+                    .busy(self.reading())
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
             }))
     }
 
     const fn reading(&self) -> bool {
         matches!(self.read, Read::Reading { .. })
+            || self.again.is_some()
+            || self.profiling.is_some()
     }
 
     /// Reads the table again, once the read under way has ended.
@@ -1038,11 +1063,13 @@ impl TableView {
     fn not_ready(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let (title, words, retry): (String, String, bool) = match &self.read {
             Read::Ready(_) => return None,
-            Read::Reading { .. } => (
-                String::new(),
-                "Reading the table’s details from the catalog…".to_owned(),
-                false,
-            ),
+            Read::Reading { .. } => {
+                let words = div()
+                    .body()
+                    .text_color(rgb(palette.muted))
+                    .child("Reading the table’s details from the catalog…");
+                return Some(div().p(px(S6)).child(soon("table-reading", words)));
+            }
             Read::Missing => (
                 format!("{} isn’t there any more", self.name),
                 "It was dropped or renamed since. The database’s page has what is there now."
@@ -1415,13 +1442,8 @@ impl TableView {
                     .child(self.read_at.clone()),
             )
             .child(
-                Button::new("refresh-table", "Refresh")
-                    .kind(Kind::Quiet)
-                    .icon(Icon::Retry)
-                    .small()
-                    .disabled(self.reading())
-                    .render(palette)
-                    .debug_selector(|| "refresh-data".to_owned())
+                Refresh::new("refresh-data", "Read the rows again")
+                    .busy(self.reading())
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
             )
             .child(
@@ -1525,10 +1547,10 @@ impl TableView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px(px(PAGE))
-            .py(px(14.))
+            .py(px(S3))
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .children(lists)
             .into_any_element()
     }
@@ -1544,7 +1566,7 @@ impl TableView {
             // The listener's own copy of the name, for the statement.
             let name = index.name.clone();
             card(palette)
-                .px(px(14.))
+                .px(px(S3))
                 .py(px(S3))
                 .flex()
                 .items_center()
@@ -1590,10 +1612,10 @@ impl TableView {
                 div()
                     .flex_none()
                     .px(px(PAGE))
-                    .py(px(10.))
+                    .py(px(S2))
                     .flex()
                     .justify_end()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .child(
                         Button::new("ddl-copy", "Copy")
                             .icon(Icon::Copy)
@@ -1718,7 +1740,16 @@ impl Render for TableView {
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .child(self.header(window, palette, cx))
-            .child(self.body(window, palette, cx))
+            .child(arrive(
+                self.shown.label(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.body(window, palette, cx)),
+            ))
             .children(self.used_by(window, palette, cx))
             .relative()
             .children(

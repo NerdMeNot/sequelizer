@@ -15,9 +15,9 @@ use gpui::{
 use sequelizer_store::{Scope, ThreadSummary, ThreadTurn};
 
 use crate::assets::Icon;
-use crate::field::{FieldEvent, HEIGHT, TextField};
+use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{RADIUS, S1, S2, S3};
+use crate::theme::size::{HAIR, RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{icon_button, menu_panel, menu_row, menu_rule, tip};
@@ -426,11 +426,7 @@ impl ConversationList {
             // An entity handle is a cheap reference.
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .child(
-                icon_button("conversation-new", Icon::Plus, palette.work_text, palette)
-                    .size(px(HEIGHT))
-                    .border_1()
-                    .border_color(rgb(palette.strong))
-                    .bg(rgb(palette.work))
+                icon_button("conversation-new", Icon::Plus, palette.muted, palette)
                     .debug_selector(|| "conversation-new".to_owned())
                     .tooltip(tip("New conversation", None))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::New))),
@@ -445,7 +441,7 @@ impl ConversationList {
             _ => "Conversations you have about this database will be listed here.",
         };
         div()
-            .px(px(S3))
+            .px(px(S4))
             .pt(px(S2))
             .small()
             .text_color(rgb(palette.muted))
@@ -549,7 +545,7 @@ fn row(
                 .min_w_0()
                 .overflow_hidden()
                 .pl(px(S2))
-                .pr(px(2.))
+                .pr(px(HAIR))
                 .flex()
                 .items_center()
                 .gap(px(S1))

@@ -15,7 +15,7 @@ use super::{Questions, Side, today};
 use crate::assets::Icon;
 use crate::field::TextField;
 use crate::theme::Palette;
-use crate::theme::size::{S2, S4};
+use crate::theme::size::{S2, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon_button, segmented};
 
@@ -156,7 +156,7 @@ impl Questions {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .child(div().medium().child("Accepts"))
                     .child(segmented(
                         palette,

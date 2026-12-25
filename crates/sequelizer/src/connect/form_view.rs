@@ -14,7 +14,9 @@ use super::form::{Form, FormEvent, Key, Row, State, Tab};
 use super::steps;
 use crate::assets::Icon;
 use crate::field::TextField;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{
+    HAIR, ICON_SMALL, RADIUS, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S6, TIGHT,
+};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, icon, segmented, tip};
@@ -47,7 +49,7 @@ impl Render for Form {
             .w(px(COLUMN))
             .flex_none()
             .pt(px(if self.first { 72. } else { 28. }))
-            .pb(px(24.))
+            .pb(px(S6))
             .flex()
             .flex_col()
             .gap(px(GROUP))
@@ -91,7 +93,7 @@ impl Form {
             .flex()
             .flex_col()
             .gap(px(S1))
-            .child(div().headline().child(
+            .child(div().heading().child(
                 // A cheap reference to the text.
                 self.heading.clone().unwrap_or_else(|| self.title().into()),
             ))
@@ -116,10 +118,10 @@ impl Form {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .pl(px(if soon { S3 } else { S2 }))
                 .pr(px(S3))
-                .rounded_full()
+                .rounded(px(RADIUS))
                 .border_1()
                 .cursor_pointer()
                 .when(on, |d| {
@@ -162,7 +164,7 @@ impl Form {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .children(ready)
             .when(!editing, |d| d.children(coming))
     }
@@ -194,7 +196,7 @@ impl Form {
                 .h(px(40.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .border_b_2()
                 .cursor_pointer()
                 .when(on, |d| d.border_color(rgb(palette.accent)).medium())
@@ -267,11 +269,11 @@ impl Form {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .child(
                 div()
                     .small()
-                    .mr(px(2.))
+                    .mr(px(HAIR))
                     .text_color(rgb(palette.muted))
                     .child("Read as"),
             )
@@ -289,7 +291,7 @@ impl Form {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .child(label(palette, "Password", None))
             .child(
                 div()
@@ -338,7 +340,7 @@ impl Form {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .small()
             .cursor_pointer()
             .child(check_box(
@@ -413,7 +415,7 @@ impl Form {
                 1.,
                 div()
                     // Level with the field beside it, under its label's room.
-                    .pt(px(22.))
+                    .pt(px(S6))
                     .child(self.remember_box("Remember it on this Mac", palette, cx))
                     .into_any_element(),
             ),
@@ -542,7 +544,7 @@ impl Form {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .child(label(palette, "Key", None))
                     .child(div().flex().child(key))
                     .into_any_element(),
@@ -555,7 +557,7 @@ impl Form {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .child(label(palette, "Key file", Some(how)))
                         .child(div().flex().child(kept_chip(name, palette)))
                         .into_any_element(),
@@ -588,9 +590,9 @@ impl Form {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .px(px(S3))
-                .rounded_full()
+                .rounded(px(RADIUS))
                 .border_1()
                 .cursor_pointer()
                 .border_color(rgb(if on { palette.accent } else { palette.border }))
@@ -611,7 +613,7 @@ impl Form {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .children(chips)
                     .child(
                         div()
@@ -763,7 +765,7 @@ pub(super) fn label(palette: &Palette, text: &'static str, aside: Option<&'stati
 /// A field in the room a red edge takes, so marking it moves nothing.
 fn boxed(field: &Entity<TextField>, wrong: bool, palette: &Palette) -> Div {
     div()
-        .rounded(px(RADIUS + 1.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(if wrong {
             rgb(palette.danger).into()
@@ -785,7 +787,7 @@ fn labeled(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .child(label(palette, text, aside))
         .child(boxed(field, wrong, palette))
         .into_any_element()
@@ -833,10 +835,14 @@ fn said(text: SharedString, color: u32) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .small()
         .text_color(rgb(color))
-        .child(div().pt(px(2.)).child(icon(Icon::Alert, ICON_SMALL, color)))
+        .child(
+            div()
+                .pt(px(HAIR))
+                .child(icon(Icon::Alert, ICON_SMALL, color)),
+        )
         .child(div().flex_1().min_w_0().child(text))
 }
 
@@ -859,7 +865,7 @@ fn kept_chip(name: &str, palette: &Palette) -> Div {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .px(px(S2))
         .rounded(px(RADIUS))
         .bg(rgb(palette.input))

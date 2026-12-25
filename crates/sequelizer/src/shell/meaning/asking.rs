@@ -14,7 +14,7 @@ use sequelizer_context::facts::Ask;
 use super::data::Answer;
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
-use crate::theme::size::{RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon_button, popover_shadow};
@@ -163,7 +163,7 @@ impl Asking {
             .id("meaning-asking")
             .occlude()
             .w(px(DIALOG))
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S2))
@@ -259,7 +259,7 @@ impl Asking {
                 .flex_1()
                 .min_w_0()
                 .px(px(S3))
-                .py(px(S2 + 2.))
+                .py(px(S2))
                 .rounded(px(RADIUS_LARGE))
                 .border_1()
                 .cursor_pointer()

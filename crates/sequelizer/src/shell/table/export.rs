@@ -21,7 +21,7 @@ use crate::db::{Connection, Export};
 use crate::field::{FieldEvent, TextField};
 use crate::shell::export_rows::{Written, form_card};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_LARGE, S1, S2, S4, S6};
+use crate::theme::size::{PAGE, RADIUS_LARGE, S2, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, popover_shadow};
 use crate::units;
@@ -495,7 +495,7 @@ impl TableView {
             }))
             .w(px(CARD))
             .max_w_full()
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S4))
@@ -573,7 +573,7 @@ impl TableView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(S1 + 2.))
+                .gap(px(TIGHT))
                 .child(div().small().medium().child(format!(
                     "{} {are} personal. Why {they} leaving?",
                     dialog.personal.join(", ")

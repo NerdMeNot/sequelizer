@@ -18,7 +18,7 @@ use super::{Meaning, data};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::shell::questions::reader::Reader;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3};
+use crate::theme::size::{ICON_SMALL, PAGE, RADIUS_LARGE, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
@@ -239,7 +239,7 @@ impl Word {
         let line = |which: Icon, ink: u32, words: SharedString| {
             div()
                 .flex()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .small()
                 .text_color(rgb(ink))
                 .child(div().pt(px(1.)).child(icon(which, ICON_SMALL, ink)))
@@ -321,7 +321,7 @@ impl Word {
             .id("meaning-word")
             .occlude()
             .w(px(DIALOG))
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S3))

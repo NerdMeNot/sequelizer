@@ -16,7 +16,7 @@ use sequelizer_store::{Joining, SavedConnection, Suggestion};
 use super::Shell;
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_LARGE, S2, S3, S4};
+use crate::theme::size::{RADIUS_LARGE, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot};
 use crate::windows::{self, Then};
@@ -213,7 +213,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(S3))
-                .child(div().headline().child(SharedString::from(format!(
+                .child(div().title().child(SharedString::from(format!(
                     "This looks like {}",
                     found.group.name
                 ))))
@@ -262,7 +262,7 @@ fn words(found: &Suggestion, saved: &SavedConnection, palette: &Palette) -> Div 
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .child(SharedString::from(format!(
             "{} of its {} tables match {}'s, by schema and name.",
             found.likeness.shared, found.likeness.total, found.group.name

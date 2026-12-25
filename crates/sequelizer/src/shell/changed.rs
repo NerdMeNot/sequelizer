@@ -25,6 +25,7 @@ use crate::ai_switch;
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::local::Local;
+use crate::motion::Refresh;
 use crate::theme::size::{ICON, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -425,7 +426,7 @@ impl ChangedView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().title().truncate().child(title))
+                    .child(div().heading().truncate().child(title))
                     .child(
                         div()
                             .small()
@@ -435,9 +436,7 @@ impl ChangedView {
                     ),
             )
             .child(
-                Button::new("changed-refresh", "Refresh")
-                    .icon(Icon::Retry)
-                    .render(palette)
+                Refresh::new("changed-refresh", "Look at the structure again")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangedEvent::Refresh))),
             )
             .children(self.describe_button(palette, cx))

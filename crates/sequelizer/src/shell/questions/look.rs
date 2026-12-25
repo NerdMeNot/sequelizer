@@ -14,7 +14,7 @@ use super::{Answer, Open, Questions, Side, today};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{icon, icon_button, segmented};
 use crate::units::figure;
@@ -275,7 +275,7 @@ pub(in crate::shell) fn labelled(label: &'static str, field: &Entity<TextField>)
     div()
         .flex()
         .flex_col()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .child(div().medium().child(label))
         // An entity handle is a cheap reference.
         .child(field.clone())

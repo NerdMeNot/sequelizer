@@ -25,7 +25,7 @@ use super::{Meaning, Stage, against, renamed};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{CARD_ROW, ICON_SMALL, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{CARD_ROW, HAIR, ICON_SMALL, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow, segmented, tip};
@@ -535,9 +535,9 @@ impl TableMeaning {
         let facts = known.facts.get(&self.name).filter(|f| !f.is_empty());
         let prose = facts.map(meaning::prose).filter(|p| !p.is_empty());
         let words = match (&prose, &table.comment, known.prose.get(&self.name)) {
-            (Some(prose), ..) => div().lead().child(prose.clone()),
+            (Some(prose), ..) => div().prose().child(prose.clone()),
             (None, _, Some(notes)) => div().prose().child(notes.trim().to_owned()),
-            (None, Some(comment), None) => div().lead().child(comment.to_string()),
+            (None, Some(comment), None) => div().prose().child(comment.to_string()),
             (None, None, None) if facts.is_none() => div()
                 .body()
                 .text_color(rgb(palette.muted))
@@ -577,6 +577,8 @@ impl TableMeaning {
                 div()
                     .flex_1()
                     .min_w_0()
+                    // Its first line level with the button beside it.
+                    .pt(px(S1))
                     .child(words)
                     .children(self.failed.clone().map(|failed| {
                         div()
@@ -767,7 +769,7 @@ impl TableMeaning {
                         div()
                             .flex()
                             .gap(px(S2))
-                            .child(div().pt(px(3.)).flex_none().child(icon(
+                            .child(div().pt(px(HAIR)).flex_none().child(icon(
                                 Icon::Check,
                                 ICON_SMALL,
                                 palette.ok,
@@ -958,7 +960,7 @@ impl TableMeaning {
             .id("meaning-edit")
             .occlude()
             .w(px(DIALOG))
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S3))
@@ -1153,11 +1155,11 @@ impl Render for TableMeaning {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(20.))
+            .px(px(PAGE))
             .py(px(S4))
             .flex()
             .flex_col()
-            .gap(px(14.));
+            .gap(px(S3));
         let here = owner
             .known
             .as_ref()

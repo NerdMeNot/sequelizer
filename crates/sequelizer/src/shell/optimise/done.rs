@@ -12,7 +12,7 @@ use super::{Followed, ForQuery, Optimise, OptimiseEvent};
 use crate::assets::Icon;
 use crate::shell::flat::{card, nothing};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, tip};
 use crate::units;
@@ -246,7 +246,7 @@ fn chart(days: &[Day], made: i64, palette: &Palette) -> Div {
                 .h(px(CHART))
                 .flex()
                 .items_end()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .border_b_1()
                 .border_color(rgb(palette.strong))
                 .children(bars),
@@ -255,7 +255,7 @@ fn chart(days: &[Day], made: i64, palette: &Palette) -> Div {
             div()
                 .pt(px(S1))
                 .flex()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .micro()
                 .tabular()
                 .text_color(rgb(palette.muted))

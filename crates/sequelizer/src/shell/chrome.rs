@@ -14,8 +14,11 @@ use super::sections::{Section, go_to_anything};
 use super::{LastRun, Link, NewTab, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
+use crate::motion::arrive;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TITLE_BAR};
+use crate::theme::size::{
+    ICON_SMALL, PAGE, RADIUS, RADIUS_SMALL, S2, S3, S4, STATUS, TABS, TIGHT, TITLE_BAR,
+};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, icon_button, tip};
 use crate::units;
@@ -89,7 +92,8 @@ impl Shell {
             .children(self.optimise_bar(palette, cx))
             .children(self.monitor_bar(palette, cx))
             .children(self.comments_bar(palette, cx))
-            .child(
+            .child(arrive(
+                ("query-tab", tab.number),
                 div()
                     .flex_1()
                     .min_h_0()
@@ -129,7 +133,7 @@ impl Shell {
                             }))
                             .children(self.carried_card(tab, palette, cx)),
                     ),
-            )
+            ))
     }
 
     /// An object's tab: its view, or, not connected yet, how that goes.
@@ -150,16 +154,19 @@ impl Shell {
             .child(self.tab_strip(palette, cx))
             .children(self.lost_banner(palette, cx))
             .children(self.came_bar(palette, cx))
-            .child(div().flex_1().min_h_0().w_full().map(|area| {
-                if unread && self.link.connection().is_none() {
-                    area.child(self.not_open(palette))
-                } else if let Some(object) = &tab.object {
-                    area.child(object.element())
-                } else {
-                    // Read on the next frame.
-                    area.bg(rgb(palette.work))
-                }
-            }))
+            .child(arrive(
+                ("object-tab", tab.number),
+                div().flex_1().min_h_0().w_full().map(|area| {
+                    if unread && self.link.connection().is_none() {
+                        area.child(self.not_open(palette))
+                    } else if let Some(object) = &tab.object {
+                        area.child(object.element())
+                    } else {
+                        // Read on the next frame.
+                        area.bg(rgb(palette.work))
+                    }
+                }),
+            ))
     }
 
     /// The tabs of the section in front. The active one joins the surface
@@ -178,9 +185,9 @@ impl Shell {
                 .max_w(px(TAB_MAX))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .pl(px(S3))
-                .pr(px(6.))
+                .pr(px(TIGHT))
                 .body()
                 .cursor_pointer()
                 .when(here, |d| {
@@ -235,7 +242,7 @@ impl Shell {
             .children(tabs)
             .when(section == Section::Query, |strip| {
                 strip.child(
-                    div().px(px(6.)).child(
+                    div().px(px(TIGHT)).child(
                         icon_button("new-tab", Icon::Plus, palette.muted, palette)
                             .tooltip(tip("New query tab", Some("⌘T")))
                             .on_click(cx.listener(|_, _, window, cx| {
@@ -257,7 +264,7 @@ impl Shell {
         };
         div()
             .size_full()
-            .px(px(20.))
+            .px(px(PAGE))
             .py(px(S4))
             .flex()
             .flex_col()
@@ -265,7 +272,7 @@ impl Shell {
             .gap(px(S3))
             .bg(rgb(palette.page))
             .text_color(rgb(palette.work_text))
-            .child(div().headline().child(self.label()))
+            .child(div().title().child(self.label()))
             .child(div().body().text_color(rgb(palette.muted)).child(said))
     }
 
@@ -350,9 +357,9 @@ impl Shell {
                             .id("connection-status")
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(TIGHT))
                             .min_w_0()
-                            .px(px(6.))
+                            .px(px(TIGHT))
                             .mx(px(-6.))
                             .rounded(px(RADIUS))
                             .cursor_pointer()

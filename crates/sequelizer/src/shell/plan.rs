@@ -11,7 +11,7 @@ use sequelizer_engine::plan::{Explain, Plan, PlanKind};
 
 use crate::assets::Icon;
 use crate::db::Connection;
-use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6};
+use crate::theme::size::{RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, segmented};
@@ -441,7 +441,7 @@ fn side_head(name: &'static str, shown: &Shown, palette: &Palette) -> impl IntoE
         .flex_none()
         .flex()
         .gap(px(S2))
-        .pb(px(S1 + 2.))
+        .pb(px(TIGHT))
         .small()
         .child(div().medium().child(name))
         .child(

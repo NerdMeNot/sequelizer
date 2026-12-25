@@ -9,7 +9,7 @@ use super::Shell;
 use super::assistant::changed_said;
 use crate::assets::Icon;
 use crate::editor::SqlEditor;
-use crate::theme::size::{ICON, LIST, PAGE, S1, S2, TOOLBAR};
+use crate::theme::size::{ICON, LIST, PAGE, S2, S3, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
@@ -292,7 +292,7 @@ pub(super) fn bar_back(
         .flex_none()
         .h(px(TOOLBAR))
         .pl(px(PAGE))
-        .pr(px(S2 + S1))
+        .pr(px(S3))
         .flex()
         .items_center()
         .gap(px(S2))

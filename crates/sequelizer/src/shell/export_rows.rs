@@ -22,7 +22,7 @@ use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::grid::ResultGrid;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{PAGE, RADIUS, RADIUS_LARGE, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, popover_shadow, segmented};
@@ -121,7 +121,7 @@ pub(super) fn form_card(
         .id(name)
         .flex_1()
         .px(px(S3))
-        .py(px(10.))
+        .py(px(S2))
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(if on { palette.accent } else { palette.border }))
@@ -633,7 +633,7 @@ impl Render for ExportRows {
             .debug_selector(|| "export-rows".to_owned())
             .w(px(CARD))
             .max_w_full()
-            .p(px(20.))
+            .p(px(PAGE))
             .flex()
             .flex_col()
             .gap(px(S4))
@@ -656,7 +656,7 @@ impl Render for ExportRows {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S1 + 2.))
+                    .gap(px(TIGHT))
                     .child(div().small().medium().child("Save as"))
                     // An entity handle is a cheap reference.
                     .child(self.name.clone()),

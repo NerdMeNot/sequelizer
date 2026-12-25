@@ -11,9 +11,10 @@ use sequelizer_engine::optimise::{Finding, What, span_said, time_said};
 use super::finding::sql_block;
 use super::{Counts, ForQuery, Found, Got, Optimise, OptimiseEvent, Page};
 use crate::assets::Icon;
+use crate::motion::Refresh;
 use crate::shell::flat::{card, nothing};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, PAGE, RADIUS_SMALL, S1, S2, S3, S4, S6};
+use crate::theme::size::{HAIR, ICON, PAGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, tip};
 use crate::{sql_text, units};
@@ -49,7 +50,7 @@ pub(in crate::shell) fn page(
             div()
                 .flex_none()
                 .px(px(PAGE))
-                .pt(px(S3))
+                .pt(px(S4))
                 .pb(px(S3))
                 .flex()
                 .items_center()
@@ -87,7 +88,7 @@ pub(in crate::shell) fn page(
 pub(super) fn card_head(title: &'static str, beside: &'static str, palette: &Palette) -> Div {
     div()
         .px(px(S4))
-        .py(px(S2 + S1))
+        .py(px(S3))
         .flex()
         .items_center()
         .child(div().flex_1().semibold().child(title))
@@ -104,7 +105,7 @@ pub(super) fn label(said: &'static str, proven: bool, palette: &Palette) -> Div 
     };
     div()
         .flex_none()
-        .px(px(6.))
+        .px(px(TIGHT))
         .py(px(1.))
         .rounded(px(RADIUS_SMALL))
         .bg(rgb(ground))
@@ -163,10 +164,8 @@ impl Optimise {
                 .render(palette)
                 .on_click(cx.listener(|view, _, _, cx| view.show(Page::Check, cx)))
                 .into_any_element(),
-            Button::new("optimise-refresh", "Refresh")
-                .disabled(self.reading.is_some())
-                .render(palette)
-                .debug_selector(|| "optimise-refresh".to_owned())
+            Refresh::new("optimise-refresh", "Read the statistics again")
+                .busy(self.reading.is_some())
                 .on_click(cx.listener(|view, _, _, cx| view.read(cx)))
                 .into_any_element(),
         ];
@@ -279,7 +278,7 @@ impl Optimise {
         });
         card(palette)
             .p(px(S4))
-            .child(div().headline().child(title))
+            .child(div().title().child(title))
             .child(div().text_color(rgb(palette.muted)).child(format!(
                 "Queries keep this server busy for {} a day. This is where it goes.",
                 time_said(facts.busy_a_day())
@@ -290,8 +289,8 @@ impl Optimise {
                     .h(px(BAR))
                     .w_full()
                     .flex()
-                    .gap(px(2.))
-                    .rounded(px(S1))
+                    .gap(px(HAIR))
+                    .rounded(px(RADIUS_SMALL))
                     .overflow_hidden()
                     .small()
                     .medium()
@@ -368,7 +367,7 @@ impl Optimise {
             .id(("finding", at))
             .debug_selector(move || format!("finding-{at}"))
             .px(px(S4))
-            .py(px(S2 + S1))
+            .py(px(S3))
             .flex()
             .items_center()
             .gap(px(S3))
@@ -453,7 +452,7 @@ impl Optimise {
                     .gap(px(S4))
                     .child(
                         div()
-                            .headline()
+                            .heading()
                             .child("This server doesn\u{2019}t keep query statistics"),
                     )
                     .child(div().text_color(rgb(palette.muted)).child(
@@ -545,7 +544,7 @@ impl Optimise {
             });
             div()
                 .px(px(S4))
-                .py(px(S2 + S1))
+                .py(px(S3))
                 .flex()
                 .items_center()
                 .gap(px(S3))

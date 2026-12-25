@@ -32,7 +32,7 @@ use sequelizer_pg::{Cell, Outcome, ResultColumn};
 use crate::assets::Icon;
 use crate::db::{Connection, PageAt, TableSource};
 use crate::io::Io;
-use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, keys_chip, popover_shadow};
@@ -1624,7 +1624,7 @@ impl Render for ResultGrid {
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(TIGHT))
                             .tabular()
                             .child(div().semibold().child("Running"))
                             .child(div().text_color(rgb(palette.muted)).child("·"))
@@ -1635,7 +1635,7 @@ impl Render for ResultGrid {
                             .id("cancel")
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(TIGHT))
                             .cursor_pointer()
                             .text_color(rgb(palette.accent))
                             .child("Cancel")
@@ -1888,7 +1888,7 @@ fn reload_note(started: Instant, palette: &Palette) -> gpui::Div {
         .py(px(S1))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(palette.border))
@@ -1906,7 +1906,7 @@ fn reload_note(started: Instant, palette: &Palette) -> gpui::Div {
                 .debug_selector(|| "reload-cancel".to_owned())
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(TIGHT))
                 .cursor_pointer()
                 .text_color(rgb(palette.accent))
                 .child("Cancel")

@@ -32,7 +32,7 @@ use crate::db::{Connection, Credentials};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::theme::size::{RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{HAIR, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, menu_panel, menu_row};
@@ -442,7 +442,7 @@ impl CompareView {
                 .items_center()
                 .gap(px(S1))
                 .px(px(S2))
-                .py(px(2.))
+                .py(px(HAIR))
                 .rounded(px(RADIUS))
                 .border_1()
                 .border_color(rgb(palette.border))
@@ -461,13 +461,7 @@ impl CompareView {
             .flex()
             .items_center()
             .gap(px(S2))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .mono_headline()
-                    .child(self.title()),
-            )
+            .child(div().min_w_0().truncate().heading().child(self.title()))
             .child(pill(left))
             .child(div().text_color(rgb(palette.muted)).child("⇄"))
             .child(pill(right))
@@ -565,7 +559,7 @@ impl CompareView {
                 .flex()
                 .items_baseline()
                 .gap(px(S2))
-                .child(div().headline().tabular().child(figure))
+                .child(div().figure().child(figure))
                 .child(
                     div()
                         .small()
@@ -855,7 +849,7 @@ impl CompareView {
                 .flex()
                 .items_center()
                 .gap(px(S1))
-                .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(color)))
+                .child(div().size(px(10.)).rounded(px(RADIUS_SMALL)).bg(rgb(color)))
                 .child(label)
         };
         div()

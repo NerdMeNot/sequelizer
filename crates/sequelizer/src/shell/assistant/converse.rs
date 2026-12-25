@@ -36,14 +36,12 @@ use crate::settings::Page;
 use crate::shell::conversations::ConversationList;
 use crate::shell::dashboards::Dashboards;
 use crate::shell::questions::Questions;
-use crate::theme::size::{ICON, ICON_SMALL, RADIUS, S1, S2, S3, S4, S6};
+use crate::theme::size::{HAIR, ICON, ICON_SMALL, LIST, RADIUS, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, tip};
 use crate::units;
 
-/// The conversations' list.
-const LIST: f32 = 236.;
 /// What the conversation made, at the right, in a window wide enough.
 const MADE: f32 = 240.;
 const MADE_FROM: f32 = 1_120.;
@@ -406,8 +404,8 @@ impl ConverseView {
             .items_center()
             .gap(px(S2))
             .pl(px(S1))
-            .pr(px(S1 + 2.))
-            .pb(px(S1 + 2.))
+            .pr(px(TIGHT))
+            .pb(px(TIGHT))
             .child(add)
             .child(div().flex_1())
             // Neither is known before the window is connected.
@@ -435,10 +433,10 @@ impl ConverseView {
         let send = self
             .assistant
             .update(cx, |assistant, cx| assistant.send(palette, cx));
-        div().flex().flex_col().gap(px(S1 + 2.)).child(above).child(
+        div().flex().flex_col().gap(px(TIGHT)).child(above).child(
             composer_frame(focused, palette)
                 .children(chips.map(|chips| chips.px(px(S3)).pt(px(S2))))
-                .child(div().px(px(S3)).pt(px(S2 + 2.)).pb(px(S1)).child(input))
+                .child(div().px(px(S3)).pt(px(S2)).pb(px(S1)).child(input))
                 .child(foot.child(send)),
         )
     }
@@ -592,7 +590,7 @@ impl ConverseView {
                     .p(px(S3))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(HAIR))
                     .child(
                         div()
                             .px(px(S2))

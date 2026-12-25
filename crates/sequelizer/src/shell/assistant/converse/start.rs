@@ -10,7 +10,7 @@ use super::super::AssistantEvent;
 use super::{ConverseEvent, ConverseView};
 use crate::assets::Icon;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS_LARGE, S2, S3};
+use crate::theme::size::{HAIR, ICON, RADIUS_LARGE, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::icon;
 use crate::units;
@@ -153,7 +153,7 @@ impl ConverseView {
                     .debug_selector(move || format!("converse-starter-{at}"))
                     .flex_1()
                     .min_w_0()
-                    .px(px(S3 + 2.))
+                    .px(px(S3))
                     .py(px(S3))
                     .flex()
                     .items_start()
@@ -166,7 +166,7 @@ impl ConverseView {
                     .hover(move |s| s.bg(rgb(hover)))
                     .child(
                         div()
-                            .pt(px(2.))
+                            .pt(px(HAIR))
                             .child(icon(start.mark, ICON, palette.muted)),
                     )
                     .child(

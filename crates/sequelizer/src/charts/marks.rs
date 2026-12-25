@@ -10,7 +10,7 @@ use sequelizer_engine::chart::{Chart, Series};
 
 use super::{Drawn, ink, legend, said, value_at};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::tip;
 use crate::units::{figure, fraction_of, px_of, scaled};
@@ -344,7 +344,7 @@ impl Drawn {
                             .left(px(-S3))
                             .right(px(-S3))
                             .bottom(relative(high))
-                            .mb(px(2.))
+                            .mb(px(HAIR))
                             .flex()
                             .justify_center()
                             .whitespace_nowrap()
@@ -385,7 +385,7 @@ impl Drawn {
                 .max_w(px(COLUMN))
                 .flex()
                 .flex_col_reverse()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .children(parts.into_iter().enumerate().map(|(nth, (value, color))| {
                     div()
                         .w_full()

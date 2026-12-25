@@ -611,7 +611,7 @@ impl Render for PeekView {
                     .on_action(cx.listener(|peek, _: &Close, _, cx| peek.close(cx)))
                     .on_mouse_down_out(cx.listener(|peek, _, _, cx| peek.close(cx)))
                     .occlude()
-                    .mt(px(4.))
+                    .mt(px(S1))
                     .w(px(460.))
                     .p(px(S4))
                     .flex()

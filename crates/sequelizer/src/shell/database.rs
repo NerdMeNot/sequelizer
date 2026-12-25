@@ -20,10 +20,11 @@ use sequelizer_store::{Error, SavedConnection, Scope, Store};
 
 use super::flat::card;
 use crate::local::Local;
+use crate::motion::Refresh;
 use crate::theme::size::{CARD_ROW, S1, S3, S4, S6};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, dot};
+use crate::ui::{Button, dot};
 use crate::windows::{self, Then};
 
 /// What the view asks of the shell.
@@ -64,6 +65,8 @@ pub(super) struct DatabaseView {
     group: (i64, SharedString),
     here: i64,
     read: Read,
+    /// Being read again, under what is shown.
+    again: Option<Task<()>>,
 }
 
 impl EventEmitter<DatabaseEvent> for DatabaseView {}
@@ -127,6 +130,7 @@ impl DatabaseView {
             group,
             here,
             read: Read::Failed("Not read yet.".into()),
+            again: None,
         };
         view.load(cx);
         view
@@ -143,6 +147,7 @@ impl DatabaseView {
         let task = cx.spawn(async move |view, cx| {
             let read = asking.await;
             view.update(cx, |view, cx| {
+                view.again = None;
                 view.read = match read {
                     Some(Ok(ready)) => Read::Ready(Box::new(ready)),
                     Some(Err(error)) => Read::Failed(error.to_string().into()),
@@ -152,7 +157,11 @@ impl DatabaseView {
             })
             .ok();
         });
-        self.read = Read::Reading { _task: task };
+        if matches!(self.read, Read::Ready(_)) {
+            self.again = Some(task);
+        } else {
+            self.read = Read::Reading { _task: task };
+        }
     }
 
     fn header(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -193,7 +202,7 @@ impl DatabaseView {
                             .text_color(rgb(palette.muted))
                             .child("Database · Environments"),
                     )
-                    .child(div().mono_headline().truncate().child(self.group.1.clone()))
+                    .child(div().heading().truncate().child(self.group.1.clone()))
                     .child(
                         div()
                             .body()
@@ -203,10 +212,8 @@ impl DatabaseView {
                     ),
             )
             .child(
-                Button::new("refresh-database", "Refresh")
-                    .kind(Kind::Quiet)
-                    .small()
-                    .render(palette)
+                Refresh::new("refresh-database", "Read it again")
+                    .busy(self.again.is_some())
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.load(cx);
                         cx.notify();

@@ -14,7 +14,7 @@ use crate::assets::Icon;
 use crate::shell::filters::holds;
 use crate::shell::flat::{list_empty, list_heading, list_row};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, S1, S2};
+use crate::theme::size::{ICON, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::{icon, icon_button, tip};
 
@@ -89,7 +89,7 @@ impl Dashboards {
                 div()
                     .flex_none()
                     .px(px(S2))
-                    .pt(px(S2))
+                    .pt(px(S3))
                     .pb(px(S1))
                     .flex()
                     .items_center()

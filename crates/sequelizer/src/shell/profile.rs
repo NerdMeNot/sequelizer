@@ -15,7 +15,7 @@ use sequelizer_engine::{Distinct, Shape, TableDetails};
 
 use super::flat::{card, code, fixed, flat_table, grow, right, words};
 use crate::theme::Palette;
-use crate::theme::size::{CARD_HEAD, S1, S2, S3, S4};
+use crate::theme::size::{CARD_HEAD, HAIR, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::units;
 
@@ -177,7 +177,7 @@ fn facts(
                         .py(px(S3))
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(px(HAIR))
                         .when(i + 1 < count, |d| {
                             d.border_r_1().border_color(rgb(palette.border))
                         })
@@ -190,7 +190,7 @@ fn facts(
                         )
                         .child(
                             div()
-                                .headline()
+                                .figure()
                                 .tabular()
                                 .text_color(rgb(palette.work_text))
                                 .child(value),
@@ -307,7 +307,7 @@ fn values_chart(column: &ColumnProfile, values: &[(Box<str>, f32)], palette: &Pa
                         .h_full()
                         .w(gpui::relative(if most > 0. { share / most } else { 0. }))
                         .min_w(px(2.))
-                        .rounded_r(px(3.))
+                        .rounded_r(px(RADIUS_SMALL))
                         .bg(rgb(palette.chart[0])),
                 ),
             )
@@ -328,7 +328,7 @@ fn values_chart(column: &ColumnProfile, values: &[(Box<str>, f32)], palette: &Pa
         .pb(px(S3))
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .children(bars)
         .child(
             div()
@@ -364,7 +364,7 @@ fn histogram_chart(histogram: &Histogram, times: bool, palette: &Palette) -> Div
                 .w_full()
                 .h(gpui::relative(height))
                 .min_h(px(1.))
-                .rounded_t(px(2.))
+                .rounded_t(px(RADIUS_SMALL))
                 .bg(rgb(palette.chart[1])),
         )
     });

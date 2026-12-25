@@ -10,11 +10,12 @@ use sequelizer_engine::question::Accepts;
 use super::edit::{Edit, What};
 use super::{Dashboards, DashboardsEvent, Open, Pop};
 use crate::assets::Icon;
+use crate::motion::Refresh;
 use crate::shell::flat::nothing;
 use crate::shell::questions::sheet::value_said;
 use crate::shell::questions::today;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::{LH_HEADING, Type as _};
 use crate::ui::{Button, Kind, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
@@ -60,7 +61,7 @@ impl Dashboards {
         div()
             .flex_none()
             .px(px(PAGE))
-            .pt(px(S3))
+            .pt(px(S4))
             .pb(px(S3))
             .flex()
             .items_center()
@@ -124,13 +125,12 @@ impl Dashboards {
         });
         Self::titled(name, said, palette)
             .children(filters)
-            .child(
-                Button::new("dashboard-refresh", "Refresh")
-                    .disabled(open.reading.is_some() || !asks)
-                    .render(palette)
-                    .debug_selector(|| "dashboard-refresh".to_owned())
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-            )
+            // Nothing on it to read: nothing to press.
+            .children(asks.then(|| {
+                Refresh::new("dashboard-refresh", "Read every tile again")
+                    .busy(open.reading.is_some())
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+            }))
             .child(
                 Button::new("dashboard-edit", "Edit")
                     .icon(Icon::Edit)
@@ -241,7 +241,9 @@ impl Dashboards {
             )
         };
         div()
-            .p(px(PAGE))
+            .px(px(PAGE))
+            .pt(px(S4))
+            .child(div().heading().child("Dashboards"))
             .child(nothing(title.to_owned(), words, palette))
             .when(self.list.is_empty(), |d| {
                 d.child(
@@ -531,11 +533,11 @@ fn pill(id: SharedString, palette: &Palette) -> Stateful<Div> {
         .id(id)
         .h(px(CONTROL))
         .max_w(px(260.))
-        .px(px(S2 + 2.))
+        .px(px(S2))
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(palette.strong))

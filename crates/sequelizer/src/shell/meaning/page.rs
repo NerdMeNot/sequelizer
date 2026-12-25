@@ -16,7 +16,7 @@ use super::run::{Run, Step};
 use super::{Meaning, MeaningEvent, Setup, Stage};
 use crate::assets::Icon;
 use crate::theme::size::{
-    CARD_ROW, ICON, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6,
+    CARD_ROW, HAIR, ICON, ICON_SMALL, PAGE, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TIGHT,
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
@@ -80,7 +80,7 @@ impl Meaning {
                             .gap(px(S1))
                             .child(
                                 div()
-                                    .headline()
+                                    .heading()
                                     .child(format!("Let AI describe {}", self.place.database)),
                             )
                             .child(div().prose().text_color(rgb(palette.muted)).child(
@@ -168,10 +168,10 @@ impl Meaning {
                 .flex_1()
                 .min_w_0()
                 .px(px(S3))
-                .py(px(S2 + 2.))
+                .py(px(S2))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .rounded(px(RADIUS_LARGE))
                 .border_1()
                 .border_color(rgb(if on { palette.accent } else { palette.border }))
@@ -275,11 +275,11 @@ impl Meaning {
             .id("meaning-running")
             .size_full()
             .overflow_y_scroll()
-            .px(px(20.))
+            .px(px(PAGE))
             .py(px(S4))
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .child(
                 div()
                     .flex_none()
@@ -292,7 +292,7 @@ impl Meaning {
                             .min_w_0()
                             .child(
                                 div()
-                                    .headline()
+                                    .heading()
                                     .truncate()
                                     .child(self.place.database.to_string()),
                             )
@@ -331,9 +331,9 @@ impl Meaning {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .when(!about.is_empty(), |d| {
-                d.child(div().lead().child(about.join(" ")))
+                d.child(div().prose().child(about.join(" ")))
             })
             .child(self.told(muted(described_words(described), palette), palette, cx))
             .children(
@@ -559,13 +559,17 @@ fn far(run: &Run, palette: &Palette) -> Div {
                     ),
             )
             .child(
-                div().h(px(S2)).rounded(px(S1)).bg(rgb(palette.line)).child(
-                    div()
-                        .h_full()
-                        .rounded(px(S1))
-                        .bg(rgb(palette.accent))
-                        .w(gpui::relative(run.share())),
-                ),
+                div()
+                    .h(px(S2))
+                    .rounded(px(RADIUS_SMALL))
+                    .bg(rgb(palette.line))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(RADIUS_SMALL))
+                            .bg(rgb(palette.accent))
+                            .w(gpui::relative(run.share())),
+                    ),
             ),
     )
 }
@@ -695,7 +699,7 @@ pub(super) fn column(line: &ColumnLine, note: Option<&str>, palette: &Palette) -
                             .gap(px(S1))
                             .children(line.chips.iter().map(|chip| {
                                 div()
-                                    .px(px(6.))
+                                    .px(px(TIGHT))
                                     .rounded(px(RADIUS_SMALL))
                                     .bg(rgb(palette.line))
                                     .caption()
@@ -718,7 +722,7 @@ pub(in crate::shell) fn standing(standing: Standing, palette: &Palette) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .small()
         .text_color(rgb(palette.muted))
         .child(icon(which, ICON_SMALL, palette.muted))
@@ -735,7 +739,7 @@ fn questions(known: &Known, palette: &Palette, cx: &Context<Meaning>) -> Div {
             div()
                 .h(px(CARD_ROW + S3))
                 .pl(px(S4))
-                .pr(px(S2 + 2.))
+                .pr(px(S2))
                 .flex()
                 .items_center()
                 .justify_between()

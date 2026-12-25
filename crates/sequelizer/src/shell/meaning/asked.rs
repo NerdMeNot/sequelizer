@@ -22,7 +22,7 @@ use crate::shell::questions::versions::changed_lines;
 use crate::shell::questions::{Answered, answer_of};
 use crate::sql_text;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{ICON_SMALL, PAGE, RADIUS, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 use crate::units;
@@ -292,7 +292,7 @@ impl Meaning {
             .py(px(S4))
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(S3))
             .child(self.asked_head(asked, palette, cx));
         let page = match &asked.rows {
             None => page.child(muted("Reading your questions…".to_owned())),
@@ -357,7 +357,7 @@ impl Meaning {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().headline().child("Your questions, asked again"))
+                    .child(div().heading().child("Your questions, asked again"))
                     .child(
                         div()
                             .body()
@@ -557,7 +557,7 @@ fn listed(
         .id(("asked", at))
         .debug_selector(move || format!("asked-{at}"))
         .px(px(S4))
-        .py(px(S2 + S1))
+        .py(px(S3))
         .flex()
         .items_center()
         .gap(px(S3))

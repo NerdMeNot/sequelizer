@@ -9,7 +9,7 @@ use gpui::{
 use super::view::shimmer;
 use crate::assets::Icon;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3};
+use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::icon;
 
@@ -130,7 +130,7 @@ fn strip_on(ground: u32, (mark, ink): (Icon, u32), said: SharedString) -> Div {
         .min_h(px(44.))
         .pl(px(S3))
         .pr(px(S2))
-        .py(px(S1 + 2.))
+        .py(px(TIGHT))
         .flex()
         .items_center()
         .gap(px(S2))

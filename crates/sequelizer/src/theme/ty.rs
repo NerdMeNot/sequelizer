@@ -2,6 +2,13 @@
 //! in. Views name these through [`Type`]; nothing else names a raw size,
 //! weight or family (`tests::no_raw_type` holds the views to that).
 //!
+//! Each size has one job, so a size says what a thing is wherever it is
+//! drawn: a page's name is `heading` on every page, a card's is `title`,
+//! what is read is `body`, what is pressed is `small`, what is said beside
+//! it is `caption`, and only a number that is the answer is a `figure`.
+//! Neighbouring sizes are a pixel or two apart and weight does the rest:
+//! nothing on a page is more than half as large again as its words.
+//!
 //! The interface is `Inter`; code and data are `JetBrains Mono NL`
 //! (both bundled, `assets.rs`). The NL cut has no ligatures, so `!=`, `>=`
 //! and `->` show exactly what was typed. A variable font loaded from memory
@@ -27,14 +34,16 @@ pub const CAPTION: f32 = 11.;
 pub const SMALL: f32 = 12.;
 /// Names in lists, a form's text: the window's body.
 pub const BODY: f32 = 13.;
-/// A card's or section's title.
-pub const TITLE: f32 = 15.;
-/// A page's name over it: a table's, a question's.
-pub const HEADING: f32 = 18.;
-/// A screen's one headline: "Connected in 290 ms", a connection's name.
-pub const HEADLINE: f32 = 22.;
-/// The one question a new conversation opens with.
-pub const GREETING: f32 = 27.;
+/// A card's, a section's or a dialog's title: a step over the words in it.
+pub const TITLE: f32 = 14.;
+/// A page's name over it, the same on every page: a table's, a
+/// question's, the database's, Settings'.
+pub const HEADING: f32 = 17.;
+/// A number that is the answer: rows, sessions, a chart's total. Never
+/// words.
+pub const FIGURE: f32 = 20.;
+/// An empty page that asks one thing.
+pub const GREETING: f32 = 22.;
 /// The SQL editor's text: the same size as data, so a value reads the
 /// same in the statement and in its result (the `UXComponents` board: "Data and SQL 12").
 pub const CODE: f32 = 12.;
@@ -54,8 +63,8 @@ pub const LH_HEADING: f32 = 24.;
 /// One line of `BODY` in something to read rather than scan: an answer,
 /// a table's description. Room between lines so a paragraph reads easily.
 pub const LH_PROSE: f32 = 20.;
-pub const LH_HEADLINE: f32 = 28.;
-pub const LH_GREETING: f32 = 34.;
+pub const LH_FIGURE: f32 = 26.;
+pub const LH_GREETING: f32 = 28.;
 /// The editor's line: room between lines of code to find the cursor.
 pub const LH_CODE: f32 = 21.;
 /// A result row's height, its line centred in it: the boards' comfortable
@@ -95,10 +104,6 @@ pub trait Type: Styled + Sized {
     fn prose(self) -> Self {
         self.text_size(px(BODY)).line_height(px(LH_PROSE))
     }
-    /// The sentences a page opens with: a title's size, set for reading.
-    fn lead(self) -> Self {
-        self.text_size(px(TITLE)).line_height(px(LH_CODE))
-    }
     fn title(self) -> Self {
         self.text_size(px(TITLE))
             .line_height(px(LH_TITLE))
@@ -110,10 +115,12 @@ pub trait Type: Styled + Sized {
             .line_height(px(LH_HEADING))
             .font_weight(SEMIBOLD)
     }
-    fn headline(self) -> Self {
-        self.text_size(px(HEADLINE))
-            .line_height(px(LH_HEADLINE))
+    /// A number that is the answer, in figures of one width.
+    fn figure(self) -> Self {
+        self.text_size(px(FIGURE))
+            .line_height(px(LH_FIGURE))
             .font_weight(SEMIBOLD)
+            .tabular()
     }
     /// Over an empty page that asks one thing.
     fn greeting(self) -> Self {
@@ -130,14 +137,6 @@ pub trait Type: Styled + Sized {
     /// so the two read as one line.
     fn mono(self) -> Self {
         self.font_family(MONO).text_size(px(DATA))
-    }
-    /// An object's name over its screen, in the face its name has
-    /// everywhere else.
-    fn mono_headline(self) -> Self {
-        self.font_family(MONO)
-            .text_size(px(HEADLINE))
-            .line_height(px(LH_HEADLINE))
-            .font_weight(SEMIBOLD)
     }
     fn medium(self) -> Self {
         self.font_weight(MEDIUM)

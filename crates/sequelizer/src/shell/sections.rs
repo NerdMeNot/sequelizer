@@ -17,7 +17,7 @@ use super::{
 use crate::assets::Icon;
 use crate::connect::engine_mark;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, ICON_RAIL, LIST, RADIUS, RAIL, S1, S2, S3};
+use crate::theme::size::{HAIR, ICON, ICON_RAIL, LIST, RADIUS, RAIL, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{button_shadow, dot, icon, segmented, tip};
 
@@ -373,7 +373,7 @@ fn item(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(3.))
+        .gap(px(HAIR))
         .rounded(px(RADIUS))
         .cursor_pointer()
         .micro()
@@ -400,7 +400,7 @@ pub(super) fn go_to_anything(palette: &Palette, cx: &Context<Shell>) -> Stateful
         .px(px(S2))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(palette.rail_hover)))

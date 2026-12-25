@@ -11,7 +11,7 @@ use super::{Optimise, SettingAside};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::Palette;
-use crate::theme::size::{PAGE, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 
@@ -290,7 +290,7 @@ fn step(at: usize, now: usize, does: &str, said: &str, palette: &Palette) -> Div
         .flex()
         .items_center()
         .gap(px(S3))
-        .rounded(px(PAGE * 0.3))
+        .rounded(px(RADIUS))
         .when(current, |d| d.bg(rgb(palette.selection)))
         .child(mark)
         .child(

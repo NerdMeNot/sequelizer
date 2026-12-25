@@ -31,7 +31,7 @@ const LINES: usize = 16;
 /// A row's cells, in the columns' places.
 fn cells(row: Div, cells: [AnyElement; 5]) -> Div {
     let [pid, who, doing, long, ran] = cells;
-    let cell = |width: f32| div().w(px(width)).flex_none().px(px(S2 + 2.)).truncate();
+    let cell = |width: f32| div().w(px(width)).flex_none().px(px(S2)).truncate();
     row.h(px(FLAT_ROW))
         .w_full()
         .flex()
@@ -41,14 +41,7 @@ fn cells(row: Div, cells: [AnyElement; 5]) -> Div {
         .child(cell(WHO).child(who))
         .child(cell(DOING).child(doing))
         .child(cell(LONG).flex().justify_end().child(long))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(px(S2 + 2.))
-                .truncate()
-                .child(ran),
-        )
+        .child(div().flex_1().min_w_0().px(px(S2)).truncate().child(ran))
 }
 
 fn head(palette: &Palette) -> Div {
@@ -167,7 +160,8 @@ impl Monitor {
         div()
             .flex_none()
             .px(px(PAGE))
-            .py(px(S3))
+            .pt(px(S4))
+            .pb(px(S3))
             .flex()
             .flex_col()
             .gap(px(S3))

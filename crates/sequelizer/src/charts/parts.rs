@@ -8,7 +8,7 @@ use sequelizer_engine::chart::axis::{Axis, moments};
 use super::marks::{Stroke, faint, named, painted, share as height_of};
 use super::{ink, said};
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::{LH_SMALL, Type as _};
 use crate::ui::{dot, tip};
 use crate::units::{figure, fraction_of, index_of, px_of};
@@ -36,20 +36,33 @@ fn values((marks, series): Along<'_>) -> impl Iterator<Item = (&str, f64)> {
     })
 }
 
-/// The width that holds each of `texts`.
-fn holding(texts: impl Iterator<Item = usize>) -> f32 {
-    px_of(texts.max().unwrap_or(1)).mul_add(LETTER, S1)
+/// The width that holds each of `texts`, near enough to choose by with
+/// nothing shaped: a capital, an M or a W above all, is wider than a letter.
+fn holding<'a>(texts: impl Iterator<Item = &'a str>) -> f32 {
+    let wide = |text: &str| -> f32 {
+        text.chars()
+            .map(|c| match c {
+                'M' | 'W' | 'm' | 'w' | '%' | '@' => LETTER * 1.7,
+                c if c.is_uppercase() => LETTER * 1.3,
+                // Written in squares, as Chinese and Japanese are.
+                c if c >= '\u{2e80}' => LETTER * 1.8,
+                _ => LETTER,
+            })
+            .sum()
+    };
+    texts.map(wide).fold(LETTER, f32::max) + S1
 }
 
 /// A ranking: each against the largest.
 pub(super) fn bars(along: Along<'_>, marked: &[usize], palette: &Palette) -> Div {
     let most = values(along).map(|(_, v)| v.abs()).fold(0., f64::max);
-    let names = holding(values(along).map(|(name, _)| name.chars().count()));
-    let figures = holding(values(along).map(|(_, v)| figure(v).len()));
+    let names = holding(values(along).map(|(name, _)| name));
+    let said: Vec<String> = values(along).map(|(_, v)| figure(v)).collect();
+    let figures = holding(said.iter().map(String::as_str));
     div()
         .flex()
         .flex_col()
-        .gap(px(S2 + 2.))
+        .gap(px(S2))
         .children(values(along).enumerate().map(|(at, (name, value))| {
             let color = if marked.contains(&at) {
                 palette.accent
@@ -105,7 +118,8 @@ fn percent(part: f64, whole: f64) -> String {
 /// A whole split into its parts, one bar, with each part's share said.
 pub(super) fn share(along: Along<'_>, palette: &Palette) -> Div {
     let whole: f64 = values(along).map(|(_, v)| v).sum();
-    let figures = holding(values(along).map(|(_, v)| figure(v).len()));
+    let said: Vec<String> = values(along).map(|(_, v)| figure(v)).collect();
+    let figures = holding(said.iter().map(String::as_str));
     let color = |at, name: &str| ink(at, name, palette);
     div()
         .flex()
@@ -115,7 +129,7 @@ pub(super) fn share(along: Along<'_>, palette: &Palette) -> Div {
             div()
                 .h(px(BAR))
                 .flex()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .rounded_full()
                 .overflow_hidden()
                 .children(
@@ -226,10 +240,10 @@ pub(super) fn heatmap(
     let most = known().fold(f64::MIN, f64::max);
     let least = known().fold(f64::MAX, f64::min).min(0.);
     let names = moments(across.iter().map(|a| &**a));
-    let room = holding(down.iter().map(|name| name.chars().count())).min(NAME) + S2;
+    let room = holding(down.iter().map(|name| &**name)).min(NAME) + S2;
     let tall = share_of(height, down.len(), 2.).clamp(CELL / 3., CELL);
     let row = |name: String| {
-        div().flex().items_center().gap(px(2.)).child(
+        div().flex().items_center().gap(px(HAIR)).child(
             div()
                 .w(px(room))
                 .flex_none()
@@ -254,7 +268,7 @@ pub(super) fn heatmap(
                 .id(SharedString::from(format!("{id}-{y}-{x}")))
                 .flex_1()
                 .h(px(tall))
-                .rounded(px(2.))
+                .rounded(px(RADIUS_SMALL))
                 .map(|d| match value {
                     Some(_) => d.bg(rgba(faint(palette.accent, whole(alpha)))),
                     None => d.bg(rgb(palette.stripe)),
@@ -265,7 +279,7 @@ pub(super) fn heatmap(
         }))
     });
     let under = names.iter().map(SharedString::from).collect();
-    div().flex().flex_col().gap(px(2.)).children(body).child(
+    div().flex().flex_col().gap(px(HAIR)).children(body).child(
         row(String::new()).pt(px(S1)).child(
             div()
                 .flex_1()
@@ -304,7 +318,7 @@ pub(super) fn figure_view(
         .flex()
         .flex_col()
         .gap(px(S1))
-        .child(div().headline().tabular().child(figure(now)))
+        .child(div().figure().child(figure(now)))
         .child(
             div()
                 .small()
@@ -403,7 +417,7 @@ pub(super) fn goal(name: &str, now: f64, goal: Option<&(f64, Box<str>)>, palette
                 .flex()
                 .items_baseline()
                 .gap(px(S2))
-                .child(div().headline().tabular().child(figure(now)))
+                .child(div().figure().child(figure(now)))
                 .child(
                     div()
                         .small()
@@ -444,6 +458,17 @@ pub(super) fn goal(name: &str, now: f64, goal: Option<&(f64, Box<str>)>, palette
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Airlines by their two letters: MQ and WN were cut to "…" in room
+    /// measured for narrower ones.
+    #[test]
+    fn names_in_capitals_have_room() {
+        // As Inter draws them at 12 px, a little over.
+        for (name, drawn) in [("UA", 17.), ("MQ", 20.5), ("WN", 21.), ("WWW", 36.)] {
+            assert!(holding([name].into_iter()) >= drawn, "{name}");
+        }
+        assert!(holding(["9E", "MQ"].into_iter()) >= holding(["MQ"].into_iter()));
+    }
 
     #[test]
     fn a_share_is_said_without_a_false_nought() {

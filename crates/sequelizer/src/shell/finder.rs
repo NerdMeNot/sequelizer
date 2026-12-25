@@ -38,7 +38,7 @@ use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shortcuts;
-use crate::theme::size::{ICON, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2};
+use crate::theme::size::{ICON, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2, S3};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{icon, popover_shadow};
@@ -1073,7 +1073,7 @@ impl Render for Finder {
                     .gap(px(S2))
                     .px(px(S2))
                     .pt(px(S1))
-                    .pb(px(S2 + S1))
+                    .pb(px(S3))
                     .child(icon(Icon::Search, ICON, palette.muted))
                     // An entity handle is a cheap reference.
                     .child(div().flex_1().min_w_0().child(self.field.clone())),

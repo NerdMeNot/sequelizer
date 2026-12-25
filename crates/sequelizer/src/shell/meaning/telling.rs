@@ -25,7 +25,7 @@ use crate::local::Local;
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::draft::{self, DraftAsk};
 use crate::shell::meaning::kept::Place;
-use crate::theme::size::{ICON, RADIUS_LARGE, S1, S2, S3, S4};
+use crate::theme::size::{ICON, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
@@ -605,7 +605,7 @@ impl Render for Telling {
             .relative()
             .children(changed)
             .flex_none()
-            .px(px(20.))
+            .px(px(PAGE))
             .pt(px(S2))
             .pb(px(S2))
             .flex()

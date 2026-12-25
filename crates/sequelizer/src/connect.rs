@@ -17,7 +17,7 @@ use sequelizer_store::{Environment, Group, SavedConnection, Scope};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
+use crate::theme::size::{HAIR, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{icon, icon_button, tip};
@@ -605,7 +605,7 @@ impl Connections {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(HAIR))
                     .px(px(S3))
                     .pt(px(S3))
                     .child(new)
@@ -638,11 +638,11 @@ impl Connections {
             .text_color(rgb(palette.muted))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.hover_side)))
-            .child(icon(Icon::Wrench, 14., palette.muted))
+            .child(icon(Icon::Gear, 14., palette.muted))
             .child(div().flex_1().child("Settings"))
             .child(div().caption().child("⌘,"))
             .on_click(cx.listener(|_, _, _, cx| {
-                cx.defer(|cx| windows::show_settings(crate::settings::Page::General, cx));
+                windows::show_settings(crate::settings::Page::General, cx);
             }))
     }
 
@@ -673,7 +673,7 @@ impl Connections {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(S2))
                 .px(px(S2))
                 .rounded(px(RADIUS))
                 .border_1()

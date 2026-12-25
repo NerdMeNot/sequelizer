@@ -26,7 +26,7 @@ use crate::markdown;
 use crate::shell::assistant::steps::{At, opened, step, strip, worked};
 use crate::shell::assistant::{Assistant, settle};
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, tip};
 use crate::units;
@@ -360,7 +360,7 @@ fn assumed(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(S1 + 2.))
+            .gap(px(TIGHT))
             .small()
             .child(div().text_color(rgb(palette.muted)).child("Assumed"))
             .children(taken.filter_map(|(at, part)| {
@@ -371,10 +371,10 @@ fn assumed(
                         .id(("ask-assumed", key + at))
                         .h(px(24.))
                         .max_w(px(280.))
-                        .px(px(S2 + 2.))
+                        .px(px(S2))
                         .flex()
                         .items_center()
-                        .rounded_full()
+                        .rounded(px(RADIUS))
                         .bg(rgb(palette.dock))
                         .text_color(rgb(palette.accent))
                         .tooltip(tip(meaning.tip.to_string(), None))
@@ -409,7 +409,7 @@ fn steps(
         return div()
             .flex()
             .flex_col()
-            .gap(px(S1 + 2.))
+            .gap(px(TIGHT))
             .children(done)
             .child(step(("ask-now", index), At::Now, now, palette));
     }
@@ -430,7 +430,7 @@ fn steps(
     div()
         .flex()
         .flex_col()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .child(
             div()
                 .flex()
@@ -556,9 +556,9 @@ pub(in crate::shell::assistant) fn glimpses(
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(3.))
+                        .gap(px(HAIR))
                         .h(px(18.))
-                        .px(px(S1 + 2.))
+                        .px(px(TIGHT))
                         .rounded(px(RADIUS_SMALL))
                         .bg(rgb(if glimpse.sure {
                             palette.added

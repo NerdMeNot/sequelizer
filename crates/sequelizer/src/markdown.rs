@@ -9,7 +9,7 @@ use gpui::{Div, HighlightStyle, ParentElement, Styled, StyledText, div, prelude:
 use sequelizer_context::Block;
 
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, S1, S2};
+use crate::theme::size::{HAIR, RADIUS, S1, S2, TIGHT};
 use crate::theme::ty::Type;
 
 /// `text` block by block, without its last `unsaid` blocks: set for
@@ -30,32 +30,27 @@ pub fn view(text: &str, unsaid: usize, palette: &Palette) -> Div {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(px(HAIR))
                     .children(std::mem::take(&mut list)),
             );
         }
         out.push(block_view(block, palette));
     }
     if !list.is_empty() {
-        out.push(div().flex().flex_col().gap(px(3.)).children(list));
+        out.push(div().flex().flex_col().gap(px(HAIR)).children(list));
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(S2 + 2.))
-        .prose()
-        .children(out)
+    div().flex().flex_col().gap(px(S2)).prose().children(out)
 }
 
 /// One block, as [`view`] draws it.
 pub fn block_view(block: &Block<'_>, palette: &Palette) -> Div {
     match block {
-        Block::Heading(words) => div().mt(px(2.)).title().child(prose(words, palette)),
+        Block::Heading(words) => div().mt(px(HAIR)).title().child(prose(words, palette)),
         Block::Paragraph(lines) => div().child(prose(&lines.join(" "), palette)),
         Block::Bullet(item) => list_item("•".to_owned(), item, palette),
         Block::Numbered(number, item) => list_item(format!("{number}."), item, palette),
         Block::Quote(words) => div()
-            .pl(px(S2 + 2.))
+            .pl(px(S2))
             .border_l_2()
             .border_color(rgb(palette.border))
             .text_color(rgb(palette.muted))
@@ -69,7 +64,7 @@ pub fn block_view(block: &Block<'_>, palette: &Palette) -> Div {
 fn list_item(marker: String, item: &str, palette: &Palette) -> Div {
     div()
         .flex()
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .child(
             div()
                 .flex_none()
@@ -123,7 +118,7 @@ fn table_view(rows: &[Vec<&str>], palette: &Palette) -> Div {
                         .flex_1()
                         .min_w_0()
                         .px(px(S2))
-                        .py(px(4.))
+                        .py(px(S1))
                         .when(right, |d| d.text_right().tabular())
                         .child(prose(row.get(column).copied().unwrap_or_default(), palette))
                 }))

@@ -13,7 +13,7 @@ use super::{Link, Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::grid::ResultGrid;
 use crate::theme::Palette;
-use crate::theme::size::{ICON, RADIUS_SMALL, RESULTS_BAR, RUN_BAR, S2, S3, S4};
+use crate::theme::size::{HAIR, ICON, RADIUS_SMALL, RESULTS_BAR, RUN_BAR, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, keys_chip, segmented};
 
@@ -42,7 +42,7 @@ impl Shell {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .px(px(S3))
             .bg(rgb(palette.work))
             .border_t_1()
@@ -210,10 +210,10 @@ impl Shell {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .min_w_0()
                         .px(px(S2))
-                        .py(px(2.))
+                        .py(px(HAIR))
                         .rounded(px(RADIUS_SMALL))
                         .bg(rgb(ground))
                         .small()
@@ -289,7 +289,7 @@ impl Shell {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(S2))
                 .px(px(S3))
                 .bg(rgb(palette.work))
                 .children(panels)
@@ -322,7 +322,7 @@ impl Shell {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(TIGHT))
                             .small()
                             .text_color(rgb(palette.muted))
                             .child(keys_chip("⌘.", palette, false))

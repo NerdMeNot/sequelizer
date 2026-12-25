@@ -10,7 +10,7 @@ use sequelizer_context::ask::overview::{Group, Overview};
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::ask::Profiled;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{HAIR, RADIUS, RADIUS_SMALL, S1, S2, S3};
 use crate::theme::ty::Type;
 use crate::units::{fraction, grouped, month_name, percent};
 
@@ -75,7 +75,7 @@ fn headline(overview: &Overview, palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(HAIR))
         .child(
             div()
                 .flex()
@@ -116,17 +116,22 @@ fn months(overview: &Overview, palette: &Palette) -> Div {
                 .child("Rows a month")
                 .child(div().tabular().child(format!("most {}", grouped(most)))),
         )
-        .child(div().h(px(CHART)).flex().items_end().gap(px(2.)).children(
-            overview.months.iter().enumerate().map(|(at, (_, n))| {
-                let height = fraction(*n, most).max(0.03);
-                div()
-                    .flex_1()
-                    .h(relative(height))
-                    .rounded_t(px(RADIUS_SMALL))
-                    .bg(rgb(palette.accent))
-                    .when(at == last, |d| d.opacity(0.4))
-            }),
-        ))
+        .child(
+            div()
+                .h(px(CHART))
+                .flex()
+                .items_end()
+                .gap(px(HAIR))
+                .children(overview.months.iter().enumerate().map(|(at, (_, n))| {
+                    let height = fraction(*n, most).max(0.03);
+                    div()
+                        .flex_1()
+                        .h(relative(height))
+                        .rounded_t(px(RADIUS_SMALL))
+                        .bg(rgb(palette.accent))
+                        .when(at == last, |d| d.opacity(0.4))
+                })),
+        )
         .child(
             div()
                 .flex()
@@ -225,7 +230,7 @@ fn next(this: &WeakEntity<Assistant>, key: usize, next: &[Box<str>], palette: &P
             div()
                 .id(("overview-next", key * 10 + at))
                 .px(px(S2))
-                .py(px(2.))
+                .py(px(HAIR))
                 .rounded(px(RADIUS))
                 .border_1()
                 .border_color(rgb(palette.border))

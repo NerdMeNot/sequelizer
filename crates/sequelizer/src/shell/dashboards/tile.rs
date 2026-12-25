@@ -19,7 +19,7 @@ use crate::assets::Icon;
 use crate::charts;
 use crate::shell::questions::reader::OFFLINE;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON, RADIUS_LARGE, S1, S3, S4};
+use crate::theme::size::{CONTROL, ICON, RADIUS_LARGE, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{icon, icon_button, popover_shadow, tip};
 
@@ -73,11 +73,11 @@ impl Dashboards {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(TIGHT))
             .px(px(S4))
-            .pt(px(10.))
+            .pt(px(S2))
             .pb(px(S3))
-            .rounded(px(RADIUS_LARGE + 2.))
+            .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(edge))
             .bg(rgb(if heading { palette.tree } else { palette.work }))

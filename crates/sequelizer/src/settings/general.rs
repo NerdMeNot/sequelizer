@@ -103,7 +103,6 @@ impl Settings {
             let named = id.clone(); // a cheap shared string
             Button::new(id, label)
                 .kind(kind)
-                .small()
                 .render(palette)
                 .debug_selector(move || named.to_string())
                 .on_click(cx.listener(move |settings, _, window, cx| {
@@ -203,7 +202,6 @@ impl Settings {
         };
         if self.editing_limit {
             let save = Button::new("limit-save", "Save")
-                .small()
                 .render(palette)
                 .on_click(cx.listener(|settings, _, _, cx| settings.save_limit(cx)));
             // An entity handle is a cheap reference.
@@ -224,7 +222,6 @@ impl Settings {
         };
         let edit = Button::new("limit-edit", label)
             .kind(Kind::Quiet)
-            .small()
             .render(palette)
             .on_click(cx.listener(|settings, _, window, cx| {
                 let limit = settings.saved.as_ref().and_then(|saved| saved.limit);

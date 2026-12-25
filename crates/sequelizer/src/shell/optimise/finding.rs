@@ -14,7 +14,7 @@ use crate::assets::Icon;
 use crate::shell::flat::{card, nothing};
 use crate::shell::plan::whole;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS_SMALL, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS_SMALL, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::ui::Button;
 use crate::{sql_text, units};
@@ -297,7 +297,7 @@ pub(super) fn figure(
         .child(quiet(over))
         .child(
             div()
-                .headline()
+                .heading()
                 .tabular()
                 .truncate()
                 .text_color(rgb(ink))
@@ -392,7 +392,7 @@ pub(super) fn bar(label: &'static str, n: u64, most: u64, ink: u32, palette: &Pa
 fn line(at: usize, said: &str, figure: String, palette: &Palette) -> Div {
     div()
         .px(px(S4))
-        .py(px(S2 + S1))
+        .py(px(S3))
         .flex()
         .gap(px(S3))
         .when(at > 0, |d| d.border_t_1().border_color(rgb(palette.line)))
@@ -439,7 +439,7 @@ fn unread(indexes: &[sequelizer_engine::optimise::Index], palette: &Palette) -> 
     let rows = indexes.iter().map(|index| {
         div()
             .px(px(S4))
-            .py(px(S2 + S1))
+            .py(px(S3))
             .flex()
             .items_center()
             .gap(px(S3))

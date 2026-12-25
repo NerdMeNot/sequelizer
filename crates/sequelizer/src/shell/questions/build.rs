@@ -20,7 +20,7 @@ use crate::assets::Icon;
 use crate::shell::filters::{row, value_row};
 use crate::shell::value::panel;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon};
 
@@ -449,7 +449,7 @@ fn build_row(label: &'static str, palette: &Palette) -> Div {
 fn chip(palette: &Palette) -> Div {
     row()
         .h(px(CONTROL))
-        .gap(px(S1 + 2.))
+        .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .bg(rgb(palette.hover_side))
 }

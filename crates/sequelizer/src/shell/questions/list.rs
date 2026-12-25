@@ -153,7 +153,7 @@ impl Questions {
                 div()
                     .flex_none()
                     .px(px(S2))
-                    .pt(px(S2))
+                    .pt(px(S3))
                     .pb(px(S1))
                     .flex()
                     .items_center()

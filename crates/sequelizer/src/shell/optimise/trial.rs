@@ -416,7 +416,7 @@ impl Optimise {
         };
         let dots = card(palette)
             .p(px(S4))
-            .child(div().headline().child(title))
+            .child(div().title().child(title))
             .child(div().text_color(rgb(palette.muted)).child(said))
             .child(plot(tried, palette));
         vec![dots.into_any_element(), checks(tried, on, table, palette)]

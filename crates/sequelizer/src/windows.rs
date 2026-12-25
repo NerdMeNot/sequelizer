@@ -334,12 +334,14 @@ pub fn others(this: gpui::EntityId, cx: &App) -> Vec<gpui::SharedString> {
 
 /// Brings the window the Window menu named forward.
 pub fn bring(id: u64, cx: &mut App) {
-    if let Some(handle) = frames(cx)
-        .into_iter()
-        .find(|f| f.window_id().as_u64() == id)
-    {
-        in_frame(handle, cx, |_, _, _| ());
-    }
+    cx.defer(move |cx| {
+        if let Some(handle) = frames(cx)
+            .into_iter()
+            .find(|f| f.window_id().as_u64() == id)
+        {
+            in_frame(handle, cx, |_, _, _| ());
+        }
+    });
 }
 
 /// Every window's workspace, with its window's id.
@@ -369,15 +371,17 @@ pub fn show_tab(id: u64, number: u32, cx: &mut App) {
 /// Cycle Through Windows: the next window forward, in the order they
 /// opened.
 pub fn cycle(cx: &mut App) {
-    let all = frames(cx);
-    let front = cx.active_window().map(|w| w.window_id());
-    let next = match all.iter().position(|f| Some(f.window_id()) == front) {
-        Some(at) => all.get((at + 1) % all.len()),
-        None => all.first(),
-    };
-    if let Some(&next) = next {
-        in_frame(next, cx, |_, _, _| ());
-    }
+    cx.defer(|cx| {
+        let all = frames(cx);
+        let front = cx.active_window().map(|w| w.window_id());
+        let next = match all.iter().position(|f| Some(f.window_id()) == front) {
+            Some(at) => all.get((at + 1) % all.len()),
+            None => all.first(),
+        };
+        if let Some(&next) = next {
+            in_frame(next, cx, |_, _, _| ());
+        }
+    });
 }
 
 /// Every Home window marks the saved connections that have a window.
@@ -431,11 +435,18 @@ fn time_first_frame(window: &Window, cx: &mut App) {
 }
 
 /// Settings… (⌘,), over the window in front, on `page`.
+///
+/// This and everything else here that a press or a key may ask for waits
+/// until that press is over: a window in the middle of one can't be
+/// changed from outside, and the request would be lost without a word.
 pub fn show_settings(page: Page, cx: &mut App) {
-    settings_at(page, cx);
+    cx.defer(move |cx| {
+        settings_at(page, cx);
+    });
 }
 
-/// Settings over the window in front, on `page`, to act on.
+/// Settings over the window in front, on `page`, to act on. At once: not
+/// from inside a press (see [`show_settings`]).
 pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
     let frame = front(cx)?;
     in_frame(frame, cx, |frame, window, cx| {
@@ -446,6 +457,12 @@ pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
 
 /// Home, in its window, asked to show `ask`.
 pub fn show_launcher(ask: Ask, cx: &mut App) {
+    cx.defer(move |cx| launch(ask, cx));
+}
+
+/// [`show_launcher`] at once: as the app starts, when no window is in the
+/// middle of anything and what follows needs one to be there.
+pub fn launch(ask: Ask, cx: &mut App) {
     if let Some(handle) = home(cx) {
         in_frame(handle, cx, |frame, window, cx| {
             frame.show_home(ask, window, cx);

@@ -17,7 +17,7 @@ use super::{Page, Settings, card, cell, note, row, sheet, title};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::Palette;
-use crate::theme::size::{RADIUS, S1, S2, S3, S4};
+use crate::theme::size::{RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, segmented};
 
@@ -180,7 +180,6 @@ impl Settings {
         };
         let limit = editing.is_none().then(|| {
             Button::new("scope", label)
-                .small()
                 .render(palette)
                 .debug_selector(|| "scope".to_owned())
                 .on_click(cx.listener(move |settings, _, window, cx| {
@@ -434,7 +433,7 @@ impl Settings {
                         .items_center()
                         .gap(px(S2))
                         .child(dot(palette.hue(Hue::Red), 8.))
-                        .child(div().headline().child(question)),
+                        .child(div().title().child(question)),
                 )
                 .child(div().child(today))
                 .child(
@@ -454,7 +453,7 @@ impl Settings {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(TIGHT))
                         .child(
                             div()
                                 .small()
@@ -660,18 +659,18 @@ fn scope_editor(conn: &Conn, scoping: &Scoping, palette: &Palette, cx: &Context<
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(px(TIGHT))
                     .children(conn.schemas.iter().enumerate().map(|(i, schema)| {
                         let on = chosen.has_schema(schema);
                         // The chip's own copy of the name, for its click.
                         let name: Box<str> = schema.clone();
                         div()
                             .id(SharedString::from(format!("scope-schema-{i}")))
-                            .px(px(8.))
+                            .px(px(S2))
                             .h(px(22.))
                             .flex()
                             .items_center()
-                            .rounded(px(11.))
+                            .rounded(px(RADIUS))
                             .border_1()
                             .border_color(rgb(if on { palette.accent } else { palette.border }))
                             .bg(rgb(if on { palette.accent } else { palette.work }))
@@ -698,13 +697,11 @@ fn scope_editor(conn: &Conn, scoping: &Scoping, palette: &Palette, cx: &Context<
                 .child(
                     Button::new("scope-save", "Save")
                         .kind(Kind::Primary)
-                        .small()
                         .render(palette)
                         .on_click(cx.listener(|settings, _, _, cx| settings.save_scope(cx))),
                 )
                 .child(
                     Button::new("scope-cancel", "Cancel")
-                        .small()
                         .render(palette)
                         .on_click(cx.listener(|settings, _, _, cx| {
                             settings.scoping = None;
@@ -719,7 +716,7 @@ pub(super) fn environment_cell(palette: &Palette, environment: &Environment) -> 
     cell(110.)
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TIGHT))
         .small()
         .child(dot(palette.hue(environment.hue), 7.))
         .child(environment.name.to_string())

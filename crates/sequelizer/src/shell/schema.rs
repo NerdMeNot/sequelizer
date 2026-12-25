@@ -147,7 +147,7 @@ impl SchemaView {
                     .flex()
                     .flex_col()
                     .gap(px(S1))
-                    .child(div().title().truncate().child(self.name.to_string()))
+                    .child(div().heading().truncate().child(self.name.to_string()))
                     .child(div().body().text_color(rgb(palette.muted)).child(under)),
             )
             .children(self.describe_button(palette, cx))

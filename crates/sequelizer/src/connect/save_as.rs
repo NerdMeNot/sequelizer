@@ -16,7 +16,7 @@ use super::guess;
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::theme::Palette;
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3};
+use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, popover_shadow};
 
@@ -167,7 +167,7 @@ impl Form {
                     .h(px(36.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(S2))
                     .px(px(S2))
                     .rounded(px(RADIUS))
                     .cursor_pointer()
@@ -259,7 +259,7 @@ impl Form {
                     d.border_color(rgb(palette.line))
                         .hover(|s| s.bg(rgb(palette.hover)))
                 })
-                .child(div().pt(px(2.)).child(radio(on, palette)))
+                .child(div().pt(px(HAIR)).child(radio(on, palette)))
                 .child(
                     div()
                         .flex_1()
@@ -278,7 +278,7 @@ impl Form {
             .p(px(S3))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(S2))
             .child(
                 div()
                     .medium()
@@ -345,7 +345,7 @@ impl Form {
                 .id(("database", at))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(HAIR))
                 .p(px(S2))
                 .rounded(px(RADIUS))
                 .cursor_pointer()
@@ -378,8 +378,8 @@ impl Form {
             .child(
                 div()
                     .px(px(S3))
-                    .pt(px(10.))
-                    .pb(px(6.))
+                    .pt(px(S2))
+                    .pb(px(TIGHT))
                     .caption()
                     .text_color(rgb(palette.muted))
                     .child("Which database is this a copy of?"),
@@ -410,8 +410,8 @@ fn picker(
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .px(px(10.))
+        .gap(px(TIGHT))
+        .px(px(S3))
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(if open { palette.accent } else { palette.strong }))
@@ -431,7 +431,7 @@ fn panel(id: &'static str, width: f32, palette: &Palette, cx: &Context<Form>) ->
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(px(RADIUS + 2.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
@@ -459,7 +459,7 @@ fn above(panel: Stateful<Div>) -> AnyElement {
 /// A word that marks a row: Suggested.
 fn tag(text: &'static str, palette: &Palette) -> Div {
     div()
-        .px(px(6.))
+        .px(px(TIGHT))
         .rounded(px(RADIUS_SMALL))
         .bg(rgb(palette.chip))
         .micro()

@@ -31,11 +31,24 @@ enum Who {
     Others,
 }
 
+/// Why someone is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell) enum Need {
+    /// Nobody was chosen.
+    Nobody,
+    /// This provider was, but its key isn't here.
+    Lost(&'static str),
+    /// This provider didn't take its key.
+    Refused(&'static str),
+}
+
 /// What it is shown for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Aim {
     /// Nobody answers yet.
     Start,
+    /// Something asked of the AI on the page it is shown on waits for it.
+    Here,
     /// One more provider, in "Who answers".
     Add,
     /// One provider set up already: the others aren't offered.
@@ -58,6 +71,7 @@ enum Checking {
 pub(in crate::shell) struct Setup {
     who: Who,
     aim: Aim,
+    need: Need,
     /// The hosted provider the key is for.
     vendor: &'static str,
     key: Entity<TextField>,
@@ -128,12 +142,42 @@ impl Setup {
         Self {
             who: Who::Known("anthropic"),
             aim: Aim::Start,
+            need: Need::Nobody,
             vendor: "anthropic",
             key,
             local,
             address,
             checking: Checking::Idle,
             _fields: events,
+        }
+    }
+
+    /// The same, for `need`: the provider whose key is asked for is
+    /// picked, and the others are still offered.
+    pub(in crate::shell) fn asking(self, need: Need) -> Self {
+        let who = match need {
+            Need::Nobody => return self,
+            Need::Lost(vendor) | Need::Refused(vendor) => vendor,
+        };
+        let known = Who::Known(who);
+        Self {
+            who: if WHO.contains(&known) {
+                known
+            } else {
+                Who::Others
+            },
+            vendor: who,
+            need,
+            ..self
+        }
+    }
+
+    /// The same on the page of what waits for it, which goes on once
+    /// someone answers.
+    pub(in crate::shell) fn here(need: Need, cx: &mut Context<Self>) -> Self {
+        Self {
+            aim: Aim::Here,
+            ..Self::new(cx).asking(need)
         }
     }
 
@@ -432,12 +476,60 @@ impl Setup {
             }))
     }
 
+    /// What it is, and why it is asked.
+    fn head(&self, palette: &Palette) -> Option<Div> {
+        let name = sequelizer_ai::display_name(self.vendor_asked());
+        let again = "Paste it here, or pick someone else. It stays on this Mac.";
+        let (title, why) = match (self.aim, self.need) {
+            (Aim::Add | Aim::Change, _) => return None,
+            (Aim::Start, Need::Nobody) => (
+                "Talk to your database".to_owned(),
+                "Choose who answers. Your key stays on this Mac, and nothing is sent until you ask."
+                    .to_owned(),
+            ),
+            (Aim::Here, Need::Nobody) => (
+                "Who should do it?".to_owned(),
+                "Choose who answers. Your key stays on this Mac.".to_owned(),
+            ),
+            (_, Need::Lost(_)) => (
+                format!("Your {name} key is needed again"),
+                format!("Sequelizer doesn't have it any more. {again}"),
+            ),
+            (_, Need::Refused(_)) => (
+                format!("{name} didn't accept your key"),
+                format!("It may have been replaced or turned off. {again}"),
+            ),
+        };
+        let title = div().child(title);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(if self.aim == Aim::Start { S2 } else { S1 }))
+                .child(if self.aim == Aim::Start {
+                    title.greeting()
+                } else {
+                    title.headline()
+                })
+                .child(div().body().text_color(rgb(palette.muted)).child(why)),
+        )
+    }
+
+    /// Whose key is asked for, whoever is picked now.
+    const fn vendor_asked(&self) -> &'static str {
+        match self.need {
+            Need::Lost(vendor) | Need::Refused(vendor) => vendor,
+            Need::Nobody => self.vendor,
+        }
+    }
+
     /// Check, and what it does.
     fn check_row(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let running = matches!(self.checking, Checking::Running { .. });
         let label = match self.aim {
             _ if running => "Checking…",
             Aim::Start => "Check and start",
+            Aim::Here => "Check and go on",
             Aim::Add => "Check and add",
             Aim::Change => "Check and keep",
         };
@@ -518,18 +610,7 @@ impl Render for Setup {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .when(self.aim == Aim::Start, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S2))
-                        .child(div().greeting().child("Talk to your database"))
-                        .child(div().body().text_color(rgb(palette.muted)).child(
-                            "Choose who answers. Your key stays on this Mac, and nothing is sent until you ask.",
-                        )),
-                )
-            })
+            .children(self.head(palette))
             .when(self.aim != Aim::Change, |d| {
                 d.child(self.choices(palette, cx))
             })

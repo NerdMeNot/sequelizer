@@ -1642,8 +1642,6 @@ impl Shell {
                 TableEvent::Audit { what, outcome } => {
                     shell.audit(what, outcome, Surface::Work, cx);
                 }
-                // Converse asks who answers while no model does.
-                TableEvent::ChooseModel => shell.open_converse(window, cx),
                 TableEvent::History => shell.show_meaning_history(window, cx),
                 TableEvent::Comments(name, comments) => {
                     // The tab keeps where it came from.
@@ -1776,7 +1774,6 @@ impl Shell {
                 ObjectEvent::Meaning(asked) => {
                     let name = view.read(cx).qualified();
                     match asked {
-                        TableMeaningEvent::ChooseModel => shell.open_converse(window, cx),
                         TableMeaningEvent::History => shell.show_meaning_history(window, cx),
                         TableMeaningEvent::Ask(column) => {
                             shell.ask_about_column(&name, Some(column), window, cx);
@@ -1896,8 +1893,6 @@ impl Shell {
             ArrivedEvent::Import(dialog) => self.run_import(dialog, cx),
             ArrivedEvent::Imported { schema, name } => self.imported(schema, name, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
-            // Converse asks who answers while no model does.
-            ArrivedEvent::ChooseModel => self.open_converse(window, cx),
             ArrivedEvent::Switch(database) => self.switch_database(database, cx),
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
@@ -1932,6 +1927,7 @@ impl Shell {
                     if same {
                         // Its name or place among the others may differ.
                         shell.load_siblings(cx);
+                        shell.answers_again(cx);
                         return;
                     }
                     let now = SavedConnection {
@@ -1948,6 +1944,15 @@ impl Shell {
                 .ok();
         })
         .detach();
+    }
+
+    /// Who answers may have changed in Settings, or in another window.
+    fn answers_again(&self, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.refresh(cx));
+        if let Some(hold) = &self.meaning {
+            hold.view.update(cx, |view, cx| view.load(cx));
+        }
     }
 
     /// The window's saved connection is in another environment or another

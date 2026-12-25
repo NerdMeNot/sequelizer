@@ -21,6 +21,7 @@ use sequelizer_store::{Actor, Audit, ConnectionAi, Error, Scope, Store, Write};
 use super::fit::{self, Compared, keep_here};
 use super::renamed::{self, Renames};
 use super::steps::{ANSWERED, EDITED, REMOVED, SAID};
+use crate::ai::{self, Answers};
 use crate::shell::meaning::kept::{Place, learned, members, sorted};
 
 /// What History says of a description.
@@ -61,6 +62,8 @@ pub(super) struct Known {
     pub past: bool,
     /// The model answers use, as `vendor/model`.
     pub model: Option<Box<str>>,
+    /// The provider chosen, where its key isn't here: then no model.
+    pub keyless: Option<&'static str>,
     /// How it fits this environment.
     pub compared: Compared,
     /// Columns that look renamed, and those that were.
@@ -153,7 +156,11 @@ pub(super) fn read(
         None => (facts, ledger, Names::default()),
     };
     let (access, ai) = rights(store, place)?;
-    let model = store.ai_job_model("answers")?;
+    let (model, keyless) = match ai::who_answers(store)? {
+        Answers::By(model, _) => (Some(model), None),
+        Answers::NoKey(vendor) => (None, Some(vendor)),
+        Answers::Nobody => (None, None),
+    };
     let asks = match (&catalog, store.setting(&asks_key(place))?) {
         (Some(catalog), Some(text)) => facts::read_whole(&text, catalog)
             .unwrap_or_default()
@@ -182,6 +189,7 @@ pub(super) fn read(
         asks,
         past: !store.knowledge_history(scope, 1)?.is_empty(),
         model,
+        keyless,
         compared,
         renames,
         environments: environments(store, place)?,

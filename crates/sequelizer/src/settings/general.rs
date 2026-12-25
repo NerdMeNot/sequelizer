@@ -113,9 +113,19 @@ impl Settings {
         let providers = saved.providers.iter().filter_map(|provider| {
             let vendor = known(&provider.vendor)?.vendor();
             let id = SharedString::from(format!("provider-{vendor}"));
-            let change = go(id, "Change", Kind::Quiet, Page::Provider(vendor));
+            let keyless = self.lacks_key(vendor);
+            let (does, kind) = if keyless {
+                ("Paste the key", Kind::Primary)
+            } else {
+                ("Change", Kind::Quiet)
+            };
+            let change = go(id, does, kind, Page::Provider(vendor));
             let name = sequelizer_ai::display_name(vendor);
-            let said = key_said(provider, vendor);
+            let said = if keyless {
+                "Its key is needed again"
+            } else {
+                key_said(provider, vendor)
+            };
             Some(said_row(Icon::Lock, name, said, change, palette).into_any_element())
         });
         let found = self.found().into_iter().map(|(vendor, how)| {

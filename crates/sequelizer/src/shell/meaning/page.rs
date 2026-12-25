@@ -4,8 +4,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, Focusable as _, IntoElement, ParentElement, Render,
+    SharedString, Stateful, Styled, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::atlas::{Ledger, Source};
 use sequelizer_context::meaning::{ColumnLine, Standing, term_key};
@@ -15,6 +15,7 @@ use super::data::{Described, HOLDS, Known};
 use super::run::{Run, Step};
 use super::{Meaning, MeaningEvent, Setup, Stage};
 use crate::assets::Icon;
+use crate::shell::assistant::setup;
 use crate::theme::size::{
     CARD_ROW, ICON, ICON_SMALL, RADIUS_LARGE, RADIUS_SMALL, S1, S2, S3, S4, S6,
 };
@@ -209,6 +210,14 @@ impl Meaning {
             .into_any_element()
     }
 
+    /// Typing goes to the key asked for.
+    pub(super) fn focus_who(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(who) = &self.who {
+            let field = who.view.read(cx).field().read(cx).focus_handle(cx);
+            window.focus(&field, cx);
+        }
+    }
+
     fn send_values(&mut self, values: bool, cx: &mut Context<Self>) {
         if let Some(setup) = &mut self.setup {
             setup.values = Some(values);
@@ -223,6 +232,12 @@ impl Meaning {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
+        if let Some(who) = self.asks_who(None) {
+            // Entity handles are cheap references.
+            let not_now =
+                not_now(palette).on_click(cx.listener(|view, _, _, cx| view.cancel_who(cx)));
+            return who_card(who.clone(), not_now, palette).into_any_element();
+        }
         let chosen = self.chosen().len();
         let values = self.sends_values();
         let tokens: u64 = known
@@ -237,7 +252,13 @@ impl Meaning {
                 units::grouped(tokens.div_ceil(1_000) * 1_000)
             )
         } else {
-            "No model answers yet.".to_owned()
+            match known.keyless {
+                Some(vendor) => format!(
+                    "Your {} key is needed first.",
+                    sequelizer_ai::display_name(vendor)
+                ),
+                None => "Nobody answers yet.".to_owned(),
+            }
         };
         let press = if known.model.is_some() {
             let tables = units::count(u64::try_from(chosen).unwrap_or(u64::MAX), "table", "tables");
@@ -249,11 +270,19 @@ impl Meaning {
                 .debug_selector(|| "meaning-start".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.start(cx)))
         } else {
-            Button::new("meaning-model", "Choose who answers")
+            let words = if known.keyless.is_some() {
+                "Paste the key"
+            } else {
+                "Choose who answers"
+            };
+            Button::new("meaning-model", words)
                 .kind(Kind::Primary)
                 .render(palette)
                 .debug_selector(|| "meaning-model".to_owned())
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(MeaningEvent::ChooseModel)))
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.ask_who(view.need(), None, cx);
+                    view.focus_who(window, cx);
+                }))
         };
         div()
             .flex()
@@ -963,6 +992,26 @@ pub(super) fn card(palette: &Palette) -> Div {
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.work))
+}
+
+/// Who answers, asked for in place, and the way out of it.
+pub(super) fn who_card(
+    who: Entity<setup::Setup>,
+    not_now: impl IntoElement,
+    palette: &Palette,
+) -> Div {
+    card(palette)
+        .relative()
+        .p(px(S4))
+        .child(who)
+        .child(div().absolute().top(px(S3)).right(px(S3)).child(not_now))
+}
+
+pub(super) fn not_now(palette: &Palette) -> Stateful<Div> {
+    Button::new("who-cancel", "Not now")
+        .kind(Kind::Quiet)
+        .render(palette)
+        .debug_selector(|| "who-cancel".to_owned())
 }
 
 fn muted(text: String, palette: &Palette) -> Div {

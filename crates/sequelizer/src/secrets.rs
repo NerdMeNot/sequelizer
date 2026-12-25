@@ -85,6 +85,13 @@ impl Secrets {
         platform::get(self.service, account)
     }
 
+    /// Whether nothing is stored for `account`, as far as can be told
+    /// without asking the person: the Keychain may ask, so there it is
+    /// only known once it is read.
+    pub fn lacks(self, account: &str) -> bool {
+        cfg!(not(feature = "keychain")) && matches!(self.get(account), Ok(None))
+    }
+
     /// Forgets the password for `account`. Forgetting one that is not
     /// there is not an error.
     pub fn delete(self, account: &str) -> Result<(), KeychainError> {

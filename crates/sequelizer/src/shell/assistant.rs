@@ -27,7 +27,8 @@ mod own;
 mod quiet;
 mod settle;
 pub(super) use own::{Slow, changed_said};
-mod setup;
+pub(in crate::shell) mod setup;
+use setup::Need;
 mod steps;
 mod table_card;
 mod thread;
@@ -55,7 +56,7 @@ use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
 };
 
-use crate::ai::{self, Key};
+use crate::ai::{self, Answers, Key};
 use crate::ai_reader::AiReader;
 use crate::ai_switch;
 use crate::db::{Connection, Credentials, Target};
@@ -208,6 +209,8 @@ pub(super) struct Rules {
     connection: Option<i64>,
     /// `vendor/model`, or `None` when no model is set up for answers.
     model: Option<Box<str>>,
+    /// The provider chosen, where its key isn't here: then no model.
+    keyless: Option<&'static str>,
     key: KeyFrom,
     address: Option<Box<str>>,
     access: AiAccess,
@@ -683,11 +686,13 @@ impl Assistant {
         let unset = self
             .rules
             .as_ref()
-            .is_some_and(|rules| rules.model.is_none());
+            .filter(|rules| rules.model.is_none())
+            .map(|rules| rules.keyless);
         match (unset, self.setup.is_some()) {
-            (true, false) => {
+            (Some(keyless), false) => {
+                let need = keyless.map_or(Need::Nobody, Need::Lost);
                 let setup = cx.new(|cx| {
-                    let mut setup = setup::Setup::new(cx);
+                    let mut setup = setup::Setup::new(cx).asking(need);
                     setup.dev_press(cx);
                     setup
                 });
@@ -696,7 +701,7 @@ impl Assistant {
                 });
                 self.setup = Some((setup, ready));
             }
-            (false, true) => self.setup = None,
+            (None, true) => self.setup = None,
             _ => {}
         }
     }
@@ -864,6 +869,7 @@ impl Assistant {
         self.rules = Some(Rules {
             connection: None,
             model: None,
+            keyless: None,
             key: KeyFrom::None,
             address: None,
             access,
@@ -1754,12 +1760,12 @@ fn read_rules(
                 written: all(),
                 ..Fitted::default()
             });
-        let model = store.ai_job_model(JOB).ok().flatten();
-        let providers = store.ai_providers().unwrap_or_default();
-        let provider = model.as_deref().and_then(|model| {
-            let (vendor, _) = model.split_once('/')?;
-            providers.into_iter().find(|p| &*p.vendor == vendor)
-        });
+        let (model, provider, keyless) = match ai::who_answers(store) {
+            Ok(Answers::By(model, provider)) => (Some(model), Some(provider), None),
+            Ok(Answers::NoKey(vendor)) => (None, None, Some(vendor)),
+            // Unreadable: nobody is asked.
+            Ok(Answers::Nobody) | Err(_) => (None, None, None),
+        };
         let (since, ..) = crate::settings::month(SystemTime::now());
         let limit = store.ai_limit_usd().ok().flatten();
         let spent = store
@@ -1787,7 +1793,8 @@ fn read_rules(
         };
         Some(Rules {
             connection,
-            model: provider.as_ref().and(model),
+            model,
+            keyless,
             key: provider.as_ref().map_or(KeyFrom::None, |p| p.key_from),
             address: provider.and_then(|p| p.address),
             access,
@@ -2791,6 +2798,7 @@ mod tests {
         let rules = |access, rows| Rules {
             connection: None,
             model: None,
+            keyless: None,
             key: KeyFrom::None,
             address: None,
             access,

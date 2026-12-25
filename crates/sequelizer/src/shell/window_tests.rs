@@ -1902,6 +1902,106 @@ fn stop_ends_a_description_and_the_persons_words_outlive_the_next(cx: &mut TestA
 /// A table's Meaning tab: the table described on its own, a line changed
 /// by hand and kept as the person's, a wrong one said in place, why a
 /// line is believed, and the box starting from it.
+/// The provider chosen lost its key: Describe it asks for one in place,
+/// reads nothing meanwhile, and goes on by itself once someone answers.
+#[gpui::test]
+fn describing_a_table_asks_for_a_lost_key_and_goes_on(cx: &mut TestAppContext) {
+    use sequelizer_engine::AiAccess;
+
+    let (shell, sent, cx) = shop_window("sqz_window_lost_key", AiAccess::Read, cx);
+    // One nobody here has a key for.
+    let losing = cx.update(|_, cx| {
+        cx.global::<Local>().ask(|store| {
+            let check = sequelizer_store::Check {
+                at: std::time::SystemTime::now(),
+                model: "none".into(),
+                reply: "ok".into(),
+                elapsed: Duration::from_millis(1),
+                cost_usd: None,
+            };
+            let from = sequelizer_store::KeyFrom::Keychain;
+            store.keep_ai_provider("hyperbolic", from, None, &check)?;
+            store.set_ai_job_model("answers", "hyperbolic/any")
+        })
+    });
+    wait(losing).unwrap().unwrap();
+    let meaning = shell.read_with(cx, |s, _| Entity::clone(&s.meaning.as_ref().unwrap().view));
+    meaning.update(cx, |m, cx| m.load(cx));
+    until(cx, "it is known to be lost", |cx| {
+        meaning.read_with(cx, |m, _| m.lost_key().is_some())
+    });
+    let refunds = Name::new("sales", "refunds");
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_object(
+                "sales",
+                "refunds",
+                sequelizer_engine::ObjectKind::Table,
+                true,
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    show_meaning(cx);
+    until(cx, "its lines", |cx| {
+        cx.debug_bounds("table-describe").is_some()
+    });
+    click("table-describe", cx);
+    until(cx, "the key is asked for there", |cx| {
+        cx.debug_bounds("setup-check").is_some()
+    });
+    click("who-cancel", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("setup-check").is_none(), "let go");
+    click("table-describe", cx);
+    cx.run_until_parked();
+    let read = cx.update(|_, cx| {
+        cx.global::<Local>().ask(|store| {
+            store
+                .audit_log(
+                    Scope {
+                        connection: "sqz_window_lost_key",
+                        database: "sqz_window_lost_key",
+                    },
+                    50,
+                )
+                .unwrap()
+                .len()
+        })
+    });
+    let before = wait(read).unwrap();
+    assert!(sent.lock().unwrap().is_empty(), "nothing asked");
+
+    // Someone answers: as its check passing says.
+    let answering = cx.update(|_, cx| {
+        cx.global::<Local>()
+            .ask(|store| store.set_ai_job_model("answers", "ollama/none"))
+    });
+    wait(answering).unwrap().unwrap();
+    meaning.update(cx, |m, cx| m.someone_answers(cx));
+    until(cx, "the table described", |cx| {
+        !kept(&shell, &refunds, cx).0.is_empty()
+    });
+    assert!(cx.debug_bounds("setup-check").is_none());
+    let read = cx.update(|_, cx| {
+        cx.global::<Local>().ask(|store| {
+            store
+                .audit_log(
+                    Scope {
+                        connection: "sqz_window_lost_key",
+                        database: "sqz_window_lost_key",
+                    },
+                    50,
+                )
+                .unwrap()
+        })
+    });
+    let after = wait(read).unwrap();
+    assert!(after.len() > before, "its rows were read only now");
+}
+
 #[gpui::test]
 fn a_table_is_described_and_changed_on_its_meaning_tab(cx: &mut TestAppContext) {
     use sequelizer_context::atlas::Source;

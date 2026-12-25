@@ -161,8 +161,6 @@ pub(super) enum TableEvent {
     Import(Entity<Import>),
     /// An import made this table.
     Imported { schema: Box<str>, name: Box<str> },
-    /// No model answers yet: where one is picked.
-    ChooseModel,
     /// Every change to what is known, on the database's page.
     History,
     /// Something the audit log keeps: what was done, and how it went.
@@ -326,7 +324,6 @@ impl TableView {
         let name = sequelizer_context::Name::new(&self.schema, &self.name);
         let view = cx.new(|cx| TableMeaning::new(meaning, name, cx));
         let events = cx.subscribe(&view, |_, _, event, cx| match event {
-            TableMeaningEvent::ChooseModel => cx.emit(TableEvent::ChooseModel),
             // The events' own copies.
             TableMeaningEvent::Ask(column) => cx.emit(TableEvent::Ask(Some(column.clone()))),
             TableMeaningEvent::History => cx.emit(TableEvent::History),

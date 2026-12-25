@@ -12,6 +12,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, anchored, deferred,
     div, prelude::*, px, rgb, rgba,
 };
+use sequelizer_ai::Cause;
 use sequelizer_context::facts::Facts;
 use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::meaning::{self, ColumnEdit, ColumnLine, Standing};
@@ -19,7 +20,7 @@ use sequelizer_context::{Catalog, Name, Table, TableKind};
 
 use super::data::{self, Known};
 use super::differs::{Differs, DiffersEvent, Fits, tag};
-use super::page::{MARK, card, column, standing};
+use super::page::{MARK, card, column, not_now, standing, who_card};
 use super::telling::Telling;
 use super::{Meaning, Stage, against, renamed};
 use crate::assets::Icon;
@@ -37,8 +38,6 @@ const WHY: f32 = 380.;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::shell) enum TableMeaningEvent {
-    /// No model answers yet: where one is picked.
-    ChooseModel,
     /// Every change to what is known, on the database's page.
     History,
     /// A question about this column.
@@ -132,6 +131,10 @@ impl TableMeaning {
     ) -> Self {
         let seen = cx.observe(&owner, |view: &mut Self, _, cx| {
             view.dev_press(cx);
+            // It waited for someone to answer, and someone does.
+            if view.owner.update(cx, |owner, _| owner.goes_on(&view.name)) {
+                view.describe(cx);
+            }
             if let Some(line) = view.to_ask.take() {
                 view.ask_differs(&line, cx);
             }
@@ -171,6 +174,10 @@ impl TableMeaning {
         let Some(press) = self.dev.take() else {
             return;
         };
+        // `who`: Describe it pressed while nobody answers.
+        if press == "who" {
+            self.ask_who(cx);
+        }
         match press.split_once(':') {
             Some(("why", column)) => self.show_why(Some(column), cx),
             Some(("edit", column)) => self.edit(column, cx),
@@ -300,9 +307,19 @@ impl TableMeaning {
             let written = writing.await;
             view.update(cx, |view, cx| {
                 view.describing = None;
-                view.failed = written
-                    .err()
-                    .map(|trouble| format!("{}. {}", trouble.said, trouble.fix).into());
+                match written {
+                    Err(trouble) if trouble.cause == Cause::Key => {
+                        // The box that asks for it keeps its own copy.
+                        let name = view.name.clone();
+                        view.owner
+                            .update(cx, |owner, cx| owner.key_refused(Some(name), cx));
+                    }
+                    written => {
+                        view.failed = written
+                            .err()
+                            .map(|trouble| format!("{}. {}", trouble.said, trouble.fix).into());
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -525,6 +542,26 @@ impl TableMeaning {
 
     // ---- Drawing ----
 
+    /// Asks who answers, to describe this table then.
+    fn ask_who(&mut self, cx: &mut Context<Self>) {
+        // The box's own copy of what waits for it.
+        let name = self.name.clone();
+        self.failed = None;
+        self.owner.update(cx, |owner, cx| {
+            owner.ask_who(owner.need(), Some(name), cx);
+        });
+    }
+
+    /// Who answers, while describing this table waits for it.
+    fn who(&self, owner: &Meaning, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        // Entity handles are cheap references.
+        let who = owner.asks_who(Some(&self.name))?.clone();
+        let not_now = not_now(palette).on_click(cx.listener(|view, _, _, cx| {
+            view.owner.update(cx, Meaning::cancel_who);
+        }));
+        Some(who_card(who, not_now, palette))
+    }
+
     /// What the table is, and what can be done about it.
     fn top(
         &self,
@@ -567,7 +604,11 @@ impl TableMeaning {
         let describe = if known.model.is_some() {
             describe.on_click(cx.listener(|view, _, _, cx| view.describe(cx)))
         } else {
-            describe.on_click(cx.listener(|_, _, _, cx| cx.emit(TableMeaningEvent::ChooseModel)))
+            describe.on_click(cx.listener(|view, _, window, cx| {
+                view.ask_who(cx);
+                view.owner
+                    .update(cx, |owner, cx| owner.focus_who(window, cx));
+            }))
         };
         div()
             .flex_none()
@@ -1163,6 +1204,7 @@ impl Render for TableMeaning {
             .known
             .as_ref()
             .and_then(|known| Some((known, known.catalog.as_ref()?)));
+        let who = self.who(owner, palette, cx);
         let page = match here.map(|(known, catalog)| (known, catalog.get(&self.name))) {
             None => page.child(note(
                 owner
@@ -1203,6 +1245,7 @@ impl Render for TableMeaning {
                 let rows: Vec<_> = rows.collect();
                 let asked = known.renames.first(&self.name);
                 page.child(self.top(known, table, busy, palette, cx))
+                    .children(who)
                     .children(asked.map(|asked| renamed::question(asked, palette, cx)))
                     .child(card(palette).children(rows))
                     .children(self.not_here(table, facts, palette, cx))

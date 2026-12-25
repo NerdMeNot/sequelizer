@@ -46,8 +46,6 @@ pub(super) enum ArrivedEvent {
     Imported { schema: Box<str>, name: Box<str> },
     /// Read its tables again.
     Refresh,
-    /// No model answers yet: where one is picked.
-    ChooseModel,
     /// A table pressed: its tab.
     OpenTable { schema: Box<str>, name: Box<str> },
     /// A schema pressed: its tables in the list beside.
@@ -226,7 +224,6 @@ impl ArrivedView {
         let seen = cx.observe(&meaning, |_, _, cx| cx.notify());
         let asked = cx.subscribe(&meaning, |_, _, event, cx| {
             match event {
-                MeaningEvent::ChooseModel => cx.emit(ArrivedEvent::ChooseModel),
                 // The events' own copies.
                 MeaningEvent::Open(table) => cx.emit(ArrivedEvent::Meaning(table.clone())),
                 MeaningEvent::OpenKept(what) => cx.emit(ArrivedEvent::OpenKept(*what)),

@@ -82,6 +82,8 @@ impl Page {
 /// after every change.
 struct Saved {
     providers: Vec<AiProvider>,
+    /// Those whose key isn't here.
+    keyless: Vec<Box<str>>,
     /// The model that answers, `vendor/model`.
     model: Option<Box<str>>,
     limit: Option<f64>,
@@ -376,7 +378,8 @@ impl Settings {
         self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
-        self.replacing = false;
+        // One whose key is needed again has nothing else to say first.
+        self.replacing = matches!(page, Page::Provider(vendor) if self.lacks_key(vendor));
         self.editing_limit = false;
         self.show_older = false;
         self.key.update(cx, |field, cx| field.set_text("", cx));
@@ -463,8 +466,10 @@ impl Settings {
     fn reload(cx: &Context<Self>) {
         let (since, ..) = month(SystemTime::now());
         let reading = cx.global::<Local>().ask(move |store| {
+            let providers = store.ai_providers()?;
             Ok::<_, sequelizer_store::Error>(Saved {
-                providers: store.ai_providers()?,
+                keyless: ai::without_keys(&providers),
+                providers,
                 model: store.ai_job_model(ANSWERS)?,
                 limit: store.ai_limit_usd()?,
                 spend: store.ai_spend_since(since)?,
@@ -494,6 +499,7 @@ impl Settings {
                 // Unreadable: shown as nothing set up; the store said why.
                 _ => Saved {
                     providers: Vec::new(),
+                    keyless: Vec::new(),
                     model: None,
                     limit: None,
                     spend: AiSpend::default(),
@@ -545,6 +551,12 @@ impl Settings {
             .providers
             .iter()
             .find(|p| &*p.vendor == vendor)
+    }
+
+    /// Whether `vendor` is set up with a key that isn't here.
+    fn lacks_key(&self, vendor: &str) -> bool {
+        let saved = self.saved.as_ref();
+        saved.is_some_and(|saved| saved.keyless.iter().any(|v| **v == *vendor))
     }
 
     /// The model a check asks of `vendor`.
@@ -639,6 +651,8 @@ impl Settings {
                         Err(trouble) => settings.checking = Checking::Failed(trouble),
                     }
                     Self::reload(cx);
+                    // Who answers may differ now, in every window.
+                    cx.defer(crate::windows::saved_changed);
                     cx.notify();
                 })
                 .ok();
@@ -664,6 +678,8 @@ impl Settings {
                         settings.checking = Checking::Failed(Trouble::new(error.to_string(), ""));
                     }
                     Self::reload(cx);
+                    // Who answers may differ now, in every window.
+                    cx.defer(crate::windows::saved_changed);
                 })
                 .ok();
         })
@@ -680,6 +696,8 @@ impl Settings {
                 .update_in(cx, |settings, window, cx| {
                     settings.show(Page::General, window, cx);
                     Self::reload(cx);
+                    // Who answers may differ now, in every window.
+                    cx.defer(crate::windows::saved_changed);
                 })
                 .ok();
         })
@@ -1408,6 +1426,11 @@ impl Settings {
     ) -> Div {
         let running = matches!(self.checking, Checking::Running { .. });
         let (key, environment) = key_words(provider.key_from, vendor);
+        let key = if self.lacks_key(vendor) {
+            "Needed again: Sequelizer doesn't have it any more".to_owned()
+        } else {
+            key
+        };
         let check = provider.checked.as_ref().map_or_else(
             || "Not checked yet".to_owned(),
             |c| {
@@ -1749,7 +1772,7 @@ pub fn dev_page(text: &str) -> Option<Page> {
 /// one too, as Settings says them.
 fn key_words(from: KeyFrom, vendor: &'static str) -> (String, String) {
     let key = match from {
-        KeyFrom::Keychain => concat!("In ", crate::secrets::store_name!()).to_owned(),
+        KeyFrom::Keychain => "Kept on this Mac".to_owned(),
         KeyFrom::Environment => format!(
             "Read from {} when Sequelizer opens; never stored",
             ai::key_in_environment(vendor).unwrap_or("the environment")
@@ -1757,14 +1780,9 @@ fn key_words(from: KeyFrom, vendor: &'static str) -> (String, String) {
         KeyFrom::None => "None needed".into(),
     };
     let environment = match (ai::key_in_environment(vendor), from) {
-        (Some(env), KeyFrom::Keychain) => format!(
-            concat!(
-                "{env} is set too. The key in ",
-                crate::secrets::store_name!(),
-                " wins."
-            ),
-            env = env
-        ),
+        (Some(env), KeyFrom::Keychain) => {
+            format!("{env} is set too. The key kept here is the one used.")
+        }
         (Some(env), _) => format!("{env} is set."),
         (None, _) => "No key for it in this app's environment.".to_owned(),
     };

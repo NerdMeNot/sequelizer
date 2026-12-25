@@ -14,7 +14,7 @@ use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
     Turn,
 };
-use sequelizer_store::{Check, KeyFrom};
+use sequelizer_store::{AiProvider, Check, KeyFrom, Store};
 use std::time::SystemTime;
 
 use crate::io::Io;
@@ -63,6 +63,64 @@ fn trouble(said: impl Into<Box<str>>, fix: impl Into<Box<str>>) -> Trouble {
     Trouble::new(said, fix)
 }
 
+/// The provider is set up, but its key isn't here.
+pub fn no_key(vendor: &str) -> Trouble {
+    let name = sequelizer_ai::display_name(vendor);
+    trouble(
+        format!("Sequelizer doesn't have your {name} key"),
+        "Paste it in Settings › General.",
+    )
+    .because(Cause::Key)
+}
+
+/// Who answers, as the store and the secrets have it now.
+#[derive(Debug)]
+pub enum Answers {
+    /// Nobody was chosen.
+    Nobody,
+    /// This provider was, but its key isn't here.
+    NoKey(&'static str),
+    /// This model (`vendor/model`), from this provider.
+    By(Box<str>, AiProvider),
+}
+
+/// Who answers. Everything that asks a model starts from this, so nothing
+/// begins that a missing key would end halfway.
+pub fn who_answers(store: &Store) -> Result<Answers, sequelizer_store::Error> {
+    answers_of(store, |vendor| Secrets::AI.lacks(vendor))
+}
+
+fn answers_of(
+    store: &Store,
+    lacks: impl Fn(&str) -> bool,
+) -> Result<Answers, sequelizer_store::Error> {
+    let Some(model) = store.ai_job_model(ANSWERS)? else {
+        return Ok(Answers::Nobody);
+    };
+    let Some(vendor) = vendor_of(&model) else {
+        return Ok(Answers::Nobody);
+    };
+    let provider = store
+        .ai_providers()?
+        .into_iter()
+        .find(|p| *p.vendor == *vendor);
+    Ok(match provider {
+        None => Answers::Nobody,
+        Some(p) if p.key_from == KeyFrom::Keychain && lacks(vendor) => Answers::NoKey(vendor),
+        Some(provider) => Answers::By(model, provider),
+    })
+}
+
+/// Those of `providers` whose key isn't here.
+pub fn without_keys(providers: &[AiProvider]) -> Vec<Box<str>> {
+    providers
+        .iter()
+        .filter(|p| p.key_from == KeyFrom::Keychain && Secrets::AI.lacks(&p.vendor))
+        // The settings' own copies of the few there are.
+        .map(|p| p.vendor.clone())
+        .collect()
+}
+
 /// Reads the key on the IO thread's blocking pool.
 async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Trouble> {
     match key {
@@ -73,15 +131,7 @@ async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Troubl
             let read = tokio::task::spawn_blocking(move || Secrets::AI.get(vendor));
             match read.await {
                 Ok(Ok(Some(key))) => Ok(Credential::key(String::from(key))),
-                Ok(Ok(None)) => Err(trouble(
-                    concat!("No key in ", crate::secrets::store_name!()),
-                    concat!(
-                        "Its key was removed from ",
-                        crate::secrets::store_name!(),
-                        ". Paste it again."
-                    ),
-                )
-                .because(Cause::Key)),
+                Ok(Ok(None)) => Err(no_key(vendor)),
                 Ok(Err(error)) => Err(trouble(
                     error.to_string(),
                     concat!(
@@ -439,8 +489,39 @@ pub fn key_in_environment(vendor: &str) -> Option<&'static str> {
 mod tests {
     use std::sync::mpsc;
 
-    use super::{Cause, Key, check_keeping, check_model_for};
+    use sequelizer_store::{Check, Store};
+
+    use super::{Answers, Cause, Key, KeyFrom, answers_of, check_keeping, check_model_for};
     use crate::io::Io;
+
+    /// A provider whose key was lost (kept in the Keychain once, or
+    /// removed) isn't who answers: a request would only fail.
+    #[test]
+    fn a_provider_without_its_key_does_not_answer() {
+        let store = Store::open_in_memory().unwrap();
+        let of = |lost: bool| answers_of(&store, |_| lost).unwrap();
+        assert!(matches!(of(false), Answers::Nobody));
+        let check = Check {
+            at: std::time::SystemTime::now(),
+            model: "none".into(),
+            reply: "ok".into(),
+            elapsed: std::time::Duration::from_millis(1),
+            cost_usd: None,
+        };
+        store
+            .keep_ai_provider("anthropic", KeyFrom::Keychain, None, &check)
+            .unwrap();
+        let model = check_model_for("anthropic", &[]).unwrap();
+        store.set_ai_job_model("answers", &model).unwrap();
+        assert!(matches!(of(false), Answers::By(by, _) if *by == *model));
+        assert!(matches!(of(true), Answers::NoKey("anthropic")));
+        // One that needs none is never asked for one.
+        store
+            .keep_ai_provider("ollama", KeyFrom::None, None, &check)
+            .unwrap();
+        store.set_ai_job_model("answers", "ollama/none").unwrap();
+        assert!(matches!(of(true), Answers::By(..)));
+    }
 
     /// A typed key is kept only once its check passes: a check that
     /// fails (here, nothing listens at the address) never reaches `keep`.

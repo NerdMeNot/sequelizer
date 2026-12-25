@@ -82,6 +82,8 @@ struct Kept {
     /// The model that answers, `vendor/model`.
     model: Option<Box<str>>,
     providers: Vec<AiProvider>,
+    /// Those whose key isn't here.
+    keyless: Vec<Box<str>>,
     limit: Option<f64>,
     spent: f64,
 }
@@ -304,13 +306,15 @@ impl Controls {
                 let all = store.connections().ok()?;
                 Some(all.iter().find(|c| c.id == id)?.ai_access)
             });
+            let providers = store.ai_providers().unwrap_or_default();
             Kept {
                 access: access.unwrap_or_else(|| AiAccess::default_for(protection)),
                 ai: saved
                     .and_then(|id| store.connection_ai(id, protection).ok())
                     .unwrap_or_else(|| ConnectionAi::default_for(protection)),
                 model: store.ai_job_model(JOB).ok().flatten(),
-                providers: store.ai_providers().unwrap_or_default(),
+                keyless: ai::without_keys(&providers),
+                providers,
                 limit: store.ai_limit_usd().ok().flatten(),
                 spent: store
                     .ai_spend_since(since)
@@ -1028,6 +1032,8 @@ impl Controls {
     /// "Who answers": the providers, and the month's limit.
     fn who(&self, kept: Option<&Kept>, palette: &Palette, cx: &Context<Self>) -> Div {
         let providers = kept.map_or(&[][..], |kept| &kept.providers);
+        let keyless =
+            |vendor: &str| kept.is_some_and(|kept| kept.keyless.iter().any(|v| **v == *vendor));
         let rows = providers.iter().enumerate().filter_map(|(at, provider)| {
             let vendor = known(&provider.vendor)?;
             let here = sequelizer_ai::group(vendor) == Group::OnThisMac;
@@ -1049,7 +1055,11 @@ impl Controls {
                                     .caption()
                                     .truncate()
                                     .text_color(rgb(palette.muted))
-                                    .child(provider_said(provider, vendor)),
+                                    .child(if keyless(vendor) {
+                                        "Its key is needed again".to_owned()
+                                    } else {
+                                        provider_said(provider, vendor)
+                                    }),
                             ),
                     )
                     .child(

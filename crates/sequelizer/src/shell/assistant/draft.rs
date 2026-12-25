@@ -162,9 +162,14 @@ fn refused(said: &str, fix: &str) -> Trouble {
 fn allowed(rules: Option<Rules>, values: bool) -> Result<(Rules, Box<str>, &'static str), Trouble> {
     let rules = rules.ok_or_else(|| refused(super::NO_RULES.0, super::NO_RULES.1))?;
     let model = rules.model.clone().ok_or_else(|| {
-        refused(
-            "No model drafts yet",
-            "Set up a provider and pick a model for answers in Settings › General.",
+        rules.keyless.map_or_else(
+            || {
+                refused(
+                    "Nobody answers yet",
+                    "Choose who does in Settings › General.",
+                )
+            },
+            ai::no_key,
         )
     })?;
     if let Some(over) = rules.budget.filter(|budget| budget.reached(0.)) {

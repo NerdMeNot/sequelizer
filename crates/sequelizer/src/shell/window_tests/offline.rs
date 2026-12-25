@@ -48,6 +48,7 @@ fn opening(
                     joining: Joining::New("shop"),
                     replica: false,
                     password: &PasswordFrom::Ask,
+                    lake: None,
                 },
             )
             .unwrap();

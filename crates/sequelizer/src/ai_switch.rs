@@ -283,6 +283,7 @@ mod tests {
                         joining: Joining::New("shop"),
                         replica: false,
                         password: &PasswordFrom::System,
+                        lake: None,
                     },
                 )
             })

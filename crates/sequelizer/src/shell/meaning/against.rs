@@ -50,13 +50,9 @@ pub(super) async fn check(
     }
     let mut found: Vec<(Field, Vec<Box<str>>)> = Vec::new();
     for look in against::looks(table, before, after).into_iter().take(LOOKS) {
-        let sql = sequelizer_pg::atlas::probe_sql(&table.name, &look.probe);
         // A read that can't run (a timeout, a withheld column) says
         // nothing against it.
-        let Ok(rows) = draft::check(assistant, &sql, cx).await else {
-            continue;
-        };
-        let Some(seen) = sequelizer_pg::atlas::seen(&look.probe, &rows) else {
+        let Some(seen) = draft::check(assistant, &table.name, &look.probe, cx).await else {
             continue;
         };
         let why = against::refutes(&look, before, after, &seen);

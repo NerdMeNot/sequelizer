@@ -9,9 +9,9 @@ use gpui::{
     KeyBinding, ParentElement, Pixels, Point, Render, SharedString, Styled, Task, Window, actions,
     anchored, deferred, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::Reference;
 use sequelizer_engine::filter::{Filter, Test};
 use sequelizer_engine::json::{self, Line, Scalar};
+use sequelizer_engine::{Dialect, Reference};
 
 use crate::db::{Fields, json_path};
 use crate::grid::ResultGrid;
@@ -167,6 +167,7 @@ pub(super) struct PeekView {
     title: SharedString,
     /// "jsonb · 212 B".
     note: SharedString,
+    dialect: Dialect,
     column: Box<str>,
     type_name: Box<str>,
     /// Filters can be made from it: it is a table's cell.
@@ -188,6 +189,8 @@ impl Focusable for PeekView {
 
 /// What a cell is, for its peek.
 pub(super) struct Cell<'a> {
+    /// Whose words a path into it is said in.
+    pub dialect: Dialect,
     pub column: &'a str,
     pub type_name: &'a str,
     /// The grid's row number, from 1.
@@ -204,6 +207,7 @@ impl PeekView {
             anchor: Point::default(),
             title: SharedString::default(),
             note: SharedString::default(),
+            dialect: Dialect::Postgres,
             column: Box::from(""),
             type_name: Box::from(""),
             filterable: false,
@@ -226,6 +230,7 @@ impl PeekView {
         self.open = true;
         self.anchor = cell.anchor;
         self.title = format!("{} · row {}", cell.column, units::grouped(cell.row)).into();
+        self.dialect = cell.dialect;
         self.note = cell.type_name.to_owned().into();
         // The peek's own copies: the grid may page past the cell.
         self.column = cell.column.into();
@@ -506,7 +511,7 @@ impl PeekView {
         let path = self.chosen_line().and_then(|line| line.path.as_deref());
         let (copy_label, copy_text): (String, Option<String>) = match (&self.body, path) {
             (Body::Json(_), Some(path)) => {
-                let sql = json_path(&self.column, path);
+                let sql = json_path(self.dialect, &self.column, path);
                 (format!("Copy path {sql}"), Some(sql))
             }
             (Body::Json(lines), None) => {

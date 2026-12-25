@@ -180,6 +180,7 @@ fn session_of(
             rules: asked.rules.clone(),
             on: environment_of(place),
             engine: place.engine.clone(),
+            dialect: place.connection.capabilities().dialect,
             label: asked.label.clone(),
             database: asked.database.clone(),
         };

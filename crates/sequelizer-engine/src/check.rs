@@ -26,10 +26,14 @@ pub enum Step {
     Extensions,
     /// How far the server's clock is from this Mac's.
     Clock,
+    /// Opening a lake's catalog: reaching it, signing in and reading it.
+    Catalog,
+    /// Reaching a lake's files.
+    Files,
 }
 
 impl Step {
-    /// Every step, in order.
+    /// Every step of connecting to a server, in order.
     pub const ALL: [Self; 9] = [
         Self::Dns,
         Self::Ssh,

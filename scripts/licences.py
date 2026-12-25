@@ -60,6 +60,12 @@ BUNDLED = [
         "MIT",
         "crates/sequelizer/assets/icons/Phosphor-MIT.txt",
     ),
+    (
+        "DuckDB 2.0.1, its extensions and what they are built with",
+        "MIT, and as each says",
+        # Written by scripts/duckdb_notices.py.
+        "crates/sequelizer/assets/duckdb-licences.txt",
+    ),
 ]
 
 

@@ -357,7 +357,7 @@ impl Shell {
         let connecting = matches!(self.link, Link::Connecting { .. });
         let said = match &self.link {
             Link::Connecting { target, .. } => {
-                format!("Connecting to {}:{}…", target.host, target.port)
+                format!("Connecting to {}…", target.place())
             }
             Link::Offline { why: Some(why), .. } => {
                 format!("{why} Your saved work is here; the rest waits.")
@@ -652,26 +652,22 @@ impl Shell {
     /// `app_analyst` · PostgreSQL 16.4 · TLS verified".
     fn where_said(&self) -> Option<String> {
         let connection = self.link.connection();
-        let (host, port, tls, bastion) = match (&self.saved, &self.unsaved_target) {
+        let (place, tls, bastion) = match (&self.saved, &self.unsaved_target) {
             (Some(saved), _) => (
-                &*saved.host,
-                saved.port,
-                Some(saved.tls),
+                windows::place_of(saved),
+                // A file has no wire to encrypt.
+                (!saved.host.is_empty()).then_some(saved.tls),
                 saved.route.as_ref().map(|r| &*r.host),
             ),
-            (None, Some(target)) => (&*target.host, target.port, None, None),
+            (None, Some(target)) => (target.place(), None, None),
             (None, None) => return None,
         };
         let parts = [
-            Some(format!("{host}:{port}")),
-            connection.map(|c| format!("as {}", c.user())),
-            connection.map(|c| {
-                format!(
-                    "{} {}",
-                    c.capabilities().dialect.display_name(),
-                    c.version()
-                )
-            }),
+            Some(place),
+            connection
+                .filter(|c| !c.user().is_empty())
+                .map(|c| format!("as {}", c.user())),
+            connection.map(Connection::engine_said),
             tls.map(|tls| {
                 match tls {
                     TlsMode::Off => "TLS off",

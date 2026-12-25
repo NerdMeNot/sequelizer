@@ -72,10 +72,10 @@ fn the_ai_reads_the_lake_as_it_is_while_a_window_changes_it() {
 fn a_question_reads_and_can_never_write() {
     let folder = shop();
     let lake = open(&folder);
-    let rows = lake
+    let (columns, rows) = lake
         .read_only_rows("SELECT id FROM sales.orders ORDER BY id;", 3)
         .unwrap();
-    assert_eq!((rows.rows.len(), rows.more), (3, true));
+    assert_eq!((columns.len(), rows.rows()), (1, 3));
     for sql in [
         "DELETE FROM sales.orders",
         "WITH x AS (DELETE FROM sales.orders RETURNING *) SELECT * FROM x",

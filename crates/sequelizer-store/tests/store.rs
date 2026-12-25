@@ -364,6 +364,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         joining: Joining::New("orders"),
         replica: false,
         password: &PasswordFrom::System,
+        lake: None,
     }
 }
 
@@ -2303,4 +2304,46 @@ fn new_protected_connections_can_start_with_ai_off() {
 
     store.set_ai_protected_start_off(false, &note).unwrap();
     assert!(!store.ai_switches().unwrap().protected_start_off);
+}
+
+#[test]
+fn a_lake_keeps_where_it_is_with_its_connection() {
+    use sequelizer_engine::Engine;
+    use sequelizer_engine::lake::{LakeCatalog, LakePlace, ObjectStore, StoreKeys};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let on_s3 = LakePlace {
+        catalog: LakeCatalog::Postgres {
+            schema: Some("lake".into()),
+        },
+        keys: Some(StoreKeys {
+            store: ObjectStore::S3,
+            id: "AKIA".into(),
+            region: Some("eu-west-1".into()),
+            endpoint: None,
+        }),
+    };
+    let in_a_file = LakePlace {
+        catalog: LakeCatalog::Sqlite {
+            path: "/data/shop.sqlite".into(),
+        },
+        keys: None,
+    };
+    let settings = |lake| ConnectionSettings {
+        engine: Engine::DuckLake,
+        lake,
+        ..settings("shop")
+    };
+    let id = store
+        .save_connection(None, &settings(Some(&on_s3)))
+        .unwrap();
+    let kept = |store: &Store| store.connections().unwrap().remove(0);
+    assert_eq!(kept(&store).lake.as_ref(), Some(&on_s3));
+    assert_eq!(kept(&store).engine, Engine::DuckLake);
+    store
+        .save_connection(Some(id), &settings(Some(&in_a_file)))
+        .unwrap();
+    assert_eq!(kept(&store).lake.as_ref(), Some(&in_a_file));
+    store.save_connection(Some(id), &settings(None)).unwrap();
+    assert_eq!(kept(&store).lake, None);
 }

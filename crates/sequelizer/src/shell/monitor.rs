@@ -23,6 +23,7 @@ use gpui::{
 use sequelizer_engine::monitor::{Now, Which};
 use sequelizer_engine::sessions::Session;
 
+pub(super) use self::now::figure_card;
 use self::replicas::Track;
 use super::assistant::Place;
 use super::optimise::Optimise;

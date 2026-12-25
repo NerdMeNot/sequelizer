@@ -20,15 +20,16 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, AnyView, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
     Window, anchored, deferred, div, point, prelude::*, px, rgb,
 };
-use sequelizer_engine::{DdlOptions, IndexKind, Reference, Script, TableDetails};
+use sequelizer_engine::{Capabilities, DdlOptions, IndexKind, Reference, Script, TableDetails};
 
 use super::explorer::first_rows;
 use super::flat::card;
 use super::import::{self, Brought, Existing, Import, ImportEvent, ImportInto};
+use super::lake::{Changes, LakeEvent, TableFiles};
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::object::object_head;
@@ -62,6 +63,9 @@ pub(super) enum Sub {
     Structure,
     Indexes,
     Relations,
+    /// A lake's: every change to the table, and the files it is in.
+    History,
+    Files,
     Triggers,
     Policies,
     Grants,
@@ -69,12 +73,14 @@ pub(super) enum Sub {
 }
 
 impl Sub {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::Structure,
         Self::Data,
         Self::Relations,
         Self::Meaning,
         Self::Indexes,
+        Self::History,
+        Self::Files,
         Self::Ddl,
         Self::Profile,
         Self::Grants,
@@ -90,6 +96,8 @@ impl Sub {
             Self::Structure => "Structure",
             Self::Indexes => "Indexes",
             Self::Relations => "Relations",
+            Self::History => "History",
+            Self::Files => "Files",
             Self::Triggers => "Triggers",
             Self::Policies => "Policies",
             Self::Grants => "Grants",
@@ -110,6 +118,17 @@ impl Sub {
             self,
             Self::Profile | Self::Grants | Self::Triggers | Self::Policies
         )
+    }
+
+    /// Whether this engine has such a thing at all.
+    const fn known_to(self, can: &Capabilities) -> bool {
+        match self {
+            Self::Relations => can.keys,
+            Self::Indexes => can.indexes,
+            Self::Grants => can.roles,
+            Self::History | Self::Files => can.snapshots,
+            _ => true,
+        }
     }
 
     /// Whether there is anything to show: triggers and policies only
@@ -139,6 +158,8 @@ pub(super) enum TableEvent {
     Gone,
     /// Open this text in a new query tab.
     OpenSql(String),
+    /// Its History asks for something.
+    Lake(LakeEvent),
     /// Keep Data, as filtered, as a question.
     Keep,
     /// Show the question it was kept as.
@@ -199,6 +220,14 @@ pub(super) struct TableView {
     /// Meaning: what is known about the table, once the window has it.
     meaning: Option<(Entity<TableMeaning>, Subscription)>,
     profile: Profiled,
+    /// What this engine has: its tabs follow it.
+    can: Capabilities,
+    /// On a lake, the table's changes and its files, made as they are
+    /// first looked at.
+    history: Option<(Entity<Changes>, Subscription)>,
+    files: Option<Entity<TableFiles>>,
+    /// The lake's connection, once the table was read on it.
+    lake_of: Option<Connection>,
     /// The tab's results grid: Data.
     grid: Entity<ResultGrid>,
     ddl: Ddl,
@@ -303,6 +332,7 @@ pub(super) struct Opened<'a> {
     pub(super) confirm: Option<SharedString>,
     /// What is kept for the window's database.
     pub(super) uses: Entity<Uses>,
+    pub(super) can: Capabilities,
 }
 
 impl TableView {
@@ -418,6 +448,7 @@ impl TableView {
             source,
             confirm,
             uses,
+            can,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
@@ -483,6 +514,10 @@ impl TableView {
             shown,
             meaning: None,
             profile: Profiled::NotRead,
+            can,
+            history: None,
+            files: None,
+            lake_of: None,
             grid,
             ddl: Ddl {
                 script: None,
@@ -523,6 +558,9 @@ impl TableView {
     /// Lets go of the filter bar's connection: the window is moving to
     /// another database, and the next load brings the new one.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.lake_of = None;
+        self.history = None;
+        self.files = None;
         self.filters.update(cx, |bar, cx| {
             let columns = bar.columns().to_vec();
             bar.set_table(columns, 0, None, None, cx);
@@ -562,6 +600,7 @@ impl TableView {
                 } else {
                     view.profile = Profiled::NotRead;
                 }
+                view.read_of_lake(&connection, cx);
                 cx.notify();
             })
             .ok();
@@ -778,10 +817,60 @@ impl TableView {
         if sub == Sub::Ddl && self.ddl.script.is_none() {
             self.build_ddl(cx);
         }
+        if matches!(sub, Sub::History | Sub::Files) {
+            self.look_at_lake(cx);
+        }
         if sub == Sub::Profile && matches!(self.profile, Profiled::NotRead) {
             cx.emit(TableEvent::ReadProfile);
         }
         cx.notify();
+    }
+
+    /// Makes History or Files as it is first shown, and reads it.
+    fn look_at_lake(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.lake_of.clone() else {
+            // a handle on its queue
+            return;
+        };
+        // The pages' own copies of the name.
+        let (schema, name): (Box<str>, Box<str>) =
+            (self.schema.as_ref().into(), self.name.as_ref().into());
+        if self.shown == Sub::History && self.history.is_none() {
+            let view = cx.new(|cx| {
+                let mut view = Changes::new(Some((schema, name)));
+                view.set(&connection);
+                view.read_again(cx);
+                view
+            });
+            let events = cx.subscribe(&view, |_, _, event: &LakeEvent, cx| {
+                cx.emit(TableEvent::Lake(event.clone())); // the event's own copy
+            });
+            self.history = Some((view, events));
+        } else if self.shown == Sub::Files && self.files.is_none() {
+            self.files = Some(cx.new(|cx| {
+                let mut view = TableFiles::new(schema, name);
+                view.read_on(&connection, cx);
+                view
+            }));
+        }
+    }
+
+    /// The table was read again: so is what is shown of the lake.
+    fn read_of_lake(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        if !self.can.snapshots {
+            return;
+        }
+        self.lake_of = Some(connection.clone()); // a handle on its queue
+        if let Some((view, _)) = &self.history {
+            view.update(cx, |view, cx| {
+                view.follow(connection);
+                view.read_again(cx);
+            });
+        }
+        if let Some(view) = &self.files {
+            view.update(cx, |view, cx| view.read_on(connection, cx));
+        }
+        self.look_at_lake(cx);
     }
 
     /// Reads the table's statistics on `connection`, for Profile.
@@ -889,10 +978,13 @@ impl TableView {
     }
 
     fn sub_tabs(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let main = Sub::ALL.into_iter().filter(|sub| !sub.more()).map(|sub| {
-            page_tab(sub.label(), sub == self.shown, palette)
-                .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
-        });
+        let main = Sub::ALL
+            .into_iter()
+            .filter(|sub| !sub.more() && sub.known_to(&self.can))
+            .map(|sub| {
+                page_tab(sub.label(), sub == self.shown, palette)
+                    .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
+            });
         // More takes the name of what it shows.
         let under = self.shown.more();
         let more = page_tab(
@@ -952,7 +1044,7 @@ impl TableView {
         let details = self.table().map(TableRead::details);
         let rows = Sub::ALL
             .into_iter()
-            .filter(|sub| sub.more())
+            .filter(|sub| sub.more() && sub.known_to(&self.can))
             .filter(|sub| *sub == self.shown || details.is_none_or(|d| sub.applies(d)))
             .map(|sub| {
                 menu_row(sub.label(), sub.label(), None, true, palette)
@@ -1535,6 +1627,18 @@ impl TableView {
                 .children(self.hidden_note(palette))
                 .into_any_element();
         }
+        // Entity handles are cheap references.
+        let of_lake = match shown {
+            Sub::History => self
+                .history
+                .as_ref()
+                .map(|(view, _)| AnyView::from(view.clone())),
+            Sub::Files => self.files.clone().map(AnyView::from),
+            _ => None,
+        };
+        if let Some(view) = of_lake {
+            return div().flex_1().min_h_0().child(view).into_any_element();
+        }
         if let Some(note) = self.not_ready(palette, cx) {
             return div().flex_1().child(note).into_any_element();
         }
@@ -1550,10 +1654,10 @@ impl TableView {
                 let catalog = known.and_then(|known| known.catalog(cx));
                 return self.relations(details, catalog, palette, cx);
             }
-            Sub::Profile => profile::cards(&self.profile, details, now(), palette),
+            Sub::Profile => profile::cards(&self.profile, details, &self.can, now(), palette),
             Sub::Structure => {
                 let facts = known.and_then(|known| known.facts(cx));
-                parts::structure(details, facts, self.at.as_deref(), palette)
+                parts::structure(details, facts, self.at.as_deref(), self.can.keys, palette)
             }
             Sub::Indexes => [parts::indexes(details, now(), palette)]
                 .into_iter()
@@ -1562,7 +1666,7 @@ impl TableView {
             Sub::Triggers => vec![parts::triggers(&self.name, details, palette)],
             Sub::Policies => vec![parts::policies(&self.name, details, palette)],
             Sub::Grants => vec![parts::grants(details, palette)],
-            Sub::Meaning | Sub::Data => Vec::new(),
+            Sub::Meaning | Sub::Data | Sub::History | Sub::Files => Vec::new(),
         };
         div()
             .id("table-cards")
@@ -1688,6 +1792,7 @@ impl TableView {
         let (schema, name) = read.named();
         // The dialog's own copies: the table may be read again under it.
         let place = ImportInto {
+            dialect: read.dialect(),
             schema: schema.into(),
             table: Some(Existing {
                 name: name.into(),

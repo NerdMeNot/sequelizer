@@ -35,7 +35,14 @@ pub(in crate::shell::assistant) async fn overview(
     set_phase(this, Phase::Running, "Reading the table…", cx);
     let started = Instant::now();
     let mut profile = Overview::default();
-    match read_for(this, session, (&table_overview::counts(&plan), 1, WHY), cx).await {
+    match read_for(
+        this,
+        session,
+        (&table_overview::counts(&plan, session.dialect), 1, WHY),
+        cx,
+    )
+    .await
+    {
         Ok(rows) => {
             let row: Vec<Option<&str>> = rows
                 .rows
@@ -49,28 +56,23 @@ pub(in crate::shell::assistant) async fn overview(
         }
     }
     let mut reads = 1;
-    if let Some(sql) = table_overview::months(&plan) {
+    if let Some(sql) = table_overview::months(&plan, session.dialect) {
         // Without months the overview still stands.
         if let Ok(rows) = read_for(this, session, (&sql, u32::from(MONTHS_SHOWN), WHY), cx).await {
             profile.read_months(&pairs(&rows));
             reads += 1;
         }
     }
-    for (column, sql) in table_overview::groups(&plan) {
+    for (column, sql) in table_overview::groups(&plan, session.dialect) {
         // A breakdown that can't be read is left out.
         if let Ok(rows) = read_for(this, session, (&sql, 16, WHY), cx).await {
             profile.read_group(column, &pairs(&rows));
             reads += 1;
         }
     }
-    let next: Vec<Box<str>> = overview::next_questions(&plan, &session.catalog)
-        .into_iter()
-        .map(String::into_boxed_str)
-        .collect();
-    let related: Vec<Box<str>> = overview::related(table, &session.catalog)
-        .into_iter()
-        .map(String::into_boxed_str)
-        .collect();
+    let boxed = |lines: Vec<String>| lines.into_iter().map(String::into_boxed_str).collect();
+    let next: Vec<Box<str>> = boxed(overview::next_questions(&plan, &session.catalog));
+    let related: Vec<Box<str>> = boxed(overview::related(table, &session.catalog));
     let with_values = super::sent_now(this, session, cx) > 0;
     let told = profile.text(with_values);
     this.update(cx, |assistant, cx| {

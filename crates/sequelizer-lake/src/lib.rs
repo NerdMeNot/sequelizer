@@ -25,13 +25,16 @@ use sequelizer_engine::{Capabilities, Engine, Transaction, Version};
 mod address;
 mod ai;
 mod catalog;
+pub mod drafted;
 mod error;
 pub mod history;
+pub mod import;
 mod plan;
 mod rows;
 mod shared;
 mod sql;
 pub mod table;
+mod whole;
 
 pub use address::{Address, Catalog, Keys, Pasted, PastedCatalog, Storage, Store, read_address};
 pub use ai::{AiLake, Reading};
@@ -39,6 +42,7 @@ pub use catalog::Mention;
 pub use error::{Error, Failure, Result};
 pub use rows::{OpenRows, Ran};
 pub use sql::{literal, name, plain_name, plain_table};
+pub use whole::WholeRows;
 
 /// An open lake.
 pub struct Lake {
@@ -86,9 +90,13 @@ impl Canceller {
 
 /// How a lake is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Opening {
+pub struct Opening<'a> {
     /// Nothing in the lake can be changed.
     pub read_only: bool,
+    /// A new lake is made where there is none, its files kept in this
+    /// folder or bucket. Where there is one, it must be where it keeps
+    /// them already.
+    pub make: Option<&'a str>,
 }
 
 /// What every session starts with. Nothing is fetched, kept or guessed:
@@ -117,8 +125,10 @@ fn settings() -> Result<duckdb::Config> {
 
 impl Lake {
     /// Opens the lake at `address`.
-    pub fn open(address: &Address<'_>, opening: Opening) -> Result<Self> {
-        address.catalog.must_exist()?;
+    pub fn open(address: &Address<'_>, opening: Opening<'_>) -> Result<Self> {
+        if opening.make.is_none() {
+            address.catalog.must_exist()?;
+        }
         let alias = address::alias(address.catalog.lake_name());
         let shared = match address.catalog {
             Catalog::DuckDb { path } if !opening.read_only => Some(shared::instance(path, || {
@@ -144,6 +154,52 @@ impl Lake {
             transaction: StdCell::new(Transaction::Idle),
             shared,
         })
+    }
+
+    /// Reads a little of the newest file, or looks for any where the lake
+    /// has none yet: opening a lake only reads its catalog, and keys that
+    /// don't work would be found out at the first query.
+    pub fn reach_files(&self) -> Result<()> {
+        let meta = &self.meta;
+        let newest = self.read(
+            &format!(
+                "SELECT s.schema_name, t.table_name FROM {meta}.ducklake_data_file f \
+                 JOIN {meta}.ducklake_table t USING (table_id) \
+                 JOIN {meta}.ducklake_schema s ON s.schema_id = t.schema_id \
+                 WHERE f.end_snapshot IS NULL AND t.end_snapshot IS NULL \
+                   AND s.end_snapshot IS NULL \
+                 ORDER BY f.data_file_id DESC LIMIT 1"
+            ),
+            2,
+        )?;
+        let sql = if let Some(row) = newest.first() {
+            format!(
+                "SELECT rowid FROM {}.{} LIMIT 1",
+                name(catalog::text(row, 0)),
+                name(catalog::text(row, 1))
+            )
+        } else {
+            let kept = self.data_path()?;
+            format!(
+                "SELECT file FROM glob({}) LIMIT 1",
+                literal(&format!("{kept}*"))
+            )
+        };
+        self.read(&sql, 1)
+            .map(drop)
+            .map_err(|error| Error::Files(Box::new(error)))
+    }
+
+    /// Where the lake keeps its files.
+    pub fn data_path(&self) -> Result<Box<str>> {
+        let sql = format!(
+            "SELECT value FROM {}.ducklake_metadata WHERE key = 'data_path'",
+            self.meta
+        );
+        Ok(self
+            .read(&sql, 1)?
+            .first()
+            .map_or_default(|row| catalog::text(row, 0).into()))
     }
 
     /// What the person's session calls the lake: `shop` in
@@ -199,7 +255,11 @@ impl Lake {
 }
 
 /// A new `DuckDB` with the lake attached as `alias`.
-fn attached(address: &Address<'_>, alias: &str, opening: Opening) -> Result<duckdb::Connection> {
+fn attached(
+    address: &Address<'_>,
+    alias: &str,
+    opening: Opening<'_>,
+) -> Result<duckdb::Connection> {
     let connection = duckdb::Connection::open_in_memory_with_flags(settings()?)?;
     let secrets = [
         address.catalog.secret(),
@@ -222,10 +282,7 @@ fn attached(address: &Address<'_>, alias: &str, opening: Opening) -> Result<duck
             )
         })?;
     }
-    let how = address::Attach {
-        read_only: opening.read_only,
-    };
-    connection.execute_batch(&address.catalog.attach(alias, how))?;
+    connection.execute_batch(&address.catalog.attach(alias, opening))?;
     Ok(connection)
 }
 

@@ -31,7 +31,7 @@ const PID: f32 = 48.;
 const WHO: f32 = 124.;
 
 /// A figure on a card of its own: what it is, the figure, and of what.
-pub(super) fn figure_card(
+pub(in crate::shell) fn figure_card(
     name: impl Into<SharedString>,
     figure: impl Into<SharedString>,
     of: impl Into<SharedString>,

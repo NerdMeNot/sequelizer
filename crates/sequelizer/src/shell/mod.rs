@@ -24,6 +24,7 @@ mod flat;
 mod grouping;
 mod history;
 mod import;
+mod lake;
 mod left_off;
 mod meaning;
 mod misfit;
@@ -57,7 +58,7 @@ use gpui::{
 };
 use sequelizer_context::Catalog;
 use sequelizer_engine::plan::Explain;
-use sequelizer_engine::{ConnectProblem, Dialect, ObjectKind, Surface};
+use sequelizer_engine::{Capabilities, ConnectProblem, Dialect, Engine, ObjectKind, Surface};
 use sequelizer_pg::Tls;
 use sequelizer_store::{Environment, SavedConnection, Scope};
 
@@ -299,6 +300,7 @@ pub struct Shell {
     dashboards: dashboards::window::DashboardsHold,
     optimise: optimise::window::OptimiseHold,
     monitor: monitor::window::MonitorHold,
+    lake: lake::window::LakeHold,
     conversations: Entity<ConversationList>,
     _conversation_events: Subscription,
     /// One statement from History, whole, over the work area.
@@ -784,6 +786,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         port: port.parse().ok()?,
         user: user.into(),
         database: database.into(),
+        lake: None,
         tls,
         route: None,
         trusted_hosts: Box::default(),
@@ -809,6 +812,17 @@ fn dev_environment() -> Option<Environment> {
     std::env::var("SEQUELIZER_DEV_ENV")
         .ok()
         .and_then(|name| Environment::starting(&name))
+}
+
+/// The engine as a model is told it: a lake's own version says nothing of
+/// the SQL it is read with.
+fn engine_for_ai(connection: &Connection) -> String {
+    let said = connection.engine_said();
+    if connection.capabilities().snapshots {
+        format!("{said} (DuckDB SQL)")
+    } else {
+        said
+    }
 }
 
 impl Shell {
@@ -862,6 +876,7 @@ impl Shell {
             dashboards,
             optimise,
             monitor,
+            lake: lake::window::LakeHold::new(window, cx),
             conversations,
             _conversation_events: conversation_events,
             preview,
@@ -972,7 +987,7 @@ impl Shell {
                 saved,
             } => (
                 Self::connect(
-                    target,
+                    *target,
                     *credentials,
                     label,
                     saved.as_ref().map(|s| s.id),
@@ -1613,6 +1628,7 @@ impl Shell {
             // Typed to commit edits on production.
             confirm: self.typed_name(),
             uses: Entity::clone(&self.uses),
+            can: self.can(),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);
@@ -1642,6 +1658,7 @@ impl Shell {
                     }
                 }
                 TableEvent::OpenSql(sql) => shell.new_tab(sql, window, cx),
+                TableEvent::Lake(event) => shell.on_lake(event, window, cx),
                 TableEvent::Keep => shell.save_table_as_question(view, window, cx),
                 TableEvent::Question(id) => shell.show_question(*id, window, cx),
                 TableEvent::Kept(what) => shell.open_kept(*what, window, cx),
@@ -1906,6 +1923,7 @@ impl Shell {
             ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
             ArrivedEvent::ImportFile => {
                 let place = ImportInto {
+                    dialect: self.source.dialect,
                     schema: self.explorer.read(cx).place_to_create(),
                     table: None,
                     confirm: self.typed_name(),
@@ -2221,6 +2239,7 @@ impl Shell {
             || self.dashboards_shown()
             || self.optimise_shown()
             || self.monitor_shown()
+            || self.lake_shown()
     }
 
     /// Whether this server says what it is doing now: the rail shows
@@ -2229,6 +2248,27 @@ impl Shell {
         self.link
             .connection()
             .is_some_and(|connection| connection.capabilities().has_monitor())
+    }
+
+    /// The window's engine.
+    pub(super) fn engine(&self) -> Engine {
+        match (&self.saved, &self.unsaved_target) {
+            (Some(saved), _) => saved.engine,
+            (None, Some(target)) if target.lake.is_some() => Engine::DuckLake,
+            (None, _) => Engine::Postgres,
+        }
+    }
+
+    /// What the window's engine can do: the server's own answer once it is
+    /// connected to, the oldest supported one's until then.
+    pub(super) fn can(&self) -> Capabilities {
+        self.link.connection().map_or_else(
+            || {
+                let engine = self.engine();
+                engine.capabilities(engine.oldest_supported())
+            },
+            Connection::capabilities,
+        )
     }
 
     /// Where the window's connection goes: its server and login, on the
@@ -3103,6 +3143,7 @@ impl Shell {
         let (name, type_name) = (this.name.clone(), this.type_name.clone());
         let table = grid.table().map(Arc::clone);
         let cell = peek::Cell {
+            dialect: self.source.dialect,
             column: &name,
             type_name: &type_name,
             row: row + 1,
@@ -3891,12 +3932,7 @@ impl Shell {
             // Copies of whoever asks: read in tasks of their own.
             label: label.clone(),
             database: connection.database().into(),
-            engine: format!(
-                "{} {}",
-                connection.capabilities().dialect.display_name(),
-                connection.version()
-            )
-            .into(),
+            engine: engine_for_ai(connection).into(),
             // The assistant's place outlives this borrow of the window.
             environment: self.environment().cloned(),
             saved: self.saved.clone(),
@@ -4338,6 +4374,12 @@ impl Shell {
             self.surface = Surface::Monitor;
             cx.notify();
         }
+        // `SEQUELIZER_DEV_LAKE=<step>;…` walks Lake.
+        if std::env::var_os("SEQUELIZER_DEV_LAKE").is_some() && self.can().snapshots {
+            self.surface = Surface::Lake;
+            self.lake.view.update(cx, |view, cx| view.look(cx));
+            cx.notify();
+        }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
         // asked below is then composed or asked there.
         if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
@@ -4440,6 +4482,7 @@ impl Shell {
         let read = match self.surface {
             Surface::Optimise => self.optimise.view.read(cx).is_read(),
             Surface::Monitor => self.monitor.view.read(cx).is_read(),
+            Surface::Lake => self.lake.view.read(cx).is_read(cx),
             Surface::Questions => self.questions.view.read(cx).is_read(),
             Surface::Dashboards => self.dashboards.view.read(cx).is_read(),
             Surface::Work => work_read,
@@ -4474,6 +4517,7 @@ impl Shell {
             _ if drawn == self.surface => None,
             Surface::Optimise => Some(self.optimise.view.read(cx).focus_handle(cx)),
             Surface::Monitor => Some(self.monitor.view.read(cx).focus_handle(cx)),
+            Surface::Lake => Some(self.lake.view.read(cx).focus_handle(cx)),
             Surface::Questions => Some(self.questions.view.read(cx).focus_handle(cx)),
             Surface::Dashboards => Some(self.dashboards.view.read(cx).focus_handle(cx)),
             Surface::Converse => None,
@@ -4521,6 +4565,11 @@ impl Shell {
             let bar = self.monitor_came_bar(palette, cx);
             let page = came::over_page(bar, self.list_open, view);
             return row.child(page);
+        }
+        if drawn == Surface::Lake {
+            // An entity handle is a cheap reference.
+            let view = self.lake.view.clone();
+            return row.child(div().flex_1().min_w_0().h_full().child(view));
         }
         if drawn == Surface::Questions {
             // Entity handles are cheap references.
@@ -4571,6 +4620,8 @@ impl Shell {
         optimise.update(cx, |view, cx| view.set_list(open, cx));
         let monitor = &self.monitor.view;
         monitor.update(cx, |view, cx| view.set_list(open, cx));
+        let lake = &self.lake.view;
+        lake.update(cx, |view, cx| view.set_list(open, cx));
         cx.notify();
     }
 
@@ -4690,10 +4741,18 @@ impl Shell {
                 shell.open_dashboards(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowOptimise, window, cx| {
-                shell.open_optimise(window, cx);
+                // The sixth place is Lake's where there is one.
+                let can = shell.can();
+                if can.snapshots {
+                    shell.open_lake(window, cx);
+                } else if can.statement_stats {
+                    shell.open_optimise(window, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &ShowMonitor, window, cx| {
-                shell.open_monitor(window, cx);
+                if shell.can().has_monitor() {
+                    shell.open_monitor(window, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &ShowQuestions, window, cx| {
                 shell.open_questions(window, cx);

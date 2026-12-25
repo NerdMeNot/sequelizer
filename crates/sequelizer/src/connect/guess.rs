@@ -119,6 +119,12 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
         .route
         .as_ref()
         .map_or((&target.host, target.port), |r| (&r.host, r.port));
+    if target.lake.is_some() && problem == ConnectProblem::NoLake {
+        return format!(
+            "There’s no lake at {}. Check where its catalog is, or make a new lake there from New connection.",
+            target.place()
+        );
+    }
     match problem {
         ConnectProblem::UnknownHost => format!(
             "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
@@ -179,6 +185,18 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ConnectProblem::NotAllowed => (
             "The server doesn’t let this login in".into(),
             "Its access rules have no entry for this address, user and database, or the login can’t sign in. Someone who administers the server can check.",
+        ),
+        ConnectProblem::NoLake => (
+            "There’s no lake there yet".into(),
+            "Nothing in that place is a DuckLake. Check where the catalog is, or make a new lake there.",
+        ),
+        ConnectProblem::FilesRefused => (
+            "The files wouldn’t open with that key".into(),
+            "The catalog opened, but the store its files are in turned the key down. Check the key, its secret and the region.",
+        ),
+        ConnectProblem::FilesUnreachable => (
+            "The lake’s files couldn’t be reached".into(),
+            "The catalog opened, but not the files it lists. Check the store’s address and region, or that the folder is still there.",
         ),
         ConnectProblem::NoSuchDatabase => (
             "That database doesn’t exist".into(),

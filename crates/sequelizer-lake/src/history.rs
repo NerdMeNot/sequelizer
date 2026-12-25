@@ -22,8 +22,10 @@ pub struct Change {
     pub did: Did,
     /// `schema.table`, or a schema's name.
     pub what: Box<str>,
-    /// The table, when it is one that is still there: what can be opened.
+    /// The table, when it is one: its schema and its name.
     pub table: Option<(Box<str>, Box<str>)>,
+    /// The table is still there, to be opened.
+    pub there: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -192,18 +194,21 @@ impl Lake {
                 continue;
             };
             let known = named(&what);
-            let there = known.filter(|row| text(row, 3) == "true").or_else(|| {
-                tables.iter().find(|row| {
-                    text(row, 3) == "true" && format!("{}.{}", text(row, 1), text(row, 2)) == *what
-                })
+            // One made again under its old name is there too.
+            let called = known.map_or_else(
+                || what.clone(),
+                |row| format!("{}.{}", text(row, 1), text(row, 2)).into(),
+            );
+            let there = tables.iter().find(|row| {
+                text(row, 3) == "true" && format!("{}.{}", text(row, 1), text(row, 2)) == *called
             });
             let change = Change {
                 did: Did::of(&key),
-                what: known.map_or_else(
-                    || what.clone(),
-                    |row| format!("{}.{}", text(row, 1), text(row, 2)).into(),
-                ),
-                table: there.map(|row| (text(row, 1).into(), text(row, 2).into())),
+                what: called,
+                table: there
+                    .or(known)
+                    .map(|row| (text(row, 1).into(), text(row, 2).into())),
+                there: there.is_some(),
             };
             if let Some(last) = snapshots.last_mut()
                 && !last.changes.contains(&change)
@@ -393,6 +398,16 @@ pub fn restore_sql(schema: &str, table: &str, snapshot: u64) -> String {
          -- What is there now stays in the history.\n\
          BEGIN;\nDELETE FROM {table};\n\
          INSERT INTO {table} BY NAME\nSELECT * FROM {table} AT (VERSION => {snapshot});\nCOMMIT;"
+    )
+}
+
+/// Brings back a table that was dropped, as it was at a snapshot before.
+#[must_use]
+pub fn undrop_sql(schema: &str, table: &str, snapshot: u64) -> String {
+    let table = plain_table(schema, table);
+    format!(
+        "-- Brings {table} back as it was at snapshot {snapshot}, before it was dropped.\n\
+         CREATE TABLE {table} AS\nSELECT * FROM {table} AT (VERSION => {snapshot});"
     )
 }
 

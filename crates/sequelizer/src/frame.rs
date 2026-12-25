@@ -259,6 +259,12 @@ impl Frame {
         )
     }
 
+    /// Whether the window is on a lake.
+    pub fn on_lake(&self, cx: &App) -> bool {
+        self.shell()
+            .is_some_and(|shell| shell.read(cx).can().snapshots)
+    }
+
     /// Shows the workspace's tab numbered `number`.
     pub fn show_tab(&self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shell) = self.shell() {

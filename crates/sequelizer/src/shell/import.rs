@@ -19,6 +19,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Task, Window, anchored, deferred, div, prelude::*,
     px, rgb, rgba,
 };
+use sequelizer_engine::Dialect;
 use sequelizer_engine::import::{FileColumn, Guess, Kind, Matched, Surveyed, match_column};
 
 use crate::db::{
@@ -94,6 +95,8 @@ pub(super) struct Existing {
 
 /// Where the dialog may put rows.
 pub(super) struct ImportInto {
+    /// Whose types the columns are written in.
+    pub dialect: Dialect,
     pub schema: Box<str>,
     /// `None` where there is no table yet: only a new one can be made.
     pub table: Option<Existing>,
@@ -214,7 +217,11 @@ fn new_columns(mappings: &[Mapping]) -> Vec<String> {
 }
 
 /// What the Check column says of a mapping, and whether it is a warning.
-fn check_words(mapping: &Mapping, target: Option<(&str, &str)>) -> (String, bool) {
+fn check_words(
+    dialect: Dialect,
+    mapping: &Mapping,
+    target: Option<(&str, &str)>,
+) -> (String, bool) {
     let Some((name, type_name)) = target else {
         return ("not imported".to_owned(), false);
     };
@@ -231,7 +238,7 @@ fn check_words(mapping: &Mapping, target: Option<(&str, &str)>) -> (String, bool
             true,
         );
     }
-    if !may_hold(type_name, mapping.guess.kind) {
+    if !may_hold(dialect, type_name, mapping.guess.kind) {
         return (
             format!("{name} is {type_name}: some values may not fit"),
             true,
@@ -446,7 +453,9 @@ impl Import {
                     .iter()
                     .zip(new_columns(&self.mappings))
                     .enumerate()
-                    .map(|(i, (m, name))| (i, name.into(), type_for(m.kind).into()))
+                    .map(|(i, (m, name))| {
+                        (i, name.into(), type_for(self.place.dialect, m.kind).into())
+                    })
                     .collect(),
                 Vec::new(),
             ),
@@ -545,7 +554,7 @@ impl Import {
         cx.notify();
     }
 
-    fn done(&mut self, imported: Result<Imported, sequelizer_pg::Error>, cx: &mut Context<Self>) {
+    fn done(&mut self, imported: Result<Imported, crate::db::Error>, cx: &mut Context<Self>) {
         self.step = match imported {
             Ok(Imported::Done(report)) if self.commit => Step::Imported(report),
             Ok(Imported::Done(report)) => Step::Checked(report),
@@ -778,7 +787,7 @@ impl Import {
             .map(|(name, type_name)| (&**name, &**type_name));
         let kind = format!(
             "{}{}",
-            type_for(m.kind),
+            type_for(self.place.dialect, m.kind),
             if m.guess.other_dates > 0 { "?" } else { "" }
         );
         div()
@@ -831,7 +840,7 @@ impl Import {
                             .children(self.pick_menu(i, palette, cx)),
                     ),
                 Destination::Existing => {
-                    let (words, warn) = check_words(m, target);
+                    let (words, warn) = check_words(self.place.dialect, m, target);
                     let into = target.map_or_else(
                         || "— skip —".to_owned(),
                         |(name, type_name)| format!("{name} ({type_name})"),
@@ -917,16 +926,22 @@ impl Import {
                 .enumerate()
                 .map(|(n, kind)| {
                     let kind = *kind;
-                    menu_row(("import-kind-pick", n), type_for(kind), None, true, palette)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(m) = view.mappings.get_mut(i) {
-                                m.kind = kind;
-                                view.picking = None;
-                                view.step = Step::Mapping;
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
+                    menu_row(
+                        ("import-kind-pick", n),
+                        type_for(self.place.dialect, kind),
+                        None,
+                        true,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(m) = view.mappings.get_mut(i) {
+                            m.kind = kind;
+                            view.picking = None;
+                            view.step = Step::Mapping;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
                 })
                 .collect(),
         };
@@ -1512,7 +1527,8 @@ mod tests {
                 ("notes", "a, b", Kind::Text, None),
             ]
         );
-        let words = |m: &Mapping, target| check_words(m, target);
+        let words =
+            |m: &Mapping, target| check_words(sequelizer_engine::Dialect::Postgres, m, target);
         assert_eq!(
             words(&found[0], Some(("code", "text"))),
             ("matches".to_owned(), false)

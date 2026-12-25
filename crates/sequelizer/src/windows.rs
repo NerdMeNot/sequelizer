@@ -9,6 +9,7 @@
 //! through `cx.update_global`; each drops out when GPUI says it closed.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Size, TitlebarOptions, Window,
@@ -28,8 +29,9 @@ use crate::theme;
 pub enum Opening {
     /// Connect when the window opens.
     Connect {
-        target: Target,
-        /// Boxed: two secrets' sources make it the enum's large variant.
+        /// Boxed, with the secrets' sources: they make it the enum's large
+        /// variant.
+        target: Box<Target>,
         credentials: Box<Credentials>,
         label: Box<str>,
         saved: Option<SavedConnection>,
@@ -88,7 +90,7 @@ impl Opening {
                 target,
                 saved: None,
                 ..
-            } => Some(target.clone()),
+            } => Some(Target::clone(target)),
             Self::Connect { .. } | Self::Open { .. } | Self::Offline { .. } => None,
         }
     }
@@ -286,11 +288,13 @@ pub fn refresh_menus(cx: &mut App) {
     let listed: Vec<crate::Listed> = frames(cx)
         .into_iter()
         .filter_map(|f| {
-            let title = f.read(cx).ok()?.holds(cx);
+            let frame = f.read(cx).ok()?;
+            let (title, lake) = (frame.holds(cx), frame.on_lake(cx));
             Some(crate::Listed {
                 id: f.window_id().as_u64(),
                 title,
                 front: front == Some(f.window_id()),
+                lake,
             })
         })
         .collect();
@@ -560,10 +564,20 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         tls: saved.tls.into(),
         route: saved.route.clone(),
         trusted_hosts: Box::default(),
+        lake: saved.lake.as_ref().map(|lake| Arc::new(lake.into())),
         tls_files: crate::db::TlsCopies {
             saved: Some(saved.id),
             ..crate::db::TlsCopies::default()
         },
+    }
+}
+
+/// Where `saved` is, for a line of its own: its server, or the file a
+/// lake is listed in.
+pub fn place_of(saved: &SavedConnection) -> String {
+    match saved.lake.as_ref().and_then(|lake| lake.catalog.path()) {
+        Some(path) => path.to_owned(),
+        None => format!("{}:{}", saved.host, saved.port),
     }
 }
 

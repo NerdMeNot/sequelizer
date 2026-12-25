@@ -1,10 +1,12 @@
-//! The Atlas's checks against the data, as PostgreSQL reads them: one
+//! The Atlas's checks against the data, as PostgreSQL and a lake read them: one
 //! bounded statement per probe (`sequelizer_context::atlas::Probe`), run
 //! by the app as the AI's read-only session (audited, personal columns
 //! withheld), and its rows read back into what was seen.
 
 use sequelizer_context::Name;
 use sequelizer_context::atlas::{Probe, Seen};
+
+use sequelizer_engine::Dialect;
 
 use crate::quote::{quote_ident, quote_literal};
 
@@ -24,7 +26,7 @@ fn table_sql(name: &Name) -> String {
 
 /// The statement that reads what `probe` checks on `table`.
 #[must_use]
-pub fn probe_sql(table: &Name, probe: &Probe) -> String {
+pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
     let from = table_sql(table);
     match probe {
         Probe::Range { column } => format!(
@@ -59,7 +61,7 @@ pub fn probe_sql(table: &Name, probe: &Probe) -> String {
             leaves_out,
             sample,
         } => {
-            let sample = sample.map_or(String::new(), |p| format!(" TABLESAMPLE SYSTEM ({p})"));
+            let sample = sample.map_or_else(String::new, |p| dialect.sample(p));
             // Quoted either way: PostgreSQL reads each as the column's type.
             let values: Vec<String> = values.iter().map(|v| quote_literal(v)).collect();
             format!(
@@ -166,6 +168,10 @@ pub fn seen<R: AsRef<[Option<Box<str>>]>>(probe: &Probe, rows: &[R]) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_sql(table: &Name, probe: &Probe) -> String {
+        super::probe_sql(table, probe, Dialect::Postgres)
+    }
 
     #[test]
     fn a_persons_words_are_checked_with_their_values_quoted() {

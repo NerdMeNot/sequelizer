@@ -7,9 +7,9 @@
 
 mod common;
 
-use common::{open, shop};
-use sequelizer_engine::Transaction;
+use common::{Folder, open, shop};
 use sequelizer_engine::result::Cell;
+use sequelizer_engine::{ConnectProblem, Transaction};
 use sequelizer_lake::{Address, Catalog, Lake, OpenRows, Opening, Ran, Storage};
 
 fn rows<'c>(lake: &'c Lake, sql: &str) -> OpenRows<'c> {
@@ -144,7 +144,7 @@ fn a_statement_can_be_stopped_from_another_thread() {
 
 #[test]
 fn opening_never_makes_a_lake() {
-    let folder = common::Folder::new();
+    let folder = Folder::new();
     let path = folder.catalog();
     let error = Lake::open(
         &Address {
@@ -166,9 +166,65 @@ fn opened_read_only_nothing_in_it_changes() {
             catalog: Catalog::DuckDb { path: &path },
             storage: Storage::Plain,
         },
-        Opening { read_only: true },
+        Opening {
+            read_only: true,
+            make: None,
+        },
     )
     .unwrap();
     lake.run("DELETE FROM sales.orders").unwrap_err();
     assert_eq!(rows(&lake, "FROM sales.orders").count().unwrap(), 10_000);
+}
+
+/// Fails in a `DuckDB` built without the fixes its release puts on
+/// `DuckLake` (`scripts/duckdb.sh`).
+#[test]
+fn rows_can_be_put_in_in_an_order() {
+    let folder = shop();
+    let lake = open(&folder);
+    let sql = "INSERT INTO sales.customers (id, name) SELECT id, status FROM sales.orders \
+               ORDER BY placed_at DESC";
+    assert!(matches!(
+        lake.run(sql).unwrap(),
+        Ran::Done { rows: Some(10_000) }
+    ));
+}
+
+#[test]
+fn a_lake_is_made_only_when_asked() {
+    let folder = Folder::new();
+    let path = folder.catalog();
+    let address = Address {
+        catalog: Catalog::DuckDb { path: &path },
+        storage: Storage::Plain,
+    };
+    let missing = Lake::open(&address, Opening::default()).unwrap_err();
+    assert_eq!(missing.connect_problem(), ConnectProblem::NoLake);
+    // A database that holds something else.
+    duckdb::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE a (b INTEGER)")
+        .unwrap();
+    let other = Lake::open(&address, Opening::default()).unwrap_err();
+    assert_eq!(other.connect_problem(), ConnectProblem::NoLake);
+
+    let files = format!("{}/files/", folder.path().display());
+    let made = Lake::open(
+        &address,
+        Opening {
+            read_only: false,
+            make: Some(&files),
+        },
+    )
+    .unwrap();
+    assert_eq!(&*made.data_path().unwrap(), files);
+    made.reach_files().unwrap();
+    made.run("CREATE TABLE t AS SELECT * FROM range(1000)")
+        .unwrap();
+    made.reach_files().unwrap();
+    drop(made);
+    std::fs::remove_dir_all(&files).unwrap();
+    let gone = Lake::open(&address, Opening::default()).unwrap();
+    let problem = gone.reach_files().unwrap_err().connect_problem();
+    assert_eq!(problem, ConnectProblem::FilesUnreachable);
 }

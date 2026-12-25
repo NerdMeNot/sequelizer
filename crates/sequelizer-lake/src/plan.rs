@@ -157,7 +157,7 @@ pub(crate) fn read(connection: &duckdb::Connection, sql: &str, how: Explain) -> 
 }
 
 /// Steps `EXPLAIN ANALYZE` puts around the statement's own.
-const WRAPPERS: [&str; 3] = ["RESULT_COLLECTOR", "EXPLAIN_ANALYZE", "QUERY"];
+const WRAPPERS: [&str; 4] = ["EXECUTE", "RESULT_COLLECTOR", "EXPLAIN_ANALYZE", "QUERY"];
 
 fn plan_of(read: Nodes, how: Explain) -> Plan {
     let nodes = read.steps;
@@ -280,6 +280,8 @@ fn plain(node: &Node) -> Plain {
         let files = node.extra("Total Files Read").next();
         let keeping = joined("Filters").map(|filters| format!("keeping {filters}"));
         let how = match (files, keeping) {
+            (Some("1"), Some(keeping)) => Some(format!("1 file, {keeping}")),
+            (Some("1"), None) => Some("1 file".to_owned()),
             (Some(files), Some(keeping)) => Some(format!("{files} files, {keeping}")),
             (Some(files), None) => Some(format!("{files} files")),
             (None, keeping) => keeping,
@@ -370,10 +372,10 @@ mod tests {
 
     #[test]
     fn a_timed_plan_adds_each_steps_time_to_those_above() {
-        let text = r#"{"operator":[{"name":"RESULT_COLLECTOR","children":[{"name":"EXPLAIN_ANALYZE",
+        let text = r#"{"operator":[{"name":"EXECUTE ","children":[{"name":"RESULT_COLLECTOR","children":[{"name":"EXPLAIN_ANALYZE",
             "children":[{"extra_info":{},"intermediate_rows":5,"name":"TOP_N","timing":0.001,
             "children":[{"name":"DUCKLAKE_SCAN","timing":0.004,"intermediate_rows":10,
-            "extra_info":{"Table":"a.b.c","Total Files Read":"3"},"children":[]}]}]}]}],
+            "extra_info":{"Table":"a.b.c","Total Files Read":"3"},"children":[]}]}]}]}]}],
             "planner":{"total_time":0.002},"query":{"total_time":0.01}}"#;
         let plan = plan_of(nodes_of(text).unwrap(), Explain::Run);
         assert_eq!(plan.steps.len(), 2);

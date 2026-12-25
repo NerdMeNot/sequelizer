@@ -11,10 +11,11 @@ use std::future::Future;
 
 use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, Marked, Personal};
-use sequelizer_pg::{Error, Server};
+use sequelizer_lake::{AiLake, Reading};
+use sequelizer_pg::Server;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::db::{self, Credentials, Target};
+use crate::db::{self, Credentials, Error, LakeTarget, Target};
 use crate::io::Io;
 
 enum Request {
@@ -56,8 +57,14 @@ impl AiReader {
         credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
-            let held = db::connect(&target, credentials).await?;
             let (requests, queue) = mpsc::channel(2);
+            if let Some(lake) = &target.lake {
+                // The lake's thread keeps it, to open the lake again.
+                let lake = LakeTarget::clone(lake);
+                open_lake(target, lake, credentials, queue).await?;
+                return Ok(Self { requests });
+            }
+            let held = db::connect(&target, credentials).await?;
             // Detached on purpose: the task ends when the handle drops.
             drop(tokio::spawn(serve(held, queue)));
             Ok(Self { requests })
@@ -154,7 +161,7 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
                     Err(refused) => Err(refused.into()),
                 };
                 // The asker may have gone; the read is over either way.
-                reply.send(read).ok();
+                reply.send(read.map_err(Error::Pg)).ok();
             }
             Request::Timed {
                 sql,
@@ -170,7 +177,7 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
                     }
                     Err(refused) => Err(refused.into()),
                 };
-                reply.send(plan).ok();
+                reply.send(plan.map_err(Error::Pg)).ok();
             }
             Request::Explain {
                 sql,
@@ -182,6 +189,105 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
                     Ok(session) => session.within(scope).explain(&sql).await,
                     Err(refused) => Err(refused.into()),
                 };
+                reply.send(plan.map_err(Error::Pg)).ok();
+            }
+        }
+    }
+}
+
+/// Opens the AI's own `DuckDB` on the lake, on a thread of its own, which
+/// then answers `queue` until the handle drops.
+async fn open_lake(
+    target: Target,
+    lake: LakeTarget,
+    credentials: Credentials,
+    queue: mpsc::Receiver<Request>,
+) -> Result<(), Error> {
+    let read = db::Read::of(&target, credentials).await?;
+    let (reply, opened) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("lake (AI)".to_owned())
+        .spawn(move || {
+            let open = || db::lake::at(&target, &lake, &read, |at| Ok(AiLake::open(at)?));
+            match open() {
+                Ok(held) => {
+                    if reply.send(Ok(())).is_ok() {
+                        serve_lake(held, &open, queue);
+                    }
+                }
+                // Whoever asked may have gone.
+                Err(error) => {
+                    reply.send(Err(error)).ok();
+                }
+            }
+        })
+        .map_err(Error::here)?;
+    opened.await.map_err(|_| gone())?
+}
+
+fn serve_lake(
+    mut held: AiLake,
+    open: &dyn Fn() -> Result<AiLake, Error>,
+    mut queue: mpsc::Receiver<Request>,
+) {
+    // A lake in a file is read from a copy of its catalog, taken again
+    // once the lake has changed.
+    let current = |held: &mut AiLake| {
+        if held.is_old()? {
+            *held = open()?;
+        }
+        Ok::<_, Error>(())
+    };
+    while let Some(request) = queue.blocking_recv() {
+        // The asker may have gone; each is over either way.
+        match request {
+            Request::Read {
+                sql,
+                access,
+                scope,
+                limits,
+                personal: (personal, marked),
+                reply,
+            } => {
+                let reading = Reading {
+                    access,
+                    scope,
+                    limits,
+                    personal: (personal, marked),
+                };
+                let read = current(&mut held).and_then(|()| Ok(held.read(&sql, &reading)?));
+                reply.send(read).ok();
+            }
+            Request::Timed {
+                sql,
+                access,
+                scope,
+                personal: (personal, marked),
+                reply,
+            } => {
+                let reading = Reading {
+                    access,
+                    scope,
+                    limits: Limits::default(),
+                    personal: (personal, marked),
+                };
+                let plan = current(&mut held).and_then(|()| Ok(held.plan(&sql, &reading, true)?));
+                reply.send(plan).ok();
+            }
+            Request::Explain {
+                sql,
+                access,
+                scope,
+                reply,
+            } => {
+                // A plan that isn't run says nothing of the values.
+                let reading = Reading {
+                    access,
+                    scope,
+                    limits: Limits::default(),
+                    personal: (Personal::Sent, Marked::default()),
+                };
+                let plan = current(&mut held).and_then(|()| Ok(held.plan(&sql, &reading, false)?));
                 reply.send(plan).ok();
             }
         }
@@ -191,8 +297,10 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
 /// The reader's task has ended: its connection is gone, and a new one is
 /// opened for the next read.
 pub fn gone() -> Error {
-    Error::Network(Box::new(std::io::Error::new(
-        std::io::ErrorKind::ConnectionAborted,
-        "the AI's connection has closed",
+    Error::Pg(sequelizer_pg::Error::Network(Box::new(
+        std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "the AI's connection has closed",
+        ),
     )))
 }

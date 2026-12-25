@@ -69,6 +69,8 @@ pub struct Listed {
     pub id: u64,
     pub title: gpui::SharedString,
     pub front: bool,
+    /// It is on a lake, which has a section of its own.
+    pub lake: bool,
 }
 
 fn main() {
@@ -133,7 +135,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
             target.user, target.host, target.port, target.database
         );
         let opening = Opening::Connect {
-            target,
+            target: Box::new(target),
             credentials: Box::new(db::Credentials::password(password)),
             label: label.into(),
             saved: None,
@@ -335,7 +337,7 @@ fn with_window(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
 
 /// The View menu: the places a window shows, Converse among them only
 /// while `ai` is on.
-fn view_menu(ai: bool) -> Menu {
+fn view_menu(ai: bool, lake: bool) -> Menu {
     let sections = [
         MenuItem::action("Explorer", shell::ShowExplorer),
         MenuItem::action("Query", shell::ShowQuery),
@@ -345,10 +347,11 @@ fn view_menu(ai: bool) -> Menu {
     .chain([
         MenuItem::action("Dashboards", shell::ShowDashboards),
         MenuItem::action("Questions", shell::ShowQuestions),
-        MenuItem::action("Optimise", shell::ShowOptimise),
-        MenuItem::action("Monitor", shell::ShowMonitor),
-        MenuItem::separator(),
-    ]);
+        // One place in the rail, and one key.
+        MenuItem::action(if lake { "Lake" } else { "Optimise" }, shell::ShowOptimise),
+    ])
+    .chain((!lake).then(|| MenuItem::action("Monitor", shell::ShowMonitor)))
+    .chain([MenuItem::separator()]);
     let rest = [
         MenuItem::action("Go to Anything…", shell::GoToObject),
         MenuItem::action("Commands…", shell::Commands),
@@ -440,7 +443,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::action("Toggle Comment", editor::ToggleComment),
             ],
         },
-        view_menu(ai),
+        view_menu(ai, open.iter().any(|w| w.front && w.lake)),
         Menu {
             name: "Query".into(),
             disabled: false,
@@ -486,11 +489,13 @@ mod tests {
                 id: 7,
                 title: "orders staging".into(),
                 front: true,
+                lake: false,
             },
             Listed {
                 id: 9,
                 title: "Connections".into(),
                 front: false,
+                lake: true,
             },
         ];
         let all = menus(&open, true);

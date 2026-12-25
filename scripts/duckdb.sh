@@ -24,6 +24,9 @@ postgres=8b9d0bbe8de4c57fb90d9e2530f9ce39f8c4baf3
 httpfs=f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
 sqlite=ce0987fda4f6393231c6783ee32f72ab873a6d3e
 vcpkg=cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
+# Raised when what is built changes and the commits do not.
+revision=2
+stamp="$duckdb_commit $ducklake $revision"
 extensions="core_functions parquet json icu httpfs postgres_scanner sqlite_scanner ducklake"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,7 +39,7 @@ case "$arch" in
     *) echo "no build for $arch yet" >&2; exit 1 ;;
 esac
 
-if [ -f "$out/libduckdb_static.a" ] && [ "$(cat "$out/version" 2>/dev/null)" = "$duckdb_commit $ducklake" ] && [ "${1:-}" != "--again" ]; then
+if [ -f "$out/libduckdb_static.a" ] && [ "$(cat "$out/version" 2>/dev/null)" = "$stamp" ] && [ "${1:-}" != "--again" ]; then
     echo "$out/libduckdb_static.a is there already"
     exit 0
 fi
@@ -63,13 +66,13 @@ fetch httpfs duckdb/duckdb-httpfs "$httpfs"
 fetch sqlite duckdb/duckdb-sqlite "$sqlite"
 fetch vcpkg microsoft/vcpkg "$vcpkg"
 for name in postgres sqlite; do git -C "$src/$name" submodule update -q --init --depth 1 database-connector; done
-# The fixes DuckDB's release puts on DuckLake; each is applied once.
+# The fixes DuckDB's release puts on DuckLake, put on a clean copy as its
+# own script does: `patch` finds the place where `git apply` gives up. One
+# that doesn't go on ends the build: without them an ordered insert fails.
+git -C "$src/ducklake" checkout -q -f HEAD
+git -C "$src/ducklake" clean -q -fd
 for patch in "$src"/duckdb/.github/patches/extensions/ducklake/*.patch; do
-    if git -C "$src/ducklake" apply --check "$patch" 2>/dev/null; then
-        git -C "$src/ducklake" apply "$patch"
-    elif ! git -C "$src/ducklake" apply --check -R "$patch" 2>/dev/null; then
-        echo "note: $(basename "$patch") was not applied" >&2
-    fi
+    (cd "$src/ducklake" && patch -s -p1 --forward -i "$patch") || { echo "$(basename "$patch") was not applied" >&2; exit 1; }
 done
 
 # OpenSSL, curl, libpq and roaring, static, for the macOS the app supports.
@@ -122,5 +125,8 @@ xcrun ld -r -arch "$arch" -platform_version macos 11.0 "$(xcrun --sdk macosx --s
 rm -f "$out/libduckdb_static.a"
 xcrun libtool -static -o "$out/libduckdb_static.a" "$build/duckdb.o"
 cp "$src/duckdb/src/include/duckdb.h" "$out/"
-echo "$duckdb_commit $ducklake" > "$out/version"
+echo "$stamp" > "$out/version"
+# Cargo keeps a copy of the library in libduckdb-sys's own; without this the
+# next build would link the old one.
+(cd "$root" && cargo clean -q -p libduckdb-sys && cargo clean -q --release -p libduckdb-sys)
 echo "$out/libduckdb_static.a: $(($(stat -f %z "$out/libduckdb_static.a") / 1048576)) MB"

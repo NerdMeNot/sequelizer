@@ -6951,6 +6951,7 @@ dependencies = [
  "sequelizer-context",
  "sequelizer-editor",
  "sequelizer-engine",
+ "sequelizer-lake",
  "sequelizer-pg",
  "sequelizer-sql",
  "sequelizer-store",
@@ -6991,6 +6992,7 @@ dependencies = [
  "duckdb",
  "sequelizer-context",
  "sequelizer-engine",
+ "sequelizer-sql",
  "thiserror 2.0.21",
 ]
 

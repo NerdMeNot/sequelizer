@@ -130,7 +130,7 @@ const REFUSED_FAMILIES: [&str; 6] = [
 
 /// Steps that read something, and may: the lake's tables, and rows the
 /// query made itself.
-const SOURCES: [&str; 16] = [
+pub(crate) const SOURCES: [&str; 16] = [
     "DUCKLAKE_SCAN",
     "DUMMY_SCAN",
     "EMPTY_RESULT",
@@ -149,13 +149,19 @@ const SOURCES: [&str; 16] = [
     "REPEAT",
 ];
 
-fn refused(why: impl Into<Box<str>>) -> Error {
+pub(crate) fn refused(why: impl Into<Box<str>>) -> Error {
     Error::Refused(why.into())
 }
 
 /// The lake attached read-only to a `DuckDB` that nothing can loosen.
 fn locked(address: &Address<'_>) -> Result<Lake> {
-    let lake = Lake::open(address, Opening { read_only: true })?;
+    let lake = Lake::open(
+        address,
+        Opening {
+            read_only: true,
+            make: None,
+        },
+    )?;
     let paths: Vec<String> = lake
         .data_paths()?
         .iter()
@@ -205,7 +211,7 @@ impl AiLake {
 
     /// Runs one query and returns its first rows.
     pub fn read(&self, sql: &str, reading: &Reading) -> Result<Rows> {
-        self.within_time(reading.limits.statement_timeout, || {
+        within_time(&self.lake.side, reading.limits.statement_timeout, || {
             self.check(sql, reading)?;
             let columns = described(&self.lake.side, sql)?;
             let limit = usize::try_from(reading.limits.rows).unwrap_or(usize::MAX);
@@ -230,7 +236,7 @@ impl AiLake {
     /// The same checks come first: what a query takes can tell of the
     /// values it reads.
     pub fn plan(&self, sql: &str, reading: &Reading, timed: bool) -> Result<Box<[Box<str>]>> {
-        self.within_time(reading.limits.statement_timeout, || {
+        within_time(&self.lake.side, reading.limits.statement_timeout, || {
             self.check(sql, reading)?;
             let how = if timed { Explain::Run } else { Explain::Plan };
             let plan = crate::plan::read(&self.lake.side, sql, how)?;
@@ -256,30 +262,6 @@ impl AiLake {
                     .into()
                 })
                 .collect())
-        })
-    }
-
-    /// Runs `work`, stopped once it has taken `limit`.
-    fn within_time<T>(&self, limit: Duration, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        let handle = self.lake.side.interrupt_handle();
-        let (done, waiting) = mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            let clock = scope.spawn(move || {
-                let over = waiting.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout);
-                if over {
-                    handle.interrupt();
-                }
-                over
-            });
-            let worked = work();
-            drop(done);
-            match (worked, clock.join()) {
-                (Err(error), Ok(true)) if error.interrupted() => Err(refused(format!(
-                    "the query took more than {} seconds and was stopped",
-                    limit.as_secs()
-                ))),
-                (worked, _) => worked,
-            }
         })
     }
 
@@ -460,6 +442,34 @@ pub(crate) fn only_select(connection: &duckdb::Connection, sql: &str) -> Result<
         )));
     }
     Ok(row)
+}
+
+/// Runs `work` on `connection`, stopped once it has taken `limit`.
+pub(crate) fn within_time<T>(
+    connection: &duckdb::Connection,
+    limit: Duration,
+    work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let handle = connection.interrupt_handle();
+    let (done, waiting) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let clock = scope.spawn(move || {
+            let over = waiting.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout);
+            if over {
+                handle.interrupt();
+            }
+            over
+        });
+        let worked = work();
+        drop(done);
+        match (worked, clock.join()) {
+            (Err(error), Ok(true)) if error.interrupted() => Err(refused(format!(
+                "the query took more than {} seconds and was stopped",
+                limit.as_secs()
+            ))),
+            (worked, _) => worked,
+        }
+    })
 }
 
 /// The lake's tables by the names a plan has for them.

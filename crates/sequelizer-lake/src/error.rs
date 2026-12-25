@@ -14,6 +14,12 @@ pub enum Error {
     /// The AI's session may not run this.
     #[error("{0}")]
     Refused(Box<str>),
+    /// The catalog's file isn't there.
+    #[error("there is no file at {0}")]
+    NoCatalog(Box<str>),
+    /// The catalog opened, but not the lake's files.
+    #[error(transparent)]
+    Files(Box<Self>),
     #[error("{0}")]
     Unexpected(Box<str>),
     #[error(transparent)]
@@ -34,9 +40,10 @@ pub struct Failure {
 
 impl Error {
     #[must_use]
-    pub const fn failure(&self) -> Option<&Failure> {
+    pub fn failure(&self) -> Option<&Failure> {
         match self {
             Self::Engine(failure) => Some(failure),
+            Self::Files(error) => error.failure(),
             _ => None,
         }
     }
@@ -63,11 +70,23 @@ impl Error {
     /// Why opening the lake failed, for the connection screens.
     #[must_use]
     pub fn connect_problem(&self) -> ConnectProblem {
+        if matches!(self, Self::NoCatalog(_)) {
+            return ConnectProblem::NoLake;
+        }
         let Some(failure) = self.failure() else {
             return ConnectProblem::Other;
         };
         let said = |words: &[&str]| words.iter().any(|word| failure.message.contains(word));
-        if said(&["no password supplied"]) {
+        if matches!(self, Self::Files(_)) {
+            return if said(&["403", "401"]) {
+                ConnectProblem::FilesRefused
+            } else {
+                ConnectProblem::FilesUnreachable
+            };
+        }
+        if said(&["creating a new DuckLake is explicitly disabled"]) {
+            ConnectProblem::NoLake
+        } else if said(&["no password supplied"]) {
             ConnectProblem::PasswordNeeded
         } else if said(&["password authentication failed"]) {
             ConnectProblem::PasswordRefused

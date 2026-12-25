@@ -493,6 +493,7 @@ fn place(id: i64, name: &str, environment: &str) -> Place {
             },
             replica: false,
             password: PasswordFrom::System,
+            lake: None,
         },
         window: false,
         here: false,

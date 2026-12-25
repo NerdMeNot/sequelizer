@@ -3,6 +3,10 @@
 
 use std::fmt;
 
+pub use sequelizer_engine::lake::ObjectStore as Store;
+use sequelizer_engine::lake::name_of;
+
+use crate::Opening;
 use crate::sql::{literal, name};
 
 /// Everything needed to open a lake, borrowed for as long as that takes.
@@ -58,30 +62,6 @@ pub struct Keys<'a> {
     pub endpoint: Option<&'a str>,
 }
 
-/// Whose store it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Store {
-    /// Amazon S3, or `MinIO`, Ceph and others by their endpoint.
-    S3,
-    /// Cloudflare R2: the endpoint is the account's id.
-    R2,
-    /// Google Cloud Storage, with its HMAC keys.
-    Gcs,
-}
-
-impl Store {
-    pub const ALL: [Self; 3] = [Self::S3, Self::R2, Self::Gcs];
-
-    /// `DuckDB`'s word for its kind of secret.
-    const fn kind(self) -> &'static str {
-        match self {
-            Self::S3 => "s3",
-            Self::R2 => "r2",
-            Self::Gcs => "gcs",
-        }
-    }
-}
-
 /// Says where, never with what.
 impl fmt::Debug for Address<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -107,14 +87,14 @@ impl fmt::Debug for Storage<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plain => f.write_str("without keys"),
-            Self::Keys(keys) => write!(f, "with {} keys", keys.kind.kind()),
+            Self::Keys(keys) => write!(f, "with {} keys", keys.kind.key()),
         }
     }
 }
 
 impl fmt::Debug for Keys<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} keys", self.kind.kind())
+        write!(f, "{} keys", self.kind.key())
     }
 }
 
@@ -127,7 +107,7 @@ impl Keys<'_> {
     /// The statement that lets the session use them.
     pub(crate) fn secret(&self) -> String {
         let mut parts = vec![
-            format!("TYPE {}", self.kind.kind()),
+            format!("TYPE {}", self.kind.key()),
             format!("KEY_ID {}", literal(self.id)),
             format!("SECRET {}", literal(self.secret)),
         ];
@@ -159,12 +139,6 @@ impl Keys<'_> {
     }
 }
 
-/// How the lake is attached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Attach {
-    pub read_only: bool,
-}
-
 impl Catalog<'_> {
     /// The statement that lets the session sign in to it, when it must.
     pub(crate) fn secret(&self) -> Option<String> {
@@ -189,13 +163,17 @@ impl Catalog<'_> {
         ))
     }
 
-    /// The statement that attaches the lake as `alias`. It never makes a
-    /// lake where there is none, and never changes an older one's format:
-    /// `DuckLake` does the first unless told not to, and other programs
-    /// would be locked out by the second.
-    pub(crate) fn attach(&self, alias: &str, how: Attach) -> String {
+    /// The statement that attaches the lake as `alias`. Unless a person
+    /// asked for one, it never makes a lake where there is none, and it
+    /// never changes an older one's format: `DuckLake` does the first
+    /// unless told not to, and other programs would be locked out by the
+    /// second.
+    pub(crate) fn attach(&self, alias: &str, how: Opening<'_>) -> String {
         let mut options = vec![
-            "CREATE_IF_NOT_EXISTS false".to_owned(),
+            how.make.map_or_else(
+                || "CREATE_IF_NOT_EXISTS false".to_owned(),
+                |files| format!("DATA_PATH {}", literal(files)),
+            ),
             "AUTOMATIC_MIGRATION false".to_owned(),
         ];
         if how.read_only {
@@ -253,9 +231,7 @@ impl Catalog<'_> {
                 if std::path::Path::new(path).is_file() {
                     Ok(())
                 } else {
-                    Err(crate::Error::Unexpected(
-                        format!("there is no file at {path}").into(),
-                    ))
+                    Err(crate::Error::NoCatalog((*path).into()))
                 }
             }
         }
@@ -267,10 +243,7 @@ impl Catalog<'_> {
     pub fn lake_name(&self) -> &str {
         match self {
             Self::Postgres { database, .. } => database,
-            Self::DuckDb { path } | Self::Sqlite { path } => {
-                let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                file.split_once('.').map_or(file, |(stem, _)| stem)
-            }
+            Self::DuckDb { path } | Self::Sqlite { path } => name_of(path),
         }
     }
 }
@@ -444,7 +417,7 @@ mod tests {
                 path: "/a/shop.sqlite",
             },
         ] {
-            let sql = catalog.attach("shop", Attach { read_only: false });
+            let sql = catalog.attach("shop", Opening::default());
             assert!(sql.contains("CREATE_IF_NOT_EXISTS false"), "{sql}");
             assert!(sql.contains("AUTOMATIC_MIGRATION false"), "{sql}");
             assert!(!sql.contains("READ_ONLY"), "{sql}");
@@ -455,7 +428,13 @@ mod tests {
     fn a_password_goes_in_the_secret_and_nowhere_else() {
         let secret = POSTGRES.secret().unwrap();
         assert!(secret.contains("PASSWORD 'it''s'"), "{secret}");
-        let attach = POSTGRES.attach("shop", Attach { read_only: true });
+        let attach = POSTGRES.attach(
+            "shop",
+            Opening {
+                read_only: true,
+                make: None,
+            },
+        );
         assert!(!attach.contains("it"), "{attach}");
         assert!(attach.contains("READ_ONLY"), "{attach}");
         assert!(attach.contains("METADATA_SCHEMA 'lake'"), "{attach}");

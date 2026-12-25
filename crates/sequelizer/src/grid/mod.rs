@@ -137,10 +137,10 @@ struct Refused {
 impl Failure {
     /// What `error` says; `login` is who ran the statement, `None` for a
     /// table's own rows: its page says itself what may not be read.
-    fn new(error: &sequelizer_pg::Error, at: Option<Placed>, login: Option<&str>) -> Self {
+    fn new(error: &crate::db::Error, at: Option<Placed>, login: Option<&str>) -> Self {
         Self {
             message: error.to_string().into(),
-            code: error.sql_state().map(Into::into),
+            code: error.code().map(Into::into),
             hint: error.hint().map(Into::into),
             at,
             // Kept with the failure, which outlives the connection.
@@ -165,22 +165,17 @@ pub struct Placed {
 }
 
 /// A reply from either source, as one type.
-type Reply<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, sequelizer_pg::Error>> + Send>>;
+type Reply<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, crate::db::Error>> + Send>>;
 
 fn futures_box<T>(
-    reply: impl Future<Output = Result<T, sequelizer_pg::Error>> + Send + 'static,
+    reply: impl Future<Output = Result<T, crate::db::Error>> + Send + 'static,
 ) -> Reply<T> {
     Box::pin(reply)
 }
 
-/// Places the server's error position, a count of characters into `sql`,
-/// in the editor whose statement starts at `start`.
-fn place(sql: &str, characters: usize, start: Start) -> Option<Placed> {
-    let offset = sql
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(sql.len()))
-        .nth(characters)?;
+/// Places an error `offset` bytes into `sql` in the editor whose statement
+/// starts at `start`.
+fn place(sql: &str, offset: usize, start: Start) -> Option<Placed> {
     let before = sql.get(..offset)?;
     let (line, column) = match before.rfind('\n') {
         Some(newline) => (
@@ -251,7 +246,7 @@ impl Keyset {
 
     /// Notes where page `index` ends, when its last key can be sent back.
     fn ended(&mut self, index: u64, page: &sequelizer_engine::result::Page) {
-        if let Some(key) = sequelizer_pg::keyset::last_key(page, &self.key_at) {
+        if let Some(key) = sequelizer_engine::rows::last_key(page, &self.key_at) {
             self.ends.insert(index, key);
         }
     }
@@ -435,9 +430,6 @@ pub struct Bench {
     counted: Option<Instant>,
     count_took: Option<Duration>,
 }
-
-/// The server's code for a statement stopped by a cancel request.
-const QUERY_CANCELED: &str = "57014";
 
 /// How many frames the bench draws.
 const BENCH_FRAMES: u32 = 900;
@@ -680,7 +672,7 @@ impl ResultGrid {
             return None;
         };
         let (page, within) = rows.pages.row(row)?;
-        sequelizer_pg::keyset::key_of(page, within, &keyset.key_at)
+        sequelizer_engine::rows::key_of(page, within, &keyset.key_at)
     }
 
     /// Space: peek at the selection's head.
@@ -759,7 +751,7 @@ impl ResultGrid {
                         error: Some((
                             error.to_string().into(),
                             error
-                                .position()
+                                .offset(&text)
                                 .and_then(|at| place(&text, at, start))
                                 .map(|placed| placed.offset),
                         )),
@@ -779,7 +771,7 @@ impl ResultGrid {
                         if let Some(table) = error.not_allowed_on() {
                             Self::find_owner(connection.owner_of(table), cx);
                         }
-                        let at = error.position().and_then(|at| place(&text, at, start));
+                        let at = error.offset(&text).and_then(|at| place(&text, at, start));
                         State::Failed {
                             failure: Box::new(Failure::new(&error, at, Some(connection.user()))),
                             took,
@@ -811,7 +803,7 @@ impl ResultGrid {
 
     /// Says who could do what this login may not, once it is known.
     fn find_owner(
-        asked: impl Future<Output = Result<crate::db::Owner, sequelizer_pg::Error>> + 'static,
+        asked: impl Future<Output = Result<crate::db::Owner, crate::db::Error>> + 'static,
         cx: &Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
@@ -883,7 +875,7 @@ impl ResultGrid {
                     // Cancelled while the rows from before are still shown:
                     // they stay, and say so.
                     Err(error)
-                        if error.sql_state() == Some(QUERY_CANCELED)
+                        if error.cancelled()
                             && grid.stop_reloading("Cancelled: the rows from before are shown") =>
                     {
                         cx.emit(ResultEvent::Changed);
@@ -1992,27 +1984,28 @@ mod tests {
     }
 
     #[test]
-    fn an_error_is_placed_by_characters_on_the_editors_lines() {
+    fn an_error_is_placed_by_bytes_on_the_editors_lines() {
         // The statement starts on line 3, column 5 of the editor.
         let sql = "SELECT 'café',\n  nope";
-        let at = sql.chars().position(|c| c == 'n').unwrap();
+        let at = sql.find("nope").unwrap();
         assert_eq!(
             place(sql, at, (3, 5)),
             Some(Placed {
-                offset: sql.find("nope").unwrap(),
+                offset: at,
                 line: 4,
                 column: 3,
             })
         );
         // On the statement's first line the column counts from its start.
         let first = "SELECT é, nope";
-        let at = first.chars().position(|c| c == 'n').unwrap();
+        let at = first.find("nope").unwrap();
         assert_eq!(
             place(first, at, (3, 5)).map(|p| (p.offset, p.line, p.column)),
-            Some((first.find("nope").unwrap(), 3, 15))
+            Some((at, 3, 15))
         );
-        // A position past the text is nowhere.
+        // A position past the text, or inside a letter, is nowhere.
         assert_eq!(place("SELECT", 99, (1, 1)), None);
+        assert_eq!(place("é", 1, (1, 1)), None);
     }
 
     #[test]

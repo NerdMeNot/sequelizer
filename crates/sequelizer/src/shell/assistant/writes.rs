@@ -12,8 +12,8 @@
 use std::future::Future;
 
 use gpui::{AppContext as _, Context, Entity};
+use sequelizer_engine::drafted::Write;
 use sequelizer_engine::{AiAccess, Protection, Surface};
-use sequelizer_pg::Write;
 use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Assistant, Place};

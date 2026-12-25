@@ -128,7 +128,7 @@ fn the_databases_page_opens_from_its_menu_once_and_what_changed_is_noted(cx: &mu
     let mut target = target();
     target.database = DATABASE.into();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,
@@ -208,7 +208,7 @@ fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
     let mut target = target();
     target.database = TRAY.into();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,
@@ -287,7 +287,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
         crate::shell::bind_keys(cx);
     });
     let opening = Opening::Connect {
-        target: target(),
+        target: Box::new(target()),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,
@@ -463,7 +463,7 @@ fn work_window(cx: &mut TestAppContext, io: Io) -> (Entity<Shell>, &mut VisualTe
         crate::shell::bind_keys(cx);
     });
     let opening = Opening::Connect {
-        target: target(),
+        target: Box::new(target()),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,
@@ -671,7 +671,7 @@ fn production_converse(
         crate::field::bind_keys(cx);
     });
     let opening = Opening::Connect {
-        target: target(),
+        target: Box::new(target()),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "postgres".into(),
         saved: Some(saved),
@@ -846,7 +846,7 @@ fn a_dropped_connection_comes_back_by_itself_with_the_tabs_kept(cx: &mut TestApp
     let mut target = target();
     target.database = DROPPED.into();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,
@@ -937,6 +937,7 @@ fn saved_to(local: &Local, database: &'static str) -> sequelizer_store::SavedCon
                     joining: Joining::New(database),
                     replica: false,
                     password: &PasswordFrom::Ask,
+                    lake: None,
                 },
             )
             .unwrap();
@@ -986,7 +987,7 @@ fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
     let mut target = target();
     target.database = EMPTY.into();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: EMPTY.into(),
         saved: Some(saved),
@@ -1147,6 +1148,7 @@ fn a_csv_starts_an_empty_database(cx: &mut TestAppContext) {
     std::fs::write(&path, "Code,Off,off\nSPRING,10,a\nEASTER,5,b\n").unwrap();
     page.update_in(cx, |page, window, cx| {
         let place = ImportInto {
+            dialect: sequelizer_engine::Dialect::Postgres,
             schema,
             table: None,
             confirm: None,
@@ -1193,7 +1195,7 @@ fn reopen<'a>(
     let mut target = target();
     target.database = saved.database.clone();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: saved.name.clone(),
         saved: Some(saved.clone()),
@@ -1691,7 +1693,7 @@ fn shop_answered<'a>(
     let mut target = target();
     target.database = name.into();
     let opening = Opening::Connect {
-        target,
+        target: Box::new(target),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: name.into(),
         saved: Some(saved),
@@ -3138,7 +3140,7 @@ fn checked(
     let sql = sql.to_owned(); // the task outlives this call
     assistant.update(cx, |_, cx| {
         cx.spawn(async move |this, cx| {
-            let rows = super::assistant::draft::check(&this, &sql, cx).await;
+            let rows = super::assistant::draft::read(&this, &sql, cx).await;
             *heard.borrow_mut() = Some(rows);
         })
         .detach();

@@ -1,0 +1,155 @@
+//! What went wrong on a connection, whichever engine it is to: the
+//! drivers' own errors, asked the same questions.
+
+use std::fmt;
+
+use sequelizer_engine::ConnectProblem;
+
+#[derive(Debug)]
+pub enum Error {
+    Pg(sequelizer_pg::Error),
+    Lake(sequelizer_lake::Error),
+    /// Something on this side, in words for the person.
+    Here(Box<str>),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pg(error) => error.fmt(f),
+            Self::Lake(error) => error.fmt(f),
+            Self::Here(words) => f.write_str(words),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Pg(error) => error.source(),
+            Self::Lake(error) => error.source(),
+            Self::Here(_) => None,
+        }
+    }
+}
+
+impl From<sequelizer_pg::Error> for Error {
+    fn from(error: sequelizer_pg::Error) -> Self {
+        Self::Pg(error)
+    }
+}
+
+impl From<sequelizer_lake::Error> for Error {
+    fn from(error: sequelizer_lake::Error) -> Self {
+        Self::Lake(error)
+    }
+}
+
+impl Error {
+    /// Something on this side went wrong: a file, the secrets, a task.
+    pub fn here(words: impl fmt::Display) -> Self {
+        Self::Here(words.to_string().into())
+    }
+
+    /// The connection was lost, rather than the statement refused or
+    /// failed. A lake has none to lose: `DuckDB` is in this program, and
+    /// reaches its catalog and files again by itself.
+    pub fn lost(&self) -> bool {
+        matches!(self, Self::Pg(error) if error.lost())
+    }
+
+    /// The person stopped it.
+    pub fn cancelled(&self) -> bool {
+        match self {
+            Self::Pg(error) => error.sql_state() == Some("57014"),
+            Self::Lake(error) => error.interrupted(),
+            Self::Here(_) => false,
+        }
+    }
+
+    /// The code the engine gave it, to look up.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Pg(error) => error.sql_state(),
+            Self::Lake(_) | Self::Here(_) => None,
+        }
+    }
+
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            Self::Pg(error) => error.hint(),
+            Self::Lake(error) => error.failure()?.hint.as_deref(),
+            Self::Here(_) => None,
+        }
+    }
+
+    /// Where in `sql` it is, in bytes from its start.
+    pub fn offset(&self, sql: &str) -> Option<usize> {
+        match self {
+            // PostgreSQL counts characters.
+            Self::Pg(error) => sql
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(sql.len()))
+                .nth(error.position()?),
+            Self::Lake(error) => error.failure()?.at.filter(|at| sql.is_char_boundary(*at)),
+            Self::Here(_) => None,
+        }
+    }
+
+    /// The login may not do what was asked.
+    pub fn not_allowed(&self) -> bool {
+        matches!(self, Self::Pg(error) if error.not_allowed())
+    }
+
+    /// The table the login may not touch, when the server names one.
+    pub fn not_allowed_on(&self) -> Option<&str> {
+        match self {
+            Self::Pg(error) => error.not_allowed_on(),
+            Self::Lake(_) | Self::Here(_) => None,
+        }
+    }
+
+    /// Why connecting failed, for the connection screens.
+    pub fn connect_problem(&self) -> ConnectProblem {
+        match self {
+            Self::Pg(error) => error.connect_problem(),
+            Self::Lake(error) => error.connect_problem(),
+            Self::Here(_) => ConnectProblem::Other,
+        }
+    }
+
+    /// The fingerprint of a bastion's key that isn't trusted yet.
+    pub fn unknown_host_key(&self) -> Option<&str> {
+        match self {
+            Self::Pg(error) => error.unknown_host_key(),
+            Self::Lake(_) | Self::Here(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sequelizer_lake::Failure;
+
+    use super::Error;
+
+    #[test]
+    fn a_lakes_mistake_is_placed_in_bytes() {
+        let failed = |at| {
+            Error::Lake(sequelizer_lake::Error::Engine(Box::new(Failure {
+                kind: "Binder".into(),
+                message: "no".into(),
+                hint: Some("try".into()),
+                at: Some(at),
+            })))
+        };
+        let sql = "SELECT 'é', nope";
+        assert_eq!(failed(13).offset(sql), Some(13));
+        assert_eq!(failed(9).offset(sql), None, "inside a letter");
+        assert_eq!(failed(99).offset(sql), None);
+        assert_eq!(failed(0).hint(), Some("try"));
+        assert!(!failed(0).lost() && !failed(0).cancelled());
+        assert_eq!(Error::here("gone").to_string(), "gone");
+    }
+}

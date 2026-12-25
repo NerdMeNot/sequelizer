@@ -273,7 +273,14 @@ impl DatabaseView {
                                 .mono()
                                 .truncate()
                                 .text_color(rgb(palette.muted))
-                                .child(format!("{}:{}/{}", saved.host, saved.port, saved.database)),
+                                .child({
+                                    let place = windows::place_of(saved);
+                                    if saved.host.is_empty() {
+                                        place
+                                    } else {
+                                        format!("{place}/{}", saved.database)
+                                    }
+                                }),
                         ),
                 )
                 .child(

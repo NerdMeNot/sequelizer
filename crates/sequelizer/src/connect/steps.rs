@@ -55,6 +55,8 @@ pub struct Who {
     pub user: Box<str>,
     /// The bastion, when the connection goes through one.
     pub bastion: Option<(Box<str>, u16)>,
+    /// For a lake: its catalog, and the store its files are in.
+    pub lake: Option<(Box<str>, Box<str>)>,
 }
 
 impl Who {
@@ -65,6 +67,49 @@ impl Who {
             port: target.port,
             user: target.user.clone(),
             bastion: target.route.as_ref().map(|r| (r.host.clone(), r.port)),
+            lake: target.lake.as_ref().map(|lake| {
+                let place = &lake.place;
+                let catalog = place.catalog.path().map_or_else(
+                    || format!("the catalog on {}:{}", target.host, target.port),
+                    |path| format!("the catalog in {path}"),
+                );
+                let files = place.keys.as_ref().map_or_else(
+                    || "its files".to_owned(),
+                    |keys| format!("its files on {}", keys.store.display_name()),
+                );
+                (catalog.into(), files.into())
+            }),
+        }
+    }
+
+    /// The stages connecting there takes.
+    const fn stages(&self) -> &'static [Stage] {
+        if self.lake.is_some() {
+            &[Stage::Catalog, Stage::Files]
+        } else if self.bastion.is_some() {
+            &[
+                Stage::Bastion,
+                Stage::Reach,
+                Stage::Encrypt,
+                Stage::SignIn,
+                Stage::Inside,
+            ]
+        } else {
+            &[Stage::Reach, Stage::Encrypt, Stage::SignIn, Stage::Inside]
+        }
+    }
+
+    fn of_lake(&self) -> (&str, &str) {
+        self.lake
+            .as_ref()
+            .map_or(("", ""), |(catalog, files)| (catalog, files))
+    }
+
+    /// What is being connected to, in a line.
+    fn place(&self) -> String {
+        match &self.lake {
+            Some((catalog, _)) => format!("Opening {catalog}"),
+            None => format!("Connecting to {}:{} as {}", self.host, self.port, self.user),
         }
     }
 }
@@ -96,6 +141,9 @@ enum Stage {
     Encrypt,
     SignIn,
     Inside,
+    /// A lake's.
+    Catalog,
+    Files,
 }
 
 impl Stage {
@@ -105,6 +153,8 @@ impl Stage {
             (Self::Reach, true) => &[Step::Tcp],
             (Self::Reach, false) => &[Step::Dns, Step::Tcp],
             (Self::Encrypt, _) => &[Step::Tls],
+            (Self::Catalog, _) => &[Step::Catalog],
+            (Self::Files, _) => &[Step::Files],
             (Self::SignIn, _) => &[Step::SignIn],
             (Self::Inside, _) => &[
                 Step::Version,
@@ -126,6 +176,8 @@ impl Stage {
             Self::Encrypt => "Encrypting".to_owned(),
             Self::SignIn => format!("Signing in as {}", who.user),
             Self::Inside => "Reading what’s inside".to_owned(),
+            Self::Catalog => format!("Opening {}", who.of_lake().0),
+            Self::Files => format!("Reaching {}", who.of_lake().1),
         }
     }
 
@@ -142,30 +194,24 @@ impl Stage {
             Self::Encrypt => format!("Encrypted with {}", found.detail),
             Self::SignIn => format!("Signed in as {}", who.user),
             Self::Inside => "Read what’s inside".to_owned(),
+            Self::Catalog => format!("Opened {}", who.of_lake().0),
+            Self::Files => format!("Reached {}", who.of_lake().1),
         }
     }
 }
 
 /// How many lines the box has, so it keeps its height from the first.
-pub const fn line_count(tunnelled: bool) -> usize {
-    if tunnelled { 5 } else { 4 }
+pub const fn line_count(who: &Who) -> usize {
+    who.stages().len()
 }
 
 /// The box's lines from the steps taken so far. `failed`: the headline of
 /// what stopped it, once it has; `ended`: no step is still to come.
 pub fn lines(who: &Who, steps: &[Checked], failed: Option<&str>, ended: bool) -> Vec<Line> {
     let tunnelled = who.bastion.is_some();
-    let stages = [
-        Stage::Bastion,
-        Stage::Reach,
-        Stage::Encrypt,
-        Stage::SignIn,
-        Stage::Inside,
-    ];
     let mut current_given = false;
-    stages
-        .into_iter()
-        .filter(|stage| tunnelled || *stage != Stage::Bastion)
+    who.stages()
+        .iter()
         .map(|stage| {
             let of = stage.steps(tunnelled);
             let taken = || steps.iter().filter(|c| of.contains(&c.step));
@@ -372,7 +418,7 @@ impl Render for Check {
                     .into_any_element(),
             ),
         };
-        frame(palette, self.who.bastion.is_some())
+        frame(palette, &self.who)
             .children(rows.iter().map(|line| row(line, palette)))
             .children(after.map(|after| div().pt(px(S1)).pl(px(S6)).child(after)))
     }
@@ -382,25 +428,25 @@ impl Render for Check {
 /// room the steps would take.
 pub fn connecting(who: &Who, palette: &Palette) -> Div {
     let line = Line {
-        text: format!("Connecting to {}:{} as {}", who.host, who.port, who.user),
+        text: who.place(),
         took: None,
         mark: Mark::Now,
     };
-    frame(palette, who.bastion.is_some()).child(row(&line, palette))
+    frame(palette, who).child(row(&line, palette))
 }
 
 /// The row's height, and the space between rows.
 const ROW: f32 = 16.;
 const BETWEEN: f32 = 6.;
 
-fn frame(palette: &Palette, tunnelled: bool) -> Div {
+fn frame(palette: &Palette, who: &Who) -> Div {
     // As many lines as the steps will take, so nothing below moves as
     // they come in. A handful of lines: the cast is exact.
     #[expect(
         clippy::cast_precision_loss,
         reason = "four or five lines, exact in an f32"
     )]
-    let count = line_count(tunnelled) as f32;
+    let count = line_count(who) as f32;
     div()
         .min_h(px(count * ROW + (count - 1.) * BETWEEN + 20.))
         .flex()
@@ -481,6 +527,7 @@ mod tests {
             port: 5432,
             user: "app_user".into(),
             bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
+            lake: None,
         }
     }
 

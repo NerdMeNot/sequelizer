@@ -436,6 +436,7 @@ pub(super) struct Session {
     /// The environment the query is checked and run on: "staging".
     pub(super) on: Box<str>,
     pub(super) engine: Box<str>,
+    pub(super) dialect: sequelizer_engine::Dialect,
     pub(super) label: Box<str>,
     pub(super) database: Box<str>,
     /// What the conversation settled before this question, as the model

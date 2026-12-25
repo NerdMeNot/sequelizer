@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
+use sequelizer_context::atlas::{Probe, Seen};
 use sequelizer_context::facts::{self, Facts};
 use sequelizer_context::knowledge::{self, DraftFrom};
 use sequelizer_context::{Name, Table};
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, Personal};
+use sequelizer_pg::atlas::{probe_sql, seen};
 use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Assistant, Place, Rules, read_rules, record_spend};
@@ -61,10 +63,31 @@ pub async fn describe(
     draft(this, &place, ask, rules.await, cx).await
 }
 
-/// Runs one check of what is known (`sequelizer_pg::atlas::probe_sql`)
-/// through the AI's read-only session, audited. Nothing of it goes to a
-/// model.
-pub async fn check(this: &WeakEntity<Assistant>, sql: &str, cx: &mut AsyncApp) -> Probed {
+/// Runs one check of what is known of `table` through the AI's read-only
+/// session, audited. Nothing of it goes to a model. `None` where it can't
+/// run (a timeout, a withheld column), which says nothing either way.
+pub async fn check(
+    this: &WeakEntity<Assistant>,
+    table: &Name,
+    checked: &Probe,
+    cx: &mut AsyncApp,
+) -> Option<Seen> {
+    let dialect = this
+        .read_with(cx, |assistant, _| {
+            let place = assistant.place.as_ref()?;
+            Some(place.connection.capabilities().dialect)
+        })
+        .ok()??;
+    let sql = probe_sql(table, checked, dialect);
+    seen(checked, &read(this, &sql, cx).await.ok()?)
+}
+
+/// Reads `sql` through the AI's session, by the rules as they are now.
+pub(in crate::shell) async fn read(
+    this: &WeakEntity<Assistant>,
+    sql: &str,
+    cx: &mut AsyncApp,
+) -> Probed {
     let (place, rules) = where_and_how(this, cx)?;
     probe(this, &place, sql, rules.await, cx).await
 }

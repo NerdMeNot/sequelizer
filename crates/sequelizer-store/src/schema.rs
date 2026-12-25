@@ -887,6 +887,20 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE dashboard_tile ADD COLUMN tab INTEGER NOT NULL DEFAULT 0;
     ",
+    // Where a lake is, besides what every connection has: what lists its
+    // tables, and the store its files are in. No secret is here.
+    "
+    CREATE TABLE lake (
+        connection INTEGER PRIMARY KEY REFERENCES saved_connection (id) ON DELETE CASCADE,
+        catalog    TEXT    NOT NULL,
+        path       TEXT,
+        schema     TEXT,
+        store      TEXT,
+        key_id     TEXT,
+        region     TEXT,
+        endpoint   TEXT
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

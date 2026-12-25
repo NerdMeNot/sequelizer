@@ -67,7 +67,11 @@ impl Server {
     /// many there were. Only a query can be read so: it is a cursor's one
     /// statement, and the server refuses anything it would write. Ends
     /// early, without an error, once nobody takes the parts.
-    pub async fn read_whole(&mut self, sql: &str, parts: &mpsc::Sender<WholeRows>) -> Result<u64> {
+    pub async fn read_whole<P: From<WholeRows> + Send>(
+        &mut self,
+        sql: &str,
+        parts: &mpsc::Sender<P>,
+    ) -> Result<u64> {
         // A result open in the grid holds a transaction of ours, which
         // this must not end either.
         let inside = self.in_transaction || self.has_open_rows();
@@ -89,7 +93,11 @@ impl Server {
         read
     }
 
-    async fn read_parts(&self, sql: &str, parts: &mpsc::Sender<WholeRows>) -> Result<u64> {
+    async fn read_parts<P: From<WholeRows> + Send>(
+        &self,
+        sql: &str,
+        parts: &mpsc::Sender<P>,
+    ) -> Result<u64> {
         let declare = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}");
         self.client.execute_typed(&declare, &[]).await?;
         let mut count = FIRST_ROWS;
@@ -113,7 +121,7 @@ impl Server {
                 .map_err(|_| Error::Unexpected("a part of too many rows".into()))?;
             let last = u32::try_from(read).is_ok_and(|read| read < count);
             count = next_count(count, read, part.bytes());
-            if !part.is_empty() && parts.send(part).await.is_err() {
+            if !part.is_empty() && parts.send(part.into()).await.is_err() {
                 return Ok(total);
             }
             if last {

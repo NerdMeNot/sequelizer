@@ -150,6 +150,7 @@ fn bench<'a>(
         .detach();
         peek.update(cx, |peek, cx| {
             let cell = Cell {
+                dialect: sequelizer_engine::Dialect::Postgres,
                 column: "meta",
                 type_name,
                 row: 48_117_703,

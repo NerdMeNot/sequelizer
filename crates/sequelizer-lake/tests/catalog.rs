@@ -16,7 +16,7 @@ use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Cell;
 use sequelizer_engine::rows::{Export, RowValue, TableQuery, key_of};
 use sequelizer_engine::{ObjectKind, Shape};
-use sequelizer_lake::history::{Did, Tidy, as_of_sql, changes_sql, restore_sql};
+use sequelizer_lake::history::{Did, Tidy, as_of_sql, changes_sql, restore_sql, undrop_sql};
 use sequelizer_lake::table::{Target, row_key, statements};
 use sequelizer_lake::{Lake, Ran};
 
@@ -96,10 +96,9 @@ fn a_table_is_read_with_its_partitions_and_written_again_as_sql() {
     assert_eq!(details.columns[2].null_fraction, None);
     let customers = lake.table("sales", "customers").unwrap().unwrap();
     assert!(!customers.columns[0].nullable);
-    let ddl = lake
-        .table_ddl("sales", "orders", sequelizer_engine::DdlOptions::default())
-        .unwrap()
-        .text;
+    let whole = lake.whole_table("sales", "orders").unwrap().unwrap();
+    let options = sequelizer_engine::DdlOptions::default();
+    let ddl = sequelizer_lake::table::table_ddl("sales", "orders", &whole, options).text;
     assert!(
         ddl.contains("SET PARTITIONED BY (year(placed_at), status)"),
         "{ddl}"
@@ -301,6 +300,23 @@ fn history_tells_who_did_what_and_any_of_it_can_be_read_again() {
         lake.run(statement).unwrap();
     }
     assert_eq!(count(&lake, "FROM sales.orders"), 10_000);
+}
+
+#[test]
+fn a_dropped_table_is_said_to_be_gone_and_comes_back() {
+    let folder = shop();
+    let lake = open(&folder);
+    lake.run("DROP TABLE sales.customers").unwrap();
+    let last = lake.snapshots(None, None, 1).unwrap().remove(0);
+    let change = &last.changes[0];
+    assert_eq!((change.did, change.there), (Did::Dropped, false));
+    let (schema, name) = change.table.clone().unwrap();
+    assert_eq!((&*schema, &*name), ("sales", "customers"));
+    lake.run(&undrop_sql(&schema, &name, last.id - 1)).unwrap();
+    assert_eq!(count(&lake, "FROM sales.customers"), 100);
+    // Its history goes on, and its name is a table again.
+    let after = lake.snapshots(None, None, 2).unwrap();
+    assert!(after.iter().flat_map(|s| &s.changes).all(|c| c.there));
 }
 
 #[test]

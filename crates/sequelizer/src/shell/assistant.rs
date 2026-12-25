@@ -2088,6 +2088,7 @@ fn prepare(
     let brief = Brief {
         engine: &place.engine,
         database: &place.database,
+        lake: place.connection.capabilities().snapshots,
         environment: place.environment.as_ref().map(|e| &*e.name),
         reads,
         looking_at: &tray,
@@ -2483,10 +2484,7 @@ async fn database_tool(
     };
     // A lost connection is opened again for the next statement, not kept
     // failing every one after it.
-    let lost = result
-        .as_ref()
-        .err()
-        .is_some_and(sequelizer_pg::Error::lost);
+    let lost = result.as_ref().err().is_some_and(crate::db::Error::lost);
     if lost {
         this.update(cx, |assistant, _| assistant.reader = None).ok();
     }

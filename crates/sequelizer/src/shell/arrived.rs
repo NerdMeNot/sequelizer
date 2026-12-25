@@ -267,11 +267,7 @@ impl ArrivedView {
         let moved = *self.database != *connection.database();
         self.database = SharedString::from(connection.database().to_owned());
         self.login = SharedString::from(connection.user().to_owned());
-        self.server = SharedString::from(format!(
-            "{} {}",
-            connection.capabilities().dialect.display_name(),
-            connection.version()
-        ));
+        self.server = connection.engine_said().into();
         self.copied = false;
         self.read_offer(cx);
         let reading = connection.arrival();

@@ -693,7 +693,15 @@ impl CompareView {
                     .small()
                     .mono()
                     .text_color(rgb(palette.muted))
-                    .child(format!("{}{when}", side.saved.host)),
+                    .child(format!(
+                        "{}{when}",
+                        if side.saved.host.is_empty() {
+                            windows::place_of(&side.saved)
+                        } else {
+                            // The element's own copy.
+                            side.saved.host.to_string()
+                        }
+                    )),
             );
         let note =
             |text: String, ink: u32| div().p(px(S3)).small().text_color(rgb(ink)).child(text);
@@ -941,7 +949,7 @@ async fn read_table(connection: &Connection, schema: &str, name: &str) -> Result
     let page = &newest.first;
     let rows = (0..page.rows())
         .filter_map(|row| {
-            let key = sequelizer_pg::keyset::key_of(page, row, &newest.key_at)?;
+            let key = sequelizer_engine::rows::key_of(page, row, &newest.key_at)?;
             Some(compare::Row {
                 key,
                 cells: cells_of(page, row, newest.columns.len()),

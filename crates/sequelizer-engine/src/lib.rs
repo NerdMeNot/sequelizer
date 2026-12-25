@@ -21,6 +21,7 @@ pub mod chart;
 mod check;
 pub mod compare;
 pub mod dashboard;
+pub mod drafted;
 pub mod sessions;
 pub mod trouble;
 pub use session::Transaction;
@@ -42,6 +43,7 @@ pub mod filter;
 pub mod health;
 pub mod import;
 pub mod json;
+pub mod lake;
 pub mod monitor;
 mod object;
 pub mod optimise;
@@ -395,6 +397,18 @@ impl Dialect {
             Self::Sqlite | Self::DuckDb => "main",
         }
     }
+
+    /// What follows a table's name to read about `percent` of it, in
+    /// blocks: quick, however large it is. Nothing where the engine can't.
+    #[must_use]
+    pub fn sample(self, percent: u8) -> String {
+        match self {
+            Self::Postgres => format!(" TABLESAMPLE SYSTEM ({percent})"),
+            // A bare number there is a count of rows.
+            Self::DuckDb => format!(" TABLESAMPLE SYSTEM ({percent} PERCENT)"),
+            Self::Sqlite => String::new(),
+        }
+    }
 }
 
 /// A level of the explorer's scope bar.
@@ -499,6 +513,9 @@ pub enum Surface {
     /// The server as it is now: sessions, waits and copies. Reads its
     /// statistics while a person looks, and changes nothing.
     Monitor,
+    /// A lake's changes, and what would tidy it. Reads its catalog, and
+    /// changes nothing.
+    Lake,
     /// What is worth changing, tried where nothing depends on it before a
     /// person runs it. Reads statistics and plans; a trial is rolled back.
     Optimise,
@@ -586,6 +603,12 @@ pub enum ConnectProblem {
     SshPassphraseRefused,
     /// The bastion could not open the tunnel to the database's host.
     SshTunnel,
+    /// The database is there, or its file isn't yet, and no lake is in it.
+    NoLake,
+    /// The lake's catalog opened; its store of files refused the keys.
+    FilesRefused,
+    /// The lake's catalog opened; its files can't be found or reached.
+    FilesUnreachable,
     /// Something else; the driver's message says what.
     Other,
 }

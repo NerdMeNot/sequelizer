@@ -649,7 +649,7 @@ async fn look(
     server: Box<str>,
     cx: &gpui::AsyncApp,
 ) -> Result<(Found, Decided), SharedString> {
-    let said = |error: sequelizer_pg::Error| SharedString::from(error.to_string());
+    let said = |error: crate::db::Error| SharedString::from(error.to_string());
     let health = connection.health().await.map_err(said)?;
     let at = health.at;
     let (counts, totals) = match health.statements {
@@ -706,7 +706,7 @@ async fn facts_of(
     statements: Vec<Statement>,
     span: f64,
     busy_ms: f64,
-) -> Result<Facts, sequelizer_pg::Error> {
+) -> Result<Facts, crate::db::Error> {
     let mut facts = connection.optimise(statements, span, busy_ms).await?;
     for query in &mut facts.queries {
         query.sql = laid_out(&query.sql);

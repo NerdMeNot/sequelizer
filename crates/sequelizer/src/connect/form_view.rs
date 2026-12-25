@@ -142,9 +142,7 @@ impl Form {
             let on = self.soon.is_none() && engine == self.engine;
             chip(at, engine.display_name(), Some(engine), on).on_click(cx.listener(
                 move |form, _, _, cx| {
-                    form.engine = engine;
-                    form.soon = None;
-                    cx.notify();
+                    form.pick_engine(engine, cx);
                 },
             ))
         });
@@ -228,13 +226,22 @@ impl Form {
             .px(px(CARD_PAD))
             .border_b_1()
             .border_color(rgb(palette.line))
-            .child(tab(Tab::Url, "Connection URL", false))
-            .child(tab(Tab::Details, "Host and port", false))
-            .child(tab(Tab::Ssh, "SSH tunnel", tunnelled));
+            .map(|d| {
+                if self.is_lake() {
+                    d.child(tab(Tab::Url, "Lake address", false))
+                        .child(tab(Tab::Details, "Catalog", false))
+                        .child(tab(Tab::Files, "Files", false))
+                } else {
+                    d.child(tab(Tab::Url, "Connection URL", false))
+                        .child(tab(Tab::Details, "Host and port", false))
+                        .child(tab(Tab::Ssh, "SSH tunnel", tunnelled))
+                }
+            });
         let fields = match self.tab {
             Tab::Url => self.url_tab(body, palette, cx),
             Tab::Details => self.details_tab(body, palette, cx),
             Tab::Ssh => self.ssh_tab(body, palette, cx),
+            Tab::Files => self.files_tab(body, palette, cx),
         };
         card.child(tabs).child(fields)
     }
@@ -242,12 +249,20 @@ impl Form {
     /// A URL, read into its parts as it is typed, and the password.
     fn url_tab(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let empty = self.url.read(cx).text().trim().is_empty();
-        let body = body.child(labeled(palette, "Connection URL", None, &self.url, false));
-        if empty {
-            return body.child(note(
-                palette,
+        let (called, hint) = if self.is_lake() {
+            (
+                "Lake address",
+                "What follows ATTACH: the ducklake: address, or the whole statement. None at hand? Use Catalog and Files.",
+            )
+        } else {
+            (
+                "Connection URL",
                 "Copy it from your app’s settings or your cloud console. No URL? Use Host and port.",
-            ));
+            )
+        };
+        let body = body.child(labeled(palette, called, None, &self.url, false));
+        if empty {
+            return body.child(note(palette, hint));
         }
         if let Some(why) = &self.url_problem {
             // A cheap reference to the text.
@@ -285,12 +300,21 @@ impl Form {
                     .text_color(rgb(palette.muted))
                     .child("Read as"),
             )
-            .child(chip("host", text(&self.host)))
-            .child(chip("port", port))
-            .child(chip("database", text(&self.database)))
-            .child(chip("user", text(&self.user)))
-            .child(chip("TLS", tls_word(self.tls).into()));
-        body.child(parts).child(self.password_row(palette, cx))
+            .map(|d| {
+                if self.is_lake() {
+                    let parts = self.lake_parts(cx).into_iter();
+                    d.children(parts.map(|(name, value)| chip(name, value)))
+                } else {
+                    d.child(chip("host", text(&self.host)))
+                        .child(chip("port", port))
+                        .child(chip("database", text(&self.database)))
+                        .child(chip("user", text(&self.user)))
+                        .child(chip("TLS", tls_word(self.tls).into()))
+                }
+            });
+        body.child(parts)
+            .when(!self.is_file(), |d| d.child(self.password_row(palette, cx)))
+            .when(self.is_lake(), |d| d.children(self.key_wanted(palette, cx)))
     }
 
     /// The password where the URL is: beside it, whether it is kept.
@@ -374,6 +398,19 @@ impl Form {
 
     /// Where it is, what it is called, who signs in, and encryption.
     fn details_tab(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+        if !self.is_lake() {
+            return self.server_fields(body, palette, cx);
+        }
+        let body = body.child(self.lists_row(palette, cx));
+        if self.is_file() {
+            self.catalog_file(body, palette, cx)
+        } else {
+            self.server_fields(body, palette, cx)
+                .child(self.schema_row(palette))
+        }
+    }
+
+    fn server_fields(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let refused = self.password_refused(cx);
         let mode = segmented(
             palette,
@@ -439,17 +476,21 @@ impl Form {
                 palette,
                 cx,
             ))
-            .child(self.file_row(
+            .when(!self.is_lake(), |d| d.child(self.file_row(
                 Row::Client,
                 "A client certificate and its key",
                 self.client.as_ref().map(|client| &*client.cert.name),
                 "Choose files…",
                 palette,
                 cx,
-            ))
+            )))
             .child(note(
                 palette,
-                "A CA certificate is for a server whose certificate this Mac doesn’t already trust; a client certificate only if the server asks for one. Both are copied into Sequelizer.",
+                if self.is_lake() {
+                    "For a server whose certificate this Mac doesn’t already trust. It is copied into Sequelizer."
+                } else {
+                    "A CA certificate is for a server whose certificate this Mac doesn’t already trust; a client certificate only if the server asks for one. Both are copied into Sequelizer."
+                },
             ))
         })
     }
@@ -701,7 +742,15 @@ impl Form {
             "Connect"
         };
         let ready = self.filled(cx) && !busy;
-        let secondary = if failed {
+        let no_lake = failed && self.problem(cx) == Some(ConnectProblem::NoLake);
+        let secondary = if no_lake {
+            Button::new("make-new-lake", "Make a new lake…")
+                .render(palette)
+                .on_click(cx.listener(|form, _, window, cx| {
+                    form.make_new_lake(cx);
+                    form.focus(window, cx);
+                }))
+        } else if failed {
             Button::new("edit-details", "Edit details")
                 .render(palette)
                 .on_click(cx.listener(|form, _, window, cx| {
@@ -784,7 +833,7 @@ fn boxed(field: &Entity<TextField>, wrong: bool, palette: &Palette) -> Div {
         .child(field.clone())
 }
 
-fn labeled(
+pub(super) fn labeled(
     palette: &Palette,
     text: &'static str,
     aside: Option<&'static str>,
@@ -802,7 +851,7 @@ fn labeled(
 }
 
 /// Side by side, each taking its share of the width.
-fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> Div {
+pub(super) fn row<const N: usize>(cells: [(f32, AnyElement); N]) -> Div {
     let total: f32 = cells.iter().map(|(share, _)| share).sum();
     div()
         .w_full()

@@ -21,6 +21,7 @@ mod fits;
 mod group;
 mod health;
 mod knowledge;
+mod lake;
 mod misfit;
 mod open_tabs;
 mod optimise;
@@ -55,6 +56,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Shift};
+use sequelizer_engine::lake::LakePlace;
 use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::{AiAccess, Engine, ObjectKind, Route, SshKey, Surface, TlsMode};
 
@@ -210,6 +212,8 @@ pub struct ConnectionSettings<'a> {
     /// A read replica of another connection in its database.
     pub replica: bool,
     pub password: &'a PasswordFrom,
+    /// Where the lake is, for a lake.
+    pub lake: Option<&'a LakePlace>,
 }
 
 /// Where a saved connection's password comes from, as the person chose.
@@ -290,6 +294,8 @@ pub struct SavedConnection {
     pub server_version: Option<Box<str>>,
     /// Unix seconds, when it was last opened.
     pub last_used_at: Option<i64>,
+    /// Where the lake is, for a lake.
+    pub lake: Option<LakePlace>,
 }
 
 /// The local store. One per app; not shared across threads.
@@ -485,6 +491,7 @@ impl Store {
             joining,
             replica,
             password,
+            lake,
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
@@ -550,6 +557,7 @@ impl Store {
             Some(rusqlite::ErrorCode::ConstraintViolation) => Error::NameTaken(name.into()),
             _ => error.into(),
         })?;
+        lake::write(&tx, saved, lake)?;
         if id.is_none() {
             connection_ai::start_new(&tx, saved, environment)?;
         }
@@ -563,6 +571,7 @@ impl Store {
 
     /// Every saved connection, the most recently used first.
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {
+        let mut lakes = lake::all(&self.db)?;
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
@@ -648,6 +657,7 @@ impl Store {
                 replica,
                 password: PasswordFrom::from_key(&password)
                     .ok_or_else(|| unreadable("password source", &password))?,
+                lake: lakes.remove(&id),
             })
         })
         .collect()
@@ -1239,6 +1249,7 @@ const fn surface_str(surface: Surface) -> &'static str {
         Surface::Dashboards => "dashboards",
         Surface::Optimise => "optimise",
         Surface::Monitor => "monitor",
+        Surface::Lake => "lake",
     }
 }
 
@@ -1252,6 +1263,7 @@ fn parse_surface(text: &str) -> Result<Surface> {
         "dashboards" => Ok(Surface::Dashboards),
         "optimise" => Ok(Surface::Optimise),
         "monitor" => Ok(Surface::Monitor),
+        "lake" => Ok(Surface::Lake),
         other => Err(Error::Unreadable(format!("surface {other:?}").into())),
     }
 }

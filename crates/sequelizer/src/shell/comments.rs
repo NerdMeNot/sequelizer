@@ -14,7 +14,7 @@ use crate::assets::Icon;
 use crate::theme::Palette;
 
 /// The SQL that writes `comments`, with who may run it said over it.
-fn sql_of(name: &Name, comments: &Comments) -> String {
+fn sql_of(name: &Name, comments: &Comments, roles: bool) -> String {
     let sql = sequelizer_pg::ddl::comment_on(
         (&name.schema, &name.table),
         comments.kind,
@@ -23,7 +23,13 @@ fn sql_of(name: &Name, comments: &Comments) -> String {
     );
     format!(
         "-- What is known about {name}, as comments anyone can read in any tool.\n\
-         -- It needs the table\u{2019}s owner.\n{sql}"
+         {}{sql}",
+        // Only where a table has an owner.
+        if roles {
+            "-- It needs the table\u{2019}s owner.\n"
+        } else {
+            ""
+        }
     )
 }
 
@@ -36,7 +42,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_tab(&sql_of(&name, comments), window, cx);
+        self.new_tab(&sql_of(&name, comments, self.can().roles), window, cx);
         if let Some(tab) = self.tabs.last_mut() {
             tab.title = Some(format!("Comments for {}", name.table).into());
             tab.comments = Some(name);
@@ -100,7 +106,7 @@ mod tests {
                 "The customer\u{2019}s o'clock [pii]".to_owned(),
             )],
         };
-        let sql = sql_of(&Name::new("sales", "refunds"), &comments);
+        let sql = sql_of(&Name::new("sales", "refunds"), &comments, true);
         assert!(sql.starts_with("-- What is known about sales.refunds"));
         assert!(sql.contains("COMMENT ON TABLE sales.refunds IS\n  'One refund';\n"));
         assert!(sql.ends_with(

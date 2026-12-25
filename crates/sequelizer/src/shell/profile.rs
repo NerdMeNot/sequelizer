@@ -10,6 +10,7 @@
 //! how old they are, and never offers to run it.
 
 use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, Task, div, prelude::*, px, rgb};
+use sequelizer_engine::Capabilities;
 use sequelizer_engine::profile::{ColumnProfile, Histogram, Profile, Spread};
 use sequelizer_engine::{Distinct, Shape, TableDetails};
 
@@ -42,6 +43,7 @@ const VALUES: usize = 8;
 pub(super) fn cards(
     profiled: &Profiled,
     details: &TableDetails,
+    can: &Capabilities,
     now: u64,
     palette: &Palette,
 ) -> Vec<AnyElement> {
@@ -49,7 +51,9 @@ pub(super) fn cards(
         Profiled::Ready(profile) => Some(&**profile),
         Profiled::NotRead | Profiled::Reading { .. } | Profiled::Failed(_) => None,
     };
-    let facts = facts(details, ready, now, palette);
+    // A lake keeps few statistics: its rows are looked at instead.
+    let kept = can.cheap_row_estimates && can.vacuum;
+    let facts = facts(figures(details, ready, kept, now), palette);
     let profile = match profiled {
         Profiled::Ready(profile) => profile,
         Profiled::NotRead | Profiled::Reading { .. } => {
@@ -63,19 +67,21 @@ pub(super) fn cards(
         }
     };
     if profile.columns.is_empty() {
-        let why = if details.about.analyzed.is_none() {
+        let why = if kept && details.about.analyzed.is_none() {
             "The table has never been analysed, so there are no statistics to show. \
              ANALYZE runs by itself once enough rows change; ANALYZE in Query does it now."
-        } else {
+        } else if kept {
             "No column’s statistics can be read: pg_stats shows only the columns this login \
              may SELECT."
+        } else {
+            "It has no rows to look at yet."
         };
         return vec![facts, note(why, palette)];
     }
     let charts: Vec<AnyElement> = profile
         .columns
         .iter()
-        .filter_map(|column| chart(column, palette))
+        .filter_map(|column| chart(column, kept, palette))
         .take(CHARTS)
         .collect();
     let grid = (!charts.is_empty()).then(|| {
@@ -99,21 +105,37 @@ pub(super) fn cards(
         .chain(grid)
         .chain([
             list(profile, palette),
-            footnote(&analysed, profile.columns.len(), details, palette),
+            if kept {
+                footnote(&analysed, profile.columns.len(), details, palette)
+            } else {
+                div()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    .child("Worked out from about 200,000 of its rows, or all of them where it has fewer.")
+                    .into_any_element()
+            },
         ])
         .collect()
 }
 
-/// Rows, disk, dead rows and row width: four figures across.
-fn facts(
+/// Rows, disk, dead rows and row width: each its name, its figure, and
+/// where that is from.
+fn figures(
     details: &TableDetails,
     profile: Option<&Profile>,
+    kept: bool,
     now: u64,
-    palette: &Palette,
-) -> AnyElement {
+) -> Vec<(&'static str, String, String)> {
     let about = &details.about;
     let analysed = about.analyzed.map_or_else(
-        || "never analysed".to_owned(),
+        || {
+            if kept {
+                "never analysed"
+            } else {
+                "as its catalog says"
+            }
+            .to_owned()
+        },
         |a| format!("estimate · analysed {}", units::ago(now, seconds(a.at))),
     );
     let total = about.heap_bytes + about.index_bytes + about.toast_bytes;
@@ -138,18 +160,22 @@ fn facts(
             analysed,
         ),
         (
-            "On disk",
+            if kept { "On disk" } else { "In storage" },
             if about.shape == Shape::Foreign {
                 "—".to_owned()
             } else {
                 units::bytes(total)
             },
-            format!(
-                "table {} · indexes {} · TOAST {}",
-                units::bytes(about.heap_bytes),
-                units::bytes(about.index_bytes),
-                units::bytes(about.toast_bytes)
-            ),
+            if kept {
+                format!(
+                    "table {} · indexes {} · TOAST {}",
+                    units::bytes(about.heap_bytes),
+                    units::bytes(about.index_bytes),
+                    units::bytes(about.toast_bytes)
+                )
+            } else {
+                "in files, compressed".to_owned()
+            },
         ),
         ("Dead rows", dead, vacuumed),
         (
@@ -159,9 +185,23 @@ fn facts(
             } else {
                 format!("{width} B")
             },
-            "average, from pg_stats".to_owned(),
+            if kept {
+                "average, from pg_stats"
+            } else {
+                "average, not compressed"
+            }
+            .to_owned(),
         ),
     ];
+    // Deleted rows and what is done about them are on Files there.
+    figures
+        .into_iter()
+        .filter(|(label, ..)| kept || *label != "Dead rows")
+        .collect()
+}
+
+/// Those figures, across.
+fn facts(figures: Vec<(&'static str, String, String)>, palette: &Palette) -> AnyElement {
     let count = figures.len();
     card(palette)
         .flex()
@@ -228,7 +268,7 @@ fn pick(column: &ColumnProfile) -> Option<Chart<'_>> {
     Histogram::from_bounds(bounds, BINS).map(|histogram| Chart::Spread { histogram, times })
 }
 
-fn chart(column: &ColumnProfile, palette: &Palette) -> Option<AnyElement> {
+fn chart(column: &ColumnProfile, kept: bool, palette: &Palette) -> Option<AnyElement> {
     let body = match pick(column)? {
         Chart::Values(values) => values_chart(column, values, palette),
         Chart::Spread { histogram, times } => histogram_chart(&histogram, times, palette),
@@ -268,7 +308,7 @@ fn chart(column: &ColumnProfile, palette: &Palette) -> Option<AnyElement> {
                             .caption()
                             .mono()
                             .text_color(rgb(palette.muted))
-                            .child("pg_stats"),
+                            .child(if kept { "pg_stats" } else { "" }),
                     ),
             )
             .child(body)

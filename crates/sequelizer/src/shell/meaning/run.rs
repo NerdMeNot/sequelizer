@@ -529,13 +529,9 @@ async fn describe(
         Vec::new()
     };
     for check in planned {
-        let sql = sequelizer_pg::atlas::probe_sql(name, &check.probe);
         // A check that can't run (a timeout, a withheld column) leaves
         // its facts unchecked.
-        let Ok(rows) = draft::check(assistant, &sql, cx).await else {
-            continue;
-        };
-        let Some(seen) = sequelizer_pg::atlas::seen(&check.probe, &rows) else {
+        let Some(seen) = draft::check(assistant, name, &check.probe, cx).await else {
             continue;
         };
         let settled = settle(name, &facts, &check, &seen);

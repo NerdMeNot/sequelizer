@@ -553,7 +553,7 @@ impl FilterBar {
     pub(super) fn ask_common(
         &self,
         column: &str,
-    ) -> Option<impl Future<Output = Result<crate::db::CommonValues, sequelizer_pg::Error>> + 'static>
+    ) -> Option<impl Future<Output = Result<crate::db::CommonValues, crate::db::Error>> + 'static>
     {
         let (connection, table) = (self.connection.as_ref()?, self.table.as_ref()?);
         Some(connection.common_values(&table.schema, &table.name, column))

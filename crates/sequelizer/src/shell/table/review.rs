@@ -193,7 +193,7 @@ impl TableView {
 
     fn committed(
         &mut self,
-        applied: Result<Applied, sequelizer_pg::Error>,
+        applied: Result<Applied, crate::db::Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

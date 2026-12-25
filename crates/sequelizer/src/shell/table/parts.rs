@@ -95,6 +95,7 @@ pub(super) fn structure(
     details: &TableDetails,
     facts: Option<&Facts>,
     lit: Option<&str>,
+    keys: bool,
     palette: &Palette,
 ) -> Vec<AnyElement> {
     let ink = palette.work_text;
@@ -108,7 +109,10 @@ pub(super) fn structure(
     if any_default {
         cols.push(fixed("starts at", 130.));
     }
-    cols.extend([fixed("key", 150.), grow("means")]);
+    if keys {
+        cols.push(fixed("key", 150.));
+    }
+    cols.push(grow("means"));
     let rows = details
         .columns
         .iter()
@@ -121,7 +125,9 @@ pub(super) fn structure(
             if any_default {
                 cells.push(code(column.default.as_ref().map_or_default(starts_at), ink));
             }
-            cells.push(words(key(details, column), ink));
+            if keys {
+                cells.push(words(key(details, column), ink));
+            }
             cells.push(words(means(column, facts), ink));
             cells
         })

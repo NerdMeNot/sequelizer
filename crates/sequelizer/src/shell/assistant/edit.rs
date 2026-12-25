@@ -354,6 +354,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
     let brief = Brief {
         engine: &job.place.engine,
         database: &job.place.database,
+        lake: job.place.connection.capabilities().snapshots,
         environment: job.place.environment.as_ref().map(|e| &*e.name),
         reads: None,
         looking_at: &[],

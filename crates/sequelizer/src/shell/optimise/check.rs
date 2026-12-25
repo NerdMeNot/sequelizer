@@ -223,7 +223,7 @@ async fn look_into(
     connection: &Connection,
     sql: Box<str>,
     ms: f64,
-) -> Result<State, sequelizer_pg::Error> {
+) -> Result<State, crate::db::Error> {
     // Both requests keep the text.
     let plan = connection.explain(sql.clone(), Explain::Plan).await?;
     let asked = Statement {

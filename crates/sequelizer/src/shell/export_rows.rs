@@ -95,8 +95,8 @@ impl Focusable for ExportRows {
 enum Rows {
     Held(Vec<u8>, u64),
     Read(
-        tokio::sync::mpsc::Receiver<sequelizer_pg::whole::WholeRows>,
-        Task<Result<u64, sequelizer_pg::Error>>,
+        tokio::sync::mpsc::Receiver<crate::db::WholeRows>,
+        Task<Result<u64, crate::db::Error>>,
     ),
 }
 

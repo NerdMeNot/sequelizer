@@ -685,6 +685,91 @@ pub fn match_column(name: &str, columns: &[&str], taken: &[usize]) -> Option<(us
         })
 }
 
+/// Rejected records reported one by one; the rest are counted.
+pub const SHOWN: usize = 200;
+
+/// How far an import has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Progress {
+    #[default]
+    Starting,
+    /// Records sent to the server so far.
+    Sent(u64),
+    /// Records tried, of those sent.
+    Tried { done: u64, of: u64 },
+}
+
+/// One record that didn't go in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    pub line: u32,
+    /// Which of the plan's columns, when the server's error tells.
+    pub column: Option<usize>,
+    /// The record's value in that column, cut short (`None` for an empty
+    /// field, or no column).
+    pub value: Option<Box<str>>,
+    pub message: Box<str>,
+    /// The SQLSTATE; `23505` too for a key already earlier in the file.
+    pub code: Box<str>,
+}
+
+/// What an import did, or (checked) would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub inserted: u64,
+    pub updated: u64,
+    /// The first [`SHOWN`] rejected, in line order.
+    pub rejected: Vec<Rejected>,
+    /// How many were rejected in all.
+    pub failed: u64,
+    /// The rejected records, as runs of records next to each other in
+    /// the file: the first's line and the last's. A file that fails
+    /// throughout is one run.
+    pub runs: Vec<(u32, u32)>,
+    /// How many were rejected, by SQLSTATE and column.
+    pub kinds: Vec<(Box<str>, Option<usize>, u64)>,
+}
+
+impl Report {
+    /// Whether the record on `line` was rejected.
+    #[must_use]
+    pub fn rejects(&self, line: u32) -> bool {
+        let at = self.runs.partition_point(|(first, _)| *first <= line);
+        at.checked_sub(1)
+            .and_then(|i| self.runs.get(i))
+            .is_some_and(|(_, last)| line <= *last)
+    }
+}
+
+/// How the import ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Imported {
+    /// Checked (rolled back) or committed.
+    Done(Report),
+    /// A transaction of the person's is open on this connection.
+    InTransaction,
+    /// The caller stopped it: rolled back, nothing written.
+    Stopped,
+    /// The source couldn't be read to its end: rolled back.
+    Unreadable(Box<str>),
+}
+
+/// What a kind of rejection is, counted: "bad dates", "failed checks".
+#[must_use]
+pub fn words_for(code: &str, count: u64) -> String {
+    let (one, many) = match code {
+        "22007" | "22008" => ("bad date", "bad dates"),
+        "22P02" | "22003" => ("value of the wrong type", "values of the wrong type"),
+        "22001" => ("value too long", "values too long"),
+        "23514" => ("failed check", "failed checks"),
+        "23502" => ("missing value", "missing values"),
+        "23505" => ("repeated key", "repeated keys"),
+        "23503" => ("missing reference", "missing references"),
+        _ => ("other error", "other errors"),
+    };
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

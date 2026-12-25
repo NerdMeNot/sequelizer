@@ -118,8 +118,8 @@ impl Form {
 
     /// Why this environment, and which database it joins.
     fn saving_words(&self, cx: &App) -> String {
-        let host = self.host.read(cx).text().trim();
-        let database = self.database.read(cx).text().trim();
+        let host = self.server(cx);
+        let database = self.called(cx);
         let environment = &self.environment;
         let why = if self.chosen.environment {
             format!("{}.", environment.name)
@@ -152,8 +152,8 @@ impl Form {
     pub(super) fn environment_menu(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let (typed, exact) = self.environment_typed(cx);
         let needle = typed.to_lowercase();
-        let host = self.host.read(cx).text().trim();
-        let database = self.database.read(cx).text().trim();
+        let host = self.server(cx);
+        let database = self.called(cx);
         let suggested = guess::environment(&self.environments, host, database).map(|e| e.id);
         let rows = self
             .environments

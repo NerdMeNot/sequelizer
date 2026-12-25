@@ -14,6 +14,7 @@ sequelizer-ai.workspace = true
 sequelizer-context.workspace = true
 sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
+sequelizer-lake.workspace = true
 sequelizer-pg.workspace = true
 sequelizer-sql.workspace = true
 sequelizer-store.workspace = true

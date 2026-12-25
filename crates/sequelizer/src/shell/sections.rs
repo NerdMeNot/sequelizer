@@ -8,7 +8,6 @@ use gpui::{
     ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
-use sequelizer_engine::Engine;
 
 use super::{
     HistoryPreview, QueryTab, Shell, ShowConverse, ShowDashboards, ShowMonitor, ShowOptimise,
@@ -32,6 +31,8 @@ pub(super) enum Section {
     Dashboards,
     Questions,
     Optimise,
+    /// In Optimise's place, on a lake.
+    Lake,
     Monitor,
 }
 
@@ -69,6 +70,8 @@ impl Shell {
             Section::Optimise
         } else if self.monitor_shown() {
             Section::Monitor
+        } else if self.lake_shown() {
+            Section::Lake
         } else {
             self.active_tab().map_or(Section::Query, QueryTab::section)
         }
@@ -228,18 +231,29 @@ impl Shell {
                 "⌘5",
                 || Box::new(ShowQuestions),
             ))
-            .child(page(
-                Section::Optimise,
-                "rail-optimise",
-                (Icon::Gauge, "Optimise"),
-                "Optimise: what is slow, and what to do about it",
-                "⌘6",
-                || Box::new(ShowOptimise),
-            ))
+            .children(self.can().statement_stats.then(|| {
+                page(
+                    Section::Optimise,
+                    "rail-optimise",
+                    (Icon::Gauge, "Optimise"),
+                    "Optimise: what is slow, and what to do about it",
+                    "⌘6",
+                    || Box::new(ShowOptimise),
+                )
+            }))
+            .children(self.can().snapshots.then(|| {
+                page(
+                    Section::Lake,
+                    "rail-lake",
+                    (Icon::Stack, "Lake"),
+                    "Lake: every change to it, and its upkeep",
+                    "⌘6",
+                    || Box::new(ShowOptimise),
+                )
+            }))
             .children(
-                // There until the server says it has none: every one there
-                // is so far has.
-                (self.link.connection().is_none() || self.has_monitor())
+                self.can()
+                    .has_monitor()
                     .then(|| self.rail_monitor(front == Section::Monitor, palette)),
             )
             .child(div().flex_1())
@@ -248,11 +262,6 @@ impl Shell {
 
     /// Which engine this is, at a glance; pressed, the database's own page.
     fn rail_mark(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
-        // One not saved can only be PostgreSQL, the one engine there is yet.
-        let engine = self
-            .saved
-            .as_ref()
-            .map_or(Engine::Postgres, |saved| saved.engine);
         div()
             .id("rail-mark")
             .size(px(MARK + S3))
@@ -262,7 +271,7 @@ impl Shell {
             .rounded(px(RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.rail_hover)))
-            .child(engine_mark(engine, MARK, palette))
+            .child(engine_mark(self.engine(), MARK, palette))
             .tooltip(tip("This database's own page", None))
             .on_click(cx.listener(|shell, _, window, cx| shell.show_page(window, cx)))
     }

@@ -292,14 +292,7 @@ impl Shell {
                 format!("Reconnecting… try {attempt} of {}", super::moving::TRIES),
             ),
             (Link::Connecting { .. }, None) => (palette.amber, "Connecting…".to_owned()),
-            (Link::Open { connection, .. }, None) => (
-                palette.ok,
-                format!(
-                    "{} {}",
-                    connection.capabilities().dialect.display_name(),
-                    connection.version()
-                ),
-            ),
+            (Link::Open { connection, .. }, None) => (palette.ok, connection.engine_said()),
             // The bar at the top says why.
             (Link::Offline { .. }, None) => (palette.warning, "Not connected".to_owned()),
         }

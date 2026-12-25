@@ -14,10 +14,14 @@ use std::sync::Arc;
 use sequelizer_context::fits::Stats;
 use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::arrival::Arrival;
+use sequelizer_engine::drafted::Wrote;
 use sequelizer_engine::edit::Edits;
+pub use sequelizer_engine::edit::{Applied, Statement};
 use sequelizer_engine::export::Kind;
 use sequelizer_engine::filter::Filter;
 use sequelizer_engine::health::Health;
+use sequelizer_engine::import;
+pub use sequelizer_engine::import::{Imported, Progress, Rejected, Report, words_for};
 use sequelizer_engine::monitor::{Held, Now};
 use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tried};
 use sequelizer_engine::plan::{Explain, Plan};
@@ -27,13 +31,17 @@ use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
     ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
 };
-use sequelizer_pg::Wrote;
-pub use sequelizer_pg::edit::{Applied, Statement, script};
-pub use sequelizer_pg::import::{
-    Imported, Progress, Rejected, Report, may_hold, type_for, words_for,
-};
+pub use sequelizer_pg::ParsedUrl;
+pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
-use sequelizer_pg::whole::WholeRows;
+
+mod error;
+pub(crate) mod lake;
+
+pub use error::Error;
+use lake::LakeRequest;
+pub use lake::{LakeTarget, storage_account_for};
+pub use sequelizer_lake::history::{Change, Did, Files, Snapshot, Tidy, Upkeep};
 
 /// The batches a reader thread sends, as the driver takes them.
 struct Queue(mpsc::Receiver<crate::delimited::Batch>);
@@ -91,7 +99,7 @@ async fn import(
     // ended is already in what the import said.
     drop(source);
     reading.await.ok();
-    imported
+    Ok(imported?)
 }
 
 /// An import's plan, owned, to send to the connection: each file column
@@ -105,12 +113,11 @@ pub struct ImportPlan {
     pub create: bool,
     pub key: Vec<Box<str>>,
 }
-pub use sequelizer_pg::keyset::{
+use sequelizer_engine::result::{Origin, Outcome, Page};
+pub use sequelizer_engine::rows::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
-use sequelizer_pg::{
-    Canceller, ConnectOptions, Error, Named, Origin, Outcome, Page, Server, Tested, Tls,
-};
+use sequelizer_pg::{ConnectOptions, Named, Server, Tls};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::io::Io;
@@ -148,6 +155,8 @@ pub enum Secret {
     KeyFile,
     /// The key of the TLS client certificate.
     TlsKey,
+    /// The key to the store a lake's files are in.
+    Storage,
 }
 
 /// A way to open more connections like an open one, as the same login with
@@ -184,6 +193,8 @@ pub struct Credentials {
     pub key_file: Password,
     /// The TLS client certificate's key, read only when there is one.
     pub tls_key: Password,
+    /// The key to a lake's store of files, read only when it has one.
+    pub storage: Password,
 }
 
 impl Credentials {
@@ -214,6 +225,7 @@ impl Credentials {
             passphrase: Password::Keychain(passphrase_account_for(id)),
             key_file: Password::Keychain(key_file_account_for(id)),
             tls_key: Password::Keychain(tls_key_account_for(id)),
+            storage: Password::Keychain(storage_account_for(id)),
         }
     }
 
@@ -225,6 +237,7 @@ impl Credentials {
             passphrase: Password::Like(spare.clone(), Secret::Passphrase),
             key_file: Password::Like(spare.clone(), Secret::KeyFile),
             tls_key: Password::Like(spare.clone(), Secret::TlsKey),
+            storage: Password::Like(spare.clone(), Secret::Storage),
         }
     }
 
@@ -235,6 +248,7 @@ impl Credentials {
             passphrase: Password::None,
             key_file: Password::None,
             tls_key: Password::None,
+            storage: Password::None,
         }
     }
 
@@ -249,6 +263,7 @@ impl Credentials {
             passphrase: tried(self.passphrase),
             key_file: tried(self.key_file),
             tls_key: tried(self.tls_key),
+            storage: tried(self.storage),
         }
     }
 }
@@ -268,6 +283,8 @@ pub struct Target {
     pub trusted_hosts: Box<[Box<str>]>,
     /// The TLS files the person chose, copied in.
     pub tls_files: TlsCopies,
+    /// For a lake: what lists its tables and how its files are reached.
+    pub lake: Option<Arc<LakeTarget>>,
 }
 
 /// The TLS files the person chose, as kept: the server's CA certificate
@@ -294,6 +311,44 @@ impl TlsCopies {
     }
 }
 
+/// Some of a query's rows, whole, as whichever driver read them holds
+/// them.
+#[derive(Debug)]
+pub enum WholeRows {
+    Pg(sequelizer_pg::whole::WholeRows),
+    Lake(sequelizer_lake::WholeRows),
+}
+
+impl From<sequelizer_pg::whole::WholeRows> for WholeRows {
+    fn from(rows: sequelizer_pg::whole::WholeRows) -> Self {
+        Self::Pg(rows)
+    }
+}
+
+impl From<sequelizer_lake::WholeRows> for WholeRows {
+    fn from(rows: sequelizer_lake::WholeRows) -> Self {
+        Self::Lake(rows)
+    }
+}
+
+impl WholeRows {
+    pub const fn len(&self) -> usize {
+        match self {
+            Self::Pg(rows) => rows.len(),
+            Self::Lake(rows) => rows.len(),
+        }
+    }
+
+    /// Each row's values in order; `None` is NULL.
+    pub fn rows(&self) -> impl Iterator<Item = Vec<Option<&str>>> {
+        let (pg, lake) = match self {
+            Self::Pg(rows) => (Some(rows.rows()), None),
+            Self::Lake(rows) => (None, Some(rows.rows())),
+        };
+        pg.into_iter().flatten().chain(lake.into_iter().flatten())
+    }
+}
+
 /// Requests a connection's task answers, one at a time.
 /// A statement's columns and its first rows.
 type Rows = (Box<[sequelizer_engine::result::ResultColumn]>, Page);
@@ -302,6 +357,8 @@ type Rows = (Box<[sequelizer_engine::result::ResultColumn]>, Page);
 pub const WAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 enum Request {
+    /// What only a lake has.
+    Lake(LakeRequest),
     /// What Optimise works from: see `Server::optimise`.
     Optimise {
         statements: Vec<sequelizer_engine::health::Statement>,
@@ -418,7 +475,7 @@ enum Request {
     Table {
         schema: Box<str>,
         name: Box<str>,
-        reply: oneshot::Sender<Result<Option<sequelizer_pg::table::Table>, Error>>,
+        reply: oneshot::Sender<Result<Option<Shape>, Error>>,
     },
     Object {
         schema: Box<str>,
@@ -505,6 +562,7 @@ pub type Mention = (Box<str>, Box<str>, ObjectKind);
 /// person to run, in the connection's dialect.
 #[derive(Debug)]
 pub struct ObjectRead {
+    dialect: Dialect,
     schema: Box<str>,
     name: Box<str>,
     details: ObjectDetails,
@@ -517,7 +575,14 @@ impl ObjectRead {
 
     /// The view's definition as `CREATE OR REPLACE`, to edit.
     pub fn replace_view(&self, definition: &str) -> String {
-        sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
+        match self.dialect {
+            Dialect::DuckDb => {
+                sequelizer_lake::table::replace_view(&self.schema, &self.name, definition)
+            }
+            Dialect::Postgres | Dialect::Sqlite => {
+                sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
+            }
+        }
     }
 
     /// The statement that makes the materialized view.
@@ -560,6 +625,7 @@ impl ObjectRead {
     #[cfg(test)]
     pub fn made(schema: &str, name: &str, details: ObjectDetails) -> Self {
         Self {
+            dialect: Dialect::Postgres,
             schema: schema.into(),
             name: name.into(),
             details,
@@ -568,8 +634,28 @@ impl ObjectRead {
 }
 
 /// The SQL for a value inside a JSON column, in the engine's words.
-pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String {
-    sequelizer_pg::keyset::json_path(column, path)
+pub fn json_path(dialect: Dialect, column: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    match dialect {
+        Dialect::DuckDb => sequelizer_lake::table::json_path(column, path),
+        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::keyset::json_path(column, path),
+    }
+}
+
+/// The type a new table's column is made with, for what a file's values
+/// look like.
+pub const fn type_for(dialect: Dialect, kind: import::Kind) -> &'static str {
+    match dialect {
+        Dialect::DuckDb => sequelizer_lake::import::type_for(kind),
+        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::import::type_for(kind),
+    }
+}
+
+/// Whether a column of `type_name` takes values that look like `kind`.
+pub fn may_hold(dialect: Dialect, type_name: &str, kind: import::Kind) -> bool {
+    match dialect {
+        Dialect::DuckDb => sequelizer_lake::import::may_hold(type_name, kind),
+        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::import::may_hold(type_name, kind),
+    }
 }
 
 /// A table read by its key: which table, the key, the filters its rows
@@ -615,17 +701,42 @@ pub struct PageAt {
 pub struct TableRead {
     schema: Box<str>,
     name: Box<str>,
-    table: sequelizer_pg::table::Table,
+    table: Shape,
+}
+
+/// A table as its engine's driver reads it.
+#[derive(Debug)]
+pub enum Shape {
+    Pg(Box<sequelizer_pg::table::Table>),
+    Lake(Box<sequelizer_lake::table::Table>),
 }
 
 impl TableRead {
+    /// Whose words its statements are written in.
+    pub const fn dialect(&self) -> Dialect {
+        match self.table {
+            Shape::Pg(_) => Dialect::Postgres,
+            Shape::Lake(_) => Dialect::DuckDb,
+        }
+    }
+
     pub const fn details(&self) -> &TableDetails {
-        &self.table.details
+        match &self.table {
+            Shape::Pg(table) => &table.details,
+            Shape::Lake(table) => &table.details,
+        }
     }
 
     /// The DDL that makes the table again, with what `options` include.
     pub fn ddl(&self, options: DdlOptions) -> Script {
-        sequelizer_pg::ddl::table_ddl(&self.schema, &self.name, &self.table, options)
+        match &self.table {
+            Shape::Pg(table) => {
+                sequelizer_pg::ddl::table_ddl(&self.schema, &self.name, table, options)
+            }
+            Shape::Lake(table) => {
+                sequelizer_lake::table::table_ddl(&self.schema, &self.name, table, options)
+            }
+        }
     }
 
     /// The statements that make `edits`, as they will run and as the
@@ -634,21 +745,31 @@ impl TableRead {
     /// # Errors
     /// When an edit names a column the table doesn't have.
     pub fn statements(&self, edits: &Edits) -> Option<Result<Vec<Statement>, Error>> {
-        let key = self.table.key.as_ref()?;
         let types: Vec<(&str, &str)> = self
-            .table
-            .details
+            .details()
             .columns
             .iter()
             .map(|c| (&*c.name, &*c.type_name))
             .collect();
-        let target = sequelizer_pg::edit::Target {
-            schema: &self.schema,
-            table: &self.name,
-            key,
-            types: &types,
-        };
-        Some(sequelizer_pg::edit::statements(&target, edits))
+        Some(match &self.table {
+            Shape::Pg(table) => {
+                let target = sequelizer_pg::edit::Target {
+                    schema: &self.schema,
+                    table: &self.name,
+                    key: table.key.as_ref()?,
+                    types: &types,
+                };
+                sequelizer_pg::edit::statements(&target, edits).map_err(Error::from)
+            }
+            Shape::Lake(_) => {
+                let target = sequelizer_lake::table::Target {
+                    schema: &self.schema,
+                    table: &self.name,
+                    types: &types,
+                };
+                sequelizer_lake::table::statements(&target, edits).map_err(Error::from)
+            }
+        })
     }
 
     /// A read made up by a test.
@@ -657,7 +778,7 @@ impl TableRead {
         Self {
             schema: schema.into(),
             name: name.into(),
-            table,
+            table: Shape::Pg(Box::new(table)),
         }
     }
 
@@ -668,8 +789,7 @@ impl TableRead {
 
     /// The columns this login may read, by name.
     pub fn readable(&self) -> impl Iterator<Item = &str> {
-        self.table
-            .details
+        self.details()
             .columns
             .iter()
             .filter(|c| c.readable)
@@ -678,8 +798,7 @@ impl TableRead {
 
     /// How many columns this login may not read.
     pub fn hidden(&self) -> usize {
-        self.table
-            .details
+        self.details()
             .columns
             .iter()
             .filter(|c| !c.readable)
@@ -694,16 +813,23 @@ impl TableRead {
     /// How Data reads it: by its key, when it has one this login may
     /// read; only the columns it may read, when it may not read them all.
     pub fn source(&self) -> Option<TableSource> {
-        let key = self.table.key.as_ref()?;
-        let readable = |name: &str| self.readable().any(|r| r == name);
-        if !key.columns.iter().all(|c| readable(&c.name)) {
-            return None;
-        }
+        let key = match &self.table {
+            Shape::Pg(table) => {
+                let key = table.key.as_ref()?;
+                let readable = |name: &str| self.readable().any(|r| r == name);
+                if !key.columns.iter().all(|c| readable(&c.name)) {
+                    return None;
+                }
+                key.clone()
+            }
+            // Every row of a lake has an id of its own.
+            Shape::Lake(_) => sequelizer_lake::table::row_key(),
+        };
         // The source's own copies: it outlives this read, page after page.
         Some(TableSource {
             schema: self.schema.clone(),
             name: self.name.clone(),
-            key: key.clone(),
+            key,
             filters: Box::new([]),
             // Named, even when every one may be read: a page is read with
             // each value cut on the server, which needs their names.
@@ -719,7 +845,12 @@ impl TableRead {
     /// The statement that reads only the columns this login may read.
     pub fn readable_sql(&self) -> String {
         let columns: Vec<&str> = self.readable().collect();
-        sequelizer_pg::columns_sql(&self.schema, &self.name, &columns)
+        match &self.table {
+            Shape::Pg(_) => sequelizer_pg::columns_sql(&self.schema, &self.name, &columns),
+            Shape::Lake(_) => {
+                sequelizer_lake::table::columns_sql(&self.schema, &self.name, &columns)
+            }
+        }
     }
 }
 
@@ -732,13 +863,28 @@ pub struct Connection {
     database: Box<str>,
     /// The login it signed in as, for the toolbar.
     user: Box<str>,
-    canceller: Canceller,
+    canceller: Stop,
     capabilities: Capabilities,
     /// The server's version, read once at connect, for the status bar.
     version: Version,
     /// Becomes true once the socket ended: the window says so at once and
     /// reconnects, rather than waiting for the next statement to fail.
     ended: watch::Receiver<bool>,
+}
+
+/// Stops what a connection is running, around its queue.
+#[derive(Debug, Clone)]
+enum Stop {
+    Pg(Box<sequelizer_pg::Canceller>),
+    /// And what the lake is called in SQL.
+    Lake(sequelizer_lake::Canceller, Arc<str>),
+}
+
+/// What a connection that was only tested turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tested {
+    pub version: Version,
+    pub took: std::time::Duration,
 }
 
 /// Connects step by step, checks what the login can see, and disconnects:
@@ -757,25 +903,31 @@ pub fn test(
         // A test never stores: Remember is only tried.
         let credentials = credentials.tried_only();
         let read = Read::of(&target, credentials).await?;
-        let options = read.options(&target);
         // A view that went away stops listening; the test still finishes.
-        sequelizer_pg::test(&options, &mut |step| {
+        let mut say = move |step| {
             steps.send(step).ok();
+        };
+        if let Some(lake) = target.lake.as_ref().map(Arc::clone) {
+            let started = std::time::Instant::now();
+            let testing =
+                tokio::task::spawn_blocking(move || lake::test(&target, &lake, &read, &mut say));
+            return Ok(Tested {
+                version: testing.await.map_err(|_| gone())??,
+                took: started.elapsed(),
+            });
+        }
+        let tested = sequelizer_pg::test(&read.options(&target), &mut say).await?;
+        Ok(Tested {
+            version: tested.version,
+            took: tested.took,
         })
-        .await
     });
     (checked, async move { task.await.map_err(|_| gone())? })
 }
 
 /// Reads what is typed as an address: a URL, key=value, or an address.
-pub fn read_address(engine: Engine, text: &str) -> Result<sequelizer_pg::ParsedUrl, Error> {
-    match engine {
-        Engine::Postgres => sequelizer_pg::read_address(text),
-        // A newer engine without an address reader yet.
-        other => Err(Error::Unexpected(
-            format!("a connection address for {other}").into(),
-        )),
-    }
+pub fn read_address(text: &str) -> Result<ParsedUrl, Error> {
+    Ok(sequelizer_pg::read_address(text)?)
 }
 
 /// Where older builds kept a second login's password for saved connection
@@ -845,6 +997,11 @@ pub fn unused_accounts(
         matches!(key, None | Some(SshKey::Agent)).then(|| passphrase_account_for(id)),
         (!matches!(key, Some(SshKey::Kept(_)))).then(|| key_file_account_for(id)),
         (!client_certificate).then(|| tls_key_account_for(id)),
+        saved
+            .lake
+            .as_ref()
+            .is_none_or(|lake| lake.keys.is_none())
+            .then(|| storage_account_for(id)),
     ]
     .into_iter()
     .flatten()
@@ -866,7 +1023,7 @@ pub fn forget_secrets(
         })
         .await
         .map_err(|_| gone())?
-        .map_err(|error| Error::Unexpected(error.to_string().into()))
+        .map_err(Error::here)
     });
     async move { task.await.map_err(|_| gone())? }
 }
@@ -880,13 +1037,14 @@ pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Erro
             Secrets::CONNECTIONS.delete(&passphrase_account_for(id))?;
             Secrets::CONNECTIONS.delete(&key_file_account_for(id))?;
             Secrets::CONNECTIONS.delete(&tls_key_account_for(id))?;
+            Secrets::CONNECTIONS.delete(&storage_account_for(id))?;
             retired_accounts_for(id)
                 .iter()
                 .try_for_each(|account| Secrets::CONNECTIONS.delete(account))
         })
         .await
         .map_err(|_| gone())?
-        .map_err(|error| Error::Unexpected(error.to_string().into()))
+        .map_err(Error::here)
     });
     async move { task.await.map_err(|_| gone())? }
 }
@@ -905,10 +1063,7 @@ pub(crate) async fn read_password(
         Password::Like(spare, which) => (spare.secret(which).await?, None),
         Password::Keychain(account) => {
             let read = tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.get(&account));
-            let stored = read
-                .await
-                .map_err(|_| gone())?
-                .map_err(|error| Error::Unexpected(error.to_string().into()))?;
+            let stored = read.await.map_err(|_| gone())?.map_err(Error::here)?;
             (stored, None)
         }
     })
@@ -931,19 +1086,34 @@ pub(crate) async fn read_passphrase(
     }
 }
 
+impl Target {
+    /// Where it is, in words: its server, or the file a lake is listed in.
+    pub fn place(&self) -> String {
+        let file = self
+            .lake
+            .as_ref()
+            .and_then(|lake| lake.place.catalog.path());
+        match file {
+            Some(path) => path.to_owned(),
+            None => format!("{}:{}", self.host, self.port),
+        }
+    }
+}
+
 /// Every secret a connection signs in with, read from where each comes,
 /// and the account each is kept under once accepted.
-struct Read {
+pub(crate) struct Read {
     password: Option<Box<str>>,
     passphrase: Option<Box<str>>,
     key_file: Option<Box<str>>,
     tls: Option<sequelizer_pg::TlsFiles>,
     tls_key: Option<Box<str>>,
+    storage: Option<Box<str>>,
     remember: Vec<(Box<str>, Box<str>)>,
 }
 
 impl Read {
-    async fn of(target: &Target, credentials: Credentials) -> Result<Self, Error> {
+    pub(crate) async fn of(target: &Target, credentials: Credentials) -> Result<Self, Error> {
         let (password, remember_password) = read_password(credentials.password).await?;
         let (passphrase, remember_passphrase) =
             read_passphrase(target, credentials.passphrase).await?;
@@ -958,6 +1128,15 @@ impl Read {
         };
         let (tls_key, remember_tls_key) = if target.tls_files.client_cert.is_some() {
             read_password(credentials.tls_key).await?
+        } else {
+            (None, None)
+        };
+        let has_keys = target
+            .lake
+            .as_ref()
+            .is_some_and(|lake| lake.place.keys.is_some());
+        let (storage, remember_storage) = if has_keys {
+            read_password(credentials.storage).await?
         } else {
             (None, None)
         };
@@ -982,6 +1161,7 @@ impl Read {
             (remember_passphrase, &passphrase),
             (remember_key, &key_file),
             (remember_tls_key, &tls_key),
+            (remember_storage, &storage),
         ]
         .into_iter()
         .filter_map(|(account, secret)| account.zip(secret.clone()))
@@ -992,8 +1172,20 @@ impl Read {
             key_file,
             tls,
             tls_key,
+            storage,
             remember,
         })
+    }
+
+    /// The secrets themselves, for the connection's task to keep.
+    fn kept(self) -> Kept {
+        Kept {
+            password: self.password,
+            passphrase: self.passphrase,
+            key_file: self.key_file,
+            tls_key: self.tls_key,
+            storage: self.storage,
+        }
     }
 
     fn options<'a>(&'a self, target: &'a Target) -> ConnectOptions<'a> {
@@ -1014,7 +1206,7 @@ async fn remember(account: Box<str>, secret: Box<str>) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || Secrets::CONNECTIONS.set(&account, &secret))
         .await
         .map_err(|_| gone())?
-        .map_err(|error| Error::Unexpected(error.to_string().into()))
+        .map_err(Error::here)
 }
 
 pub(crate) fn options<'a>(
@@ -1053,6 +1245,21 @@ struct Kept {
     passphrase: Option<Box<str>>,
     key_file: Option<Box<str>>,
     tls_key: Option<Box<str>>,
+    storage: Option<Box<str>>,
+}
+
+impl Kept {
+    fn secret(&self, which: Secret) -> Option<Box<str>> {
+        let secret = match which {
+            Secret::Password => &self.password,
+            Secret::Passphrase => &self.passphrase,
+            Secret::KeyFile => &self.key_file,
+            Secret::TlsKey => &self.tls_key,
+            Secret::Storage => &self.storage,
+        };
+        // The new connection's task keeps its own copy.
+        secret.clone()
+    }
 }
 
 /// Opens a `Server` as `connect` does, and gives back the secrets it
@@ -1061,26 +1268,23 @@ async fn connect_keeping(
     target: &Target,
     credentials: Credentials,
 ) -> Result<(Server, Kept), Error> {
-    let read = Read::of(target, credentials).await?;
+    let mut read = Read::of(target, credentials).await?;
     let server = Server::connect(&read.options(target)).await?;
-    // Stored only after they were accepted: a typo never lands in the
-    // secrets.
-    for (account, secret) in read.remember {
+    remember_all(std::mem::take(&mut read.remember)).await?;
+    Ok((server, read.kept()))
+}
+
+/// Stores secrets only after they were accepted: a typo never lands among
+/// them.
+async fn remember_all(accepted: Vec<(Box<str>, Box<str>)>) -> Result<(), Error> {
+    for (account, secret) in accepted {
         remember(account, secret).await?;
     }
-    Ok((
-        server,
-        Kept {
-            password: read.password,
-            passphrase: read.passphrase,
-            key_file: read.key_file,
-            tls_key: read.tls_key,
-        },
-    ))
+    Ok(())
 }
 
 fn gone() -> Error {
-    Error::Unexpected("the connection has closed".into())
+    Error::here("the connection has closed")
 }
 
 impl Connection {
@@ -1092,14 +1296,33 @@ impl Connection {
         credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
-            let (server, kept) = connect_keeping(&target, credentials).await?;
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
+            if let Some(lake) = &target.lake {
+                let mut read = Read::of(&target, credentials).await?;
+                let accepted = std::mem::take(&mut read.remember);
+                // The lake's thread has the target; the window keeps the
+                // names it shows.
+                let (database, user) = (target.database.clone(), target.user.clone());
+                let lake = LakeTarget::clone(lake);
+                let opened = lake::open(target, lake, read, queue).await?;
+                remember_all(accepted).await?;
+                return Ok(Self {
+                    requests,
+                    database,
+                    user,
+                    canceller: Stop::Lake(opened.canceller, opened.alias.into()),
+                    capabilities: opened.capabilities,
+                    version: opened.version,
+                    ended: opened.ended,
+                });
+            }
+            let (server, kept) = connect_keeping(&target, credentials).await?;
             let connection = Self {
                 requests,
                 database: target.database,
                 user: target.user,
-                canceller: server.canceller(),
+                canceller: Stop::Pg(Box::new(server.canceller())),
                 capabilities: server.capabilities(),
                 version: server.version(),
                 ended: server.ended(),
@@ -1147,6 +1370,24 @@ impl Connection {
     /// What the server can do: screens read this, never the engine.
     pub const fn capabilities(&self) -> Capabilities {
         self.capabilities
+    }
+
+    /// What the lake is called in SQL, for a connection to one.
+    pub fn lake(&self) -> Option<&str> {
+        match &self.canceller {
+            Stop::Pg(_) => None,
+            Stop::Lake(_, alias) => Some(alias),
+        }
+    }
+
+    /// The engine and its version, as people say them: "PostgreSQL 16.4",
+    /// `DuckLake 1.1` (the version of the lake's format).
+    pub fn engine_said(&self) -> String {
+        let engine = match &self.canceller {
+            Stop::Pg(_) => Engine::Postgres,
+            Stop::Lake(..) => Engine::DuckLake,
+        };
+        format!("{} {}", engine.display_name(), self.version)
     }
 
     pub const fn version(&self) -> Version {
@@ -1279,6 +1520,46 @@ impl Connection {
         let sql: Box<str> = sql.into();
         let read = self.request(move |reply| Request::ReadWhole { sql, parts, reply });
         (heard, read)
+    }
+
+    /// A lake's newest snapshots before `before`, of all of it or of one
+    /// table (schema and name).
+    pub fn snapshots(
+        &self,
+        table: Option<(Box<str>, Box<str>)>,
+        before: Option<u64>,
+        count: u32,
+    ) -> impl Future<Output = Result<Vec<Snapshot>, Error>> + 'static {
+        self.request(move |reply| {
+            Request::Lake(LakeRequest::Snapshots {
+                table,
+                before,
+                count,
+                reply,
+            })
+        })
+    }
+
+    /// The files a lake's table is in, and what they are split by.
+    pub fn files(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> impl Future<Output = Result<Files, Error>> + 'static {
+        // The request's own copies: it outlives these borrows.
+        let (schema, table) = (schema.into(), table.into());
+        self.request(move |reply| {
+            Request::Lake(LakeRequest::Files {
+                schema,
+                table,
+                reply,
+            })
+        })
+    }
+
+    /// What a lake would gain from tidying up.
+    pub fn upkeep(&self) -> impl Future<Output = Result<Upkeep, Error>> + 'static {
+        self.request(|reply| Request::Lake(LakeRequest::Upkeep { reply }))
     }
 
     /// The server as Monitor shows it: one round trip, statistics only.
@@ -1457,6 +1738,7 @@ impl Connection {
         // read keeps them to draft statements with.
         let (schema, name): (Box<str>, Box<str>) = (schema.into(), name.into());
         let (kept_schema, kept_name) = (schema.clone(), name.clone());
+        let dialect = self.capabilities.dialect;
         let asking = self.request(move |reply| Request::Object {
             schema,
             name,
@@ -1465,6 +1747,7 @@ impl Connection {
         });
         async move {
             Ok(asking.await?.map(|details| ObjectRead {
+                dialect,
                 schema: kept_schema,
                 name: kept_name,
                 details,
@@ -1666,11 +1949,12 @@ impl Connection {
     /// The statement that opens an object from the explorer, in this
     /// engine's SQL; `None` for a kind that opens nothing yet.
     pub fn open_sql(&self, schema: &str, name: &str, kind: ObjectKind) -> Option<String> {
-        // Every connection is PostgreSQL's so far; SQLite's driver will
-        // bring its own.
         match self.capabilities.dialect {
             Dialect::Postgres => sequelizer_pg::open_sql(schema, name, kind),
-            Dialect::Sqlite | Dialect::DuckDb => None,
+            Dialect::DuckDb => kind
+                .has_rows()
+                .then(|| sequelizer_lake::table::open_sql(schema, name)),
+            Dialect::Sqlite => None,
         }
     }
 
@@ -1684,7 +1968,10 @@ impl Connection {
         // after the statement that was stopped.
         let settled = self.request(|reply| Request::Settle { reply });
         io.spawn(async move {
-            canceller.cancel().await?;
+            match canceller {
+                Stop::Pg(canceller) => canceller.cancel().await?,
+                Stop::Lake(canceller, _) => canceller.cancel(),
+            }
             settled.await
         })
     }
@@ -1732,6 +2019,7 @@ async fn drafted_write(
         Drafted::Try => server.try_write(sql, access, limits).await,
         Drafted::Commit(tried) => server.approved_write(sql, access, limits, tried).await,
     }
+    .map_err(Error::from)
 }
 
 /// Answers requests until every handle is gone, then closes the
@@ -1740,14 +2028,7 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
     while let Some(request) = queue.recv().await {
         match request {
             Request::Secret { which, reply } => {
-                let secret = match which {
-                    Secret::Password => &kept.password,
-                    Secret::Passphrase => &kept.passphrase,
-                    Secret::KeyFile => &kept.key_file,
-                    Secret::TlsKey => &kept.tls_key,
-                };
-                // The new connection's task keeps its own copy.
-                reply.send(secret.clone()).ok();
+                reply.send(kept.secret(which)).ok();
             }
             request => answer(&mut server, request).await,
         }
@@ -1760,7 +2041,7 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
 async fn answer_statistics(server: &Server, request: Request) {
     match request {
         Request::Now { reply } => {
-            reply.send(server.now().await).ok();
+            tell(reply, server.now().await);
         }
         Request::Held {
             tables,
@@ -1769,10 +2050,10 @@ async fn answer_statistics(server: &Server, request: Request) {
         } => {
             let tables: Vec<(&str, &str)> =
                 tables.iter().map(|t| (&*t.schema, &*t.table)).collect();
-            reply.send(server.held(&tables, longer).await).ok();
+            tell(reply, server.held(&tables, longer).await);
         }
         Request::Health { reply } => {
-            reply.send(server.health().await).ok();
+            tell(reply, server.health().await);
         }
         // Whoever asked may have looked away: nothing is waiting then.
         Request::Optimise {
@@ -1782,7 +2063,7 @@ async fn answer_statistics(server: &Server, request: Request) {
             reply,
         } => {
             let facts = server.optimise(&statements, span, busy_ms).await;
-            reply.send(facts).ok();
+            tell(reply, facts);
         }
         Request::TryIndex {
             trial,
@@ -1797,7 +2078,7 @@ async fn answer_statistics(server: &Server, request: Request) {
             let mut reply = reply;
             tokio::select! {
                 tried = server.try_index(&trial, say) => {
-                    reply.send(tried).ok();
+                    tell(reply, tried);
                 }
                 () = reply.closed() => server.undo_trial().await,
             }
@@ -1808,21 +2089,26 @@ async fn answer_statistics(server: &Server, request: Request) {
             reply,
         } => {
             let compared = server.compare_rewrite(&query, &rewritten).await;
-            reply.send(compared).ok();
+            tell(reply, compared);
         }
         Request::ColumnStats { asked, reply } => {
-            reply.send(server.column_stats(&asked).await).ok();
+            tell(reply, server.column_stats(&asked).await);
         }
         Request::Profile {
             schema,
             table,
             reply,
         } => {
-            reply.send(server.profile(&schema, &table).await).ok();
+            tell(reply, server.profile(&schema, &table).await);
         }
         // `answer` sends no other here.
         _ => {}
     }
+}
+
+/// Tells whoever asked what came of it; nobody may be waiting any more.
+fn tell<T, E: Into<Error>>(reply: oneshot::Sender<Result<T, Error>>, read: Result<T, E>) {
+    reply.send(read.map_err(Into::into)).ok();
 }
 
 async fn answer(server: &mut Server, request: Request) {
@@ -1832,7 +2118,7 @@ async fn answer(server: &mut Server, request: Request) {
             first_page,
             reply,
         } => {
-            reply.send(server.run(&sql, first_page).await).ok();
+            tell(reply, server.run(&sql, first_page).await);
         }
         Request::Fetch {
             start,
@@ -1840,61 +2126,64 @@ async fn answer(server: &mut Server, request: Request) {
             columns,
             reply,
         } => {
-            reply.send(server.fetch(start, count, columns).await).ok();
+            tell(reply, server.fetch(start, count, columns).await);
         }
         Request::Transaction { reply } => {
             reply.send(Ok(server.transaction())).ok();
         }
         Request::Explain { sql, how, reply } => {
-            reply.send(server.explain(&sql, how).await).ok();
+            tell(reply, server.explain(&sql, how).await);
         }
         Request::Count { reply } => {
-            reply.send(server.count_rows().await).ok();
+            tell(reply, server.count_rows().await);
         }
         Request::Settle { reply } => {
-            reply.send(server.settle_after_cancel().await).ok();
+            tell(reply, server.settle_after_cancel().await);
         }
         Request::Close { reply } => {
-            reply.send(server.close_rows().await).ok();
+            tell(reply, server.close_rows().await);
         }
         Request::Catalog { reply } => {
             // Both in one round trip: the fingerprint says whether the
             // cached catalog changed.
             let read = tokio::try_join!(server.fingerprint(), server.catalog());
-            reply.send(read).ok();
+            tell(reply, read);
         }
         Request::Fingerprint { reply } => {
-            reply.send(server.fingerprint().await).ok();
+            tell(reply, server.fingerprint().await);
         }
         Request::Trouble { reply } => {
-            reply.send(server.trouble(WAITED).await).ok();
+            tell(reply, server.trouble(WAITED).await);
         }
         Request::Arrival { reply } => {
-            reply.send(server.arrival().await).ok();
+            tell(reply, server.arrival().await);
         }
         Request::ReadOnlyRows { sql, count, reply } => {
-            reply.send(server.read_only_rows(&sql, count).await).ok();
+            tell(reply, server.read_only_rows(&sql, count).await);
         }
         request if request.is_statistics() => answer_statistics(server, request).await,
         Request::Objects { reply } => {
-            reply.send(server.objects().await).ok();
+            tell(reply, server.objects().await);
         }
         Request::Databases { reply } => {
-            reply.send(server.databases().await).ok();
+            tell(reply, server.databases().await);
         }
         Request::Columns {
             schema,
             name,
             reply,
         } => {
-            reply.send(server.columns(&schema, &name).await).ok();
+            tell(reply, server.columns(&schema, &name).await);
         }
         Request::Table {
             schema,
             name,
             reply,
         } => {
-            reply.send(server.table(&schema, &name).await).ok();
+            let read = server.table(&schema, &name).await.map_err(Error::from);
+            reply
+                .send(read.map(|table| table.map(|table| Shape::Pg(Box::new(table)))))
+                .ok();
         }
         Request::Object {
             schema,
@@ -1902,10 +2191,10 @@ async fn answer(server: &mut Server, request: Request) {
             kind,
             reply,
         } => {
-            reply.send(server.object(&schema, &name, kind).await).ok();
+            tell(reply, server.object(&schema, &name, kind).await);
         }
         Request::ViewsMentioning { text, reply } => {
-            reply.send(server.views_mentioning(&text).await).ok();
+            tell(reply, server.views_mentioning(&text).await);
         }
         Request::OpenTableRows {
             table,
@@ -1922,6 +2211,21 @@ async fn answer(server: &mut Server, request: Request) {
 }
 
 impl Request {
+    /// Those about a table's rows, read by its key.
+    const fn is_of_rows(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenTableRows { .. }
+                | Self::TablePage { .. }
+                | Self::ExportPart { .. }
+                | Self::CountTable { .. }
+                | Self::RowValue { .. }
+                | Self::ReferencedRow { .. }
+                | Self::PlanRows { .. }
+                | Self::CommonValues { .. }
+        )
+    }
+
     /// Those `answer_statistics` answers.
     const fn is_statistics(&self) -> bool {
         matches!(
@@ -1938,7 +2242,6 @@ impl Request {
     }
 }
 
-/// Answers a request about a table's rows, read by key.
 /// A table's first rows in key order, or with `newest` its last, newest
 /// first.
 async fn table_rows(
@@ -1952,8 +2255,10 @@ async fn table_rows(
     } else {
         server.open_table_rows(&table.query(), count).await
     }
+    .map_err(Error::from)
 }
 
+/// Answers a request about a table's rows, read by key.
 async fn answer_table(server: &mut Server, request: Request) {
     match request {
         Request::Import {
@@ -1968,13 +2273,13 @@ async fn answer_table(server: &mut Server, request: Request) {
                 .ok();
         }
         Request::Origins { origins, reply } => {
-            reply.send(server.origins(&origins).await).ok();
+            tell(reply, server.origins(&origins).await);
         }
         Request::OwnerOf { name, reply } => {
-            reply.send(server.owner_of(&name).await).ok();
+            tell(reply, server.owner_of(&name).await);
         }
         Request::ReadWhole { sql, parts, reply } => {
-            reply.send(server.read_whole(&sql, &parts).await).ok();
+            tell(reply, server.read_whole(&sql, &parts).await);
         }
         Request::ExportPart {
             table,
@@ -1987,7 +2292,7 @@ async fn answer_table(server: &mut Server, request: Request) {
             let part = server
                 .export_part(&table.query(), after.as_deref(), count, &columns, how)
                 .await;
-            reply.send(part).ok();
+            tell(reply, part);
         }
         Request::TablePage { table, at, reply } => {
             let page = server
@@ -2000,10 +2305,10 @@ async fn answer_table(server: &mut Server, request: Request) {
                     at.columns,
                 )
                 .await;
-            reply.send(page).ok();
+            tell(reply, page);
         }
         Request::ApplyEdits { statements, reply } => {
-            reply.send(server.apply_edits(&statements).await).ok();
+            tell(reply, server.apply_edits(&statements).await);
         }
         Request::DraftedWrite {
             sql,
@@ -2016,7 +2321,7 @@ async fn answer_table(server: &mut Server, request: Request) {
                 .ok();
         }
         Request::CountTable { table, reply } => {
-            reply.send(server.count_table(&table.query()).await).ok();
+            tell(reply, server.count_table(&table.query()).await);
         }
         Request::RowValue {
             table,
@@ -2025,7 +2330,7 @@ async fn answer_table(server: &mut Server, request: Request) {
             reply,
         } => {
             let value = server.row_value(&table.query(), &key, &column).await;
-            reply.send(value).ok();
+            tell(reply, value);
         }
         Request::ReferencedRow {
             schema,
@@ -2037,10 +2342,10 @@ async fn answer_table(server: &mut Server, request: Request) {
             let row = server
                 .referenced_row(&schema, &table, &columns, &values)
                 .await;
-            reply.send(row).ok();
+            tell(reply, row);
         }
         Request::PlanRows { table, reply } => {
-            reply.send(server.plan_rows(&table.query()).await).ok();
+            tell(reply, server.plan_rows(&table.query()).await);
         }
         Request::CommonValues {
             schema,
@@ -2049,7 +2354,7 @@ async fn answer_table(server: &mut Server, request: Request) {
             reply,
         } => {
             let values = server.common_values(&schema, &table, &column).await;
-            reply.send(values).ok();
+            tell(reply, values);
         }
         // Answered by `answer`.
         _ => {}
@@ -2085,6 +2390,7 @@ pub(crate) mod server_tests {
             route: None,
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
+            lake: None,
         }
     }
 
@@ -2195,7 +2501,7 @@ pub(crate) mod server_tests {
         std::thread::sleep(Duration::from_millis(300));
         wait(connection.cancel(&io)).unwrap().unwrap();
         let error = waiting.join().unwrap().unwrap_err();
-        assert_eq!(error.sql_state(), Some("57014"), "{error}");
+        assert!(error.cancelled(), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         table_by_key(&connection);
@@ -2263,6 +2569,7 @@ mod tests {
             route,
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
+            lake: None,
         }
     }
 
@@ -2336,6 +2643,7 @@ mod tests {
             },
             replica: false,
             password,
+            lake: None,
         };
         // A second login's password, which older builds kept, always goes.
         let [ai, admin] = retired_accounts_for(7);
@@ -2344,6 +2652,8 @@ mod tests {
             accounts
                 .iter()
                 .cloned()
+                // It is no lake: a key to one's files goes too.
+                .chain([super::storage_account_for(7)])
                 .chain(retired_accounts_for(7))
                 .collect::<Vec<_>>()
         };
@@ -2389,6 +2699,7 @@ mod tests {
                 account: "connection-7-tls-key".into(),
                 password: "client key".into(),
             },
+            storage: Password::None,
         };
         let plain = runtime
             .block_on(Read::of(&target(None), credentials()))

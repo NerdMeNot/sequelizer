@@ -65,7 +65,9 @@ impl Shell {
                             }
                         })),
                 )
-                .child(Self::optimise_button(tab, running || blank, palette, cx))
+                .when(self.can().statement_stats, |bar| {
+                    bar.child(Self::optimise_button(tab, running || blank, palette, cx))
+                })
             })
             .children(self.link_note(palette))
             .children(self.transaction_marker(running, palette, cx))

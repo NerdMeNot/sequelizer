@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use duckdb::arrow::array::{Array, ArrayRef, StringArray, StructArray};
 use duckdb::arrow::util::display::{ArrayFormatter, FormatOptions};
 use sequelizer_engine::filter::Family;
-use sequelizer_engine::result::{CELL_LIMIT, Cell, Page, ResultColumn, Rows};
+use sequelizer_engine::result::{CELL_LIMIT, Cell, Page, ResultColumn};
 
 use crate::catalog::Row;
 use crate::sql::{body, first_word};
@@ -122,7 +122,7 @@ fn column(name: &str, type_name: &str) -> ResultColumn {
 
 /// The query with every value as text, cut to one character more than a
 /// page keeps, so a page knows it was cut.
-fn as_text(sql: &str, columns: usize, limit: Option<usize>) -> Result<String> {
+pub(crate) fn as_text(sql: &str, columns: usize, limit: Option<usize>) -> Result<String> {
     let mut text = String::from("SELECT ");
     for at in 0..columns {
         let comma = if at == 0 { "" } else { ", " };
@@ -252,6 +252,18 @@ impl<'c> OpenRows<'c> {
             Cell::Text { text, .. } => Some(text),
             Cell::Null => None,
         })
+    }
+
+    /// Lets the connection go for something else to run on it; the rows
+    /// kept stay, and the query runs again if more are asked for. `false`
+    /// when it can't: a statement that may run only once is read to its
+    /// end first, unless that fails.
+    pub fn pause(&mut self) -> bool {
+        if self.query.is_none() {
+            while matches!(self.take(), Ok(true)) {}
+        }
+        self.statement = None;
+        self.query.is_some() || self.len.is_some()
     }
 
     /// The query from its start, for rows no longer kept.
@@ -405,34 +417,22 @@ pub(crate) fn read_text(
 }
 
 impl Lake {
-    /// A query's first rows, read where nothing can be written and apart
-    /// from the person's transaction and open rows.
-    pub fn read_only_rows(&self, sql: &str, count: u32) -> Result<Rows> {
+    /// A query's columns and first rows, read where nothing can be written
+    /// and apart from the person's transaction and open rows.
+    pub fn read_only_rows(&self, sql: &str, count: u32) -> Result<(Box<[ResultColumn]>, Page)> {
         self.side.execute_batch("BEGIN TRANSACTION READ ONLY")?;
         let read = self.one_read(sql, count);
         self.side.execute_batch("ROLLBACK")?;
         read
     }
 
-    fn one_read(&self, sql: &str, count: u32) -> Result<Rows> {
+    fn one_read(&self, sql: &str, count: u32) -> Result<(Box<[ResultColumn]>, Page)> {
         // DuckDB runs the statements before the last as it prepares, so
         // one that ends the transaction could come first.
         crate::ai::only_select(&self.side, sql)?;
         let columns = described(&self.side, sql)?;
-        let limit = usize::try_from(count).unwrap_or(usize::MAX);
-        let mut rows = read_text(
-            &self.side,
-            sql,
-            columns.len(),
-            Some(limit.saturating_add(1)),
-        )?;
-        let more = rows.len() > limit;
-        rows.truncate(limit);
-        Ok(Rows {
-            columns: columns.into_iter().map(|column| column.name).collect(),
-            rows,
-            more,
-            withheld: Box::new([]),
-        })
+        let mut rows = OpenRows::of_query(&self.side, sql, columns)?;
+        let page = rows.fetch(0, count)?;
+        Ok((rows.columns, page))
     }
 }

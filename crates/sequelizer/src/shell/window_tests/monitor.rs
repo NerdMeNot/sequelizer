@@ -203,7 +203,7 @@ fn monitor_is_there_before_the_server_answers(cx: &mut TestAppContext) {
     let mut nowhere = target();
     nowhere.database = "sqz_not_there".into();
     let opening = Opening::Connect {
-        target: nowhere,
+        target: Box::new(nowhere),
         credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
         label: "dev".into(),
         saved: None,

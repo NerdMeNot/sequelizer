@@ -12,6 +12,7 @@ use gpui::{
     Focusable as _, IntoElement, ParentElement as _, SharedString, Stateful, Styled as _,
     Subscription, Task, WeakEntity, Window, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::lake::LakeCatalog;
 use sequelizer_engine::{AiAccess, ConnectProblem, TlsMode};
 use sequelizer_store::{
     ConnectionSettings, HistoryEntry, Joining, PasswordFrom, SavedConnection, Scope,
@@ -169,6 +170,7 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
         joining: Joining::Group(saved.group.id),
         replica: saved.replica,
         password: &PasswordFrom::System,
+        lake: saved.lake.as_ref(),
     }
 }
 
@@ -1011,32 +1013,36 @@ fn ai_row(saved: &SavedConnection, palette: &Palette, cx: &Context<Connections>)
         )))
 }
 
+/// One fact on a saved connection's page; `quiet` for one that says there
+/// is none.
+fn fact(name: &'static str, value: String, mono: bool, quiet: bool, palette: &Palette) -> Div {
+    div()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(
+            div()
+                .w(px(88.))
+                .flex_none()
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(mono, Type::mono)
+                .when(quiet, |d| d.text_color(rgb(palette.muted)))
+                .child(value),
+        )
+}
+
 /// Everything kept about it, without opening the form.
 fn details(saved: &SavedConnection, palette: &Palette) -> Div {
-    let fact = |name: &'static str, value: String, mono: bool, quiet: bool| {
-        div()
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .child(
-                div()
-                    .w(px(88.))
-                    .flex_none()
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(mono, Type::mono)
-                    .when(quiet, |d| d.text_color(rgb(palette.muted)))
-                    .child(value),
-            )
-    };
+    let fact = |name, value, mono, quiet| fact(name, value, mono, quiet, palette);
     let password = match saved.password {
         PasswordFrom::System => "Kept on this Mac",
         PasswordFrom::Ask => "Asked each time, never kept",
@@ -1055,16 +1061,43 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
         .as_ref()
         .map(|v| format!("{} {v}", saved.engine.display_name()));
     let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(S1));
-    div()
-        .flex()
-        .gap(px(S6))
-        .px(px(PAGE))
-        .py(px(S4))
-        .rounded(px(RADIUS_LARGE))
-        .border_1()
-        .border_color(rgb(palette.line))
-        .child(
+    let lists = saved.lake.as_ref().map(|lake| {
+        fact(
+            "Listed in",
+            lake.catalog.display_name().to_owned(),
+            false,
+            false,
+        )
+    });
+    let opened = match server {
+        Some(server) => fact("Server", server, false, false),
+        None => fact("Server", "Not opened yet".to_owned(), false, true),
+    };
+    // A lake says how its files are reached where a server has a tunnel.
+    let through = match (&saved.lake, tunnel) {
+        (Some(lake), _) => match &lake.keys {
+            Some(keys) => fact(
+                "Its files",
+                keys.store.display_name().to_owned(),
+                false,
+                false,
+            ),
+            None => fact("Its files", "No key needed".to_owned(), false, true),
+        },
+        (None, Some(tunnel)) => fact("SSH tunnel", tunnel, true, false),
+        (None, None) => fact("SSH tunnel", "None".to_owned(), false, true),
+    };
+    let file = saved.lake.as_ref().and_then(|lake| lake.catalog.path());
+    let (left, right) = match file {
+        Some(path) => (
             column()
+                .children(lists)
+                .child(fact("File", path.to_owned(), true, false)),
+            column().child(through).child(opened),
+        ),
+        None => (
+            column()
+                .children(lists)
                 .child(fact(
                     "Host",
                     format!("{}:{}", saved.host, saved.port),
@@ -1074,19 +1107,22 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
                 .child(fact("Database", saved.database.to_string(), true, false))
                 .child(fact("User", saved.user.to_string(), true, false))
                 .child(fact("Password", password.to_owned(), false, false)),
-        )
-        .child(
             column()
                 .child(fact("Encryption", encryption.to_owned(), false, false))
-                .child(match tunnel {
-                    Some(tunnel) => fact("SSH tunnel", tunnel, true, false),
-                    None => fact("SSH tunnel", "None".to_owned(), false, true),
-                })
-                .child(match server {
-                    Some(server) => fact("Server", server, false, false),
-                    None => fact("Server", "Not opened yet".to_owned(), false, true),
-                }),
-        )
+                .child(through)
+                .child(opened),
+        ),
+    };
+    div()
+        .flex()
+        .gap(px(S6))
+        .px(px(PAGE))
+        .py(px(S4))
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .child(left)
+        .child(right)
 }
 
 /// An environment's tile, ringed when it is the one shown.
@@ -1106,8 +1142,20 @@ fn tile(palette: &Palette, on: bool) -> Div {
         .when(on, |d| d.bg(rgb(palette.dock)))
 }
 
-/// Where `saved` goes, as a URL; never with a password.
+/// Where `saved` goes, as a URL, or a lake as `ATTACH` takes it; never
+/// with a password.
 fn url(saved: &SavedConnection) -> String {
+    match saved.lake.as_ref().map(|lake| &lake.catalog) {
+        Some(LakeCatalog::DuckDb { path }) => return format!("ducklake:{path}"),
+        Some(LakeCatalog::Sqlite { path }) => return format!("ducklake:sqlite:{path}"),
+        Some(LakeCatalog::Postgres { .. }) => {
+            return format!(
+                "ducklake:postgres:host={} port={} user={} dbname={}",
+                saved.host, saved.port, saved.user, saved.database
+            );
+        }
+        None => {}
+    }
     format!(
         "{}://{}@{}:{}/{}",
         saved.engine.url_scheme(),

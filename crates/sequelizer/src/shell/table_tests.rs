@@ -157,6 +157,8 @@ fn bench_with<'a>(
                 source: crate::editor::Source::default(),
                 confirm: confirm.map(Into::into),
                 uses: cx.new(|_| super::super::uses::Uses::default()),
+                can: sequelizer_engine::Engine::Postgres
+                    .capabilities(sequelizer_engine::Version::new(17, 0)),
             },
             window,
             cx,

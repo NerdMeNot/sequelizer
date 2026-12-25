@@ -14,6 +14,8 @@ server-tests = []
 [dependencies]
 sequelizer-context.workspace = true
 sequelizer-engine.workspace = true
+# Telling one statement from two before DuckDB sees either.
+sequelizer-sql.workspace = true
 duckdb.workspace = true
 thiserror.workspace = true
 

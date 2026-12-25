@@ -27,6 +27,7 @@ mod files;
 mod form;
 mod form_view;
 mod guess;
+mod lake;
 mod save_as;
 mod saved;
 mod steps;

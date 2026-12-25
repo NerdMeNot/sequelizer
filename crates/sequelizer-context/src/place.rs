@@ -62,13 +62,23 @@ impl<'a> Place<'a> {
 }
 
 /// The brief's list of places, and how what no screen does is done.
-pub(crate) fn write_places(text: &mut String) {
+pub(crate) fn write_places(text: &mut String, lake: bool) {
     text.push_str(
         "\nSequelizer's screens. When a question is better answered or acted on in another screen than the one the person is on, answer what you can in a sentence or two, then link to it on its own line as [Open <screen>](sequelizer:<id>). The person decides whether to go; a link never does anything by itself. Link only to these, and only when it helps:\n\
          - query: a new query tab, to write and run SQL\n\
          - database: the database's own page (its tables, most used first, and what they mean)\n\
-         - saved: the SQL the person saved\n\
-         - monitor: the server now: who is connected, what runs, who waits on whom, replicas\n\
+         - saved: the SQL the person saved\n",
+    );
+    if lake {
+        text.push_str(
+            "- table/<schema.table>: one table's columns, data, history of changes and files; add .<column> to point at one column\n\
+             - No screen changes the lake: its upkeep (merging files, letting go of old snapshots) and putting a table back as it was are SQL the person runs in Query. Asked for one, write it, and say in a line what it changes, never that it has run.\n",
+        );
+        text.push_str(crate::brief::LAKE_RULE);
+        return;
+    }
+    text.push_str(
+        "- monitor: the server now: who is connected, what runs, who waits on whom, replicas\n\
          - optimise: what would make it faster: slow queries, indexes to add or drop, tables to vacuum\n\
          - table/<schema.table>: one table's columns, data, indexes and grants; add .<column> to point at one column\n",
     );
@@ -115,7 +125,7 @@ mod tests {
     #[test]
     fn what_no_screen_does_is_written_as_sql() {
         let mut text = String::new();
-        write_places(&mut text);
+        write_places(&mut text, false);
         assert!(text.contains("grants, row security, server settings"));
         assert!(
             !text.contains("admin/"),

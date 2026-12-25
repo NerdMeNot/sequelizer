@@ -1,18 +1,19 @@
 //! The SQL of a table's overview (`sequelizer_context::ask::overview`):
 //! one row of counts, rows a month, and a breakdown a column. Read through
 //! the AI's read-only session, so its checks apply; a large table is read
-//! through a sample (`TABLESAMPLE SYSTEM`), which the caller says.
+//! through a sample ([`Dialect::sample`]), which the caller says. Written
+//! so that a lake's SQL reads it too.
 
 use sequelizer_context::ask::overview::{GROUPS_SHOWN, MONTHS_SHOWN, Plan, VALUES_SHOWN};
+
+use sequelizer_engine::Dialect;
 
 use crate::quote::quote_ident;
 
 /// The table, quoted, with its sample.
-fn from(plan: &Plan<'_>) -> String {
+fn from(plan: &Plan<'_>, dialect: Dialect) -> String {
     let name = &plan.table.name;
-    let sample = plan
-        .sample
-        .map_or(String::new(), |p| format!(" TABLESAMPLE SYSTEM ({p})"));
+    let sample = plan.sample.map_or_else(String::new, |p| dialect.sample(p));
     format!(
         "{}.{}{sample}",
         quote_ident(&name.schema),
@@ -23,7 +24,7 @@ fn from(plan: &Plan<'_>) -> String {
 /// One row: the rows, each counted column's filled rows in the plan's
 /// order, then the time column's first and last, as dates.
 #[must_use]
-pub fn counts(plan: &Plan<'_>) -> String {
+pub fn counts(plan: &Plan<'_>, dialect: Dialect) -> String {
     let mut parts = vec!["count(*)".to_owned()];
     parts.extend(
         plan.counted
@@ -35,24 +36,24 @@ pub fn counts(plan: &Plan<'_>) -> String {
         parts.push(format!("min({time})::date::text"));
         parts.push(format!("max({time})::date::text"));
     }
-    format!("SELECT {} FROM {}", parts.join(", "), from(plan))
+    format!("SELECT {} FROM {}", parts.join(", "), from(plan, dialect))
 }
 
 /// Rows a month, newest first: `2026-11` and its count.
 #[must_use]
-pub fn months(plan: &Plan<'_>) -> Option<String> {
+pub fn months(plan: &Plan<'_>, dialect: Dialect) -> Option<String> {
     let time = quote_ident(&plan.time?.name);
     Some(format!(
-        "SELECT to_char(date_trunc('month', {time}), 'YYYY-MM'), count(*) FROM {} \
+        "SELECT left(date_trunc('month', {time})::date::text, 7), count(*) FROM {} \
          WHERE {time} IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT {MONTHS_SHOWN}",
-        from(plan)
+        from(plan, dialect)
     ))
 }
 
 /// Each breakdown's values with their counts, most first, one more than
 /// shown.
 #[must_use]
-pub fn groups<'t>(plan: &Plan<'t>) -> Vec<(&'t str, String)> {
+pub fn groups<'t>(plan: &Plan<'t>, dialect: Dialect) -> Vec<(&'t str, String)> {
     plan.groups
         .iter()
         .take(GROUPS_SHOWN)
@@ -62,7 +63,7 @@ pub fn groups<'t>(plan: &Plan<'t>) -> Vec<(&'t str, String)> {
                 &*column.name,
                 format!(
                     "SELECT {quoted}::text, count(*) FROM {} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {}",
-                    from(plan),
+                    from(plan, dialect),
                     VALUES_SHOWN + 1
                 ),
             )
@@ -91,13 +92,16 @@ mod tests {
         };
         let plan = plan(&table, None);
         assert_eq!(
-            counts(&plan),
+            counts(&plan, Dialect::Postgres),
             "SELECT count(*), count(\"status\"), count(\"placed_at\"), \
              min(\"placed_at\")::date::text, max(\"placed_at\")::date::text \
              FROM \"public\".\"orders\" TABLESAMPLE SYSTEM (5)"
         );
-        assert!(months(&plan).is_some_and(|m| m.contains("date_trunc('month', \"placed_at\")")));
-        let groups = groups(&plan);
+        assert!(
+            months(&plan, Dialect::Postgres)
+                .is_some_and(|m| m.contains("date_trunc('month', \"placed_at\")"))
+        );
+        let groups = groups(&plan, Dialect::Postgres);
         assert_eq!(groups.len(), 1);
         assert!(groups[0].1.ends_with("LIMIT 7"));
     }

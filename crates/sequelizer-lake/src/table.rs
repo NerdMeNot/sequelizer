@@ -245,7 +245,7 @@ impl Lake {
         Ok(Page::from_cells(start, columns, cells)?)
     }
 
-    fn reading(&self) -> &duckdb::Connection {
+    pub(crate) fn reading(&self) -> &duckdb::Connection {
         if self.transaction().is_open() {
             &self.person
         } else {
@@ -430,19 +430,84 @@ impl Lake {
         }
     }
 
-    /// The statement that would make a table again.
-    pub fn table_ddl(&self, schema: &str, table: &str, options: DdlOptions) -> Result<Script> {
-        let mut script = Script {
-            text: String::new(),
-            sections: Vec::new(),
-        };
+    /// A table's details, and what its DDL needs besides.
+    pub fn whole_table(&self, schema: &str, table: &str) -> Result<Option<Table>> {
         let Some(details) = self.table(schema, table)? else {
-            return Ok(script);
+            return Ok(None);
         };
-        let partitions = self.partitions(schema, table)?;
-        ddl(&mut script, (schema, table), &details, &partitions, options);
-        Ok(script)
+        Ok(Some(Table {
+            details,
+            partitions: self.partitions(schema, table)?.into(),
+        }))
     }
+}
+
+/// One table as its page shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    pub details: sequelizer_engine::TableDetails,
+    /// What its files are split by, as DDL writes it.
+    pub partitions: Box<[Box<str>]>,
+}
+
+/// The statement that would make a table again.
+#[must_use]
+pub fn table_ddl(schema: &str, name: &str, table: &Table, options: DdlOptions) -> Script {
+    let mut script = Script {
+        text: String::new(),
+        sections: Vec::new(),
+    };
+    ddl(
+        &mut script,
+        (schema, name),
+        &table.details,
+        &table.partitions,
+        options,
+    );
+    script
+}
+
+/// A view's definition as the statement that puts it in place of the one
+/// there is, to edit.
+#[must_use]
+pub fn replace_view(schema: &str, name: &str, definition: &str) -> String {
+    format!(
+        "CREATE OR REPLACE VIEW {} AS\n{}",
+        plain_table(schema, name),
+        definition.trim_end().trim_end_matches(';')
+    )
+}
+
+/// The statement that shows an object's rows.
+#[must_use]
+pub fn open_sql(schema: &str, name: &str) -> String {
+    format!("SELECT * FROM {}", plain_table(schema, name))
+}
+
+/// A table's rows, only `columns` of them.
+#[must_use]
+pub fn columns_sql(schema: &str, name: &str, columns: &[&str]) -> String {
+    let columns: Vec<String> = columns.iter().map(|column| plain_name(column)).collect();
+    format!(
+        "SELECT {} FROM {}",
+        columns.join(", "),
+        plain_table(schema, name)
+    )
+}
+
+/// The SQL for the value at `path` in a JSON column, as text:
+/// `meta->>'$."device"."os"'`.
+#[must_use]
+pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    use sequelizer_engine::json::Step;
+    let path: String = path
+        .iter()
+        .map(|step| match step {
+            Step::Key(key) => format!(".\"{}\"", key.replace('"', "\\\"")),
+            Step::Index(at) => format!("[{at}]"),
+        })
+        .collect();
+    format!("{}->>{}", plain_name(column), literal(&format!("${path}")))
 }
 
 fn first(rows: &[Row]) -> Option<&Row> {

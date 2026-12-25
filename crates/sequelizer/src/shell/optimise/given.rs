@@ -6,7 +6,6 @@ use gpui::{
     AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Styled,
     Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_pg::Error;
 use sequelizer_pg::optimise::CantTry;
 
 use super::Optimise;
@@ -38,10 +37,10 @@ pub(super) struct Asking {
 }
 
 /// The parameters only a person can say, if that is what went wrong.
-pub(super) fn missing(error: &Error) -> Option<Vec<u32>> {
+pub(super) fn missing(error: &crate::db::Error) -> Option<Vec<u32>> {
     match error {
         // Copied out of the error, which is said in its place otherwise.
-        Error::CantTry(why) => match &**why {
+        crate::db::Error::Pg(sequelizer_pg::Error::CantTry(why)) => match &**why {
             CantTry::NoValues(missing) => Some(missing.to_vec()),
             _ => None,
         },

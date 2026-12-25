@@ -354,6 +354,7 @@ mod tests {
         let all = notices(&lines);
         assert_eq!(all[0].name, "Inter (font)");
         assert_eq!(all[2].licence, "MIT");
+        assert!(all[3].name.starts_with("DuckDB "));
         for notice in &all {
             let read: usize = notice.parts.iter().map(ExactSizeIterator::len).sum();
             assert!(read > 0, "{} has no notice", notice.name);
@@ -367,7 +368,8 @@ mod tests {
                 .parse()
                 .ok()
         });
-        assert_eq!(crates, Some(all.len() - 3));
+        // The rest are what the app bundles.
+        assert_eq!(crates, Some(all.len() - 4));
         for (title, range) in named.iter().filter(|(t, _)| !t.starts_with("Crates")) {
             let last = range.end - 1;
             if !title.starts_with("Used by") && !title.contains("): ") {

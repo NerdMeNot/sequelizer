@@ -113,6 +113,7 @@ impl Shell {
         }
         self.place_optimise(cx);
         self.place_monitor(cx);
+        self.place_lake(cx);
     }
 
     /// The catalog was read: Questions finds columns and filters in it.

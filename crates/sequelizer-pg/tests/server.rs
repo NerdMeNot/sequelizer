@@ -2540,7 +2540,7 @@ async fn rows_are_read_whole_and_leave_the_session_as_it_was() {
     server.run("COMMIT", 10).await.unwrap();
 
     // Nobody listening: it stops early, and the session is usable.
-    let (parts, heard) = tokio::sync::mpsc::channel(1);
+    let (parts, heard) = tokio::sync::mpsc::channel::<sequelizer_pg::whole::WholeRows>(1);
     drop(heard);
     assert!(server.read_whole(sql, &parts).await.unwrap() < 702);
     let (total, _) = read(&mut server, sql).await;
@@ -5904,6 +5904,7 @@ async fn probes_say_what_is_there() {
 #[tokio::test]
 async fn a_persons_words_are_held_against_the_rows() {
     use sequelizer_context::atlas::{Probe, Seen};
+    use sequelizer_engine::Dialect;
     use sequelizer_pg::atlas::{probe_sql, seen};
 
     let db = admin().await;
@@ -5968,7 +5969,11 @@ async fn a_persons_words_are_held_against_the_rows() {
             },
         ),
     ] {
-        let sql = probe_sql(&Name::new("sqz_against", "refunds"), &probe);
+        let sql = probe_sql(
+            &Name::new("sqz_against", "refunds"),
+            &probe,
+            Dialect::Postgres,
+        );
         let rows = ai.read(&sql).await.unwrap();
         assert_eq!(seen(&probe, &rows.rows), Some(expected), "{sql}");
     }
@@ -5983,6 +5988,7 @@ async fn a_persons_words_are_held_against_the_rows() {
 #[tokio::test]
 async fn the_atlas_probes_read_ranges_codes_and_unmatched_joins() {
     use sequelizer_context::atlas::{Probe, Seen};
+    use sequelizer_engine::Dialect;
     use sequelizer_pg::atlas::{probe_sql, seen};
 
     let db = admin().await;
@@ -6004,7 +6010,10 @@ async fn the_atlas_probes_read_ranges_codes_and_unmatched_joins() {
         .unwrap();
     let payouts = Name::new("sqz_atlas", "payouts");
     let read = async |ai: &mut AiSession<'_>, probe: &Probe| {
-        let rows = ai.read(&probe_sql(&payouts, probe)).await.unwrap();
+        let rows = ai
+            .read(&probe_sql(&payouts, probe, Dialect::Postgres))
+            .await
+            .unwrap();
         seen(probe, &rows.rows).unwrap()
     };
     assert_eq!(

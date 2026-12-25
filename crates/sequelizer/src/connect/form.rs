@@ -11,6 +11,7 @@
 //! never sees one; it keeps the certificates.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -23,9 +24,10 @@ use sequelizer_store::{
     ConnectionSettings, Environment, Joining, KeptFile, PasswordFrom, SavedConnection, TlsFiles,
 };
 
+use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
 use super::{files, guess};
-use crate::db::{self, Connection, Credentials, Password, Target, TlsCopies};
+use crate::db::{self, Connection, Credentials, LakeTarget, Password, Target, TlsCopies};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -46,12 +48,14 @@ pub enum FormEvent {
     EnvironmentAdded,
 }
 
-/// The ways to say where the database is.
+/// The ways to say where the database is; for a lake, its address, what
+/// lists its tables (`Details`) and its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Url,
     Details,
     Ssh,
+    Files,
 }
 
 /// The pickers of Save as.
@@ -178,6 +182,8 @@ pub struct Form {
     pub(super) port: Entity<TextField>,
     pub(super) database: Entity<TextField>,
     pub(super) user: Entity<TextField>,
+    /// What a lake needs besides.
+    pub(super) lake: LakeFields,
     pub(super) password: Entity<TextField>,
     /// Kept by Sequelizer once the server accepts it, or asked each time.
     pub(super) password_from: PasswordFrom,
@@ -240,6 +246,7 @@ struct Typed {
     replica: bool,
     password: PasswordFrom,
     files: TlsFiles,
+    lake: Option<LakeTarget>,
 }
 
 impl Typed {
@@ -262,6 +269,7 @@ impl Typed {
             },
             replica: self.replica,
             password: &self.password,
+            lake: self.lake.as_ref().map(|lake| &lake.place),
         }
     }
 
@@ -270,7 +278,7 @@ impl Typed {
     /// (`windows::prepared`).
     fn target(&self) -> Target {
         // The target travels to the IO thread on its own.
-        let bytes = |file: &KeptFile| std::sync::Arc::from(&*file.pem);
+        let bytes = |file: &KeptFile| Arc::from(&*file.pem);
         Target {
             host: self.host.clone(),
             port: self.port,
@@ -279,6 +287,7 @@ impl Typed {
             tls: self.tls.into(),
             route: self.route.clone(),
             trusted_hosts: Box::default(),
+            lake: self.lake.clone().map(Arc::new),
             tls_files: TlsCopies {
                 saved: None,
                 ca: self.files.ca.as_ref().map(bytes),
@@ -294,6 +303,8 @@ impl Focusable for Form {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.tab {
             Tab::Url => self.url.read(cx).focus_handle(cx),
+            Tab::Files => self.first_lake_field().read(cx).focus_handle(cx),
+            Tab::Details if self.is_file() => self.first_lake_field().read(cx).focus_handle(cx),
             Tab::Details => self.host.read(cx).focus_handle(cx),
             Tab::Ssh => self.bastion.read(cx).focus_handle(cx),
         }
@@ -309,12 +320,12 @@ impl std::fmt::Debug for Form {
 }
 
 /// A field for plain text.
-fn plain(text: &str, placeholder: &'static str, cx: &mut App) -> Entity<TextField> {
+pub(super) fn plain(text: &str, placeholder: &'static str, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| TextField::new(text, cx).with_placeholder(placeholder))
 }
 
 /// A field for a secret: dots; when editing, empty means the one kept.
-fn secret(editing: bool, cx: &mut App) -> Entity<TextField> {
+pub(super) fn secret(editing: bool, cx: &mut App) -> Entity<TextField> {
     let hint = if editing { "Unchanged" } else { "" };
     cx.new(|cx| TextField::new("", cx).secret().with_placeholder(hint))
 }
@@ -355,7 +366,7 @@ impl Form {
         let url = cx.new(|cx| {
             TextField::new("", cx)
                 .mono()
-                .with_placeholder("postgres://user@host:5432/database")
+                .with_placeholder(address_hint(engine))
         });
         let name = plain(saved.map_or("", |s| &s.name), "", cx);
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
@@ -367,6 +378,7 @@ impl Form {
         let (bastion, bastion_port, ssh_user, ssh_passphrase) =
             tunnel_fields(route, saved.is_some(), cx);
         let key = Key::of(route);
+        let lake = LakeFields::new(saved, cx);
         let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
@@ -381,7 +393,9 @@ impl Form {
                 &bastion_port,
                 &ssh_user,
                 &ssh_passphrase,
-            ],
+            ]
+            .into_iter()
+            .chain(lake.fields()),
             &url,
             &env_query,
             cx,
@@ -399,11 +413,7 @@ impl Form {
             soon: None,
             taken: Vec::new(),
             heading: None,
-            tab: if saved.is_some() {
-                Tab::Details
-            } else {
-                Tab::Url
-            },
+            tab: saved.map_or(Tab::Url, |_| Tab::Details),
             url,
             url_problem: None,
             password_from: saved.map_or(PasswordFrom::System, |s| s.password),
@@ -437,6 +447,7 @@ impl Form {
             port,
             database,
             user,
+            lake,
             password,
             bastion,
             bastion_port,
@@ -457,13 +468,13 @@ impl Form {
 
     /// Hears the fields: anything typed makes the last result stale, a
     /// URL is read into the others, and return connects.
-    fn listen(
-        plain: [&Entity<TextField>; 10],
+    fn listen<'f>(
+        plain: impl Iterator<Item = &'f Entity<TextField>>,
         url: &Entity<TextField>,
         env_query: &Entity<TextField>,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
-        let typed = plain.into_iter().map(|field| {
+        let typed = plain.map(|field| {
             cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Changed => form.edited(cx),
                 FieldEvent::Submit => form.connect(cx),
@@ -547,6 +558,7 @@ impl Form {
         if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
+        self.drive_lake(cx);
         if connect {
             if self.reading.files == 0 {
                 self.connect(cx);
@@ -589,7 +601,7 @@ impl Form {
     /// under, shown in the empty Name field.
     fn follow_defaults(&mut self, cx: &mut Context<Self>) {
         let host: Box<str> = self.host.read(cx).text().trim().into();
-        let database: Box<str> = self.database.read(cx).text().trim().into();
+        let database: Box<str> = self.called(cx).into();
         if !self.chosen.tls {
             self.tls = if guess::on_this_mac(&host) {
                 TlsMode::Off
@@ -610,10 +622,7 @@ impl Form {
     /// The name it will be saved under, shown in the empty Name field.
     fn name_follows(&self, cx: &mut Context<Self>) {
         let placeholder = guess::free_name(
-            guess::default_name(
-                self.database.read(cx).text().trim(),
-                self.host.read(cx).text().trim(),
-            ),
+            guess::default_name(self.called(cx), self.server(cx)),
             &self.taken,
         );
         self.name.update(cx, |field, cx| {
@@ -630,13 +639,30 @@ impl Form {
         if text.is_empty() {
             return self.edited(cx);
         }
-        let read = match db::read_address(self.engine, &text) {
-            Ok(read) => read,
-            Err(error) => {
-                self.url_problem = Some(format!("This can’t be read yet: {error}").into());
+        // A lake's address says so itself, whichever engine was picked.
+        if let Some(pasted) = sequelizer_lake::read_address(&text) {
+            if !self.is_edit() {
+                self.engine = Engine::DuckLake;
+            }
+            if self.is_lake() {
+                self.lake_pasted(pasted, cx);
                 return self.edited(cx);
             }
-        };
+        }
+        match db::read_address(&text) {
+            Ok(read) => self.fill_server(&read, cx),
+            Err(error) => self.unreadable(&error),
+        }
+        self.edited(cx);
+    }
+
+    /// Why what was pasted can't be read.
+    pub(super) fn unreadable(&mut self, error: &db::Error) {
+        self.url_problem = Some(format!("This can’t be read yet: {error}").into());
+    }
+
+    /// A PostgreSQL server's address, each part in its field.
+    pub(super) fn fill_server(&mut self, read: &db::ParsedUrl, cx: &mut Context<Self>) {
         let fill = |field: &Entity<TextField>, value: &str, cx: &mut Context<Self>| {
             field.update(cx, |f, cx| f.set_text(value, cx));
         };
@@ -660,29 +686,52 @@ impl Form {
             }
             None => self.chosen.tls = false,
         }
-        self.edited(cx);
+    }
+
+    /// The server's host, where there is one.
+    pub(super) fn server<'a>(&'a self, cx: &'a App) -> &'a str {
+        if self.is_file() {
+            ""
+        } else {
+            self.host.read(cx).text().trim()
+        }
     }
 
     /// Whether there is something to connect to: where, what and as whom.
     pub(super) fn filled(&self, cx: &App) -> bool {
-        [&self.host, &self.database, &self.user]
-            .into_iter()
-            .all(|field| !field.read(cx).text().trim().is_empty())
+        let server = self.is_file()
+            || [&self.host, &self.database, &self.user]
+                .into_iter()
+                .all(|field| !field.read(cx).text().trim().is_empty());
+        server && (!self.is_lake() || self.lake_filled(cx))
     }
 
     /// The form as settings, or why it cannot be used yet.
     fn typed(&self, cx: &App) -> Result<Typed, Box<str>> {
         let text = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
-        let (host, database, user) = (text(&self.host), text(&self.database), text(&self.user));
+        let lake = if self.is_lake() {
+            Some(self.lake.place(cx)?)
+        } else {
+            None
+        };
+        let (host, database, user) = if self.is_file() {
+            (Box::from(""), self.called(cx).into(), Box::from(""))
+        } else {
+            (text(&self.host), text(&self.database), text(&self.user))
+        };
         let missing: Vec<&str> = [("host", &host), ("database", &database), ("user", &user)]
             .into_iter()
-            .filter(|(_, value)| value.is_empty())
+            .filter(|(_, value)| value.is_empty() && !self.is_file())
             .map(|(what, _)| what)
             .collect();
         if !missing.is_empty() {
             return Err(format!("Fill in the {}.", missing.join(", ")).into());
         }
-        let port = guess::port(self.port.read(cx).text(), self.engine.default_port())?;
+        let port = if self.is_file() {
+            0
+        } else {
+            guess::port(self.port.read(cx).text(), self.engine.default_port())?
+        };
         let name = text(&self.name);
         let name: Box<str> = if name.is_empty() {
             guess::free_name(guess::default_name(&database, &host), &self.taken).into()
@@ -694,7 +743,10 @@ impl Form {
         } else {
             name
         };
-        if self.tls == TlsMode::Off && (self.ca.is_some() || self.client.is_some()) {
+        if self.tls == TlsMode::Off
+            && !self.is_file()
+            && (self.ca.is_some() || self.client.is_some())
+        {
             return Err(
                 "Encryption is off, so the certificates chosen would go unused: pick Required or Verify the server, or remove them."
                     .into(),
@@ -720,7 +772,12 @@ impl Form {
             // Typed owns what it saves; the form keeps its pick.
             environment: self.environment.clone(),
             ai_access,
-            route: self.route(cx)?,
+            // No tunnel to a lake's catalog yet.
+            route: if self.is_lake() {
+                None
+            } else {
+                self.route(cx)?
+            },
             group: self.group,
             replica: self.replica && self.group.is_some(),
             password: self.password_from,
@@ -729,6 +786,7 @@ impl Form {
                 ca: self.ca.clone(),
                 client_cert: self.client.as_ref().map(|c| c.cert.clone()),
             },
+            lake,
         })
     }
 
@@ -780,7 +838,7 @@ impl Form {
         self.name.update(cx, |f, cx| {
             f.set_text(&format!("{} copy", original.name), cx);
         });
-        for field in [&self.password, &self.ssh_passphrase] {
+        for field in [&self.password, &self.ssh_passphrase, &self.lake.key_secret] {
             field.update(cx, |f, cx| {
                 f.set_placeholder("");
                 cx.notify();
@@ -1095,6 +1153,7 @@ impl Form {
                 _ => None,
             },
             tls_key: self.client.as_ref().and_then(|c| c.key.clone()),
+            storage: self.new_store_secret(cx),
             keep_password: typed.password == PasswordFrom::System,
             typed,
         })
@@ -1170,6 +1229,7 @@ struct Attempt {
     passphrase: Option<Box<str>>,
     key_file: Option<Box<str>>,
     tls_key: Option<Box<str>>,
+    storage: Option<Box<str>>,
     /// Keep the password once accepted.
     keep_password: bool,
 }
@@ -1192,6 +1252,7 @@ impl Attempt {
             passphrase: given(&self.passphrase).unwrap_or(kept.passphrase),
             key_file: given(&self.key_file).unwrap_or(kept.key_file),
             tls_key: given(&self.tls_key).unwrap_or(kept.tls_key),
+            storage: given(&self.storage).unwrap_or(kept.storage),
         }
     }
 
@@ -1217,6 +1278,7 @@ impl Attempt {
             passphrase,
             key_file,
             tls_key,
+            storage,
             keep_password,
         } = self;
         let id = editing.as_ref().map(|saved| saved.id);
@@ -1265,6 +1327,7 @@ impl Attempt {
             (db::passphrase_account_for(saved.id), passphrase),
             (db::key_file_account_for(saved.id), key_file),
             (db::tls_key_account_for(saved.id), tls_key),
+            (db::storage_account_for(saved.id), storage),
         ];
         for (account, secret) in keep {
             let Some(secret) = secret else { continue };

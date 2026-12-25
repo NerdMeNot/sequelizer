@@ -26,6 +26,10 @@ cd "$(dirname "$0")/.."
 cargo build --release -p sequelizer --locked >/dev/null 2>&1
 app=target/release/sequelizer
 failed=0
+# A store of its own: a new build would move the person's to its version.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export SEQUELIZER_STORE="$scratch/store.db"
 
 check() { # name value budget unit
     if [ "$2" -le "$3" ]; then verdict=ok; else verdict=OVER; failed=1; fi

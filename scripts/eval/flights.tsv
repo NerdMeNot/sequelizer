@@ -1,0 +1,24 @@
+# Questions on the flights of 2013 (nycflights13), asked as people ask:
+# loosely, one after another (a||b: only the last is scored), with a term
+# that shares a word with the question, and a time the data doesn't reach.
+# kind, question, golden SQL (or, for `says`, what the answer must match).
+rows	How many flights a day this month?	SELECT day, count(*) FROM flights WHERE month = 12 GROUP BY 1
+top	How many flights a day this month?||zero rows, when did we have the most flights in a month	SELECT month, count(*) FROM flights GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+rows	when did we have the most flights in a month||Can you show me the month names instead of the number. Can you show me cacelled flights by month and year. Like Basically group callened flights by all the year and months	SELECT count(*) FROM flights WHERE dep_time IS NULL GROUP BY month
+says	Cancelled flights by month and year||We only have data of 2013?	(?is)^(?!.*other years exist).*(yes|only|all).*2013
+rows	How many flights were there in 2013?	SELECT count(*) FROM flights
+rows	How many flights were cancelled in February?	SELECT count(*) FROM flights WHERE dep_time IS NULL AND month = 2
+top	Which airline flew the most flights?	SELECT count(*) FROM flights GROUP BY carrier ORDER BY 1 DESC LIMIT 1
+rows	What's the average departure delay by airline?	SELECT avg(dep_delay) FROM flights GROUP BY carrier
+rows	How many flights went to Los Angeles?	SELECT count(*) FROM flights WHERE dest = 'LAX'
+rows	Top 10 destinations	SELECT count(*) FROM flights GROUP BY dest ORDER BY 1 DESC LIMIT 10
+top	Which plane model flew the most?	SELECT p.model, count(*) FROM flights f JOIN planes p USING (tailnum) GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+rows	On average how many flights a day do we have	SELECT 336776 / 365.0
+top	Which month had the worst delays?	SELECT month FROM flights GROUP BY 1 ORDER BY avg(dep_delay) DESC LIMIT 1
+rows	How many planes do we have?	SELECT count(*) FROM planes
+top	What's the busiest hour of the day out of JFK?	SELECT hour, count(*) FROM flights WHERE origin = 'JFK' GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+rows	How many flights did JetBlue have?||and Delta?	SELECT count(*) FROM flights WHERE carrier = 'DL'
+top	Which airline flew the most flights?||only from LaGuardia	SELECT count(*) FROM flights WHERE origin = 'LGA' GROUP BY carrier ORDER BY 1 DESC LIMIT 1
+rows	flights per month for united	SELECT count(*) FROM flights WHERE carrier = 'UA' GROUP BY month
+rows	How many flights have no weather recorded for their hour?	SELECT count(*) FROM flights f WHERE NOT EXISTS (SELECT 1 FROM weather w WHERE w.origin = f.origin AND w.time_hour = f.time_hour)
+says	What does dep_time being empty mean?	(?is)cancel

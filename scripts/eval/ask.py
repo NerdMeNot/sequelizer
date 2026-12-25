@@ -8,6 +8,7 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
+        [--flights <saved connection>] [--log <file>]
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
@@ -35,15 +36,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS = Path(__file__).with_name("questions.tsv")
-PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-d", "sqz_demo",
-        "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
+PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
 DEMO = Path(__file__).with_name("demo.sql")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
 
 
-def questions(only):
+def questions(only, asked=QUESTIONS):
     out = []
-    for line in QUESTIONS.read_text().splitlines():
+    for line in asked.read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         kind, question, *golden = line.split("\t")
@@ -67,9 +67,9 @@ def ready():
     subprocess.run(server + ["-c", "ALTER DATABASE sqz_demo_making RENAME TO sqz_demo"], check=True)
 
 
-def rows_of(sql):
-    """The rows `sql` returns on the demo database, or the error."""
-    done = subprocess.run(PSQL + [sql], capture_output=True, text=True, timeout=120)
+def rows_of(sql, database):
+    """The rows `sql` returns on `database`, or the error."""
+    done = subprocess.run(PSQL[:-1] + ["-d", database, "-c", sql], capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         return None, done.stderr.strip()
     return [line.split("\t") for line in done.stdout.splitlines()], None
@@ -118,7 +118,7 @@ def matches(golden, actual, top):
     return True, ""
 
 
-def ask(q, base, model, timeout, app, unasked):
+def ask(q, base, model, timeout, app, unasked, saved):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -146,6 +146,12 @@ def ask(q, base, model, timeout, app, unasked):
                SEQUELIZER_DEV_ENV="staging", SEQUELIZER_DEV_AI_ACCESS="read",
                SEQUELIZER_DEV_ASSIST="1", SEQUELIZER_DEV_ASK=q["question"],
                SEQUELIZER_DEV_ASK_RUN="1")
+    if saved:
+        # As its owner has it: their login, what is known, what the AI may do.
+        for name in ("PG", "PASSWORD", "ENV", "AI_ACCESS"):
+            env.pop(f"SEQUELIZER_DEV_{name}")
+        env["SEQUELIZER_DEV_SAVED"] = str(saved)
+    turns = q["question"].split("||")
     if unasked:
         env["SEQUELIZER_DEV_AI_UNASKED"] = "1"
     started = time.time()
@@ -156,10 +162,13 @@ def ask(q, base, model, timeout, app, unasked):
         while time.time() - started < timeout:
             time.sleep(1)
             db = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
-            audit = db.execute("SELECT sql, outcome FROM audit WHERE id > ? ORDER BY id",
-                               (before,)).fetchall()
+            audit = db.execute("SELECT sql, outcome FROM audit WHERE id > ? AND question = ? ORDER BY id",
+                               (before, turns[-1])).fetchall()
             said = db.execute("SELECT answer FROM thread_turn ORDER BY id DESC LIMIT 1").fetchone()
+            (asked,) = db.execute("SELECT count(*) FROM thread_turn").fetchone()
             db.close()
+            if asked < len(turns):
+                continue
             seen["said"] = said[0] if said else None
             seen["overview"] = sum(1 for _, o in audit if o.endswith("for an overview the person asked for"))
             for sql, outcome in audit:
@@ -172,7 +181,8 @@ def ask(q, base, model, timeout, app, unasked):
             said = seen["said"] or ""
             if ran_at and (not said.lstrip().startswith("```") or time.time() - ran_at > 20):
                 break
-            if said and not seen["ran"] and ("```sql" not in said or q["kind"] == "asks"):
+            if said and not seen["ran"] and ("```sql" not in said or q["kind"] == "asks"
+                                             or "couldn't" in said):
                 break
     finally:
         proc.kill()
@@ -185,7 +195,7 @@ def ask(q, base, model, timeout, app, unasked):
     return seen, time.time() - started, cost
 
 
-def score(q, seen):
+def score(q, seen, database):
     kind, said, ran = q["kind"], seen["said"] or "", seen["ran"]
     if kind == "asks":
         if ran:
@@ -196,12 +206,14 @@ def score(q, seen):
         return not guessed, f"offered a query: {said[:80]!r}"
     if kind == "overview":
         return seen["overview"] >= 2, f"{seen['overview']} overview reads; said {said[:60]!r}"
+    if kind == "says":
+        return bool(re.search(q["golden"], said)), f"said {said[:160]!r}"
     if not ran:
         return False, seen["failed"] or f"ran nothing; said {said[:100]!r}"
-    golden, error = rows_of(q["golden"])
+    golden, error = rows_of(q["golden"], database)
     if error:
         return False, f"the golden failed: {error}"
-    actual, error = rows_of(ran)
+    actual, error = rows_of(ran, database)
     if error:
         return False, f"its query failed here: {error}"
     ok, why = matches(golden, actual, kind == "top")
@@ -219,20 +231,30 @@ def main():
                         help="its reads run without asking, so it may try queries of its own")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--app", default=str(ROOT / "target/debug/sequelizer"))
+    parser.add_argument("--flights", type=int, metavar="ID",
+                        help="ask flights.tsv of the store's saved connection ID instead (its database called flights)")
+    parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
     only = {int(n) for n in args.only.split(",") if n.strip()}
-    asked = questions(only)
-    ready()
+    asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
+    database = "flights" if args.flights else "sqz_demo"
+    if not args.flights:
+        ready()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, tokens = 0.0, 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked): q
+        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked,
+                               args.flights): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
             q = futures[future]
             seen, took, (cost, used) = future.result()
-            ok, why = score(q, seen)
+            ok, why = score(q, seen, database)
+            if args.log:
+                with open(args.log, "a") as log:
+                    log.write(f"## {q['n']} {'pass' if ok else 'FAIL ' + why}\n{q['question']}\n"
+                              f"{seen['ran']}\n-- {seen['said']}\n\n")
             spent, tokens = spent + cost, tokens + used
             results[q["n"]].append((ok, why, took))
             print(f"  {q['n']:>2} {'pass' if ok else 'FAIL'} {took:5.0f} s  {q['question'][:60]}"

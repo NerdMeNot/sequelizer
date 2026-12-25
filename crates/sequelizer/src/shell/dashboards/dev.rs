@@ -66,6 +66,7 @@ impl Dashboards {
         match what {
             "open" => self.dev_open(of, cx),
             "new" => self.start_new(None, window, cx),
+            "close" => self.open = None,
             "make" => {
                 let begins = self.questions.read(cx).begins(usize::MAX, cx);
                 if let Some(begin) = begins.iter().find(|begin| *begin.table().table == *of) {

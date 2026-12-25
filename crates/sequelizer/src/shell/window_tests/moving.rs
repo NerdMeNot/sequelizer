@@ -61,11 +61,21 @@ fn a_question_goes_to_a_query_and_its_change_comes_back(cx: &mut TestAppContext)
         view.dev_take("set", "least=15", window, cx);
     });
     cx.run_until_parked();
+    until(cx, "its answer", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
     click("question-query", cx);
     assert_eq!(at(&shell, cx), Section::Query);
     let sql = typed(&shell, cx);
     assert!(sql.contains("amount >= 15 GROUP BY"), "{sql}");
     let tabs = shell.read_with(cx, |s, _| s.tabs.len());
+    // Its answer was being looked at: the rows are here without a press.
+    until(cx, "its rows", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let tab = &s.tabs[s.active];
+            tab.running.is_none() && !tab.results.read(cx).is_empty()
+        })
+    });
 
     // Back, forward, and asked for again: the same tab.
     key("cmd-[", cx);
@@ -88,6 +98,34 @@ fn a_question_goes_to_a_query_and_its_change_comes_back(cx: &mut TestAppContext)
     // The button leads there again.
     click("save-question", cx);
     assert_eq!(at(&shell, cx), Section::Questions);
+}
+
+/// On a protected environment nothing runs until the person runs it.
+#[gpui::test]
+fn a_protected_environment_waits_for_run(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_move_protected", cx);
+    let view = questions(&shell, cx);
+    click("rail-questions", cx);
+    super::dashboards::keep(&view, LEAST, "Refunds by status", cx);
+    until(cx, "its page", |cx| {
+        cx.debug_bounds("question-query").is_some()
+    });
+    until(cx, "its answer", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+    shell.update(cx, |s, cx| {
+        let connection = s.link.connection().unwrap().clone();
+        let mut saved = s.saved.clone().unwrap();
+        saved.environment.protection = sequelizer_engine::Protection::Protected;
+        let reader = s.questions.reader();
+        reader.update(cx, |reader, _| reader.set_like(connection, Some(saved)));
+    });
+    click("question-query", cx);
+    assert_eq!(at(&shell, cx), Section::Query);
+    shell.read_with(cx, |s, cx| {
+        let tab = &s.tabs[s.active];
+        assert!(tab.running.is_none() && tab.results.read(cx).is_empty());
+    });
 }
 
 #[gpui::test]

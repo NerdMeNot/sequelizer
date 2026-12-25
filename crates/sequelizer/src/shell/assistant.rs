@@ -97,7 +97,12 @@ pub enum AssistantEvent {
     OpenSql(Box<str>),
     /// Open an answer's query in a tab called `name`, to look into or
     /// change and send back.
-    OpenAnswer { name: SharedString, sql: Box<str> },
+    /// `took` is how long its rows took, where they are on its card.
+    OpenAnswer {
+        name: SharedString,
+        sql: Box<str>,
+        took: Option<Duration>,
+    },
     /// See whether an answer's query could be faster.
     Slow(Slow),
     /// Keep the answer of the turn with this id as a question.

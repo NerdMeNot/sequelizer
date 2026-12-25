@@ -849,10 +849,15 @@ impl Questions {
                 let (_, places) = open.sheet.as_kept(self.source.dialect, today())?;
                 Some((open.kept.as_ref()?.id, places.into()))
             });
+            let took = self.open.as_ref().and_then(|open| match &open.answer {
+                Answer::Read(read) => Some(read.took),
+                _ => None,
+            });
             cx.emit(QuestionsEvent::OpenQuery {
                 sql,
                 title,
                 question: kept,
+                took,
             });
         }
     }

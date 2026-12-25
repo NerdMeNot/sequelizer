@@ -5,6 +5,7 @@
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, rgb};
 use sequelizer_context::Catalog;
 use sequelizer_engine::filter::Family;
+use sequelizer_sql::begin::Begin;
 
 use super::super::AssistantEvent;
 use super::{ConverseEvent, ConverseView};
@@ -82,12 +83,36 @@ fn on_the_tables(question: SharedString) -> Start {
     }
 }
 
+/// What these tables are about, a card each.
+fn telling(begins: &[Begin]) -> Vec<Start> {
+    let cards = begins.iter().flat_map(|begin| {
+        let from = SharedString::from(format!("From {}", begin.table()));
+        let asked = begin.asked().into_iter().take(TELLING);
+        asked.map(move |question| Start {
+            mark: Icon::Bars,
+            detail: SharedString::clone(&from), // a cheap reference
+            ..on_the_tables(question.into())
+        })
+    });
+    cards.collect()
+}
+
 impl ConverseView {
     fn starts(&self, cx: &Context<Self>) -> Vec<Start> {
         let assistant = self.assistant.read(cx);
         let general = assistant.first_questions().into_iter().map(on_the_tables);
+        // About a query: what else its tables can answer, then the query.
+        if let Some(about) = assistant.about_next() {
+            let begins = self.questions.read(cx).begins_about(&about.sql, cx);
+            let query = ["Explain this query", "How could it be faster?"];
+            let query = query.map(|question| Start {
+                detail: format!("About {}", about.name).into(),
+                ..on_the_tables(question.into())
+            });
+            return telling(&begins).into_iter().chain(query).collect();
+        }
         // Something is added already: what can be asked of that.
-        if !self.attached.is_empty() || assistant.about_next().is_some() {
+        if !self.attached.is_empty() {
             return general
                 .map(|start| Start {
                     detail: "About what you added".into(),
@@ -124,19 +149,7 @@ impl ConverseView {
         // What the busiest table is about; one that says too little is asked
         // how many it holds.
         let begins = self.questions.read(cx).begins(1, cx);
-        let telling: Vec<Start> = begins
-            .iter()
-            .flat_map(|begin| {
-                let from = format!("From {}", begin.table());
-                let asked = begin.asked().into_iter().take(TELLING);
-                asked.map(move |question| Start {
-                    mark: Icon::Bars,
-                    // A shared string, and the card's own line.
-                    detail: from.clone().into(),
-                    ..on_the_tables(question.into())
-                })
-            })
-            .collect();
+        let telling = telling(&begins);
         let counted = telling.is_empty().then(|| busiest(&assistant.catalog));
         let own: Vec<Start> = telling
             .into_iter()

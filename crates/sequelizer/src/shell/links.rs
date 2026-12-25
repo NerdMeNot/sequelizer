@@ -4,14 +4,20 @@
 //! question or a query: it goes back where it was asked from.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{Context, PromptLevel, SharedString, Window};
+use sequelizer_engine::Transaction;
 use sequelizer_sql::blanks::Filled;
+use sequelizer_sql::{changes_rows, changes_structure};
 
 use super::assistant::about::Origin;
 use super::questions::{Replaced, Taken};
 use super::{QueryTab, Shell};
 use crate::editor::SqlEditor;
+
+/// A query quicker than this is run again without a second thought.
+const QUICK: Duration = Duration::from_secs(1);
 
 /// The question a query tab's SQL is.
 #[derive(Debug, Clone)]
@@ -77,6 +83,33 @@ impl Shell {
             tab.is_question(id, places, cx);
         }
         cx.notify();
+    }
+
+    /// The query in front came with its answer being looked at: it is run
+    /// again here, so the rows don't have to be asked for twice. Only what
+    /// was quick, where the environment isn't protected, and never over a
+    /// run, a result or a transaction of the person's own.
+    pub(super) fn run_arrived(&mut self, took: Option<Duration>, cx: &mut Context<Self>) {
+        let quick = took.is_some_and(|took| took < QUICK);
+        let free = self.questions.reader().read(cx).is_unprotected()
+            && self.txn.state() == Transaction::Idle
+            && self.tabs.iter().all(|tab| tab.running.is_none());
+        let Some(tab) = self.tabs.get(self.active).filter(|_| quick && free) else {
+            return;
+        };
+        if tab.object.is_some() || tab.grids().any(|grid| !grid.read(cx).is_empty()) {
+            return;
+        }
+        // An entity handle, which the run borrows beside the window.
+        let (number, editor) = (tab.number, tab.editor.clone());
+        let (dialect, text) = (self.source.dialect, editor.read(cx).text());
+        let ranges = sequelizer_sql::statements(dialect, text);
+        let changes = changes_rows(dialect, text) || changes_structure(dialect, text);
+        if let [one] = ranges.as_slice()
+            && !changes
+        {
+            self.run(number, &editor, std::slice::from_ref(one), cx);
+        }
     }
 
     /// The run bar's button: keeps the query as a question, shows the one

@@ -2592,8 +2592,9 @@ impl Shell {
                         shell.new_tab(sql, window, cx);
                     });
                 }
-                AssistantEvent::OpenAnswer { name, sql } => {
+                AssistantEvent::OpenAnswer { name, sql, took } => {
                     shell.open_answer(name, sql, window, cx);
+                    shell.run_arrived(*took, cx);
                 }
                 AssistantEvent::Slow(slow) => shell.open_slow(slow, window, cx),
                 AssistantEvent::Dashboard(id, question) => {

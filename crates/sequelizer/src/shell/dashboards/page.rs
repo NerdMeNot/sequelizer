@@ -11,7 +11,7 @@ use sequelizer_engine::question::{Accepts, Asks, Blank};
 
 use super::edit::{Edit, Named, What};
 use super::hears::{Heard, heard, read_by};
-use super::{Dashboards, DashboardsEvent, Open, Pop, present};
+use super::{Answer, Dashboards, DashboardsEvent, Open, Pop, present};
 use crate::assets::Icon;
 use crate::field::TextField;
 use crate::motion::Refresh;
@@ -20,7 +20,7 @@ use crate::shell::flat::nothing;
 use crate::shell::questions::closer::offers_panel;
 use crate::shell::questions::sheet::source_of;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, TIGHT};
+use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::{LH_HEADING, Type as _};
 use crate::ui::{Button, Kind, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
@@ -271,38 +271,52 @@ impl Dashboards {
                 .child(nothing("No dashboards here".to_owned(), why, palette))
                 .into_any_element();
         }
-        let (title, words) = if self.list.is_empty() {
-            (
-                "Questions, side by side",
-                "On one page, with one date or country for them all. Start from a table: how \
-                 many, over time and by what tells its rows apart. Keep what helps.",
-            )
-        } else {
-            (
-                "Pick a dashboard",
-                "It is read when you open it, and when you refresh.",
-            )
-        };
-        div()
+        let page = div()
             .px(px(PAGE))
             .pt(px(S4))
-            .child(div().heading().child("Dashboards"))
-            .child(nothing(title.to_owned(), words, palette))
-            .children(self.starting_points(palette, cx))
-            .when(self.list.is_empty(), |d| {
-                d.child(
-                    div().pt(px(S3)).flex().child(
-                        Button::new("dashboard-first", "New dashboard")
-                            .icon(Icon::Plus)
-                            .render(palette)
-                            .debug_selector(|| "dashboard-first".to_owned())
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.start_new(None, window, cx);
-                            })),
-                    ),
-                )
-            })
-            .into_any_element()
+            .child(div().heading().child("Dashboards"));
+        if !self.list.is_empty() {
+            let quiet = |words: &'static str| div().text_color(rgb(palette.muted)).child(words);
+            let made = self.starting_points(palette, cx).map(|cards| {
+                div()
+                    .child(
+                        div()
+                            .pt(px(S6))
+                            .pb(px(S2))
+                            .child(quiet("Or make one from a table")),
+                    )
+                    .child(cards)
+            });
+            return page
+                .id("dashboards-kept")
+                .size_full()
+                .overflow_y_scroll()
+                .pb(px(PAGE))
+                .child(quiet("Each is read when you open it, and when you refresh.").pb(px(S4)))
+                .child(self.kept_cards(palette, cx))
+                .children(made)
+                .into_any_element();
+        }
+        let words = "On one page, with one date or country for them all. Start from a table: how \
+                     many, over time and by what tells its rows apart. Keep what helps.";
+        page.child(nothing(
+            "Questions, side by side".to_owned(),
+            words,
+            palette,
+        ))
+        .children(self.starting_points(palette, cx))
+        .child(
+            div().pt(px(S3)).flex().child(
+                Button::new("dashboard-first", "New dashboard")
+                    .icon(Icon::Plus)
+                    .render(palette)
+                    .debug_selector(|| "dashboard-first".to_owned())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.start_new(None, window, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
     }
 
     /// What stands on a new one: how to begin.
@@ -404,6 +418,10 @@ impl Dashboards {
         let question = shown.question;
         let sql = self.asked_by(open, shown, cx)?.ok().map(|(sql, _)| sql);
         let called = SharedString::from(self.name_of(shown, cx));
+        let took = open.answer(tile).and_then(|answer| match &answer.answer {
+            Answer::Read(read) => Some(read.took),
+            _ => None,
+        });
         let about = open
             .id
             .and_then(|id| self.about(id, tile, cx))
@@ -439,6 +457,7 @@ impl Dashboards {
                                 cx.emit(DashboardsEvent::OpenQuery {
                                     sql,
                                     title: called.clone(),
+                                    took,
                                 });
                             }
                         }),

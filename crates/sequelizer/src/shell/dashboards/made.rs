@@ -3,7 +3,9 @@
 //! with no AI. It opens being changed: Done keeps it, and what was taken
 //! off goes, as all of it does on Discard.
 
-use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, IntoElement, ParentElement, Stateful, Styled, Window, div, prelude::*, px, rgb,
+};
 use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows};
 use sequelizer_engine::question::{Accepts, Blank, CameFrom, Step, called};
 use sequelizer_sql::begin::{Begin, Starts};
@@ -24,6 +26,58 @@ const LOOKED: u64 = 5_000_000;
 /// How many of its answers an offer names.
 const NAMED: usize = 3;
 
+/// The first names, and how many more there are.
+fn names_said<S: AsRef<str>>(first: &[S], more: usize) -> String {
+    let first: Vec<&str> = first.iter().map(AsRef::as_ref).collect();
+    if more == 0 {
+        first.join(", ")
+    } else {
+        format!("{} and {more} more", first.join(", "))
+    }
+}
+
+fn cards_in() -> Div {
+    div().max_w(px(560.)).flex().flex_col().gap(px(S2))
+}
+
+/// A dashboard there is, or could be: its name over what it shows.
+fn card(
+    id: (&'static str, usize),
+    enabled: bool,
+    mark: impl IntoElement,
+    (name, said): (&str, String),
+    palette: &Palette,
+) -> Stateful<Div> {
+    let hover = palette.hover;
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        // Shown text is owned by the element.
+        .child(div().medium().truncate().child(name.to_owned()))
+        .child(
+            div()
+                .small()
+                .truncate()
+                .text_color(rgb(palette.muted))
+                .child(said),
+        );
+    div()
+        .id(id)
+        .p(px(S3))
+        .flex()
+        .items_start()
+        .gap(px(S3))
+        .rounded(px(RADIUS_LARGE))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .bg(rgb(palette.work))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(rgb(hover)))
+        })
+        .child(div().pt(px(HAIR)).child(mark))
+        .child(words)
+}
+
 impl Dashboards {
     /// The tables a first dashboard can be made from, and what it would
     /// show, a press each.
@@ -38,61 +92,42 @@ impl Dashboards {
             let mut names = asked.iter().map(|starts| &*starts.name).skip(1);
             let first: Vec<&str> = names.by_ref().take(NAMED).collect();
             let more = names.count();
-            let said = if more == 0 {
-                first.join(", ")
-            } else {
-                format!("{} and {more} more", first.join(", "))
-            };
-            div()
-                .id(("make-from", at))
+            let mark = icon(Icon::Table, ICON, palette.kinds.table);
+            let names = (&*begin.table().table, names_said(&first, more));
+            card(("make-from", at), !making, mark, names, palette)
                 .debug_selector(move || format!("make-from-{at}"))
-                .px(px(S3))
-                .py(px(S3))
-                .flex()
-                .items_start()
-                .gap(px(S3))
-                .rounded(px(RADIUS_LARGE))
-                .border_1()
-                .border_color(rgb(palette.line))
-                .bg(rgb(palette.work))
-                .when(!making, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(rgb(palette.hover)))
-                })
-                .child(
-                    div()
-                        .pt(px(HAIR))
-                        .child(icon(Icon::Table, ICON, palette.kinds.table)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .medium()
-                                .truncate()
-                                .child(begin.table().table.to_string()),
-                        )
-                        .child(
-                            div()
-                                .small()
-                                .truncate()
-                                .text_color(rgb(palette.muted))
-                                .child(said),
-                        ),
-                )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.make(&begin, window, cx);
                 }))
         });
-        Some(
-            div()
-                .max_w(px(560.))
-                .flex()
-                .flex_col()
-                .gap(px(S2))
-                .children(cards),
-        )
+        Some(cards_in().children(cards))
+    }
+
+    /// Every dashboard with what it shows, a press each. Nothing is read
+    /// for it.
+    pub(super) fn kept_cards(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+        cards_in().children(self.list.iter().enumerate().map(|(at, dashboard)| {
+            let id = dashboard.id;
+            let board = &dashboard.board;
+            let tiles = board.tiles.iter().filter_map(|tile| tile.shown());
+            let mut names = tiles.map(|shown| self.name_of(shown, cx));
+            let first: Vec<String> = names.by_ref().take(NAMED).collect();
+            let said = if first.is_empty() {
+                "Nothing on it yet".to_owned()
+            } else {
+                names_said(&first, names.count())
+            };
+            let mark = icon(Icon::Overview, ICON, palette.muted);
+            card(
+                ("dashboard-card", at),
+                true,
+                mark,
+                (&board.name, said),
+                palette,
+            )
+            .debug_selector(move || format!("dashboard-card-{at}"))
+            .on_click(cx.listener(move |view, _, _, cx| view.show(id, cx)))
+        }))
     }
 
     /// Makes one from a table, its time gathered so its shape shows, and

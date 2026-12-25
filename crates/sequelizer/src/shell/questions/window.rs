@@ -148,20 +148,24 @@ impl Shell {
                 sql,
                 title,
                 question: Some((id, places)),
+                took,
             } => {
                 let question = (*id, Rc::clone(places));
                 self.open_question_sql(question, sql, title, window, cx);
+                self.run_arrived(*took, cx);
             }
             QuestionsEvent::OpenQuery {
                 sql,
                 title,
                 question: None,
+                took,
             } => {
                 self.new_tab(sql, window, cx);
                 if let Some(tab) = self.tabs.last_mut() {
                     // A title is a cheap shared string.
                     tab.title = Some(title.clone());
                 }
+                self.run_arrived(*took, cx);
                 cx.notify();
             }
             QuestionsEvent::Ask(about) => {

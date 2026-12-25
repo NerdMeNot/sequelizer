@@ -22,7 +22,7 @@ pub(super) mod tile;
 pub(super) mod window;
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::uses::opened;
 use gpui::{
@@ -93,7 +93,12 @@ pub(super) enum DashboardsEvent {
     /// The dashboards were read again.
     Listed,
     /// This SQL in a query tab, called so.
-    OpenQuery { sql: String, title: SharedString },
+    OpenQuery {
+        sql: String,
+        title: SharedString,
+        /// How long its answer took, where the tile shows one.
+        took: Option<Duration>,
+    },
     /// A new conversation, about this tile where there is one.
     Ask(Option<Box<About>>),
     /// A question's own page; `true` to change it there.
@@ -118,6 +123,7 @@ struct Read {
     listed: Rc<Listed>,
     /// There was more than is kept.
     more: bool,
+    took: Duration,
     /// The period before's values, where they were asked for.
     before: Option<Vec<Option<f64>>>,
     look: Look,
@@ -890,7 +896,7 @@ impl Dashboards {
         read: Result<Answered, SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let read = read.map(|read| (Rc::new(read.listed), read.more, read.before));
+        let read = read.map(|read| (Rc::new(read.listed), (read.more, read.took), read.before));
         // Each tile draws the same rows its own way.
         let looks: Vec<(u32, i64, Look)> = {
             let Some(open) = self.opened(id) else {
@@ -907,7 +913,7 @@ impl Dashboards {
         };
         for (tile, question, look) in looks {
             let answer = match &read {
-                Ok((listed, more, before)) => {
+                Ok((listed, how, before)) => {
                     cx.global::<Local>().send(move |store| {
                         // Only the list's "Ran" goes without it.
                         store.note_question_ran(question).ok();
@@ -915,7 +921,7 @@ impl Dashboards {
                     // The drawing's own copy of the period before.
                     Answer::Read(Box::new(Read::of(
                         Rc::clone(listed),
-                        *more,
+                        *how,
                         before.clone(),
                         look,
                     )))
@@ -983,20 +989,32 @@ impl Dashboards {
                 && read.look != look
             {
                 let before = read.before.take();
-                **read = Read::of(Rc::clone(&read.listed), read.more, before, look);
+                **read = Read::of(
+                    Rc::clone(&read.listed),
+                    (read.more, read.took),
+                    before,
+                    look,
+                );
             }
         }
     }
 }
 
 impl Read {
-    fn of(listed: Rc<Listed>, more: bool, before: Option<Vec<Option<f64>>>, look: Look) -> Self {
+    /// `more` with how long it took.
+    fn of(
+        listed: Rc<Listed>,
+        (more, took): (bool, Duration),
+        before: Option<Vec<Option<f64>>>,
+        look: Look,
+    ) -> Self {
         // Drawn again when the look changes.
         let behind = before.clone().filter(|_| look.before);
         let drawn = Drawn::of(&listed, &look, behind);
         Self {
             listed,
             more,
+            took,
             before,
             look,
             drawn,

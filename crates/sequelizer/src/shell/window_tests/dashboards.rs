@@ -618,15 +618,22 @@ fn a_first_dashboard_is_made_from_a_table(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
             && questions.read_with(cx, |view, _| view.all().len() == tiles - 1)
     });
+    // With none open, the ones there are come before what could be made.
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("close", "", window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("make-from-0").is_some());
+    click("dashboard-card-0", cx);
 
     // It comes with its filters: when, and what tells its rows apart. Each
     // list is counted as the others are, and values can be left out.
-    // (The tile taken off keeps its answer until the page is left.)
-    let before = read(&view, tiles, cx);
+    let before = read(&view, tiles - 1, cx);
     click("over-when", cx);
     cx.simulate_input("jan 2025");
     cx.simulate_keystrokes("enter");
-    let january = read(&view, tiles, cx);
+    let january = read(&view, tiles - 1, cx);
     assert_ne!(january, before);
     click("over-channel", cx);
     until(cx, "the list, counted in that month", |cx| {
@@ -635,10 +642,10 @@ fn a_first_dashboard_is_made_from_a_table(cx: &mut TestAppContext) {
     click("value-kept-1", cx);
     click("value-0", cx);
     cx.simulate_keystrokes("enter");
-    let without = read(&view, tiles, cx);
+    let without = read(&view, tiles - 1, cx);
     assert_ne!(without, january, "the shop is left out");
     // One press, and every filter is as the dashboard starts.
     click("filters-reset", cx);
-    assert_eq!(read(&view, tiles, cx), before);
+    assert_eq!(read(&view, tiles - 1, cx), before);
     assert!(cx.debug_bounds("filters-reset").is_none());
 }

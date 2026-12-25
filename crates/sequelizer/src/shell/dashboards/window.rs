@@ -132,12 +132,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DashboardsEvent::OpenQuery { sql, title } => {
+            DashboardsEvent::OpenQuery { sql, title, took } => {
                 self.new_tab(sql, window, cx);
                 if let Some(tab) = self.tabs.last_mut() {
                     // A title is a cheap shared string.
                     tab.title = Some(title.clone());
                 }
+                self.run_arrived(*took, cx);
                 cx.notify();
             }
             DashboardsEvent::Listed => {

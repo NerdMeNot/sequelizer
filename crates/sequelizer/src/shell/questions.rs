@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use sequelizer_sql::behind::Behind;
-use sequelizer_sql::blanks::Filled;
+use sequelizer_sql::blanks::{self, Filled};
 
 use super::uses::opened;
 use gpui::{
@@ -36,6 +36,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions,
     div, prelude::*, px, rgb,
 };
+use sequelizer_context::Table;
 use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Chart, Look, Rows};
 use sequelizer_engine::question::{Asks, Built, CameFrom, Step};
@@ -82,6 +83,8 @@ pub(super) enum QuestionsEvent {
         /// The question it is, and where its filters are, where that is
         /// all it is.
         question: Option<(i64, Rc<[Filled]>)>,
+        /// How long its answer took, where that was being looked at.
+        took: Option<Duration>,
     },
     /// A new conversation, about this question where there is one.
     Ask(Option<Box<About>>),
@@ -447,6 +450,19 @@ impl Questions {
     /// The tables worth beginning with, the busiest first, and what is
     /// worth looking at in each: decided from their columns, nothing read.
     pub(super) fn begins(&self, most: usize, cx: &App) -> Vec<Begin> {
+        self.begins_of(most, |_| true, cx)
+    }
+
+    /// The same, of the tables `sql` reads.
+    pub(super) fn begins_about(&self, sql: &str, cx: &App) -> Vec<Begin> {
+        let dialect = self.source.dialect;
+        let path = [dialect.home_schema()];
+        let read = blanks::reads(dialect, sql, &self.source.catalog, &path);
+        let among = |table: &Table| read.iter().any(|read| read.table.name == table.name);
+        self.begins_of(1, among, cx)
+    }
+
+    fn begins_of(&self, most: usize, among: impl Fn(&Table) -> bool, cx: &App) -> Vec<Begin> {
         let meaning = self.meaning.as_ref().and_then(WeakEntity::upgrade);
         let known = meaning.as_ref().map(|meaning| meaning.read(cx));
         let catalog = &self.source.catalog;
@@ -454,7 +470,7 @@ impl Questions {
         tables.sort_by_key(|table| std::cmp::Reverse((table.uses, table.row_estimate)));
         tables
             .into_iter()
-            .filter(|table| table.row_estimate != Some(0))
+            .filter(|table| table.row_estimate != Some(0) && among(table))
             .filter_map(|table| {
                 let facts = known.and_then(|known| known.facts_of(&table.name));
                 if facts.is_some_and(|facts| facts.deprecated.is_some()) {

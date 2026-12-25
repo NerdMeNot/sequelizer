@@ -4,7 +4,7 @@
 //! day, whose rows aren't: read again when the person says so.
 
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
 use sequelizer_editor::diff::{self, Change};
@@ -111,7 +111,7 @@ pub struct Slow {
 
 impl Slow {
     pub(in crate::shell) fn ms(&self) -> f64 {
-        std::time::Duration::from_millis(self.ms).as_secs_f64() * 1_000.
+        Duration::from_millis(self.ms).as_secs_f64() * 1_000.
     }
 }
 
@@ -385,6 +385,7 @@ pub(super) fn opened(turns: &[Turn], index: usize) -> Option<AssistantEvent> {
         name: SharedString::from(card_name(turns, index)),
         // The query tab keeps its own copy.
         sql: sql.into(),
+        took: asking.ran.as_ref().map(|ran| Duration::from_millis(ran.ms)),
     })
 }
 

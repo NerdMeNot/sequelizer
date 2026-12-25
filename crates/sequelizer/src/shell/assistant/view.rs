@@ -59,6 +59,9 @@ impl Render for Assistant {
             .flex_col()
             .bg(rgb(palette.dock))
             .text_color(rgb(palette.dock_text))
+            .capture_key_down(cx.listener(|assistant, event, _, cx| {
+                assistant.esc_offers(event, cx);
+            }))
             .on_key_down(cx.listener(|assistant, event: &gpui::KeyDownEvent, _, cx| {
                 let keys = &event.keystroke;
                 if keys.key == "enter" && keys.modifiers.platform && super::ask::ready(assistant) {

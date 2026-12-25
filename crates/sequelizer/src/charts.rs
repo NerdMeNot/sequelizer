@@ -41,7 +41,7 @@ pub enum Pressed {
 pub type Press = Rc<dyn Fn(Pressed, Point<Pixels>, &mut Window, &mut App)>;
 
 /// Has `of` answer a press as `pressed`, where anything does.
-fn pressable(of: Stateful<Div>, pressed: Pressed, press: Option<&Press>) -> Stateful<Div> {
+pub fn pressable(of: Stateful<Div>, pressed: Pressed, press: Option<&Press>) -> Stateful<Div> {
     let Some(press) = press.map(Rc::clone) else {
         return of;
     };
@@ -229,10 +229,16 @@ impl Drawn {
     }
 
     /// A ranking's first `shown` bars, where that is what it is.
-    pub fn leading(&self, id: &str, shown: usize, palette: &Palette) -> Option<AnyElement> {
+    pub fn leading(
+        &self,
+        id: &str,
+        shown: usize,
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Option<AnyElement> {
         match (&self.plot, self.chart) {
             (Plot::Along { marks, series }, Chart::Bars) => Some(
-                parts::bars(id, (marks, series), &self.marked, shown, None, palette)
+                parts::bars(id, (marks, series), &self.marked, shown, press, palette)
                     .into_any_element(),
             ),
             _ => None,

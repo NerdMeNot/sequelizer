@@ -453,7 +453,7 @@ fn an_answer_is_looked_into_and_gone_back_from(cx: &mut TestAppContext) {
 
     // Only one value, for now: a filter like any other.
     click("mark-0-0", cx);
-    click("offer-1-2", cx);
+    click("offer-1-0", cx);
     assert_eq!(answer(&shell, cx).len(), 1);
     assert!(!looking(cx));
 }

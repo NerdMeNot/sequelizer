@@ -310,7 +310,7 @@ pub(super) fn slow(turns: &[Turn], index: usize) -> Option<Slow> {
 }
 
 /// Reads the rows of the turn with id `id` again.
-async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncApp) {
+pub(super) async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncApp) {
     let ready = this
         .update(cx, |assistant, cx| {
             let place = assistant.place.as_ref()?;

@@ -47,6 +47,8 @@ pub(in crate::shell) enum Does {
     /// This filter of the dashboard holds this from here on; empty again
     /// where it does already.
     Filter(Box<str>, Option<Box<str>>),
+    /// In a conversation: these words in the question box, to go on from.
+    Ask(String),
 }
 
 #[derive(Debug, Clone)]
@@ -449,7 +451,9 @@ impl Looked<'_> {
             ];
         };
         let mut offers = Vec::new();
-        if matches!(family, Family::Number | Family::Time) {
+        // A code or a key is a name: nothing is over one.
+        let measured = family == Family::Number && self.listed.is_figure(at);
+        if measured || family == Family::Time {
             for test in [Test::Above(value.into()), Test::Below(value.into())] {
                 let said = test_said(&test, family).replace(value, &moment_said(value, None));
                 offers.push(Offer::new(format!("Only {said}"), keep(test)));

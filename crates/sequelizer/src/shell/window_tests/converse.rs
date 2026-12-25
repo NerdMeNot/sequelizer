@@ -7,7 +7,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::AiAccess;
 use sequelizer_store::{Actor, Scope};
 
-use super::{asks, click, describes_the_shop, shop_answered, shop_window, until, wait};
+use super::{
+    asks, click, describes_the_shop, shop_answered, shop_converse, shop_window, until, wait,
+};
 use crate::local::Local;
 use crate::shell::Shell;
 
@@ -496,4 +498,64 @@ fn a_model_without_tools_writes_without_them(cx: &mut TestAppContext) {
     let (shell, _sent, cx) = in_converse(window);
     asks(&shell, SALES, cx);
     until(cx, "the query", |cx| cx.debug_bounds("ask-run").is_some());
+}
+
+/// A bar of an answer pressed: the card shows only that instead, with no
+/// model asked, and Undo brings the answer back as it was read.
+#[gpui::test]
+fn an_answer_is_changed_on_its_card(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_card", cx);
+    let sql = "SELECT status, count(*) AS refunds FROM sales.refunds GROUP BY status ORDER BY 1";
+    asks(&shell, sql, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "its answer", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy()) && cx.debug_bounds("mark-0-0").is_some()
+    });
+    let told = sent.lock().unwrap().len();
+    let before = assistant.read_with(cx, |a, _| a.answered_rows(0));
+    assert!(before.len() > 1, "{before:?}");
+    click("mark-0-0", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("answer-offers").is_none(), "esc closes it");
+    click("mark-0-0", cx);
+    let only = assistant.read_with(cx, |a, _| a.offer_called("Only "));
+    click(only.expect("only that one"), cx);
+    until(cx, "the change", |cx| {
+        assistant.read_with(cx, |a, _| a.answered_rows(0).len() == 1)
+    });
+    assert_eq!(
+        assistant.read_with(cx, |a, _| a.answered_rows(0)),
+        before[..1]
+    );
+    // A follow-up is told that it changed, and never to what.
+    let carried = assistant.read_with(cx, |a, _| a.told_of(0));
+    assert!(carried.contains("changed this answer"), "{carried}");
+    assert!(carried.contains("status = :v1"), "{carried}");
+
+    // Looked into further, one step back at a time: now a figure.
+    click("cell-0-1", cx);
+    let rows = assistant.read_with(cx, |a, _| a.offer_called("See the rows"));
+    click(rows.unwrap(), cx);
+    until(cx, "the rows behind it", |cx| {
+        assistant.read_with(cx, |a, _| {
+            a.answered_rows(0).first().is_some_and(|row| row.len() > 2)
+        })
+    });
+    click("ask-undo-0", cx);
+    assert_eq!(
+        assistant.read_with(cx, |a, _| a.answered_rows(0)),
+        before[..1]
+    );
+    click("ask-undo-0", cx);
+    assert_eq!(assistant.read_with(cx, |a, _| a.answered_rows(0)), before);
+    assert!(cx.debug_bounds("ask-undo-0").is_none());
+
+    // "Ask about it" only starts the question.
+    click("mark-0-0", cx);
+    let ask = assistant.read_with(cx, |a, _| a.offer_called("Ask about it"));
+    click(ask.unwrap(), cx);
+    let typed = assistant.read_with(cx, crate::shell::assistant::Assistant::composed);
+    assert!(typed.starts_with("About "), "{typed}");
+    assert_eq!(sent.lock().unwrap().len(), told, "no model was asked");
 }

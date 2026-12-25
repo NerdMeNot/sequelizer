@@ -68,6 +68,12 @@ pub struct Listed {
 }
 
 impl Listed {
+    /// Whether the column at `at` holds figures, and not numbers that are
+    /// names, as a code is.
+    pub fn is_figure(&self, at: usize) -> bool {
+        self.drawn.get(at).is_some_and(|column| column.figure)
+    }
+
     pub fn new(columns: Vec<Box<str>>, rows: Vec<Row>) -> Self {
         let read = Rows::new(&columns, &rows);
         let holds: Vec<Holds> = (0..columns.len()).map(|at| read.holds(at)).collect();
@@ -190,18 +196,23 @@ fn least(listed: &Listed) -> f32 {
 
 /// The first `most` rows, as tall as they are: for a card, where the rest
 /// are a press away.
-pub fn first_rows(id: &str, listed: &Listed, most: usize, palette: &Palette) -> AnyElement {
+pub fn first_rows(
+    id: &str,
+    listed: &Listed,
+    most: usize,
+    ways: &Ways,
+    palette: &Palette,
+) -> AnyElement {
     let rows = listed.rows.iter().take(most);
     across(
         SharedString::from(format!("{id}-across")),
         div().child(
             div()
                 .min_w(px(least(listed)))
-                .child(head(id, listed, &Ways::default(), palette))
-                .children(
-                    rows.enumerate()
-                        .map(|(at, row)| drawn(id, (at, row), &listed.drawn, None, palette)),
-                ),
+                .child(head(id, listed, ways, palette))
+                .children(rows.enumerate().map(|(at, row)| {
+                    drawn(id, (at, row), &listed.drawn, ways.press.as_ref(), palette)
+                })),
         ),
     )
     .into_any_element()

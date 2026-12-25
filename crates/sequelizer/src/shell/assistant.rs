@@ -16,6 +16,7 @@
 pub mod about;
 mod again;
 pub(super) mod ask;
+mod changed;
 pub(super) mod controls;
 pub mod converse;
 pub mod describe;
@@ -559,6 +560,8 @@ pub struct Assistant {
     queued: Option<Queued>,
     /// What the next question is about.
     about: Option<Rc<About>>,
+    /// The menu open over an answer that was pressed.
+    offered: Option<changed::Open>,
     /// The newest turn's id when the list was last kept in step.
     listed_newest: Option<u64>,
     /// The turn whose question the composer holds, to be asked another way.
@@ -685,6 +688,7 @@ impl Assistant {
             reader: None,
             opening: None,
             faster: None,
+            offered: None,
             reading_again: None,
             own: None,
             kept: Vec::new(),

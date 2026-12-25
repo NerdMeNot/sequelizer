@@ -368,7 +368,9 @@ fn answer(question: &Question, preview: Option<&Preview>, palette: &Palette) -> 
             let id = format!("card-{}", question.id);
             match rows {
                 Some(rows) if rows.rows.is_empty() => said("No rows".into(), palette.muted),
-                Some(rows) => charts::first_rows(&id, rows, ROWS, palette),
+                Some(rows) => {
+                    charts::first_rows(&id, rows, ROWS, &charts::Ways::default(), palette)
+                }
                 None => {
                     let under = match drawn.chart() {
                         // Nothing is written under these.

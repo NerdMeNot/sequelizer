@@ -1,11 +1,12 @@
 //! An answer's card: the query waiting for Run, then what it returned,
 //! turned between its drawing, its rows and its SQL, over the ways on.
 
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, WeakEntity, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, WeakEntity,
+    Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
 use sequelizer_engine::optimise::time_said;
@@ -13,12 +14,14 @@ use sequelizer_engine::optimise::time_said;
 use super::figures::figures;
 use crate::assets::Icon;
 use crate::charts;
-use crate::motion::Refresh;
+use crate::motion::{Refresh, waiting as fading};
 use crate::shell::assistant::about::{Onto, Origin};
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
+use crate::shell::assistant::changed::Open;
 use crate::shell::assistant::own::slow;
 use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
+use crate::shell::questions::closer::{Take, offers_menu};
 use crate::shell::run_bar::save_button;
 use crate::sideways::across;
 use crate::theme::Palette;
@@ -373,6 +376,8 @@ pub(super) fn answer(
     palette: &Palette,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
+    // Changed on the card, the next rows are on their way.
+    let awaited = asking.phase == Phase::Running;
     let inset = || div().px(px(S4)).pb(px(S3));
     let body = match shown {
         Face::Chart => inset().children(drawing(this, index, (asking, ran), palette)),
@@ -380,6 +385,10 @@ pub(super) fn answer(
             &format!("ask-rows-{index}"),
             &ran.listed,
             ROWS,
+            &charts::Ways {
+                press: Some(press(this, index)),
+                sorted: None,
+            },
             palette,
         )),
         Face::Sql => inset().child(sql_lines(
@@ -407,7 +416,12 @@ pub(super) fn answer(
                 .child(copy_button(this, index, shown, palette))
                 .child(face_switch(this, index, (faces, shown), palette)),
         )
-        .child(body)
+        .children(changed_line(this, index, asking, palette))
+        .child(if awaited {
+            fading(("ask-awaited", index), body).into_any_element()
+        } else {
+            body.into_any_element()
+        })
         .children(withheld)
         .child(match about {
             Some(Origin::Tile(_)) if asking.board.is_none() => {
@@ -431,13 +445,14 @@ fn drawing(
     (asking, ran): (&Asking, &Ran),
     palette: &Palette,
 ) -> Option<AnyElement> {
+    let id = format!("ask-drawn-{index}");
     if let Shape::Figures(shown) = &ran.shape {
-        return Some(figures(shown, (ran, palette)).into_any_element());
+        let press = press(this, index);
+        return Some(figures(&id, shown, (ran, &press), palette).into_any_element());
     }
     let drawn = ran.drawn.as_ref()?;
-    let id = format!("ask-drawn-{index}");
     let Some(all) = drawn.ranked().filter(|all| *all > BARS_WHOLE) else {
-        return drawn.view(&id, DRAWN, None, palette);
+        return drawn.view(&id, DRAWN, Some(&press(this, index)), palette);
     };
     let (shown, label) = if asking.whole == Some(Face::Chart) {
         (all, "Show less".to_owned())
@@ -445,7 +460,8 @@ fn drawing(
         (BARS, format!("Show all {all}"))
     };
     let more = WeakEntity::clone(this);
-    let bars = div().children(drawn.leading(&id, shown, palette)).child(
+    let bars = drawn.leading(&id, shown, Some(&press(this, index)), palette);
+    let bars = div().children(bars).child(
         show_more(("ask-bars-more", index), label, palette).on_click(move |_, _, cx| {
             more.update(cx, |assistant, cx| {
                 assistant.toggle_whole(index, Face::Chart, cx);
@@ -455,6 +471,72 @@ fn drawing(
         }),
     );
     Some(bars.into_any_element())
+}
+
+/// What a press on the answer does: offers what can be done with it.
+fn press(this: &WeakEntity<Assistant>, index: usize) -> charts::Press {
+    let this = WeakEntity::clone(this);
+    Rc::new(move |pressed, at, _: &mut Window, cx: &mut App| {
+        this.update(cx, |assistant, cx| {
+            assistant.press_answer(index, pressed, at, cx);
+        })
+        // The window closed meanwhile.
+        .ok();
+    })
+}
+
+/// The menu of what was pressed, where it was. A press beside it only
+/// closes it.
+pub(super) fn offered(this: &WeakEntity<Assistant>, open: &Open, palette: &Palette) -> Div {
+    let (take, close) = (WeakEntity::clone(this), WeakEntity::clone(this));
+    let take: Take = Rc::new(move |at, window, cx| {
+        take.update(cx, |assistant, cx| assistant.take_offer(at, window, cx))
+            // The window closed meanwhile.
+            .ok();
+    });
+    let menu = offers_menu(&open.offers, palette, &take)
+        .debug_selector(|| "answer-offers".to_owned())
+        .on_mouse_down_out(move |_, _, cx| {
+            cx.stop_propagation();
+            close
+                .update(cx, Assistant::close_offers)
+                // The window closed meanwhile.
+                .ok();
+        });
+    let menu = anchored().snap_to_window().position(open.at).child(menu);
+    div().absolute().child(deferred(menu).with_priority(1))
+}
+
+/// What the person changed on the card, and the way back.
+fn changed_line(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    asking: &Asking,
+    palette: &Palette,
+) -> Option<Div> {
+    let said = format!("You changed it: {}", asking.changes()?);
+    let undo = WeakEntity::clone(this);
+    let reading = asking.phase == Phase::Running;
+    let line = div().px(px(S4)).pb(px(S2)).flex().items_center();
+    let words = div().min_w_0().truncate().child(said);
+    let back = Button::new(("ask-undo", index), "Undo")
+        .kind(Kind::Quiet)
+        .small()
+        .disabled(reading)
+        .render(palette)
+        .debug_selector(move || format!("ask-undo-{index}"))
+        .on_click(move |_, _, cx| {
+            undo.update(cx, |assistant, cx| assistant.undo_change(index, cx))
+                // The window closed meanwhile.
+                .ok();
+        });
+    Some(
+        line.gap(px(S2))
+            .small()
+            .text_color(rgb(palette.muted))
+            .child(words)
+            .child(back),
+    )
 }
 
 /// Copies what the card shows.

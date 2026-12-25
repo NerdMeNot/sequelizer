@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement, Pixels, Point,
+    AnyElement, App, ClipboardItem, Context, Div, IntoElement, ParentElement, Pixels, Point,
     SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::question::Step;
@@ -105,7 +105,7 @@ impl Questions {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.into()));
             }
             // A dashboard's alone.
-            Does::Filter(..) => {}
+            Does::Filter(..) | Does::Ask(_) => {}
         }
         cx.notify();
     }
@@ -330,6 +330,20 @@ pub(in crate::shell) fn offers_panel<V: 'static>(
     cx: &Context<V>,
     take: fn(&mut V, (usize, usize), &mut Window, &mut Context<V>),
 ) -> AnyElement {
+    let view = cx.weak_entity();
+    let take: Take = Rc::new(move |at, window, cx| {
+        view.update(cx, |view, cx| take(view, at, window, cx))
+            // The window closed meanwhile.
+            .ok();
+    });
+    offers_menu(offers, palette, &take).into_any_element()
+}
+
+/// Does the offer at a group and place.
+pub(in crate::shell) type Take = Rc<dyn Fn((usize, usize), &mut Window, &mut App)>;
+
+/// The panel itself, for a view drawn by another.
+pub(in crate::shell) fn offers_menu(offers: &Offers, palette: &Palette, take: &Take) -> Div {
     let title = div()
         .px(px(S2))
         .py(px(S1))
@@ -351,15 +365,13 @@ pub(in crate::shell) fn offers_panel<V: 'static>(
             div()
                 .when(group > 0, |d| d.child(menu_rule(palette)))
                 .children(some.iter().enumerate().map(|(nth, offer)| {
+                    let take = Rc::clone(take);
                     let id = SharedString::from(format!("offer-{group}-{nth}"));
                     let selector = id.to_string();
                     // The row's own copy of its words.
                     menu_row(id, offer.said.clone(), None, true, palette)
                         .debug_selector(move || selector)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            take(view, (group, nth), window, cx);
-                        }))
+                        .on_click(move |_, window, cx| take((group, nth), window, cx))
                 }))
         }))
-        .into_any_element()
 }

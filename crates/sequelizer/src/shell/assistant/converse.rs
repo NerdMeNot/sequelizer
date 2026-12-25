@@ -817,6 +817,9 @@ impl Render for ConverseView {
             }))
             .text_color(rgb(palette.work_text))
             .body()
+            .capture_key_down(cx.listener(|view, event, _, cx| {
+                view.assistant.update(cx, |a, cx| a.esc_offers(event, cx));
+            }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
                 let keys = &event.keystroke;
                 if keys.key == "enter"

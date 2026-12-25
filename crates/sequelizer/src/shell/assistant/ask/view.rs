@@ -61,6 +61,24 @@ fn stagger(at: usize, card: Div, id: impl Into<ElementId>) -> impl IntoElement {
     )
 }
 
+/// How strongly an answer's words are drawn once its card was changed.
+const BEFORE: f32 = 0.55;
+
+/// What the rows answer, in the model's words.
+fn sentences(asking: &Asking, palette: &Palette) -> Option<Div> {
+    // What to ask next is drawn under the card, once it is all there.
+    let (said, _) = ask::split_next(&asking.summary);
+    if !said.is_empty() {
+        // Words that may yet say the query is wrong wait until that is known.
+        let held = asking.working() && ask::may_be_wrong(&asking.summary);
+        return (!held).then(|| markdown::view(said, 0, palette));
+    }
+    // Changed on the card, what was said of it before stays, faint, so the
+    // card isn't moved from under the press.
+    let (before, _) = ask::split_next(asking.said_before()?);
+    Some(markdown::view(before, 0, palette).opacity(BEFORE))
+}
+
 /// A turn read in phases, in the panel and in Converse: what was done, what
 /// was found, what was assumed, then the card.
 pub(in crate::shell::assistant) fn asking_view(
@@ -77,10 +95,6 @@ pub(in crate::shell::assistant) fn asking_view(
         .get(index)
         .map_or("", |turn| &*turn.thinking);
     let shown = newest && !asking.working();
-    // Words that may yet say the query is wrong wait until that is known.
-    let held = asking.working() && ask::may_be_wrong(&asking.summary);
-    // What to ask next is drawn under the card, once it is all there.
-    let (said, _) = ask::split_next(&asking.summary);
     let body = div()
         .flex()
         .flex_col()
@@ -99,9 +113,7 @@ pub(in crate::shell::assistant) fn asking_view(
             ))
         })
         .children(waiting_words(assistant, asking, newest))
-        .when(!said.is_empty() && !held, |d| {
-            d.child(markdown::view(said, 0, palette))
-        })
+        .children(sentences(asking, palette))
         .children(asking.note.as_ref().map(|note| {
             div()
                 .small()
@@ -145,7 +157,11 @@ pub(in crate::shell::assistant) fn asking_view(
                     assistant.can().is_none_or(|can| can.statement_stats),
                 ),
                 palette,
-            ),
+            )
+            .children(assistant.offered.as_ref().and_then(|open| {
+                let here = assistant.turns.get(index)?.id == open.turn;
+                here.then(|| card::offered(this, open, palette))
+            })),
         )
     }))
     .children(

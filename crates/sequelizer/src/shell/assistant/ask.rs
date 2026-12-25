@@ -255,6 +255,8 @@ pub(super) struct Asking {
     pub(super) title: Option<Box<str>>,
     /// When its rows were read, in a conversation opened later.
     pub(super) read_at: Option<SystemTime>,
+    /// What was changed on its card, first to last.
+    pub(super) turned: Vec<super::changed::Turned>,
     /// How long it took before its query was written another way.
     pub(super) was_ms: Option<u64>,
     /// What the rows answer, in a sentence or two.
@@ -355,6 +357,7 @@ impl Asking {
             name: None,
             title: None,
             read_at: None,
+            turned: Vec::new(),
             was_ms: None,
             summary: String::new(),
             next: Vec::new(),
@@ -1307,7 +1310,13 @@ impl Assistant {
                 // That it found nothing is what "zero rows, when did…" goes
                 // on from.
                 let nothing = asking.nothing.as_ref().map(|nothing| nothing.why.told());
+                let changed = asking.changes().map(|_| {
+                    // Which value was picked may be one from the rows.
+                    "The person then changed this answer on its card: its query above is as they \
+                     changed it, and no longer as it was read."
+                });
                 let said = [
+                    changed,
                     asking.note.as_deref(),
                     nothing.as_deref(),
                     Some(asking.summary.as_str()),

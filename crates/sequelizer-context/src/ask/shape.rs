@@ -4,6 +4,8 @@
 //! code notices (the highest, the lowest, a point far from the rest) is
 //! said to the model too, so its words lead with what the rows show.
 
+use super::period::{Day, still_going};
+
 /// The most bars drawn; more rows stay a table.
 pub const BARS: usize = 30;
 /// The most points in a series.
@@ -178,8 +180,10 @@ fn median(values: &[f64]) -> f64 {
 impl Shape {
     /// What code noticed, told to the model with the rows: the highest
     /// and lowest, the share the first bar holds, the unusual points.
+    /// A stretch of time that isn't over `today` is never the lowest, and
+    /// nothing is compared with it.
     #[must_use]
-    pub fn noticed(&self) -> Vec<String> {
+    pub fn noticed(&self, today: Day) -> Vec<String> {
         match self {
             Self::Series {
                 measure,
@@ -187,15 +191,26 @@ impl Shape {
                 unusual,
                 ..
             } => {
-                let mut out = extremes(measure, points);
+                let times = points.iter().map(|(when, _)| &**when);
+                let going = points
+                    .split_last()
+                    .filter(|_| adds_up(measure) && still_going(times, today));
+                let over = going.map_or(points.as_slice(), |(_, over)| over);
+                let mut out = extremes(measure, over);
                 out.extend(total(measure, points));
+                out.extend(going.map(|((when, value), _)| {
+                    format!(
+                        "{when} isn't over yet: {value} is {measure} so far, \
+                         never a fall to be compared with whole ones"
+                    )
+                }));
                 out.extend(unusual.iter().filter_map(|&at| {
                     let (when, value) = points.get(at)?;
                     Some(format!(
                         "Unusual: {measure} at {when} is {value}, far from the rest"
                     ))
                 }));
-                if let (Some((first, a)), Some((last, b))) = (points.first(), points.last())
+                if let (Some((first, a)), Some((last, b))) = (over.first(), over.last())
                     && *a > 0.
                 {
                     out.push(format!(
@@ -224,15 +239,20 @@ impl Shape {
     }
 }
 
-/// The points' sum, where the measure adds up (not an average, a rate
-/// or a share), so the model never adds figures itself.
-fn total(measure: &str, points: &[(Box<str>, f64)]) -> Option<String> {
+/// Whether a measure called so adds up: not an average, a rate or a share.
+fn adds_up(measure: &str) -> bool {
     const NOT_ADDED: &[&str] = &[
         "avg", "average", "mean", "median", "rate", "ratio", "pct", "percent", "share", "min",
         "max",
     ];
     let lower = measure.to_ascii_lowercase();
-    if NOT_ADDED.iter().any(|w| lower.contains(w)) {
+    !NOT_ADDED.iter().any(|w| lower.contains(w))
+}
+
+/// The points' sum, where the measure adds up (not an average, a rate
+/// or a share), so the model never adds figures itself.
+fn total(measure: &str, points: &[(Box<str>, f64)]) -> Option<String> {
+    if !adds_up(measure) {
         return None;
     }
     let sum: f64 = points.iter().map(|(_, v)| v).sum();
@@ -291,7 +311,7 @@ mod tests {
         assert!(matches!(&shape, Shape::Bars { items, .. } if items.len() == 2));
         assert!(
             shape
-                .noticed()
+                .noticed(Day::new(2027, 1, 1).unwrap())
                 .contains(&"paid holds 75 % of the total".to_owned())
         );
     }
@@ -313,7 +333,7 @@ mod tests {
             panic!("not a series: {shape:?}");
         };
         assert_eq!(unusual, &[4]);
-        let noticed = shape.noticed();
+        let noticed = shape.noticed(Day::new(2027, 1, 1).unwrap());
         assert!(
             noticed
                 .iter()
@@ -322,7 +342,38 @@ mod tests {
         assert!(noticed.contains(&"Highest sales: 2026-11-05 (420)".to_owned()));
         assert!(noticed.contains(&"Total sales, all 10 rows added: 1236".to_owned()));
         let averaged = super::shape(&columns(&["day", "avg_sales"]), &rows(&refs));
-        assert!(!averaged.noticed().iter().any(|n| n.starts_with("Total")));
+        assert!(
+            !averaged
+                .noticed(Day::new(2027, 1, 1).unwrap())
+                .iter()
+                .any(|n| n.starts_with("Total"))
+        );
+    }
+
+    #[test]
+    fn a_month_not_over_yet_is_no_fall() {
+        let refs: [&[&str]; 4] = [
+            &["2026-09-01", "100"],
+            &["2026-10-01", "90"],
+            &["2026-11-01", "110"],
+            &["2026-12-01", "7"],
+        ];
+        let noticed = |name: &str, day: u8, month: u8, year: i32| {
+            let shape = shape(&columns(&["month", name]), &rows(&refs));
+            shape
+                .noticed(Day::new(year, month, day).unwrap())
+                .join("; ")
+        };
+        let going = noticed("sales", 2, 12, 2026);
+        assert!(going.contains("Lowest sales: 2026-10-01 (90)"), "{going}");
+        assert!(going.contains("2026-12-01 isn't over yet: 7"), "{going}");
+        assert!(going.contains("went from 100 to 110 (+10 %)"), "{going}");
+        assert!(going.contains("all 4 rows added: 307"), "{going}");
+        // Once it is, seven is what it was.
+        let over = noticed("sales", 2, 1, 2027);
+        assert!(over.contains("Lowest sales: 2026-12-01 (7)"), "{over}");
+        // An average of half a month is an average.
+        assert!(!noticed("avg_sales", 2, 12, 2026).contains("isn't over"));
     }
 
     #[test]

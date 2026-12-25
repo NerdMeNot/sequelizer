@@ -68,6 +68,12 @@ impl Reader {
         self.names.clear();
     }
 
+    /// The dialect of what it reads, once there is a connection.
+    pub(super) fn dialect(&self) -> Option<sequelizer_engine::Dialect> {
+        let (connection, _) = self.like.as_ref()?;
+        Some(connection.capabilities().dialect)
+    }
+
     /// The window is on an environment known not to be protected, where a
     /// small answer may be read as it comes into view.
     pub(in crate::shell) fn is_unprotected(&self) -> bool {

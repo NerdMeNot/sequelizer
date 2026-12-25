@@ -55,7 +55,7 @@ fn offered(
         row.iter().map(cell).collect()
     };
     let listed = Listed::new(columns, rows.iter().map(row).collect());
-    let drawn = Drawn::of(&listed.columns, &listed.rows, &sheet.look, None);
+    let drawn = Drawn::of(&listed, &sheet.look, None);
     Looked {
         to: Asking {
             name: "Refunds per month",

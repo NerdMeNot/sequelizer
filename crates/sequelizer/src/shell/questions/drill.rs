@@ -78,6 +78,15 @@ pub(in crate::shell) struct Offers {
     pub groups: Vec<Vec<Offer>>,
 }
 
+/// A share as people say one: "36%", "0.4%".
+fn percent(part: f64) -> String {
+    if part > 0. && part < 1. {
+        format!("{part:.1}%")
+    } else {
+        format!("{part:.0}%")
+    }
+}
+
 /// A question as it is asked, whatever came of it.
 #[derive(Clone, Copy)]
 pub(in crate::shell) struct Asking<'a> {
@@ -207,6 +216,13 @@ impl Looked<'_> {
         let said = value.map(|value| match measure {
             Some(name) => format!("{} {name}", figure(value)),
             None => figure(value),
+        });
+        let said = said.zip(value).map(|(said, value)| {
+            let part = self.drawn.part_of_whole(value).filter(|_| !held.is_empty());
+            part.map_or_else(
+                || said.clone(),
+                |part| format!("{said}, {} of all", percent(part)),
+            )
         });
         Some(Offers {
             title: title.unwrap_or_else(|| self.to.name.to_owned()),

@@ -39,6 +39,19 @@ pub struct Shown<'a> {
     pub figure: bool,
 }
 
+/// What a column of an answer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// Values as a table has them.
+    Kept,
+    /// Worked out over many rows, and not to be added up: an average, a
+    /// share, or a count of the different ones, which may count one of them
+    /// on every row.
+    Figure,
+    /// A sum or a count, which adds up over the answer's rows.
+    Sum,
+}
+
 /// A value one of the answer's columns has: the column's place, and its
 /// text as the server wrote it (`None` for NULL).
 pub type Held<'v> = (usize, Option<&'v str>);
@@ -55,6 +68,49 @@ pub struct Behind<'a> {
     kept: Option<String>,
     /// Its rows are figures over many, not rows of a table.
     pub sums_up: bool,
+}
+
+/// Whether `sigs` works out sums and counts alone, scaled by a number at
+/// the most.
+fn is_sum(sigs: &[Sig<'_>]) -> bool {
+    const WRAPS: [&str; 4] = ["round", "coalesce", "sum", "count"];
+    let mut some = false;
+    let mut deep = 0_usize;
+    let named = |sig: &Sig<'_>, names: &[&str]| {
+        let mut names = names.iter();
+        names.any(|name| sig.name.eq_ignore_ascii_case(name))
+    };
+    for (at, sig) in sigs.iter().enumerate() {
+        let called = sigs.get(at + 1).is_some_and(|next| next.is("("));
+        let before = at.checked_sub(1).and_then(|before| sigs.get(before));
+        let of_sum = before.is_some_and(|before| named(before, &["sum", "count"]));
+        if sig.is("(") && (deep > 0 || of_sum) {
+            deep += 1;
+        } else if sig.is(")") {
+            deep = deep.saturating_sub(1);
+        }
+        if deep > 0 {
+            some = true;
+            // Within a sum anything goes, but for telling its rows apart.
+            if sig.is_kw("distinct") {
+                return false;
+            }
+            continue;
+        }
+        let by = sigs.get(at + 1);
+        let scaled = by.is_some_and(|by| by.kind == TokenKind::Number);
+        let wraps = called && named(sig, &WRAPS);
+        let part = ["(", ")", "+", "-", "::", ",", "."];
+        let fine = wraps
+            || part.iter().any(|part| sig.is(part))
+            || ((sig.is("*") || sig.is("/")) && scaled)
+            || sig.kind == TokenKind::Number
+            || before.is_some_and(|before| before.is("::"));
+        if !fine {
+            return false;
+        }
+    }
+    some
 }
 
 /// A time cut to the start of its month, week or day.
@@ -141,6 +197,19 @@ impl<'a> Behind<'a> {
             kept,
             sums_up: figures,
         })
+    }
+
+    /// What each column's values are, by how they are worked out.
+    #[must_use]
+    pub fn made(&self) -> Vec<Made> {
+        let shown = self.shown.iter();
+        shown
+            .map(|shown| match shown.figure {
+                false => Made::Kept,
+                true if is_sum(&with_blanks(self.dialect, shown.sql)) => Made::Sum,
+                true => Made::Figure,
+            })
+            .collect()
     }
 
     /// The rows themselves, those with these values: what a figure was
@@ -604,6 +673,34 @@ mod tests {
 
     fn behind(sql: &str) -> Behind<'_> {
         Behind::of(PG, sql).expect("it can be looked behind")
+    }
+
+    #[test]
+    fn only_sums_and_counts_add_up() {
+        for (figure, adds) in [
+            ("count(*)", true),
+            ("sum(amount)", true),
+            ("sum(amount * rate) / 100.0", true),
+            ("round(sum(amount), 2)", true),
+            ("coalesce(sum(amount), 0)::numeric", true),
+            ("sum(paid) - sum(refunded)", true),
+            // One who came twice is in two of the rows.
+            ("count(DISTINCT customer)", false),
+            ("avg(amount)", false),
+            ("max(amount)", false),
+            ("sum(amount) / count(*)", false),
+            ("100 * sum(late) / sum(all_of)", false),
+            ("percentile_cont(0.5) WITHIN GROUP (ORDER BY amount)", false),
+        ] {
+            let sql = format!("SELECT reason, {figure} AS f FROM refunds GROUP BY 1");
+            let made = if adds { Made::Sum } else { Made::Figure };
+            assert_eq!(behind(&sql).made(), [Made::Kept, made], "{figure}");
+        }
+        // Rows as they are kept are nobody's sum.
+        assert_eq!(
+            behind("SELECT id, amount FROM refunds").made(),
+            [Made::Kept; 2]
+        );
     }
 
     #[test]

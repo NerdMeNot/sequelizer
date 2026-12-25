@@ -18,12 +18,13 @@ use std::time::SystemTime;
 
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
 use sequelizer_ai::{Gateway, Spend, Tool};
-use sequelizer_context::ask::{self, Day, Indexed, Outcome, Reading, Source, Values};
+use sequelizer_context::ask::{self, Indexed, Outcome, Reading, Source, Values};
 use sequelizer_context::atlas::Mark;
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::Running;
 use sequelizer_engine::chart::{Chart, Look, Rows};
+use sequelizer_sql::behind::Made;
 use sequelizer_store::{Actor, KeptColumn, Scope, ValueWord, Write};
 
 use super::{Assistant, Place, Rules};
@@ -137,7 +138,7 @@ impl Ran {
         let chart = Rows::new(columns, rows).pick();
         let few = matches!(shape, ask::shape::Shape::Figures(_));
         let drawn = (!few && chart != Chart::Table && !rows.is_empty())
-            .then(|| Rc::new(Drawn::of(columns, rows, &Look::of(chart), None)));
+            .then(|| Rc::new(Drawn::of(&listed, &Look::of(chart), None)));
         Self {
             listed: Rc::new(listed),
             more: false,
@@ -151,12 +152,14 @@ impl Ran {
         }
     }
 
-    /// Rows as the AI's session read them.
-    fn read(rows: sequelizer_engine::result::Rows, ms: u64) -> Self {
+    /// Rows as the AI's session read them, and what their columns are,
+    /// where the query says.
+    fn read(rows: sequelizer_engine::result::Rows, made: Option<Vec<Made>>, ms: u64) -> Self {
+        let listed = Listed::new(rows.columns.into_vec(), rows.rows).made(made, rows.more);
         Self {
             more: rows.more,
             withheld: rows.withheld,
-            ..Self::of(Listed::new(rows.columns.into_vec(), rows.rows), ms)
+            ..Self::of(listed, ms)
         }
     }
 
@@ -473,16 +476,7 @@ impl Grounds {
     }
 }
 
-/// Today, as the calendar on this Mac has it, in its own time zone.
-pub(in crate::shell) fn today() -> Day {
-    let now = jiff::Zoned::now();
-    Day::new(
-        i32::from(now.year()),
-        u8::try_from(now.month()).unwrap_or(1),
-        u8::try_from(now.day()).unwrap_or(1),
-    )
-    .unwrap_or_else(|| Day::from_unix(now.timestamp().as_second()))
-}
+pub(in crate::shell) use crate::units::today;
 
 /// Everything the phases after the first need, kept while the newest
 /// answer waits for the person. Its parts are shared pointers: a task

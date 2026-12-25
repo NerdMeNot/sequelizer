@@ -299,6 +299,18 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         }
     }
 
+    /// The moments the rows are of, each once, oldest first.
+    #[must_use]
+    pub fn times(&self) -> Vec<&'a str> {
+        let at = self.of(Holds::Time).first().copied();
+        let of = |at| (0..self.rows.len()).filter_map(move |row| self.cell(row, at));
+        // Written year first, so the text's order is the time's.
+        let mut times: Vec<&str> = at.into_iter().flat_map(of).collect();
+        times.sort_unstable();
+        times.dedup();
+        times
+    }
+
     /// What the rows are, where they are one figure by one thing:
     /// "Orders by country".
     #[must_use]

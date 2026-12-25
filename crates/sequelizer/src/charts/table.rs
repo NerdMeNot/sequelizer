@@ -2,13 +2,15 @@
 //! figures at the right of their column, and a bar beside each of the first
 //! that can be compared.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, Div, Hsla, ParentElement, SharedString, Styled, div, prelude::*, px, relative, rgb,
     uniform_list,
 };
-use sequelizer_engine::chart::{Holds, Row, Rows, adds_up};
+use sequelizer_engine::chart::{Holds, Row, Rows, adds_up, written_plain};
+use sequelizer_sql::behind::Made;
 
 use super::parts::wide;
 use super::{Press, Pressed, pressable};
@@ -18,7 +20,7 @@ use crate::theme::size::{FLAT_ROW, ICON_SMALL, RADIUS_SMALL, S1, S2};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::icon;
-use crate::units::{fraction_of, px_of};
+use crate::units::{figure_of, fraction_of, px_of, separated};
 
 /// The least and the most a column asks for, and the space inside a cell.
 const NARROW: f32 = 64.;
@@ -44,6 +46,8 @@ pub struct Ways {
 /// How one column is drawn.
 #[derive(Debug, Clone, Copy)]
 struct Column {
+    /// Its figures were worked out by the query: set apart by thousands.
+    worked: bool,
     /// Whether it holds numbers.
     figure: bool,
     /// The least it takes.
@@ -65,6 +69,11 @@ pub struct Listed {
     pub columns: Vec<Box<str>>,
     pub rows: Vec<Row>,
     drawn: Vec<Column>,
+    /// What each column is, as the query works it out; `None` where it
+    /// couldn't be read.
+    made: Option<Vec<Made>>,
+    /// There are more rows than these: nothing said of them is the whole.
+    pub cut: bool,
 }
 
 impl Listed {
@@ -103,6 +112,7 @@ impl Listed {
                 let along = if bars.is_some() { S2 + ALONG } else { 0. };
                 let holds_it = widest.max(wide(name, LETTER)).max(widest + along);
                 Column {
+                    worked: false,
                     figure: *holds == Holds::Number,
                     least: 2_f32.mul_add(CELL, holds_it).clamp(NARROW, WIDE),
                     bars,
@@ -113,7 +123,75 @@ impl Listed {
             columns,
             rows,
             drawn,
+            made: None,
+            cut: false,
         }
+    }
+
+    /// These rows, of a query whose columns are what `made` says, `cut`
+    /// where it has more.
+    pub fn made(self, made: Option<Vec<Made>>, cut: bool) -> Self {
+        let mut listed = Self { made, cut, ..self };
+        let totals = listed.totals().unwrap_or_default();
+        let made = listed.made.iter().flatten();
+        for (at, (column, made)) in listed.drawn.iter_mut().zip(made).enumerate() {
+            let name = listed.columns.get(at).map_or("", |name| &**name);
+            column.worked = column.figure && *made != Made::Kept;
+            if !column.worked {
+                continue;
+            }
+            // Set apart by thousands, and a total under them, they are longer.
+            let cells = listed.rows.iter().take(LOOKED_AT);
+            let cells = cells.filter_map(|row| row.get(at)?.as_deref());
+            let total = totals.get(at).copied().flatten();
+            let total = total.map(|total| Cow::Owned(figure_of(name, total)));
+            let widest = cells
+                .map(|cell| written(name, cell))
+                .chain(total)
+                .map(|said| px_of(said.chars().count()) * LETTER)
+                .fold(0., f32::max);
+            let along = if column.bars.is_some() {
+                S2 + ALONG
+            } else {
+                0.
+            };
+            column.least = column.least.max(2_f32.mul_add(CELL, widest + along));
+            column.bars = column.bars.map(|bars| Bars {
+                figures: bars.figures.max(widest),
+                ..bars
+            });
+        }
+        listed
+    }
+
+    /// Whether the figures of the column called `name` add up: as the
+    /// query says, else as its name does.
+    pub fn adds_up(&self, name: &str) -> bool {
+        let at = self.columns.iter().position(|column| **column == *name);
+        let said = self.made.as_ref().zip(at);
+        said.map_or_else(
+            || adds_up(name),
+            |(made, at)| made.get(at) == Some(&Made::Sum),
+        )
+    }
+
+    /// Each column's total, where there is one to say: every row is here,
+    /// and the query itself says that the figures add up.
+    fn totals(&self) -> Option<Vec<Option<f64>>> {
+        let made = self.made.as_ref().filter(|_| !self.cut)?;
+        let told_apart = self.rows.len() > 1 && made.first() == Some(&Made::Kept);
+        let totals: Vec<Option<f64>> = made
+            .iter()
+            .enumerate()
+            .map(|(at, made)| {
+                let cells = self.rows.iter().filter_map(|row| row.get(at)?.as_deref());
+                let figures: Option<Vec<f64>> = cells.map(|cell| value(Some(cell))).collect();
+                figures
+                    .filter(|figures| *made == Made::Sum && !figures.is_empty())
+                    .map(|figures| figures.iter().sum())
+            })
+            .collect();
+        (told_apart && totals.iter().any(Option::is_some)).then_some(totals)
     }
 }
 
@@ -139,6 +217,14 @@ fn barred(columns: &[Box<str>], rows: &[Row], holds: &[Holds]) -> Option<(usize,
 
 fn value(cell: Option<&str>) -> Option<f64> {
     cell?.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// A figure the query worked out, set apart by thousands; one that is a
+/// name, as a year is, as it is.
+fn written<'c>(name: &str, cell: &'c str) -> Cow<'c, str> {
+    let plain = value(Some(cell)).is_none_or(|value| written_plain(name, value));
+    let set = if plain { None } else { separated(cell) };
+    set.map_or(Cow::Borrowed(cell), Cow::Owned)
 }
 
 fn line(palette: &Palette) -> Div {
@@ -189,6 +275,34 @@ fn head(id: &str, listed: &Listed, ways: &Ways, palette: &Palette) -> Div {
         ))
 }
 
+/// The rows added up, under them.
+fn foot(listed: &Listed, palette: &Palette) -> Option<Div> {
+    let totals = listed.totals()?;
+    let columns = listed.columns.iter().zip(&listed.drawn).zip(totals);
+    let cells = columns.enumerate().map(|(at, ((name, column), total))| {
+        let last = at + 1 == listed.columns.len();
+        let said = match total {
+            Some(total) => figure_of(name, total),
+            None if at == 0 => "Total".to_owned(),
+            None => String::new(),
+        };
+        let text = div().truncate().semibold().child(said);
+        let text = text.when(column.figure, Type::mono);
+        let text = match column.bars {
+            Some(bars) => text.w(px(bars.figures)).flex_none().text_right(),
+            None => text,
+        };
+        cell(column, last, palette).child(text)
+    });
+    Some(
+        line(palette)
+            .flex_none()
+            .bg(rgb(palette.stripe))
+            .debug_selector(|| "rows-total".to_owned())
+            .children(cells),
+    )
+}
+
 /// How wide the columns are at the least.
 fn least(listed: &Listed) -> f32 {
     listed.drawn.iter().map(|column| column.least).sum()
@@ -210,9 +324,12 @@ pub fn first_rows(
             div()
                 .min_w(px(least(listed)))
                 .child(head(id, listed, ways, palette))
-                .children(rows.enumerate().map(|(at, row)| {
-                    drawn(id, (at, row), &listed.drawn, ways.press.as_ref(), palette)
-                })),
+                .children(
+                    rows.enumerate().map(|(at, row)| {
+                        drawn(id, (at, row), listed, ways.press.as_ref(), palette)
+                    }),
+                )
+                .children(foot(listed, palette)),
         ),
     )
     .into_any_element()
@@ -246,13 +363,14 @@ pub fn table(id: &str, listed: &Rc<Listed>, ways: &Ways, palette: &Palette) -> A
                                 .enumerate()
                                 .map(|(at, row)| {
                                     let row = (first + at, row);
-                                    drawn(&named, row, &rows.drawn, press.as_ref(), palette)
+                                    drawn(&named, row, &rows, press.as_ref(), palette)
                                 })
                                 .collect::<Vec<_>>()
                         },
                     )
                     .flex_1(),
-                ),
+                )
+                .children(foot(listed, palette)),
         ),
     )
     .into_any_element()
@@ -261,16 +379,18 @@ pub fn table(id: &str, listed: &Rc<Listed>, ways: &Ways, palette: &Palette) -> A
 fn drawn(
     id: &str,
     (nth, row): (usize, &Row),
-    columns: &[Column],
+    listed: &Listed,
     press: Option<&Press>,
     palette: &Palette,
 ) -> Div {
     let faint: Hsla = rgb(palette.muted).into();
     let hover = palette.hover;
-    let cells = row.iter().zip(columns).enumerate();
+    let cells = row.iter().zip(&listed.drawn).enumerate();
     line(palette).children(cells.map(|(at, (said, column))| {
+        let name = listed.columns.get(at).map_or("", |name| &**name);
         let text = div().truncate().when(column.figure, Type::mono);
         let text = match said {
+            Some(said) if column.worked => text.child(written(name, said).into_owned()),
             Some(said) => text.child(said.to_string()),
             None => text.text_color(faint).child("NULL"),
         };
@@ -333,6 +453,29 @@ mod tests {
         assert_eq!(bars(&keys), None, "nor is a key");
         let lost: &[&[&str]] = &[&["Mug", "61"], &["Pan", "-4"]];
         assert_eq!(bars(&listed(&["product", "change"], lost)), None);
+    }
+
+    #[test]
+    fn a_total_is_said_only_of_what_adds_up_and_is_all_here() {
+        let rows: &[&[&str]] = &[&["Mug", "61", "9.5"], &["Pan", "47", "27"]];
+        let read = || listed(&["product", "refunds", "paid"], rows);
+        let sums = vec![Made::Kept, Made::Sum, Made::Figure];
+        let totals = |added, cut| read().made(added, cut).totals();
+        assert_eq!(
+            totals(Some(sums.clone()), false),
+            Some(vec![None, Some(108.), None])
+        );
+        assert_eq!(totals(Some(sums), true), None, "there are more rows");
+        assert_eq!(totals(None, false), None, "a name alone doesn't say");
+        // Thousands are set apart in what was worked out, never in a name.
+        assert_eq!(written("flights", "120835"), "120,835");
+        assert_eq!(written("year", "2013"), "2013");
+        assert_eq!(totals(Some(vec![Made::Kept; 3]), false), None);
+        let one = listed(&["product", "refunds"], &[&["Mug", "61"]]);
+        assert_eq!(
+            one.made(Some(vec![Made::Kept, Made::Sum]), false).totals(),
+            None
+        );
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub(super) enum Preview {
         at: SystemTime,
         drawn: Box<Drawn>,
         /// The first rows, where they are what is shown.
-        rows: Option<Listed>,
+        rows: Option<Box<Listed>>,
     },
     /// Read once a person says so, and why.
     Waits(SharedString),
@@ -59,11 +59,11 @@ pub(super) enum Preview {
 impl Preview {
     pub(super) fn of(question: &Question, read: Answered) -> Self {
         let Listed { columns, rows, .. } = &read.listed;
-        let drawn = Box::new(Drawn::of(columns, rows, &question.look, read.before));
+        let drawn = Box::new(Drawn::of(&read.listed, &question.look, read.before));
         let rows = (drawn.chart() == Chart::Table).then(|| {
             // The few it shows; the rest are let go.
             let few = rows.iter().take(ROWS).cloned().collect();
-            Listed::new(columns.clone(), few)
+            Box::new(Listed::new(columns.clone(), few))
         });
         Self::Read {
             at: SystemTime::now(),

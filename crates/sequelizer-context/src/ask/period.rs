@@ -13,6 +13,46 @@ pub struct Day {
     pub day: u8,
 }
 
+/// Whether the stretch the last of `times` starts isn't over `today`:
+/// `times` are when each day, week, month or year begins, as the server
+/// writes them, oldest first. Moments of any other kind have no end to
+/// wait for, and fewer than three don't say how long a stretch is.
+#[must_use]
+pub fn still_going<'a>(times: impl IntoIterator<Item = &'a str>, today: Day) -> bool {
+    let day = |text: &str| {
+        let whole = text.get(11..16).is_none_or(|time| time == "00:00");
+        let (year, month) = (text.get(..4)?, text.get(5..7)?);
+        let day = text.get(8..10).map_or(Some(1), |day| day.parse().ok())?;
+        Day::new(year.parse().ok()?, month.parse().ok()?, day).filter(|_| whole)
+    };
+    let Some(days) = times.into_iter().map(day).collect::<Option<Vec<Day>>>() else {
+        return false;
+    };
+    let [_, _, .., last] = days.as_slice() else {
+        return false;
+    };
+    // The shortest gap is a whole stretch: one nothing happened in is left
+    // out of most answers.
+    let stretch = |of: fn(Day) -> i64| {
+        let gaps = days.windows(2).map(|two| match two {
+            [one, next] => of(*next) - of(*one),
+            _ => 0,
+        });
+        let gaps: Vec<i64> = gaps.collect();
+        let one = gaps.iter().copied().min().filter(|gap| *gap > 0)?;
+        gaps.iter().all(|gap| gap % one == 0).then_some(one)
+    };
+    let end = if days.iter().all(|day| day.day == 1) {
+        let months = stretch(|day| i64::from(day.year) * 12 + i64::from(day.month));
+        months
+            .and_then(|months| i32::try_from(months).ok())
+            .map(|months| last.plus_months(months))
+    } else {
+        stretch(Day::days).map(|days| last.plus_days(days))
+    };
+    *last <= today && end.is_some_and(|end| today < end)
+}
+
 impl Day {
     /// The day, if it exists.
     #[must_use]
@@ -590,6 +630,40 @@ fn month_named(name: &str, year: Option<i32>, today: Day) -> Option<Day> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stretch_of_time_is_going_on_until_it_ends() {
+        let going = |times: &[&str], today: (i32, u8, u8)| {
+            let today = Day::new(today.0, today.1, today.2).unwrap();
+            still_going(times.iter().copied(), today)
+        };
+        let months = ["2026-10-01 00:00:00+02", "2026-11-01", "2026-12-01"];
+        assert!(going(&months, (2026, 12, 1)));
+        assert!(going(&months, (2026, 12, 31)));
+        assert!(!going(&months, (2027, 1, 1)), "over");
+        assert!(!going(&months, (2026, 11, 30)), "not begun");
+        let weeks = ["2026-11-02", "2026-11-16", "2026-11-23"];
+        assert!(
+            going(&weeks, (2026, 11, 29)),
+            "one without rows is left out"
+        );
+        assert!(!going(&weeks, (2026, 11, 30)));
+        assert!(going(
+            &["2024-01-01", "2025-01-01", "2026-01-01"],
+            (2026, 12, 2)
+        ));
+        // Moments, days of no one length, and too few to tell.
+        assert!(!going(
+            &["2026-12-02 09:10", "2026-12-02 09:20", "2026-12-02 09:30"],
+            (2026, 12, 2)
+        ));
+        assert!(!going(
+            &["2026-11-01", "2026-11-04", "2026-11-09"],
+            (2026, 11, 9)
+        ));
+        assert!(!going(&months[1..], (2026, 12, 2)));
+        assert!(!going(&["Oct", "Nov", "Dec"], (2026, 12, 2)));
+    }
+
     #[test]
     fn a_stretch_of_time_is_said_in_any_way_people_do() {
         let today = Day::new(2026, 3, 31).unwrap();

@@ -17,14 +17,15 @@ use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div, px, rgb,
 };
+use sequelizer_context::ask::period::{Day, still_going};
 use sequelizer_engine::chart::axis::{Axis, moments};
-use sequelizer_engine::chart::{Chart, Held, Look, OTHER, Plot, Row, Rows, Series, adds_up};
+use sequelizer_engine::chart::{Chart, Held, Look, OTHER, Plot, Rows, Series};
 
 use crate::theme::Palette;
 use crate::theme::size::{S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::ui::dot;
-use crate::units::{figure, grouped, index_of};
+use crate::units::{figure, grouped, index_of, today};
 
 /// What was pressed on an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,19 +72,22 @@ pub struct Drawn {
     line: Option<(f64, Box<str>)>,
     /// The period before, drawn behind.
     before: Option<Vec<Option<f64>>>,
+    /// The last stretch of time isn't over yet.
+    so_far: bool,
+    /// What a ranking's marks add up to, each a part of it.
+    whole: Option<f64>,
     /// The answer in a figure: "519 refunds".
     pub headline: Option<SharedString>,
 }
 
 impl Drawn {
     /// `rows` as `look` has them drawn, with the period `before` behind.
-    pub fn of(
-        columns: &[Box<str>],
-        rows: &[Row],
-        look: &Look,
-        before: Option<Vec<Option<f64>>>,
-    ) -> Self {
-        let read = Rows::new(columns, rows);
+    pub fn of(listed: &Listed, look: &Look, before: Option<Vec<Option<f64>>>) -> Self {
+        Self::on(listed, look, before, today())
+    }
+
+    fn on(listed: &Listed, look: &Look, before: Option<Vec<Option<f64>>>, today: Day) -> Self {
+        let read = Rows::new(&listed.columns, &listed.rows);
         let plot = read.plot(look.chart);
         // Rows the chart picked no longer suits are listed, not refused.
         let chart = if plot == Plot::Table {
@@ -103,6 +107,14 @@ impl Drawn {
             Chart::Bars if look.stands_above.is_none() => largest(&one.values),
             _ => look.standing_out(&one.values),
         });
+        let measure = read.measure();
+        let adds = |name: &str| listed.adds_up(measure.as_deref().unwrap_or(name));
+        let so_far = match &plot {
+            // A fall that is only a stretch not over yet isn't one.
+            Plot::Along { series, .. } => series.iter().all(|one| adds(&one.name)),
+            Plot::Figure { name, .. } => adds(name),
+            Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table => false,
+        } && still_going(read.times(), today);
         let labels = match &plot {
             Plot::Along { marks, .. } => moments(marks.iter().map(|m| &**m)),
             _ => Vec::new(),
@@ -117,7 +129,8 @@ impl Drawn {
             _ => None,
         };
         Self {
-            headline: headline(&plot, chart, read.measure().as_deref()),
+            headline: headline(&plot, chart, measure.as_deref(), &adds).filter(|_| !listed.cut),
+            whole: whole(&plot, chart, &adds).filter(|_| !listed.cut),
             labels: labels.into_iter().map(SharedString::from).collect(),
             chart,
             plot,
@@ -126,6 +139,7 @@ impl Drawn {
             marked,
             line,
             before,
+            so_far,
         }
     }
 
@@ -139,6 +153,12 @@ impl Drawn {
             Plot::Along { series, .. } => series.len(),
             Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table => 1,
         }
+    }
+
+    /// How much of the whole a mark's `value` is, in percent, where the
+    /// marks are parts of one.
+    pub fn part_of_whole(&self, value: f64) -> Option<f64> {
+        self.whole.map(|whole| value / whole * 100.)
     }
 
     /// What tells the rows a mark is made of from the others, and the
@@ -202,8 +222,9 @@ impl Drawn {
                 },
                 _,
             ) => {
-                let figure = parts::figure_view((name, *now), before.as_ref(), way, palette);
-                return Some(whole(id, figure, press).into_any_element());
+                let figure =
+                    parts::figure_view((name, *now, self.so_far), before.as_ref(), way, palette);
+                return Some(pressed_whole(id, figure, press).into_any_element());
             }
             (
                 Plot::Crossed {
@@ -267,9 +288,18 @@ impl Drawn {
                 },
                 _,
             ) => {
-                let figure =
-                    parts::figure_tile((name, *now), called, before.as_ref(), way, palette);
-                Some(whole(id, figure, press).size_full().into_any_element())
+                let figure = parts::figure_tile(
+                    (name, *now, self.so_far),
+                    called,
+                    before.as_ref(),
+                    way,
+                    palette,
+                );
+                Some(
+                    pressed_whole(id, figure, press)
+                        .size_full()
+                        .into_any_element(),
+                )
             }
             (Plot::Along { marks, series }, Chart::Bars) => {
                 let shown = bars_in(height, marks.len());
@@ -305,7 +335,7 @@ fn bars_in(height: f32, all: usize) -> usize {
 }
 
 /// A figure, pressed anywhere on it.
-fn whole(id: &str, figure: Div, press: Option<&Press>) -> Stateful<Div> {
+fn pressed_whole(id: &str, figure: Div, press: Option<&Press>) -> Stateful<Div> {
     let mark = Pressed::Mark { at: 0, part: None };
     let id = SharedString::from(format!("{id}-figure"));
     pressable(div().id(id).child(figure), mark, press)
@@ -361,11 +391,30 @@ pub fn likely(listed: &Listed, now: Chart) -> Vec<Chart> {
     shown
 }
 
+/// What a ranking's marks add up to, where each is a part of it.
+fn whole(plot: &Plot, chart: Chart, adds: &dyn Fn(&str) -> bool) -> Option<f64> {
+    let Plot::Along { series, .. } = plot else {
+        return None;
+    };
+    let [one] = series.as_slice() else {
+        return None;
+    };
+    let parts = matches!(chart, Chart::Bars | Chart::Share) && one.values.len() > 1;
+    let below = one.values.iter().flatten().any(|value| *value < 0.);
+    let total: f64 = one.values.iter().flatten().sum();
+    (parts && !below && total > 0. && adds(&one.name)).then_some(total)
+}
+
 /// The whole of a chart in one figure, where adding it up says something:
 /// one measure, over time or by name; `measure` names it where it is told
 /// apart into several series, whose parts make the whole. A funnel's steps
 /// are the same people again: how many of the first are left at the last.
-fn headline(plot: &Plot, chart: Chart, measure: Option<&str>) -> Option<SharedString> {
+fn headline(
+    plot: &Plot,
+    chart: Chart,
+    measure: Option<&str>,
+    adds: &dyn Fn(&str) -> bool,
+) -> Option<SharedString> {
     let Plot::Along { series, .. } = plot else {
         return None;
     };
@@ -375,7 +424,7 @@ fn headline(plot: &Plot, chart: Chart, measure: Option<&str>) -> Option<SharedSt
         (None, [one]) => &*one.name,
         (None, _) => return None,
     };
-    if !adds_up(name) {
+    if !adds(name) {
         return None;
     }
     if chart == Chart::Funnel {
@@ -434,7 +483,14 @@ fn legend(series: &[Series], palette: &Palette) -> Option<Div> {
 
 #[cfg(test)]
 mod tests {
+    use sequelizer_engine::chart::Row;
+    use sequelizer_sql::behind::Made;
+
     use super::*;
+
+    fn december() -> Day {
+        Day::new(2026, 12, 2).unwrap()
+    }
 
     fn drawn(names: &[&str], cells: &[&[&str]], look: &Look) -> Drawn {
         let columns: Vec<Box<str>> = names.iter().map(|n| Box::from(*n)).collect();
@@ -442,7 +498,7 @@ mod tests {
             .iter()
             .map(|row| row.iter().map(|c| Some(Box::from(*c))).collect())
             .collect();
-        Drawn::of(&columns, &rows, look, None)
+        Drawn::on(&Listed::new(columns, rows), look, None, december())
     }
 
     #[test]
@@ -508,6 +564,56 @@ mod tests {
             .headline,
             Some("520 refunds".into())
         );
+    }
+
+    /// The rows of a query whose second column adds up as `adds` says.
+    fn listed(cells: &[(&str, &str)], adds: bool, cut: bool) -> Listed {
+        let rows = cells
+            .iter()
+            .map(|(name, value)| [name, value].map(|c| Some(Box::from(*c))).into())
+            .collect();
+        let columns = vec!["reason".into(), "people".into()];
+        Listed::new(columns, rows).made(
+            Some(vec![
+                Made::Kept,
+                if adds { Made::Sum } else { Made::Figure },
+            ]),
+            cut,
+        )
+    }
+
+    #[test]
+    fn only_what_adds_up_is_added() {
+        let cells = [("late", "30"), ("damaged", "10")];
+        let ranked = |adds, cut| {
+            let look = Look::of(Chart::Bars);
+            Drawn::on(&listed(&cells, adds, cut), &look, None, december())
+        };
+        let sums = ranked(true, false);
+        assert_eq!(sums.headline, Some("40 people".into()));
+        assert_eq!(sums.part_of_whole(10.), Some(25.));
+        // People told apart are counted again on every row they are in, and
+        // the first rows of many aren't all of them.
+        for (adds, cut) in [(false, false), (true, true)] {
+            let shown = ranked(adds, cut);
+            assert_eq!(shown.headline, None);
+            assert_eq!(shown.part_of_whole(10.), None);
+        }
+    }
+
+    #[test]
+    fn a_month_not_over_yet_is_drawn_as_such() {
+        let months = |last: &'static str| {
+            [("2026-09-01", "9"), ("2026-10-01", "8"), (last, "1")].map(|(when, n)| [when, n])
+        };
+        let going = |last, name: &str| {
+            let months = months(last);
+            let cells: Vec<&[&str]> = months.iter().map(<[&str; 2]>::as_slice).collect();
+            drawn(&["month", name], &cells, &Look::of(Chart::Columns)).so_far
+        };
+        assert!(going("2026-12-01", "refunds"));
+        assert!(!going("2026-11-01", "refunds"), "over");
+        assert!(!going("2026-12-01", "average_basket"), "an average is one");
     }
 
     #[test]

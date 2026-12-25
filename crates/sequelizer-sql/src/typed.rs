@@ -33,7 +33,12 @@ pub fn is_sql(dialect: Dialect, text: &str, catalog: &Catalog, search_path: &[&s
             let first = sigs.get(1).map(|sig| sig.kind);
             return marked("(") || matches!(first, Some(TokenKind::Number | TokenKind::String));
         };
+        // `generate_series(…)`: a call, its bracket against its name.
+        let call = sigs.get(from + 1).zip(sigs.get(from + 2));
+        let call =
+            call.is_some_and(|(name, open)| open.is("(") && name.range.end == open.range.start);
         return mark(1, "*")
+            || call
             || mark(from + 1, "(")
             || mark(from + 2, ".")
             || !reads(dialect, text, catalog, search_path).is_empty();
@@ -153,6 +158,7 @@ mod tests {
             "with r as (select * from sales.refunds) select count(*) from r",
             "select 1 + 1",
             "select now()",
+            "select d, count(*) from generate_series(1, 9) as d group by 1",
             "update refunds set reason = 'x'",
             "delete from refunds",
         ] {
@@ -162,6 +168,7 @@ mod tests {
             "",
             "select the best customers from Germany",
             "Select a few late orders",
+            "select the best from us (and from abroad)",
             "with refunds as high as this, what changed?",
             "update me on refunds",
             "delete from my list the ones I sent",

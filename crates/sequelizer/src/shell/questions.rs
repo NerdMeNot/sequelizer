@@ -27,6 +27,7 @@ mod write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use sequelizer_sql::behind::Behind;
 use sequelizer_sql::blanks::Filled;
 
 use super::uses::opened;
@@ -302,7 +303,7 @@ impl Focusable for Questions {
 
 /// Today, as this Mac's calendar has it.
 pub(super) fn today() -> Day {
-    super::assistant::ask::today()
+    crate::units::today()
 }
 
 impl Questions {
@@ -1003,8 +1004,7 @@ impl Questions {
                     open.sheet.look = Look::of(Rows::new(&listed.columns, &listed.rows).pick());
                 }
                 let drawn = Drawn::of(
-                    &listed.columns,
-                    &listed.rows,
+                    &listed,
                     &open.sheet.look,
                     before.clone(), // drawn again when the look changes
                 );
@@ -1051,8 +1051,7 @@ impl Questions {
         if let Answer::Read(read) = &mut open.answer {
             let before = read.before.as_ref().filter(|_| open.sheet.look.before);
             read.drawn = Drawn::of(
-                &read.listed.columns,
-                &read.listed.rows,
+                &read.listed,
                 &open.sheet.look,
                 before.cloned(), // kept for when it is drawn otherwise
             );
@@ -1276,8 +1275,13 @@ pub(super) async fn answer_of(
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     let more = listed.rows.len() > most;
     listed.rows.truncate(most);
+    // The window closed meanwhile: nothing is drawn.
+    let dialect = reader.read_with(cx, |reader, _| reader.dialect()).ok();
+    let behind = dialect
+        .flatten()
+        .and_then(|dialect| Behind::of(dialect, sql));
     Ok(Answered {
-        listed,
+        listed: listed.made(behind.map(|behind| behind.made()), more),
         more,
         before: before.map(|read| values_of(&self::listed(&read))),
         took,

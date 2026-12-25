@@ -993,7 +993,7 @@ impl Read {
     fn of(listed: Rc<Listed>, more: bool, before: Option<Vec<Option<f64>>>, look: Look) -> Self {
         // Drawn again when the look changes.
         let behind = before.clone().filter(|_| look.before);
-        let drawn = Drawn::of(&listed.columns, &listed.rows, &look, behind);
+        let drawn = Drawn::of(&listed, &look, behind);
         Self {
             listed,
             more,

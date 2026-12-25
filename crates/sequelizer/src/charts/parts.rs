@@ -342,14 +342,17 @@ fn whole(alpha: f32) -> u32 {
 
 /// One number, what it was before, and its way there.
 pub(super) fn figure_view(
-    (name, now): (&str, f64),
+    (name, now, so_far): (&str, f64, bool),
     before: Option<&(Box<str>, f64)>,
     way: &[f64],
     palette: &Palette,
 ) -> Div {
     let change = before.map(|(when, was)| {
         let label = moments([&**when]).pop().unwrap_or_default();
-        if *was == 0. {
+        if so_far {
+            // Half a month is no fall on a whole one.
+            format!("{label} was {}", figure(*was))
+        } else if *was == 0. {
             format!("{} on {label}", figure(*was))
         } else {
             let by = (now - was) / was.abs() * 100.;
@@ -367,6 +370,9 @@ pub(super) fn figure_view(
                 .small()
                 .text_color(rgb(palette.muted))
                 .child(match change {
+                    Some(change) if so_far => format!("{} so far. {change}", capital(&said(name)))
+                        .trim_start()
+                        .to_owned(),
                     Some(change) if name.is_empty() => change,
                     Some(change) => format!("{}. {change}", capital(&said(name))),
                     None => capital(&said(name)),
@@ -383,7 +389,7 @@ pub(super) fn figure_view(
 
 /// A figure on a tile: the way there is beside it, not under.
 pub(super) fn figure_tile(
-    (name, now): (&str, f64),
+    (name, now, so_far): (&str, f64, bool),
     called: &str,
     before: Option<&(Box<str>, f64)>,
     way: &[f64],
@@ -397,7 +403,7 @@ pub(super) fn figure_tile(
         .items_center()
         .gap(px(S3))
         .child(
-            figure_view((name, now), before, &[], palette)
+            figure_view((name, now, so_far), before, &[], palette)
                 .flex_1()
                 .min_w_0(),
         )

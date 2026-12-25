@@ -23,6 +23,8 @@ const COLUMN: f32 = 28.;
 const NAMED: usize = 10;
 /// The most marks whose own figures are written over them.
 const WRITTEN: usize = 40;
+/// How strongly a stretch of time that isn't over yet is drawn.
+const GOING: f32 = 0.45;
 const LINE: f32 = 2.;
 const POINT: f32 = 8.;
 
@@ -86,6 +88,17 @@ fn runs(values: &[Option<f64>], axis: &Axis) -> Vec<Vec<Place>> {
             }
             runs
         })
+}
+
+/// The runs less their last step, which is a run of its own: to a stretch
+/// of time that isn't over yet.
+fn parted(mut runs: Vec<Vec<Place>>) -> (Vec<Vec<Place>>, Option<Vec<Place>>) {
+    let last = runs.last_mut().filter(|run| run.len() > 1);
+    let going = last.and_then(|run| {
+        let to = run.pop()?;
+        Some(vec![*run.last()?, to])
+    });
+    (runs, going)
 }
 
 fn on(bounds: Bounds<Pixels>, (x, y): Place) -> Point<Pixels> {
@@ -224,14 +237,27 @@ impl Drawn {
             .iter()
             .enumerate()
             .filter(|_| drawn_as_line)
-            .map(|(at, one)| {
+            .flat_map(|(at, one)| {
                 let color = ink(at, &one.name, palette);
-                Stroke {
-                    runs: runs(&one.values, &self.up),
+                let whole = runs(&one.values, &self.up);
+                let (whole, going) = if self.so_far {
+                    parted(whole)
+                } else {
+                    (whole, None)
+                };
+                let line = Stroke {
+                    runs: whole,
                     color,
                     under: (self.chart == Chart::Area).then(|| (faint(color, 0x2e), zero)),
                     dashed: false,
-                }
+                };
+                let going = going.map(|run| Stroke {
+                    runs: vec![run],
+                    color,
+                    under: None,
+                    dashed: true,
+                });
+                std::iter::once(line).chain(going)
             });
         let strokes: Vec<Stroke> = behind.into_iter().chain(lines).collect();
         let slots = (0..self.labels.len()).map(|at| {
@@ -268,6 +294,11 @@ impl Drawn {
             )
     }
 
+    /// Whether the mark at `at` is a stretch of time not over yet.
+    const fn is_going(&self, at: usize) -> bool {
+        self.so_far && at + 1 == self.labels.len()
+    }
+
     /// The whole height over one mark answers the pointer.
     fn slot(
         &self,
@@ -277,6 +308,11 @@ impl Drawn {
         palette: &Palette,
     ) -> gpui::Stateful<Div> {
         let label = self.labels.get(at).cloned().unwrap_or_default();
+        let label = if self.is_going(at) {
+            SharedString::from(format!("{label}, so far"))
+        } else {
+            label
+        };
         let figures: Vec<String> = series
             .iter()
             .filter_map(|one| {
@@ -357,7 +393,8 @@ impl Drawn {
                             .h(relative((high - low).max(0.003)))
                             .when(up, |d| d.rounded_t(px(RADIUS_SMALL)))
                             .when(!up, |d| d.rounded_b(px(RADIUS_SMALL)))
-                            .bg(rgb(color)),
+                            .bg(rgb(color))
+                            .when(self.is_going(at), |d| d.opacity(GOING)),
                     )
                 })
                 .when(marked && !crowded && !many, |d| {
@@ -413,6 +450,7 @@ impl Drawn {
                 .h(relative(share(self.up.place(total))))
                 .w(relative(0.62))
                 .max_w(px(COLUMN))
+                .when(self.is_going(at), |d| d.opacity(GOING))
                 .flex()
                 .flex_col_reverse()
                 .gap(px(HAIR))

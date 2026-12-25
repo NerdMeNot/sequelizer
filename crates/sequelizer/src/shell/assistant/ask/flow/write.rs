@@ -278,7 +278,7 @@ pub(super) async fn look_again(
     .await?;
     let why = "run without asking, as set, after looking again";
     let (rows, ms) = run_now(this, session, better, why, cx).await?;
-    Some(Ran::read(rows, ms))
+    Some(Ran::read(rows, super::made(this, session, cx), ms))
 }
 
 /// What came of a query that was found not to answer its question.

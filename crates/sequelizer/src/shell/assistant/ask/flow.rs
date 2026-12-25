@@ -11,6 +11,7 @@ use sequelizer_context::ask;
 use sequelizer_engine::AiAccess;
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
+use sequelizer_sql::behind::{Behind, Made};
 use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, taken_as};
@@ -216,7 +217,7 @@ async fn answered(
         .unwrap_or(false);
     let ran = Ran {
         by_you,
-        ..Ran::read(rows, ms)
+        ..Ran::read(rows, made(this, session, cx), ms)
     };
     let why = if nothing::found_none(&ran) {
         nothing::why(this, session, cx).await
@@ -254,7 +255,7 @@ async fn answered(
         write::PutRight::Ran(rows, ms) => {
             let ran = Ran {
                 by_you,
-                ..Ran::read(rows, ms)
+                ..Ran::read(rows, made(this, session, cx), ms)
             };
             said(this, session, ran, false, cx).await;
         }
@@ -444,7 +445,7 @@ pub(super) async fn explain(
             return State::Done;
         }
     };
-    let held = Ran::read(rows, millis(started));
+    let held = Ran::read(rows, None, millis(started));
     let count = held.listed.rows.len();
     let request = this
         .read_with(cx, |assistant, _| {
@@ -476,6 +477,20 @@ pub(super) async fn explain(
 }
 
 /// The rows are in: drawn, and said on the trail.
+/// What the columns of the newest answer are, as its query works them out.
+pub(super) fn made(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    cx: &AsyncApp,
+) -> Option<Vec<Made>> {
+    let newest = this.read_with(cx, |assistant, _| {
+        let sql = assistant.turns.last()?.ask.as_ref()?.sql.as_deref()?;
+        Some(Behind::of(session.dialect, sql)?.made())
+    });
+    // The window closed meanwhile: nothing is drawn.
+    newest.ok().flatten()
+}
+
 fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut AsyncApp) {
     let said = match ran.sent {
         0 => format!("Read {}", session.on),
@@ -581,7 +596,7 @@ fn summary_request(
 ) -> Option<String> {
     let count = ran.listed.rows.len();
     (sent_rows > 0 && count > 0).then(|| {
-        let noticed = ran.shape.noticed();
+        let noticed = ran.shape.noticed(units::today());
         let noticed = if noticed.is_empty() {
             String::new()
         } else {

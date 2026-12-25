@@ -93,14 +93,14 @@ impl QueryChart {
         let more = grid
             .row_count()
             .is_none_or(|all| all > u64::try_from(rows.len()).unwrap_or(u64::MAX));
-        let listed = Rc::new(Listed::new(columns, rows));
+        let listed = Rc::new(Listed::new(columns, rows).made(None, more));
         let read = Rows::new(&listed.columns, &listed.rows);
         // Another query's rows may not suit what was picked for the last.
         let chart = self
             .picked
             .filter(|chart| *chart == Chart::Table || read.fits(*chart))
             .unwrap_or_else(|| read.pick());
-        let drawn = Drawn::of(&listed.columns, &listed.rows, &Look::of(chart), None);
+        let drawn = Drawn::of(&listed, &Look::of(chart), None);
         Some(Shown {
             listed,
             drawn,

@@ -173,7 +173,7 @@ impl Assistant {
         let (sheet, name) = (sheet_of(asking)?, card_name(&self.turns, index));
         let listed = &ran.listed;
         // Rows alone are pressed by their cells: nothing of it is drawn.
-        let plain = || Rc::new(Drawn::of(&listed.columns, &listed.rows, &sheet.look, None));
+        let plain = || Rc::new(Drawn::of(listed, &sheet.look, None));
         let drawn = ran.drawn.as_ref().map_or_else(plain, Rc::clone);
         let looked = Looked {
             to: Asked {

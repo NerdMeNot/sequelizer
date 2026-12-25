@@ -1,4 +1,17 @@
-//! Converting between counts and pixels, checked.
+//! Converting between counts and pixels, checked; and the day it is.
+
+use sequelizer_context::ask::Day;
+
+/// Today, as the calendar on this Mac has it, in its own time zone.
+pub fn today() -> Day {
+    let now = jiff::Zoned::now();
+    Day::new(
+        i32::from(now.year()),
+        u8::try_from(now.month()).unwrap_or(1),
+        u8::try_from(now.day()).unwrap_or(1),
+    )
+    .unwrap_or_else(|| Day::from_unix(now.timestamp().as_second()))
+}
 
 /// `n` as a pixel count.
 #[expect(

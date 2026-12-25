@@ -11,8 +11,8 @@ server is touched.
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
-the base store (which holds the provider and, for a cloud model, reads its
-key from the Keychain: be at the Mac to allow it the first time), connects
+the base store (which holds the provider; a cloud model's key is read from the
+secrets file beside it, never copied), connects
 to sqz_demo as staging with AI access `read`, asks, presses Run when the
 query waits, and quits. The verdict comes from what the app recorded in its
 copy of the store: the audit log (what it ran) and the thread (what it
@@ -122,8 +122,15 @@ def ask(q, base, model, timeout, app, unasked):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
-    shutil.copy(base, store)
+    # A whole copy, with what the app hasn't folded into its file yet.
+    source = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
     db = sqlite3.connect(store)
+    source.backup(db)
+    source.close()
+    # The keys stay where they are: a link to them, never a copy.
+    secrets = Path(base).with_suffix(".secrets").resolve()
+    if secrets.exists():
+        store.with_suffix(".secrets").symlink_to(secrets)
     for table in ("thread_step", "thread_turn", "thread", "ai_use"):
         db.execute(f"DELETE FROM {table}")
     # The audit log is append-only: only rows after these count.

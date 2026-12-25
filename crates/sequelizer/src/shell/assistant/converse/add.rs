@@ -205,8 +205,20 @@ impl ConverseView {
             if let Some(asked) = asked {
                 view.add(&first, window, cx);
                 if !asked.is_empty() {
-                    view.assistant
-                        .update(cx, |assistant, cx| assistant.ask(asked, cx));
+                    // A question's SQL is read first, as it is long before
+                    // anyone has typed.
+                    let (adding, asked) = (view.adding.take(), asked.to_owned());
+                    view.adding = Some(cx.spawn(async move |view, cx| {
+                        if let Some(adding) = adding {
+                            adding.await;
+                        }
+                        view.update(cx, |view, cx| {
+                            view.assistant
+                                .update(cx, |assistant, cx| assistant.ask(&asked, cx));
+                        })
+                        // The window closed meanwhile.
+                        .ok();
+                    }));
                 }
             }
         });

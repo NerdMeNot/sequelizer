@@ -190,6 +190,10 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
             "There’s no lake there yet".into(),
             "Nothing in that place is a DuckLake. Check where the catalog is, or make a new lake there.",
         ),
+        ConnectProblem::HeldElsewhere => (
+            "Another program has this lake open".into(),
+            "A lake listed in a DuckDB file is open in one program at a time. Close it there, then try again. One listed in PostgreSQL can be shared.",
+        ),
         ConnectProblem::FilesRefused => (
             "The files wouldn’t open with that key".into(),
             "The catalog opened, but the store its files are in turned the key down. Check the key, its secret and the region.",

@@ -128,7 +128,11 @@ pub(in crate::shell::assistant) fn asking_view(
                 this,
                 (index, card_name(&assistant.turns, index)),
                 (asking, ran),
-                (assistant.dialect(), assistant.tile_at(index).is_some()),
+                (
+                    assistant.dialect(),
+                    assistant.tile_at(index).is_some(),
+                    assistant.can().is_none_or(|can| can.statement_stats),
+                ),
                 palette,
             ),
         )

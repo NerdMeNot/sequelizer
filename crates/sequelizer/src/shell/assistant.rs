@@ -50,7 +50,9 @@ use sequelizer_context::fits::{self, Choice};
 use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::monitor::Held;
 use sequelizer_engine::result::Limits;
-use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Marked, Personal, Protection, Running};
+use sequelizer_engine::{
+    AiAccess, AiPrivacy, AiScope, Capabilities, Marked, Personal, Protection, Running,
+};
 use sequelizer_sql::blanks;
 use sequelizer_store::{
     Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
@@ -1212,16 +1214,29 @@ impl Assistant {
         }
     }
 
+    /// What the server can do, once there is one.
+    pub(super) fn can(&self) -> Option<Capabilities> {
+        self.place
+            .as_ref()
+            .map(|place| place.connection.capabilities())
+    }
+
     /// Where a link in an answer leads, when it leads somewhere in this
     /// window: a table only if the catalog has it (one, by that name).
     pub(super) fn going(&self, place: sequelizer_context::Place<'_>) -> Option<Going> {
         use sequelizer_context::Place as To;
+        let can = self.can();
         match place {
             To::Query => Some(Going::Query),
             To::Database => Some(Going::Database),
             To::Saved => Some(Going::Saved),
-            To::Monitor => Some(Going::Monitor),
-            To::Optimise => Some(Going::Optimise),
+            // One kept from before may name a section this server lacks.
+            To::Monitor => can
+                .is_none_or(Capabilities::has_monitor)
+                .then_some(Going::Monitor),
+            To::Optimise => can
+                .is_none_or(|can| can.statement_stats)
+                .then_some(Going::Optimise),
             To::Table(name) => self.table_going(name).or_else(|| {
                 // Not a table: perhaps a column of one.
                 let (table, column) = name.rsplit_once('.')?;
@@ -2617,7 +2632,7 @@ async fn wait_for_person(
     let (decide, decided) = tokio::sync::oneshot::channel();
     let asked = this
         .update(cx, |assistant, cx| {
-            let by: Box<str> = assistant.place.as_ref()?.connection.user().into();
+            let by: Box<str> = assistant.place.as_ref()?.connection.whoever().into();
             let allowed = match how {
                 How::Timed => assistant.allowed.timings,
                 How::Read | How::Plan => assistant.allowed.reads,

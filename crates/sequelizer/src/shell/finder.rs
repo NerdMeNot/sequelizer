@@ -25,7 +25,7 @@ use gpui::{
 use sequelizer_context::Catalog;
 use sequelizer_context::fits::sentence;
 use sequelizer_engine::search::{self, Hit};
-use sequelizer_engine::{Listing, ObjectKind};
+use sequelizer_engine::{Capabilities, Listing, ObjectKind};
 use sequelizer_store::{HistoryEntry, Pin, SavedConnection, Scope};
 
 use super::conversations::ConversationList;
@@ -342,7 +342,7 @@ impl Finder {
         &mut self,
         text: &str,
         mode: Mode,
-        asks: bool,
+        (asks, can): (bool, Capabilities),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -357,7 +357,7 @@ impl Finder {
         self.recalled = Recalled::default();
         self.commands = match mode {
             Mode::Go => Vec::new(),
-            Mode::Commands => shortcuts::commands()
+            Mode::Commands => shortcuts::commands(can)
                 .into_iter()
                 .filter(|(_, action)| self.asks || !shortcuts::is_ai(action.as_ref()))
                 .map(|(label, action)| {

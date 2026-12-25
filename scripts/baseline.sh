@@ -13,8 +13,9 @@ set -eu
 
 # Budgets. Measured 2026-12-08 on an M-series Mac: 8.0 MB (6.3 before
 # bundled SQLite for history), ~130 ms,
-# ~92 MB, ~0 s; grid 117 MB, layout p95 0.45 ms.
-BINARY_KB=51200
+# ~92 MB, ~0 s; grid 117 MB, layout p95 0.45 ms. 2026-12-25: DuckDB 2.0 is
+# linked in for DuckLake, 28 MB became 88.
+BINARY_KB=102400
 FIRST_FRAME_MS=250
 IDLE_RSS_KB=110000
 IDLE_CPU_CS=5         # CPU time, in hundredths of a second, over 5 s idle

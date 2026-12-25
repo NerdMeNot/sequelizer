@@ -109,7 +109,7 @@ impl Form {
     /// The engines in a row: the ones this build connects to, then the
     /// ones on their way.
     fn engines(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        // An engine on its way has no mark yet: five chips fit one row.
+        // An engine on its way has no mark yet: it needs less room.
         let chip = |at: usize, name: &'static str, mark: Option<Engine>, on: bool| {
             let soon = mark.is_none();
             div()
@@ -119,8 +119,9 @@ impl Form {
                 .flex()
                 .items_center()
                 .gap(px(TIGHT))
-                .pl(px(if soon { S3 } else { S2 }))
-                .pr(px(S3))
+                // All of them fit one row.
+                .pl(px(S2))
+                .pr(px(if soon { S2 } else { S3 }))
                 .rounded(px(RADIUS))
                 .border_1()
                 .cursor_pointer()
@@ -273,6 +274,7 @@ impl Form {
         };
         let chip = |name: &'static str, value: SharedString| {
             div()
+                .max_w_full()
                 .h(px(22.))
                 .flex()
                 .items_center()
@@ -281,8 +283,8 @@ impl Form {
                 .rounded(px(RADIUS_SMALL))
                 .bg(rgb(palette.input))
                 .small()
-                .child(div().text_color(rgb(palette.muted)).child(name))
-                .child(div().mono().child(value))
+                .child(div().flex_none().text_color(rgb(palette.muted)).child(name))
+                .child(div().min_w_0().truncate().mono().child(value))
         };
         let port = match text(&self.port) {
             port if port.is_empty() => self.engine.default_port().to_string().into(),
@@ -725,10 +727,11 @@ impl Form {
             State::NotSaved(why) => (why.to_string().into(), palette.warning),
             State::Invalid(why) => (why.to_string().into(), palette.danger),
             State::Idle | State::Checked { test: true, .. } => (
-                if self.editing.is_some() {
-                    "Saved again once the server accepts it."
-                } else {
-                    "Saved once the server accepts it."
+                match (self.editing.is_some(), self.is_lake()) {
+                    (true, false) => "Saved again once the server accepts it.",
+                    (false, false) => "Saved once the server accepts it.",
+                    (true, true) => "Saved again once the lake opens.",
+                    (false, true) => "Saved once the lake opens.",
                 }
                 .into(),
                 palette.muted,

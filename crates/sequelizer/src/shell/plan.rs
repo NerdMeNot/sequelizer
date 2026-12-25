@@ -374,6 +374,16 @@ impl PlanView {
     }
 }
 
+/// Whether a step took longer than the whole did: cores worked at the same
+/// time, and its time is all of theirs.
+fn side_by_side(plan: &Plan) -> bool {
+    plan.execution_ms.is_some_and(|whole| {
+        (0..plan.steps.len())
+            .filter_map(|at| plan.self_ms(at))
+            .any(|own| own > whole)
+    })
+}
+
 /// How what the plan says is known, and the figures worth knowing first.
 fn found(plan: &Plan) -> String {
     let undone = if plan.writes {
@@ -387,7 +397,12 @@ fn found(plan: &Plan) -> String {
             let read = plan.read_and_kept().map_or_else(String::new, |(read, _)| {
                 format!(", {} read", units::count(whole(read), "row", "rows"))
             });
-            format!("Timed: {took}{read}.{undone}")
+            let cores = if side_by_side(plan) {
+                " Each step adds up the work of every core."
+            } else {
+                ""
+            };
+            format!("Timed: {took}{read}.{cores}{undone}")
         }
         PlanKind::Estimated => {
             let rows = plan.reach().map_or(0.0, |(rows, _)| rows);
@@ -678,7 +693,41 @@ pub(super) fn whole(value: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{bar, cost, ms, one_line, whole};
+    use super::{bar, cost, ms, one_line, side_by_side, whole};
+    use sequelizer_engine::plan::{Actual, Plain, Plan, PlanKind, Step};
+
+    /// 842 ms of reading in a query of 54 is many cores' worth.
+    #[test]
+    fn a_step_longer_than_its_query_was_several_cores() {
+        let one = |own: f64| Plan {
+            kind: PlanKind::Analyzed,
+            steps: vec![Step {
+                depth: 0,
+                plain: Plain {
+                    does: "Read orders".into(),
+                    doing: "reading orders".into(),
+                    how: None,
+                },
+                operation: "DUCKLAKE_SCAN".into(),
+                target: None,
+                details: Vec::new(),
+                cost: 0.0,
+                estimated_rows: 1.0,
+                actual: Some(Actual {
+                    rows: 1.0,
+                    loops: 1.0,
+                    total_ms: own,
+                    processes: 1.0,
+                }),
+                buffers: None,
+            }],
+            planning_ms: None,
+            execution_ms: Some(54.2),
+            writes: false,
+        };
+        assert!(side_by_side(&one(842.4)));
+        assert!(!side_by_side(&one(50.1)));
+    }
 
     #[test]
     fn times_read_at_their_scale() {

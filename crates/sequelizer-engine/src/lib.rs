@@ -605,6 +605,8 @@ pub enum ConnectProblem {
     SshTunnel,
     /// The database is there, or its file isn't yet, and no lake is in it.
     NoLake,
+    /// The catalog is a file another program has open, and only one can.
+    HeldElsewhere,
     /// The lake's catalog opened; its store of files refused the keys.
     FilesRefused,
     /// The lake's catalog opened; its files can't be found or reached.

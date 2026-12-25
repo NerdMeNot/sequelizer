@@ -569,7 +569,12 @@ impl ArrivedView {
                             .tabular()
                             .truncate()
                             .text_color(rgb(palette.muted))
-                            .child(format!("{} · {holds}as {}", self.server, self.login)),
+                            .child(if self.login.is_empty() {
+                                // A lake in a file asks for no login.
+                                format!("{} · {}", self.server, holds.trim_end_matches(" · "))
+                            } else {
+                                format!("{} · {holds}as {}", self.server, self.login)
+                            }),
                     ),
             )
             .child(

@@ -346,12 +346,13 @@ pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
 }
 
 /// What an answer returned: its name, turned between its drawing, its rows
-/// and its query, over the ways on.
+/// and its query, over the ways on. `looks` is whether Optimise can look
+/// into a slow one here.
 pub(super) fn answer(
     this: &WeakEntity<Assistant>,
     (index, name): (usize, String),
     (asking, ran): (&Asking, &Ran),
-    (dialect, on_tile): (sequelizer_sql::Dialect, bool),
+    (dialect, on_tile, looks): (sequelizer_sql::Dialect, bool, bool),
     palette: &Palette,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
@@ -392,9 +393,9 @@ pub(super) fn answer(
         .child(body)
         .children(withheld)
         .child(if on_tile && asking.board.is_none() {
-            tile_foot(this, index, (asking, ran, shown), palette)
+            tile_foot(this, index, (asking, ran, shown), looks, palette)
         } else {
-            answer_foot(this, index, (asking, ran, shown), palette)
+            answer_foot(this, index, (asking, ran, shown), looks, palette)
         })
 }
 
@@ -513,6 +514,7 @@ fn tile_foot(
     this: &WeakEntity<Assistant>,
     index: usize,
     (asking, ran, shown): (&Asking, &Ran, Face),
+    looks: bool,
     palette: &Palette,
 ) -> Div {
     let onto = |label: &'static str, mark: Icon, onto: Onto| {
@@ -546,7 +548,7 @@ fn tile_foot(
                 .debug_selector(move || format!("ask-beside-{index}")),
         )
         .child(open_button(this, index, palette))
-        .child(took_said(this, index, (asking, ran, shown), palette))
+        .child(took_said(this, index, (asking, ran, shown), looks, palette))
 }
 
 fn open_button(this: &WeakEntity<Assistant>, index: usize, palette: &Palette) -> impl IntoElement {
@@ -569,6 +571,7 @@ fn took_said(
     this: &WeakEntity<Assistant>,
     index: usize,
     (asking, ran, shown): (&Asking, &Ran, Face),
+    looks: bool,
     palette: &Palette,
 ) -> Div {
     let was = asking.was_ms.filter(|was| *was > ran.ms);
@@ -580,7 +583,7 @@ fn took_said(
             .justify_end()
             .child(gauged(said, palette.ok));
     }
-    if !ran.slow() || shown == Face::Rows {
+    if !looks || !ran.slow() || shown == Face::Rows {
         return beside(held(ran, shown), palette.muted);
     }
     let look = WeakEntity::clone(this);
@@ -626,6 +629,7 @@ fn answer_foot(
     this: &WeakEntity<Assistant>,
     index: usize,
     (asking, ran, shown): (&Asking, &Ran, Face),
+    looks: bool,
     palette: &Palette,
 ) -> Div {
     let keep = WeakEntity::clone(this);
@@ -657,7 +661,7 @@ fn answer_foot(
             kept,
             palette,
         ))
-        .child(took_said(this, index, (asking, ran, shown), palette))
+        .child(took_said(this, index, (asking, ran, shown), looks, palette))
 }
 
 fn took(ms: u64) -> String {

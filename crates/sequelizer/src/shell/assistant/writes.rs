@@ -435,7 +435,7 @@ impl Audited {
             database: place.database.clone(),
             question: question.into(),
             sql: sql.into(),
-            approved_by: commit.then(|| place.connection.user().into()),
+            approved_by: commit.then(|| place.connection.whoever().into()),
         }
     }
 

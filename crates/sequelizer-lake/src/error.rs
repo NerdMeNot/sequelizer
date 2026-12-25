@@ -86,6 +86,8 @@ impl Error {
         }
         if said(&["creating a new DuckLake is explicitly disabled"]) {
             ConnectProblem::NoLake
+        } else if said(&["Conflicting lock is held", "Could not set lock on file"]) {
+            ConnectProblem::HeldElsewhere
         } else if said(&["no password supplied"]) {
             ConnectProblem::PasswordNeeded
         } else if said(&["password authentication failed"]) {
@@ -229,6 +231,18 @@ mod tests {
         assert_eq!(&*failure.message, "Table with name nope does not exist!");
         assert_eq!(failure.hint.as_deref(), Some("Did you mean \"orders\"?"));
         assert_eq!(failure.at, Some(14));
+    }
+
+    /// `DuckDB` 2.0.1's own words, with its command line on the file.
+    #[test]
+    fn a_catalog_another_program_has_open_is_told_apart() {
+        let failure = Error::Engine(Box::new(read(
+            "{\"exception_type\":\"IO\",\"exception_message\":\"Failed to attach DuckLake \
+             MetaData \\\"__ducklake_metadata_a\\\" at path + \\\"/lk/a.ducklake\\\"Could not \
+             set lock on file \\\"/lk/a.ducklake\\\": Conflicting lock is held in /bin/duckdb \
+             (PID 73197) by user ana.\"}",
+        )));
+        assert_eq!(failure.connect_problem(), ConnectProblem::HeldElsewhere);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use gpui::{
     Action, App, Context, IntoElement, Keystroke, ParentElement as _, Render, Styled, Subscription,
     Window, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::Capabilities;
 
 use crate::settings::{row, sheet, title};
 use crate::theme::size::{S2, S3};
@@ -131,8 +132,8 @@ pub fn is_ai(action: &dyn Action) -> bool {
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a
 /// work window, most used first. Each acts where focus goes once the
 /// palette closes, the active tab's editor.
-pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
-    vec![
+pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
+    let mut all: Vec<(&'static str, Box<dyn Action>)> = vec![
         ("Run the statement", Box::new(editor::RunStatement)),
         ("Run them all", Box::new(editor::RunAll)),
         ("Stop it", Box::new(crate::Cancel)),
@@ -180,14 +181,6 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(shell::ShowQuestions),
         ),
         (
-            "Optimise: what is slow, and what to do about it (Lake, on a lake)",
-            Box::new(shell::ShowOptimise),
-        ),
-        (
-            "Monitor: what the server is doing now",
-            Box::new(shell::ShowMonitor),
-        ),
-        (
             "Same SQL in the next environment's window",
             Box::new(shell::NextEnvironment),
         ),
@@ -214,7 +207,26 @@ pub fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Settings", Box::new(crate::ShowSettings)),
         ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
         ("Licences", Box::new(crate::ShowLicences)),
-    ]
+    ];
+    // Each server's own sections, as the rail has them.
+    if can.snapshots {
+        all.push((
+            "Lake: every change to it, and its upkeep",
+            Box::new(shell::ShowOptimise),
+        ));
+    } else if can.statement_stats {
+        all.push((
+            "Optimise: what is slow, and what to do about it",
+            Box::new(shell::ShowOptimise),
+        ));
+    }
+    if can.has_monitor() {
+        all.push((
+            "Monitor: what the server is doing now",
+            Box::new(shell::ShowMonitor),
+        ));
+    }
+    all
 }
 
 /// `action`'s keys as the Mac writes them, read from the keymap the app
@@ -405,6 +417,7 @@ mod tests {
     use gpui::Keystroke;
 
     use super::{Shortcuts, chord, commands, sections};
+    use sequelizer_engine::Engine;
 
     fn written(source: &'static str) -> String {
         chord(&Keystroke::parse(source).unwrap())
@@ -463,9 +476,16 @@ mod tests {
                 assert!(seen.insert((label, action.name())), "{label} twice");
             }
         }
-        let mut seen = std::collections::BTreeSet::new();
-        for (label, _) in commands() {
-            assert!(seen.insert(label), "{label} twice in ⌘K");
+        for engine in Engine::ALL {
+            let can = engine.capabilities(engine.oldest_supported());
+            let mut seen = std::collections::BTreeSet::new();
+            for (label, _) in commands(can) {
+                assert!(seen.insert(label), "{label} twice in ⌘K");
+            }
+            let has = |section: &str| seen.iter().any(|label| label.starts_with(section));
+            assert_eq!(has("Lake:"), can.snapshots);
+            assert_eq!(has("Monitor:"), can.has_monitor());
+            assert_ne!(has("Lake:"), has("Optimise:"));
         }
     }
 }

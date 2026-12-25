@@ -241,7 +241,9 @@ fn bench(
             noted.update(cx, |events, _| events.push(event.clone()));
         })
         .detach();
-        finder.update(cx, |finder, cx| finder.open("", Mode::Go, true, window, cx));
+        finder.update(cx, |finder, cx| {
+            finder.open("", Mode::Go, (true, all()), window, cx);
+        });
     });
     cx.run_until_parked();
     (finder, events, cx)
@@ -293,7 +295,9 @@ fn a_column_opens_its_table_and_a_click_opens_its_line(cx: &mut TestAppContext) 
         explorer.opened("shop", "customers", ObjectKind::Table, cx);
     });
     cx.update(|window, cx| {
-        finder.update(cx, |finder, cx| finder.open("", Mode::Go, true, window, cx));
+        finder.update(cx, |finder, cx| {
+            finder.open("", Mode::Go, (true, all()), window, cx);
+        });
     });
     cx.run_until_parked();
     let lines = finder.read_with(cx, |finder, _| finder.lines.clone());
@@ -354,7 +358,7 @@ fn where_ai_is_off_nothing_offers_to_ask() {
         read(&listing, &catalog, &lines),
         ["> 0", "> 1", "> 2", "> 3"]
     );
-    let its = crate::shortcuts::commands()
+    let its = crate::shortcuts::commands(all())
         .into_iter()
         .filter(|(_, action)| crate::shortcuts::is_ai(action.as_ref()))
         .count();
@@ -433,7 +437,7 @@ fn commands_are_matched_as_typed_and_picked_by_index(cx: &mut TestAppContext) {
     let (finder, events, cx) = bench(cx);
     cx.update(|window, cx| {
         finder.update(cx, |finder, cx| {
-            finder.open("", Mode::Commands, true, window, cx);
+            finder.open("", Mode::Commands, (true, all()), window, cx);
         });
     });
     cx.simulate_input("run them");
@@ -559,7 +563,7 @@ fn asking_and_a_new_query_are_always_at_the_foot(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-enter");
     cx.update(|window, cx| {
         finder.update(cx, |finder, cx| {
-            finder.open("", Mode::Go, false, window, cx);
+            finder.open("", Mode::Go, (false, all()), window, cx);
         });
     });
     cx.run_until_parked();
@@ -590,4 +594,10 @@ fn what_is_found_later_leaves_the_chosen_line_chosen(cx: &mut TestAppContext) {
     // Typing again starts from the best match.
     cx.simulate_input("s");
     assert_eq!(finder.read_with(cx, |finder, _| finder.selected), Some(0));
+}
+
+/// What a PostgreSQL server can do.
+fn all() -> sequelizer_engine::Capabilities {
+    let engine = sequelizer_engine::Engine::Postgres;
+    engine.capabilities(engine.oldest_supported())
 }

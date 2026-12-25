@@ -3249,8 +3249,9 @@ impl Shell {
         self.finding = true;
         let ai = self.ai_on(cx);
         let scope = self.link.scope();
+        let can = self.can();
         self.finder.update(cx, |finder, cx| {
-            finder.open(text, mode, ai, window, cx);
+            finder.open(text, mode, (ai, can), window, cx);
             finder.recall(scope, cx);
         });
         if mode == Mode::Go {

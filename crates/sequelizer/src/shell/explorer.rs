@@ -941,7 +941,10 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
         let heading = (!pinned.is_empty()).then(|| Line::Caption("Pinned".into()));
         let body = if count == 0 {
             let note = listing.schema_at(schema).map(|s| {
-                let create = if s.can_create {
+                let create = if s.owner.is_empty() {
+                    // Nobody owns a lake's schema.
+                    "Import a CSV from the database\u{2019}s page, or write a CREATE TABLE.".to_owned()
+                } else if s.can_create {
                     format!("You can CREATE in {schema_name}; it is owned by {}.", s.owner)
                 } else {
                     format!(

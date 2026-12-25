@@ -1802,9 +1802,13 @@ impl TableView {
                     .filter(|c| c.readable && c.editable())
                     .map(|c| (c.name.clone(), c.type_name.clone()))
                     .collect(),
-                key: read.source().map_or_else(Vec::new, |source| {
-                    source.key.columns.into_iter().map(|k| k.name).collect()
-                }),
+                // A lake's rows are told apart by an id no file has.
+                key: read
+                    .source()
+                    .filter(|_| self.can.keys)
+                    .map_or_else(Vec::new, |source| {
+                        source.key.columns.into_iter().map(|k| k.name).collect()
+                    }),
             }),
             confirm: self.confirm.clone(),
         };

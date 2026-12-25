@@ -1363,6 +1363,15 @@ impl Connection {
         }
     }
 
+    /// Who does what is done here: the login, or `you` where a lake in a
+    /// file asks for none.
+    pub fn whoever(&self) -> &str {
+        match self.user() {
+            "" => "you",
+            user => user,
+        }
+    }
+
     pub fn user(&self) -> &str {
         &self.user
     }
